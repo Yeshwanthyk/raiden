@@ -22,6 +22,12 @@
   "env": {
     "dev": {
       "name": "raiden-dev",
+      "routes": [
+        { "pattern": "raiden-dev.yeshyendamuri.dev", "custom_domain": true },
+        { "pattern": "raiden-dev.yeshyendamuri.dev/*", "zone_name": "yeshyendamuri.dev" },
+      ],
+      "workers_dev": false,
+      "preview_urls": false,
       "version_metadata": { "binding": "CF_VERSION_METADATA" },
       "ai": { "binding": "AI", "remote": true },
       "durable_objects": {

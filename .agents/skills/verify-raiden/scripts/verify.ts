@@ -1,9 +1,10 @@
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import {
   copyFileSync,
   createWriteStream,
   existsSync,
   mkdirSync,
+  readFileSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -73,7 +74,32 @@ const PROMPTS = {
   ui: "In about eighty words, describe how a river reaches the sea.",
   once: "Name three colours of the rainbow.",
   restart: "Write the numbers from one to sixty in words, one per line.",
+  redeploy: "Write the numbers from one to two hundred in words, one per line.",
 } as const;
+
+const STAGE = "raiden-dev";
+
+const Built = Schema.fromJsonString(Schema.Struct({ name: Schema.String }));
+
+const TailEvent = Schema.fromJsonString(
+  Schema.Struct({
+    outcome: Schema.String,
+    eventTimestamp: Schema.optional(Schema.Number),
+    entrypoint: Schema.optional(Schema.NullOr(Schema.String)),
+    scriptVersion: Schema.optional(Schema.Struct({ id: Schema.String })),
+    event: Schema.optional(
+      Schema.NullOr(
+        Schema.Struct({
+          request: Schema.optional(Schema.Struct({ url: Schema.String })),
+          scheduledTime: Schema.optional(Schema.Number),
+          cron: Schema.optional(Schema.String),
+        }),
+      ),
+    ),
+  }),
+);
+
+type Tailed = typeof TailEvent.Type;
 
 const record = (name: string, ok: boolean, detail: Detail) => {
   const index = String(steps.length + 1).padStart(2, "0");
@@ -121,14 +147,21 @@ const listening = (port: number) =>
     socket.once("error", () => resolve(false));
   });
 
-const accessHeaders = () => {
-  const id = process.env["CF_ACCESS_CLIENT_ID"];
-  const secret = process.env["CF_ACCESS_CLIENT_SECRET"];
+const accessToken = (base: string) =>
+  new Promise<string | undefined>((resolve) => {
+    execFile(
+      "cloudflared",
+      ["access", "token", `-app=${base}`],
+      { timeout: 15_000 },
+      (error, stdout) => {
+        const token = stdout.trim();
 
-  return id && secret
-    ? { "CF-Access-Client-Id": id, "CF-Access-Client-Secret": secret }
-    : undefined;
-};
+        resolve(error === null && token !== "" ? token : undefined);
+      },
+    );
+  });
+
+type Cookie = { readonly name: string; readonly value: string; readonly url: string };
 
 const watchView = (endpoint: Endpoint) => {
   const socket = new WebSocket(liveUrl(endpoint), { headers: { ...endpoint.headers } });
@@ -236,7 +269,11 @@ const firstFrame = (endpoint: Endpoint) =>
 
 const answers = (page: Page) => page.locator('.answer[data-role="assistant"]');
 
-const chatSteps = async (base: string, headers: Record<string, string>) => {
+const chatSteps = async (
+  base: string,
+  headers: Record<string, string>,
+  cookies: ReadonlyArray<Cookie>,
+) => {
   const name = `${session}-ui`;
   const browser = await chromium.launch();
 
@@ -245,6 +282,8 @@ const chatSteps = async (base: string, headers: Record<string, string>) => {
       extraHTTPHeaders: headers,
       viewport: { width: 1100, height: 760 },
     });
+
+    await context.addCookies([...cookies]);
 
     const page = await context.newPage();
     let answer = "";
@@ -292,7 +331,7 @@ const chatSteps = async (base: string, headers: Record<string, string>) => {
 const drive = async (
   base: string,
   headers: Record<string, string>,
-  restart: (() => Promise<void>) | undefined,
+  cookies: ReadonlyArray<Cookie>,
 ) => {
   const ping = async () => {
     const response = await fetch(`${base}/api/sessions/${session}/ping`, {
@@ -358,7 +397,7 @@ const drive = async (
     return { ok: response.status === 403, detail: { status: response.status } };
   });
 
-  await chatSteps(base, headers);
+  await chatSteps(base, headers, cookies);
 
   await check("submit-idempotent", async () => {
     const endpoint = { base, session: `${session}-once`, headers };
@@ -381,15 +420,11 @@ const drive = async (
       view.close();
     }
   });
+};
 
-  if (restart === undefined) {
-    skip("restart-mid-turn", "a stage cannot be killed from here");
-
-    return;
-  }
-
-  await check("restart-mid-turn", async () => {
-    const endpoint = { base, session: `${session}-restart`, headers };
+const restartMidTurn = (base: string, restart: () => Promise<void>) =>
+  check("restart-mid-turn", async () => {
+    const endpoint = { base, session: `${session}-restart`, headers: {} };
     const before = watchView(endpoint);
     let streamed = "";
 
@@ -439,7 +474,254 @@ const drive = async (
       after.close();
     }
   });
+
+const run = (args: ReadonlyArray<string>, logName: string) =>
+  new Promise<number | null>((resolve, reject) => {
+    const log = createWriteStream(join(evidence, logName), { flags: "a" });
+
+    const child = spawn("pnpm", ["exec", ...args], {
+      cwd: root,
+      env: { ...process.env, CLOUDFLARE_ENV: "dev" },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+
+    child.stdout.pipe(log);
+    child.stderr.pipe(log);
+    child.once("error", reject);
+    child.once("close", (code) => {
+      log.end();
+      resolve(code);
+    });
+  });
+
+const tail = (logName: string) => {
+  const log = createWriteStream(join(evidence, logName));
+
+  const child = spawn("pnpm", ["exec", "wrangler", "tail", STAGE, "--format", "json"], {
+    cwd: root,
+    detached: true,
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+
+  const events: Array<Tailed> = [];
+  const waiters = new Set<() => void>();
+  let current = "";
+  let depth = 0;
+  let quoted = false;
+  let escaped = false;
+
+  const notify = () => {
+    for (const wake of waiters) {
+      wake();
+    }
+  };
+
+  const take = (char: string) => {
+    if (depth > 0) {
+      current += char;
+    }
+
+    if (quoted) {
+      quoted = escaped || char !== '"';
+      escaped = !escaped && char === "\\";
+
+      return;
+    }
+
+    if (char === '"' && depth > 0) {
+      quoted = true;
+    } else if (char === "{") {
+      current = depth === 0 ? "{" : current;
+      depth += 1;
+    } else if (char === "}" && depth > 0) {
+      depth -= 1;
+
+      if (depth === 0) {
+        const decoded = Schema.decodeUnknownOption(TailEvent)(current);
+
+        if (Option.isSome(decoded)) {
+          events.push(decoded.value);
+        }
+
+        notify();
+      }
+    }
+  };
+
+  child.stdout.setEncoding("utf8");
+  child.stdout.on("data", (chunk: string) => {
+    log.write(chunk);
+
+    for (const char of chunk) {
+      take(char);
+    }
+  });
+  child.stderr.pipe(log);
+  child.once("exit", notify);
+
+  const until = (label: string, test: (event: Tailed) => boolean, ms: number) =>
+    new Promise<Tailed>((resolve, reject) => {
+      const done = () => {
+        clearTimeout(timer);
+        waiters.delete(wake);
+      };
+
+      const wake = () => {
+        const found = events.find(test);
+
+        if (found !== undefined) {
+          done();
+          resolve(found);
+        } else if (child.exitCode !== null || child.signalCode !== null) {
+          done();
+          reject(new Error(`wrangler tail exited waiting for ${label}; see ${logName}.`));
+        }
+      };
+
+      const timer = setTimeout(() => {
+        done();
+        reject(new Error(`Timed out waiting for ${label}.`));
+      }, ms);
+
+      waiters.add(wake);
+      wake();
+    });
+
+  return {
+    events,
+    until,
+    stop: async () => {
+      if (child.pid !== undefined && child.exitCode === null && child.signalCode === null) {
+        const exited = new Promise((resolve) => {
+          child.once("exit", resolve);
+        });
+
+        process.kill(-child.pid, "SIGTERM");
+        await exited;
+      }
+
+      log.end();
+    },
+  };
 };
+
+const isAlarm = (event: Tailed) =>
+  event.event?.scheduledTime !== undefined && event.event.cron === undefined;
+
+const isHealth = (event: Tailed) => event.event?.request?.url.endsWith("/api/health") === true;
+
+const summary = (event: Tailed) => ({
+  outcome: event.outcome,
+  version: event.scriptVersion?.id ?? null,
+  entrypoint: event.entrypoint ?? null,
+  scheduledTime: event.event?.scheduledTime ?? null,
+  at: event.eventTimestamp ?? null,
+});
+
+const redeployMidTurn = (base: string, headers: Record<string, string>) =>
+  check("redeploy-mid-turn", async () => {
+    const versionNow = async () =>
+      healthOf(await (await fetch(`${base}/api/health`, { headers })).text()).version.id;
+
+    const built = await run(["vite", "build"], "build.log");
+
+    const target = Schema.decodeUnknownSync(Built)(
+      readFileSync(join(root, "dist", "raiden", "wrangler.json"), "utf8"),
+    ).name;
+
+    if (built !== 0 || target !== STAGE) {
+      return { ok: false, detail: { built, target, refused: `only ${STAGE} is redeployed` } };
+    }
+
+    const versionBefore = await versionNow();
+    const tailed = tail("tail.log");
+    const endpoint = { base, session: `${session}-redeploy`, headers };
+
+    try {
+      const connectedBy = Date.now() + 90_000;
+
+      while (!tailed.events.some(isHealth)) {
+        if (Date.now() > connectedBy) {
+          return { ok: false, detail: { error: "wrangler tail never saw a health request" } };
+        }
+
+        await versionNow();
+        await pause(1000);
+      }
+
+      const before = watchView(endpoint);
+      let streamed = "";
+      let accepted = false;
+
+      try {
+        accepted = (await submit(endpoint, PROMPTS.redeploy, `verify-redeploy-${process.pid}`))
+          .accepted;
+        streamed = (await before.until("streamed text", (model) => model.streaming !== ""))
+          .streaming;
+      } finally {
+        before.close();
+      }
+
+      const closedAt = new Date().toISOString();
+      const deployed = await run(["wrangler", "deploy"], "deploy.log");
+      const deadline = Date.now() + 120_000;
+      let versionAfter = versionBefore;
+
+      while (versionAfter === versionBefore && Date.now() < deadline) {
+        await pause(1000);
+        versionAfter = await versionNow();
+      }
+
+      const liveAt = new Date().toISOString();
+
+      if (deployed !== 0 || versionAfter === versionBefore) {
+        return { ok: false, detail: { deployed, versionBefore, versionAfter, streamed } };
+      }
+
+      const alarm = await tailed.until(
+        "an alarm on the new version",
+        (event) => event.scriptVersion?.id === versionAfter && isAlarm(event),
+        TURN,
+      );
+
+      const alarmedAt = new Date().toISOString();
+      const after = watchView(endpoint);
+
+      try {
+        const first = await after.until("the first view after the redeploy", () => true, 30_000);
+        const answer = answerAfter(first, PROMPTS.redeploy);
+        const users = usersSaying(first, PROMPTS.redeploy);
+
+        return {
+          ok:
+            accepted &&
+            settled(first) &&
+            users === 1 &&
+            answer !== "" &&
+            first.failure === undefined,
+          detail: {
+            versionBefore,
+            versionAfter,
+            streamedBeforeDeploy: streamed,
+            socketClosedAt: closedAt,
+            newVersionLiveAt: liveAt,
+            alarmSeenAt: alarmedAt,
+            alarm: summary(alarm),
+            alarms: tailed.events.filter(isAlarm).map(summary),
+            busyWhenReopened: first.busy,
+            settledInFirstView: settled(first),
+            users,
+            answer,
+            failure: first.failure ?? null,
+          },
+        };
+      } finally {
+        after.close();
+      }
+    } finally {
+      await tailed.stop();
+    }
+  });
 
 const launch = (port: number, logName: string) => {
   const log = createWriteStream(join(evidence, logName));
@@ -531,7 +813,9 @@ const local = async () => {
 
   try {
     if (await ready(base, current)) {
-      await drive(base, {}, restart);
+      await drive(base, {}, []);
+      await restartMidTurn(base, restart);
+      skip("redeploy-mid-turn", "only a stage is redeployed");
     } else {
       record("launch", false, { error: "pnpm dev never answered /api/health; see dev.log" });
     }
@@ -549,13 +833,31 @@ const local = async () => {
 };
 
 const staged = async (stage: string) => {
-  const base = process.env["RAIDEN_URL"];
-  const headers = accessHeaders();
+  const url = process.env["RAIDEN_URL"];
 
-  if (stage !== "dev" || !base || !headers) {
+  if (stage !== "dev" || !url) {
     console.error(
-      "--stage dev needs RAIDEN_URL (the raiden-dev Worker URL) and an Access service token in CF_ACCESS_CLIENT_ID and CF_ACCESS_CLIENT_SECRET.",
+      "--stage dev needs RAIDEN_URL=https://raiden-dev.yeshyendamuri.dev; see docs/setup.md.",
     );
+    process.exitCode = 3;
+
+    return;
+  }
+
+  if (!process.env["CLOUDFLARE_API_TOKEN"] || !process.env["CLOUDFLARE_ACCOUNT_ID"]) {
+    console.error(
+      "--stage dev redeploys raiden-dev mid-turn, so it needs CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID; see docs/setup.md.",
+    );
+    process.exitCode = 3;
+
+    return;
+  }
+
+  const base = new URL(url).origin;
+  const token = await accessToken(base);
+
+  if (token === undefined) {
+    console.error(`No Cloudflare Access token for ${base}: run cloudflared access login ${base}`);
     process.exitCode = 3;
 
     return;
@@ -565,11 +867,20 @@ const staged = async (stage: string) => {
 
   await check("access-refuses-anonymous", async () => {
     const response = await fetch(`${base}/api/health`, { redirect: "manual" });
+    const location = response.headers.get("location");
+    const login = location === null ? null : new URL(location).host;
 
-    return { ok: response.status !== 200, detail: { status: response.status } };
+    return {
+      ok: response.status !== 200 && login?.endsWith(".cloudflareaccess.com") === true,
+      detail: { status: response.status, login },
+    };
   });
 
-  await drive(base, headers, undefined);
+  await drive(base, { "cf-access-token": token }, [
+    { name: "CF_Authorization", value: token, url: base },
+  ]);
+  skip("restart-mid-turn", "a stage cannot be killed from here; redeploy-mid-turn covers it");
+  await redeployMidTurn(base, { "cf-access-token": token });
 };
 
 if (values.stage === undefined) {
