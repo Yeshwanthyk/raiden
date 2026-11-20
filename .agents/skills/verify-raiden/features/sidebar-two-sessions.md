@@ -6,16 +6,20 @@ session and its generated title reach every open browser through the read-only l
 
 ## Behaviors
 
-- S1: a session started from `/` (repo typed in the composer bar, first message, Enter) lands
-  on `/s/<id>`; another browser already on `/` shows its row without reloading.
+- S1: a session started from the composer (repo typed in the composer bar, first message,
+  Enter) lands on `/s/<id>`; another browser already on `/` shows its row without reloading.
+  On desktop the composer is on `/` and `/new`; the sidebar `+` opens `/new`.
 - S2: after the first turn settles, the Session asks the model for a title and Home sets it
   once; every open sidebar replaces the muted first prompt with the title, without a reload.
 - S3: two sessions on two repos sit in two folds; clicking a row opens that session's chat and
   marks the row `aria-current="page"`.
 - S4: the same session open in two browser contexts streams a follow-up to both; both end with
   the same answer.
-- S5: below 768px, `/` is the session list with the composer under it, and a session hides the
-  list and shows a back button that returns to `/`.
+- S5: below 768px, one screen at a time (`docs/ui/design.md`): `/` is the session list alone,
+  the sidebar `+` opens the composer on `/new`, and `/new` and a session hide the list and show
+  a back button that returns to `/`.
+- S7: the title call never holds a later row back: when a second turn starts the moment the
+  first one settles, its `running_turn` row reaches the list socket before the title does.
 - S6: across every list frame for the run's sessions, a row's `rev` never goes down and a set
   title never goes back to null; folding the frames reversed and doubled through
   `src/protocol/list.ts` gives the same rows as folding them in order, and `GET /api/sessions`
@@ -23,7 +27,7 @@ session and its generated title reach every open browser through the read-only l
 
 ## User entry points
 
-- A browser on `/` (new session, sidebar) and `/s/<id>`.
+- A browser on `/` (sidebar; desktop also shows the composer), `/new` and `/s/<id>`.
 - HTTP: `POST /api/sessions` with `Idempotency-Key` and `{ id, repo, text }`;
   `GET /api/sessions` for the listing.
 - WebSocket: `/api/live`, read-only `row` frames carrying the whole row.
@@ -40,24 +44,29 @@ session and its generated title reach every open browser through the read-only l
    beta. Expect each chat to show only its own first message. Writes `sidebar-desktop.png`.
 4. `13 chat-two-contexts`: A and B both open alpha; A sends a follow-up. Expect both to show
    two user messages and the same last answer.
-5. `14 phone-layout`: a 390×844 touch context opens `/`, then taps the alpha row, then the
-   back button. Writes `sidebar-phone.png` and `chat-phone.png`.
-6. `15 list-no-rollback`: the S6 checks over the frames the Node socket recorded.
+5. `14 phone-layout`: a 390×844 touch context opens `/`, taps `+`, then back, then the alpha
+   row, then back. Writes `sidebar-phone.png`, `new-phone.png` and `chat-phone.png`.
+6. `15 list-turn-not-behind-title`: create `verify/gamma-<pid>` over HTTP, wait on the Node
+   socket for its untitled `settled` row, submit a second message at once, then wait for a
+   higher rev and a title. Expect the first `running_turn` frame past the settled rev before
+   the first titled frame.
+7. `16 list-no-rollback`: the S6 checks over the frames the Node socket recorded.
 
 ## Proof
 
 `10-list-new-row-live.json` and `11-list-title-live.json` hold the ids, the no-reload flag and
 each row's rev, title and state as the socket saw it; `12-sidebar-two-sessions.json` holds the
 fold counts and both chats' user messages; `13-chat-two-contexts.json` holds both replies;
-`14-phone-layout.json` holds what was visible on each phone route; `15-list-no-rollback.json`
-holds the in-order, scrambled and fetched rows and any backward frame.
+`14-phone-layout.json` holds what was visible on each phone route;
+`15-list-turn-not-behind-title.json` holds gamma's frames in arrival order;
+`16-list-no-rollback.json` holds the in-order, scrambled and fetched rows and any backward frame.
 
 Scratch breaks seen red: with `src/ui/sessions.tsx` ignoring live list frames, `10` failed
 waiting for the beta row in browser B; with `Home.title` not broadcasting, `11` timed out on
 `data-untitled`; with `groups` filing rows under the other repos, `12` hit four copies of one
 row; with `src/ui/live.ts` applying only the first snapshot, `13` never saw the second answer;
 with the phone rule that hides `.sidebar` on the chat route removed, `14` recorded
-`chatting.sidebar: true`; with the rev guard dropped from `merge`, `15` folded alpha back to
+`chatting.sidebar: true`; with the rev guard dropped from `merge`, `16` folded alpha back to
 `rev: 0, new` while the in-order fold held `rev: 5, settled`.
 
 ## Gotchas
@@ -68,3 +77,6 @@ with the phone rule that hides `.sidebar` on the chat route removed, `14` record
   browser last opened (localStorage); a fresh context sees every settled row as unseen.
 - Rows only reach the list once Home has them; a session driven only through
   `/api/sessions/<id>/messages` (steps 07 to 09) has no Home row and no sidebar entry.
+- Home's tables have no migrations before its first release. Local state from an older schema
+  (for example `creates` without `body`) makes every `POST /api/sessions` answer 500 and steps 10
+  to 16 time out on `/s/<id>`; move `.wrangler/state/v3/do/raiden-Home` aside and rerun.

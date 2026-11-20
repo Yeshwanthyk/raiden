@@ -7,7 +7,7 @@ export { Session } from "./session/object.ts";
 
 const SESSION_PATH = /^\/api\/sessions\/([A-Za-z0-9_-]{1,64})\/(?:ping|live|messages)$/u;
 
-const HOME_PATHS = new Set(["/api/live", "/api/sessions", "/api/projects"]);
+const HOME_PATHS = new Set(["/api/live", "/api/sessions"]);
 
 const foreign = (request: Request, url: URL) => {
   const origin = request.headers.get("Origin");

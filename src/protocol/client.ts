@@ -30,10 +30,6 @@ const createdOf = Schema.decodeUnknownOption(Schema.fromJsonString(Created));
 
 const listingOf = Schema.decodeUnknownOption(Schema.fromJsonString(Listing));
 
-const projectOf = Schema.decodeUnknownOption(
-  Schema.fromJsonString(Schema.Struct({ repo: Schema.String })),
-);
-
 const refusedOf = Schema.decodeUnknownOption(Schema.fromJsonString(Refused));
 
 export const decodeFrame = Schema.decodeUnknownOption(Schema.fromJsonString(LiveFrame));
@@ -104,9 +100,6 @@ export const submit = (endpoint: Endpoint, text: string, key: string) =>
 
 export const createSession = (origin: Origin, request: typeof CreateSession.Type, key: string) =>
   command(origin, new URL("/api/sessions", origin.base), key, JSON.stringify(request), createdOf);
-
-export const createProject = (origin: Origin, repo: string, key: string) =>
-  command(origin, new URL("/api/projects", origin.base), key, JSON.stringify({ repo }), projectOf);
 
 export const listSessions = async (origin: Origin) => {
   const response = await fetch(new URL("/api/sessions", origin.base), {

@@ -13,6 +13,14 @@ const searchOf = Schema.decodeUnknownOption(
 
 const root = createRootRoute({ component: Layout });
 
+const HomePage = () => <NewSession key="" preset={undefined} />;
+
+const home = createRoute({
+  getParentRoute: () => root,
+  path: "/",
+  component: HomePage,
+});
+
 const StartPage = () => {
   const { repo } = start.useSearch();
 
@@ -21,7 +29,7 @@ const StartPage = () => {
 
 const start = createRoute({
   getParentRoute: () => root,
-  path: "/",
+  path: "/new",
   validateSearch: (search) => Option.getOrElse(searchOf(search), () => ({ repo: undefined })),
   component: StartPage,
 });
@@ -38,7 +46,7 @@ const chat = createRoute({
   component: ChatPage,
 });
 
-const router = createRouter({ routeTree: root.addChildren([start, chat]) });
+const router = createRouter({ routeTree: root.addChildren([home, start, chat]) });
 
 declare module "@tanstack/react-router" {
   interface Register {

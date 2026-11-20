@@ -1,4 +1,4 @@
-import { useNavigate } from "@tanstack/react-router";
+import { Link, useNavigate } from "@tanstack/react-router";
 import { Option, Schema } from "effect";
 import { useRef, useState } from "react";
 import type { KeyboardEvent } from "react";
@@ -77,7 +77,10 @@ export const NewSession = ({ preset }: { preset: string | undefined }) => {
   return (
     <main className="new-session">
       <header className="chat-header new-header">
-        <span className="brand">raiden</span>
+        <Link to="/" className="back" aria-label="Sessions">
+          ‹
+        </Link>
+        <span className="chat-title">New session</span>
       </header>
       <div className="new-hero">
         <h1>What should raiden do?</h1>

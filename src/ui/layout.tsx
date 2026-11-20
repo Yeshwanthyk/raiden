@@ -1,7 +1,7 @@
-import { Link, Outlet, useParams } from "@tanstack/react-router";
+import { Link, Outlet, useLocation, useParams } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
 import type { Row } from "../protocol/home.ts";
-import { firstLine, groups } from "../protocol/list.ts";
+import { firstLine, groups, orphaned } from "../protocol/list.ts";
 import type { Group } from "../protocol/list.ts";
 import { Ui } from "../session/state.ts";
 import { seenRev, SessionsProvider, useSessions } from "./sessions.tsx";
@@ -58,9 +58,9 @@ export const ago = (at: number, now: number) => {
     : new Date(at).toLocaleDateString(undefined, { month: "short", day: "numeric" });
 };
 
-const markOf = (row: Row, current: boolean) =>
+const markOf = (row: Row, current: boolean, now: number) =>
   Ui.match(row.ui, {
-    new: () => "working" as const,
+    new: () => (orphaned(row, now) ? ("failed" as const) : ("working" as const)),
     cloning: () => "working" as const,
     ready: () => "quiet" as const,
     running_turn: () => "working" as const,
@@ -77,7 +77,7 @@ const markOf = (row: Row, current: boolean) =>
 
 const slotOf = (row: Row, now: number) =>
   Ui.match(row.ui, {
-    new: () => ago(row.updated, now),
+    new: () => (orphaned(row, now) ? "Not started" : ago(row.updated, now)),
     cloning: () => "Cloning",
     ready: () => ago(row.updated, now),
     running_turn: () => ago(row.updated, now),
@@ -103,12 +103,12 @@ const SessionRow = ({ row, current, now }: { row: Row; current: boolean; now: nu
     to="/s/$sessionId"
     params={{ sessionId: row.id }}
     className="session-row"
-    data-mark={markOf(row, current)}
+    data-mark={markOf(row, current, now)}
     data-session={row.id}
     data-rev={row.rev}
     data-fresh={row.rev === 0 || undefined}
   >
-    <StatusMark mark={markOf(row, current)} />
+    <StatusMark mark={markOf(row, current, now)} />
     <span
       className="title"
       data-untitled={row.title === null || undefined}
@@ -139,7 +139,7 @@ const Fold = ({
         <span className="fold-name">{group.repo}</span>
         <span className="fold-count">{group.rows.length}</span>
         <Link
-          to="/"
+          to="/new"
           search={{ repo: group.repo }}
           className="fold-new"
           aria-label={`New session in ${group.repo}`}
@@ -175,7 +175,12 @@ const Sidebar = ({ current }: { current: string | undefined }) => {
         <span className="list-connection" data-state={sessions.connection}>
           {sessions.connection === "open" ? "" : sessions.connection}
         </span>
-        <Link to="/" className="sidebar-new" aria-label="New session">
+        <Link
+          to="/new"
+          search={{ repo: undefined }}
+          className="sidebar-new"
+          aria-label="New session"
+        >
           +
         </Link>
       </div>
@@ -194,8 +199,12 @@ const Sidebar = ({ current }: { current: string | undefined }) => {
 const Shell = () => {
   const { sessionId } = useParams({ strict: false });
 
+  const { pathname } = useLocation();
+
+  const route = sessionId === undefined ? (pathname === "/new" ? "new" : "list") : "chat";
+
   return (
-    <div className="app" data-route={sessionId === undefined ? "list" : "chat"}>
+    <div className="app" data-route={route}>
       <Sidebar current={sessionId} />
       <div className="main">
         <Outlet />

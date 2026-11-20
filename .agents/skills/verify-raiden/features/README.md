@@ -18,8 +18,8 @@
 | ------------------------------------------------- | ------------------------------------------------------------------------------------------------ | ------------------------------------------------- |
 | [health](health.md)                               | the Worker answers with its name and deployed version; the UI shell loads                        | 01, 02                                            |
 | [session-ping](session-ping.md)                   | a named Session object answers over HTTP, keeps state, opens a live socket                       | 03, 04, 05                                        |
-| [chat-survives-restart](chat-survives-restart.md) | one real chat streams, reloads, applies a key once, and outlives a mid-turn SIGKILL              | 07, 08, 09, 16 (local only)                       |
-| [sidebar-two-sessions](sidebar-two-sessions.md)   | two sessions on two repos in the sidebar, live rows and titles, two contexts, phone, no rollback | 10, 11, 12, 13, 14, 15                            |
+| [chat-survives-restart](chat-survives-restart.md) | one real chat streams, reloads, applies a key once, and outlives a mid-turn SIGKILL              | 07, 08, 09, 17 (local only)                       |
+| [sidebar-two-sessions](sidebar-two-sessions.md)   | two sessions on two repos in the sidebar, live rows and titles, two contexts, phone, no rollback | 10, 11, 12, 13, 14, 15, 16                        |
 | [access](access.md)                               | who may reach raiden: dev admission, anonymous and cross-site refusal                            | 01, 06, and `access-refuses-anonymous` on a stage |
 
 ## Not covered

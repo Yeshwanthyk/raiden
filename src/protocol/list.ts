@@ -1,3 +1,4 @@
+import { Ui } from "../session/state.ts";
 import { ListFrame } from "./home.ts";
 import type { Row } from "./home.ts";
 
@@ -33,3 +34,8 @@ export const groups = (rows: Rows, projects: ReadonlyArray<string>) => {
     (repo) => ({ repo, rows: sorted.filter((row) => row.repo === repo) }) satisfies Group,
   );
 };
+
+export const ORPHANED_AFTER = 60_000;
+
+export const orphaned = (row: Row, now: number) =>
+  Ui.guards.new(row.ui) && row.rev === 0 && now - row.updated > ORPHANED_AFTER;

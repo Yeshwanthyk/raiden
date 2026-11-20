@@ -4,6 +4,7 @@ import { createRegistry, Harness } from "@earendil-works/pi-durable";
 import type { ConversationWatch } from "@earendil-works/pi-durable";
 import { PiHarness } from "agents/harness/pi";
 import { Lifecycle } from "agents/lifecycle";
+import type { LifecycleJob, LifecycleJobContext } from "agents/lifecycle";
 import { createAI } from "agents/models/pi-ai";
 import { Data, Option, Schema } from "effect";
 import { transcript } from "../protocol/conversation.ts";
@@ -25,6 +26,15 @@ const TITLE_PROMPT =
 const TITLE_CHARS = 60;
 
 const INPUT_CHARS = 6000;
+
+const PUBLISH = "publish";
+
+const RETRY_FIRST = 1000;
+
+const RETRY_MOST = 60_000;
+
+export const retryAt = (job: LifecycleJob, now: number) =>
+  now + Math.min(RETRY_MOST, Math.max(RETRY_FIRST, now - job.createdAt * 1000));
 
 export const UNCLONED_READY: State = {
   keys: [],
@@ -191,11 +201,33 @@ export class Session extends DurableObject<Env> {
     }
 
     this.#pushes = this.#pushes
-      .then(() => this.#push(id, model.value))
-      .catch(() => this.#unpushed());
+      .then(() => this.#push(id))
+      .catch(() => this.#owe())
+      .catch(() => undefined);
   }
 
-  async #push(id: string, model: Transcript) {
+  async #owe() {
+    if (this.#lifecycle.jobs.get(PUBLISH) === undefined) {
+      await this.#lifecycle.jobs.push({ id: PUBLISH, fn: PUBLISH, time: Date.now() + RETRY_FIRST });
+    }
+  }
+
+  async onJob({ job }: LifecycleJobContext) {
+    const id = this.ctx.id.name;
+
+    if (job.id !== PUBLISH || id === undefined) {
+      return undefined;
+    }
+
+    const pushed = await this.#push(id).then(
+      () => true,
+      () => false,
+    );
+
+    return pushed ? undefined : { rescheduleAt: retryAt(job, Date.now()) };
+  }
+
+  async #push(id: string) {
     const row = this.#published();
 
     if (row === undefined || row.acked === 1) {
@@ -209,16 +241,16 @@ export class Session extends DurableObject<Env> {
     this.ctx.storage.sql.exec("UPDATE published SET acked = 1 WHERE rev = ?", row.rev);
 
     if (ack.known && !ack.titled && Ui.guards.settled(row.ui)) {
-      await this.#title(id, model);
+      this.ctx.waitUntil(this.#title(id).catch(() => undefined));
     }
   }
 
-  #unpushed() {
-    this.ctx.storage.sql.exec("UPDATE published SET acked = 0");
-  }
+  async #title(id: string) {
+    const model = this.#mirror === undefined ? Option.none() : transcript(this.#mirror.value);
 
-  async #title(id: string, model: Transcript) {
-    const first = model.lines.find((line) => line.role === "user")?.text;
+    const first = Option.isSome(model)
+      ? model.value.lines.find((line) => line.role === "user")?.text
+      : undefined;
 
     if (first === undefined || this.#titling) {
       return;

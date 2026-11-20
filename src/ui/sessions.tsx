@@ -50,7 +50,7 @@ const openList = (update: (change: (sessions: Sessions) => Sessions) => void) =>
               ...sessions,
               projects: listing.projects,
               loaded: true,
-              rows: buffered.reduce(fold, listing.sessions.reduce(merge, sessions.rows)),
+              rows: buffered.reduce(fold, listing.sessions.reduce(merge, EMPTY.rows)),
             }));
           },
           () => socket.close(4000, "The session list failed to load."),

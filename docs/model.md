@@ -6,20 +6,20 @@ The states a session and Home can be in, who owns each one, and which transition
 
 Raiden stores only facts no library records. Turn state belongs to pi-durable and is read, never copied.
 
-| State                                    | Owner                              | Stored in                                                                             | Raiden reads it as              |
-| ---------------------------------------- | ---------------------------------- | ------------------------------------------------------------------------------------- | ------------------------------- |
-| Turn running, queued input, partial text | pi-durable                         | `docs["pi.live"].run`, `.generation`, `pi.inbox` (Session SQLite)                     | `Observed.busy`                 |
-| Turn failure                             | pi-durable                         | `docs["pi.live"].runFailure` (`detail` is user-facing); op ends `unanswered` + reason | `Observed.failure` (= `detail`) |
-| Turn answered                            | pi-durable                         | transcript entries (`pi.assistant`), op status `done`                                 | `Observed.answered`             |
-| Submit dedupe                            | pi-durable                         | `requestId` = `operationId`, same SQLite as the transcript                            | `PiReceipt.accepted`            |
-| Uncommitted files                        | Workspace (`@cloudflare/computer`) | Workspace files vs the index                                                          | `Observed.changes`              |
-| Commits not on the remote branch         | Workspace git                      | local branch vs `refs/remotes/origin/<branch>`                                        | `Observed.ahead`                |
-| Binding, clone, prompt, lock, ship, pull | Session (raiden)                   | `events(seq, at, src, kind, op, data)`, folded by `fold` (scotty `log.ts:19-65`)      | `State`                         |
-| Command keys                             | Session (raiden)                   | `State.keys`, folded from the same log                                                | `decide` → `duplicate`          |
-| Published row and its ack                | Session (raiden)                   | `published(rev, ui, acked)`, one row                                                  | `publish` → `Published`         |
-| Owed host work                           | agents `Lifecycle`                 | one fixed-id row in `cf_agents_jobs` (`dist/lifecycle-CB5Dmtrt.js:444`)               | derived: `owed(state)`          |
-| Session list row                         | Home                               | `sessions(id, repo, title, rev, ui, updated)`                                         | projection pushed by Session    |
-| Project, logins, keys                    | Home                               | `projects`, `vault_logins`, `vault_secrets`, `vault_keys`                             | Home RPC                        |
+| State                                    | Owner                              | Stored in                                                                                                                 | Raiden reads it as              |
+| ---------------------------------------- | ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------- | ------------------------------- |
+| Turn running, queued input, partial text | pi-durable                         | `docs["pi.live"].run`, `.generation`, `pi.inbox` (Session SQLite)                                                         | `Observed.busy`                 |
+| Turn failure                             | pi-durable                         | `docs["pi.live"].runFailure` (`detail` is user-facing); op ends `unanswered` + reason                                     | `Observed.failure` (= `detail`) |
+| Turn answered                            | pi-durable                         | transcript entries (`pi.assistant`), op status `done`                                                                     | `Observed.answered`             |
+| Submit dedupe                            | pi-durable                         | `requestId` = `operationId`, same SQLite as the transcript                                                                | `PiReceipt.accepted`            |
+| Uncommitted files                        | Workspace (`@cloudflare/computer`) | Workspace files vs the index                                                                                              | `Observed.changes`              |
+| Commits not on the remote branch         | Workspace git                      | local branch vs `refs/remotes/origin/<branch>`                                                                            | `Observed.ahead`                |
+| Binding, clone, prompt, lock, ship, pull | Session (raiden)                   | `events(seq, at, src, kind, op, data)`, folded by `fold` (scotty `log.ts:19-65`)                                          | `State`                         |
+| Command keys                             | Session (raiden)                   | `State.keys`, folded from the same log                                                                                    | `decide` → `duplicate`          |
+| Published row and its ack                | Session (raiden)                   | `published(rev, ui, acked)`, one row                                                                                      | `publish` → `Published`         |
+| Owed host work                           | agents `Lifecycle`                 | one fixed-id row in `cf_agents_jobs` (`dist/lifecycle-CB5Dmtrt.js:444`)                                                   | derived: `owed(state)`          |
+| Session list row                         | Home                               | `sessions(id, repo, prompt, title, rev, ui, updated)`; `prompt` is the first line of the first message, at most 120 chars | projection pushed by Session    |
+| Project, logins, keys                    | Home                               | `projects`, `vault_logins`, `vault_secrets`, `vault_keys`                                                                 | Home RPC                        |
 
 `Observed` is passed into `decide` and `view`, so a guard always reads pi's live value and the Workspace's live git status. Commands run under one Session command mutex (scotty's log semaphore), so a guard that reads `busy` cannot race a submit.
 
@@ -155,7 +155,7 @@ A dev server for previews and screenshots (`localhost:5173` in the design flow) 
 
 ## Published row
 
-Session publishes `Published{rev, ui}` to Home. `publish(last, ui)` bumps `rev` only when `ui` changes. Home stores a row through `keep(stored, incoming)`, which keeps the higher `rev`, so a late or repeated push never rolls a row back. Session records the acked `rev`; on wake it re-pushes the row if it is unacked.
+Session publishes `Published{rev, ui}` to Home. `publish(last, ui)` bumps `rev` only when `ui` changes. Home stores a row through `keep(stored, incoming)`, which keeps the higher `rev`, so a late or repeated push never rolls a row back. Session records the acked `rev`; on wake it re-pushes the row if it is unacked, and while a push has failed it keeps the fixed-id `publish` host job queued, which re-pushes with backoff until Home acks.
 
 ## Images
 

@@ -1,7 +1,8 @@
 import { DurableObject } from "cloudflare:workers";
 import { Option, Schema } from "effect";
-import { CreateProject, CreateSession, ListFrame, Row } from "../protocol/home.ts";
+import { CreateSession, ListFrame, Row } from "../protocol/home.ts";
 import type { Listing } from "../protocol/home.ts";
+import { firstLine } from "../protocol/list.ts";
 import { IdempotencyKey } from "../protocol/session.ts";
 import { keep } from "../session/fold.ts";
 import { Ui } from "../session/state.ts";
@@ -18,11 +19,22 @@ const rowOf = Schema.decodeUnknownOption(
 
 const repoOf = Schema.decodeUnknownOption(Schema.Struct({ repo: Schema.String }));
 
-const keyRowOf = Schema.decodeUnknownOption(Schema.Struct({ key: Schema.String }));
+const createOf = Schema.decodeUnknownOption(
+  Schema.Struct({ id: Schema.String, key: Schema.String, body: Schema.String }),
+);
+
+const PROMPT_CHARS = 120;
+
+export const digest = async (repo: string, text: string) => {
+  const bytes = await crypto.subtle.digest(
+    "SHA-256",
+    new TextEncoder().encode(JSON.stringify([repo, text])),
+  );
+
+  return [...new Uint8Array(bytes)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+};
 
 const keyOf = Schema.decodeUnknownOption(IdempotencyKey);
-
-const projectOf = Schema.decodeUnknownOption(Schema.fromJsonString(CreateProject));
 
 const sessionOf = Schema.decodeUnknownOption(Schema.fromJsonString(CreateSession));
 
@@ -34,7 +46,7 @@ export class Home extends DurableObject<Env> {
       "CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, repo TEXT NOT NULL, prompt TEXT NOT NULL, title TEXT, rev INTEGER NOT NULL, ui TEXT NOT NULL, updated INTEGER NOT NULL)",
     );
     ctx.storage.sql.exec(
-      "CREATE TABLE IF NOT EXISTS creates (id TEXT PRIMARY KEY, key TEXT NOT NULL)",
+      "CREATE TABLE IF NOT EXISTS creates (id TEXT PRIMARY KEY, key TEXT NOT NULL UNIQUE, body TEXT NOT NULL)",
     );
   }
 
@@ -85,29 +97,13 @@ export class Home extends DurableObject<Env> {
     } satisfies Listing;
   }
 
-  #keyFor(id: string) {
+  #createFor(id: string, key: string) {
     const [stored] = this.ctx.storage.sql
-      .exec("SELECT key FROM creates WHERE id = ?", id)
+      .exec("SELECT id, key, body FROM creates WHERE id = ? OR key = ?", id, key)
       .toArray()
-      .flatMap((raw) => Option.toArray(keyRowOf(raw)));
+      .flatMap((raw) => Option.toArray(createOf(raw)));
 
-    return stored?.key;
-  }
-
-  async #project(request: Request) {
-    if (Option.isNone(keyOf(request.headers.get("Idempotency-Key")))) {
-      return answer(new NoKey());
-    }
-
-    const body = projectOf(await request.text());
-
-    if (Option.isNone(body)) {
-      return answer(new BadBody());
-    }
-
-    this.ctx.storage.sql.exec("INSERT OR IGNORE INTO projects (repo) VALUES (?)", body.value.repo);
-
-    return Response.json({ repo: body.value.repo });
+    return stored;
   }
 
   async #create(request: Request) {
@@ -125,13 +121,15 @@ export class Home extends DurableObject<Env> {
 
     const { id, repo, text } = body.value;
 
-    const existing = this.#row(id);
+    const hash = await digest(repo, text);
 
-    if (existing === undefined) {
+    const stored = this.#createFor(id, key.value);
+
+    if (stored === undefined && this.#row(id) === undefined) {
       const row = {
         id,
         repo,
-        prompt: text,
+        prompt: firstLine(text).slice(0, PROMPT_CHARS),
         title: null,
         rev: 0,
         ui: Ui.cases.new.make({}),
@@ -139,10 +137,15 @@ export class Home extends DurableObject<Env> {
       } satisfies Row;
 
       this.ctx.storage.sql.exec("INSERT OR IGNORE INTO projects (repo) VALUES (?)", repo);
-      this.ctx.storage.sql.exec("INSERT INTO creates (id, key) VALUES (?, ?)", id, key.value);
+      this.ctx.storage.sql.exec(
+        "INSERT INTO creates (id, key, body) VALUES (?, ?, ?)",
+        id,
+        key.value,
+        hash,
+      );
       this.#write(row);
       this.#broadcast(row);
-    } else if (existing.repo !== repo || this.#keyFor(id) !== key.value) {
+    } else if (stored?.id !== id || stored.key !== key.value || stored.body !== hash) {
       return answer(new Conflict({ id }));
     }
 
@@ -209,10 +212,6 @@ export class Home extends DurableObject<Env> {
 
     if (pathname === "/api/sessions" && request.method === "POST") {
       return this.#create(request);
-    }
-
-    if (pathname === "/api/projects" && request.method === "POST") {
-      return this.#project(request);
     }
 
     return Response.json({ error: "Not found." }, { status: 404 });

@@ -1,12 +1,12 @@
 import { evictDurableObject, runInDurableObject, SELF } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { Option } from "effect";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { decodeListFrame } from "../protocol/client.ts";
 import { ListFrame } from "../protocol/home.ts";
 import type { Listing, Refused, Row } from "../protocol/home.ts";
 import { Ui } from "../session/state.ts";
-import { LIST_READ_ONLY, OWNER } from "./object.ts";
+import { digest, LIST_READ_ONLY, OWNER } from "./object.ts";
 
 const ORIGIN = "https://raiden.test";
 
@@ -32,13 +32,6 @@ const refusal = async (response: Response) => {
 
   return body.error._tag;
 };
-
-const project = (headers: Record<string, string>) =>
-  SELF.fetch(`${ORIGIN}/api/projects`, {
-    method: "POST",
-    headers,
-    body: JSON.stringify({ repo: "acme/empty" }),
-  });
 
 const rowIn = async (id: string) => (await listing()).sessions.find((row) => row.id === id);
 
@@ -133,12 +126,17 @@ describe("Home", () => {
   });
 
   it("starts the first turn on a retry when the row was written but begin never ran", async () => {
+    const body = await digest("acme/web", "Fix the flaky test");
+
     await runInDurableObject(home(), (_, state) => {
       state.storage.sql.exec(
         "INSERT INTO sessions (id, repo, prompt, title, rev, ui, updated) VALUES ('crash-1', 'acme/web', 'Fix the flaky test', NULL, 0, ?, 0)",
         JSON.stringify(Ui.cases.new.make({})),
       );
-      state.storage.sql.exec("INSERT INTO creates (id, key) VALUES ('crash-1', 'crash-key-1')");
+      state.storage.sql.exec(
+        "INSERT INTO creates (id, key, body) VALUES ('crash-1', 'crash-key-1', ?)",
+        body,
+      );
     });
 
     const retry = await create("crash-1", "acme/web", "crash-key-1");
@@ -179,13 +177,26 @@ describe("Home", () => {
     expect(await rowIn("bad-1")).toBeUndefined();
   });
 
-  it("creates a project once per repo", async () => {
-    expect((await project({})).status).toBe(400);
-    expect(await (await project({ "idempotency-key": "project-1" })).json()).toStrictEqual({
-      repo: "acme/empty",
-    });
-    expect((await project({ "idempotency-key": "project-1" })).status).toBe(200);
-    expect((await listing()).projects.filter((repo) => repo === "acme/empty")).toHaveLength(1);
+  it("refuses a reused key with a different body or a different id with Conflict", async () => {
+    expect((await create("body-1", "acme/web", "body-key-1")).status).toBe(202);
+
+    const otherText = await create("body-1", "acme/web", "body-key-1", "Something else");
+
+    expect(otherText.status).toBe(409);
+    expect(await refusal(otherText)).toBe("Conflict");
+
+    const otherId = await create("body-2", "acme/web", "body-key-1");
+
+    expect(otherId.status).toBe(409);
+    expect(await refusal(otherId)).toBe("Conflict");
+    expect(await rowIn("body-2")).toBeUndefined();
+  });
+
+  it("keeps only the first line of the first message, clipped, as the row's prompt", async () => {
+    const text = `\n${"a".repeat(130)}\nsecond line`;
+
+    expect((await create("prompt-1", "acme/web", "prompt-key-1", text)).status).toBe(202);
+    expect((await rowIn("prompt-1"))?.prompt).toBe("a".repeat(120));
   });
 
   it("keeps the stored row when a stale or repeated publish arrives", async () => {
@@ -270,6 +281,59 @@ describe("Home", () => {
     expect(repushed.ui).toStrictEqual(done.ui);
     expect((await rowIn("ack-1"))?.rev).toBe(done.rev);
     after.socket.close();
+  });
+
+  it("retries a failed publish from the Session's job until the row converges", async () => {
+    await seed("retry-1");
+
+    const session = env.Session.getByName("retry-1");
+
+    await runInDurableObject(home(), (_, state) => {
+      state.storage.sql.exec("ALTER TABLE sessions RENAME TO sessions_held");
+    });
+    await runInDurableObject(session, (instance) => instance.begin("Say hi", "retry-key-1"));
+
+    const owed = () =>
+      runInDurableObject(session, (_, state) =>
+        state.storage.sql
+          .exec("SELECT id FROM cf_agents_jobs ORDER BY id")
+          .toArray()
+          .map((job) => job.id),
+      );
+
+    const due = () =>
+      runInDurableObject(session, (_, state) =>
+        state.storage.sql
+          .exec("SELECT time FROM cf_agents_jobs WHERE id = 'publish'")
+          .toArray()
+          .map((job) => Number(job.time)),
+      );
+
+    await vi.waitFor(async () => expect(await owed()).toStrictEqual(["publish"]), {
+      timeout: 4000,
+    });
+
+    const [first = 0] = await due();
+
+    await vi.waitFor(async () => expect((await due())[0]).toBeGreaterThan(first), {
+      timeout: 4000,
+    });
+
+    const list = await listen();
+
+    await runInDurableObject(home(), (_, state) => {
+      state.storage.sql.exec("ALTER TABLE sessions_held RENAME TO sessions");
+    });
+
+    const published = await runInDurableObject(session, (_, state) =>
+      state.storage.sql.exec("SELECT rev, ui FROM published").one(),
+    );
+
+    const row = await list.row((row) => row.id === "retry-1" && row.rev === published.rev);
+
+    expect(JSON.stringify(row.ui)).toBe(published.ui);
+    expect(await owed()).toStrictEqual([]);
+    list.socket.close();
   });
 
   it("refuses a list request that isn't a WebSocket upgrade", async () => {

@@ -34,8 +34,6 @@ export const ListFrame = Schema.TaggedUnion({
 
 export type ListFrame = typeof ListFrame.Type;
 
-export const CreateProject = Schema.Struct({ repo: Repo });
-
 export const CreateSession = Schema.Struct({ id: SessionId, repo: Repo, ...SubmitBody.fields });
 
 export const Created = Schema.Struct({ id: Schema.String, accepted: Schema.Boolean });

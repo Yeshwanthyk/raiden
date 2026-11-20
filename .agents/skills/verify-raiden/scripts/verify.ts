@@ -16,6 +16,7 @@ import { chromium } from "playwright-core";
 import type { Page } from "playwright-core";
 import type { Endpoint, Origin } from "../../../../src/protocol/client.ts";
 import {
+  createSession,
   decodeFrame,
   decodeListFrame,
   listSessions,
@@ -29,6 +30,7 @@ import { ListFrame } from "../../../../src/protocol/home.ts";
 import { fold } from "../../../../src/protocol/list.ts";
 import type { Rows } from "../../../../src/protocol/list.ts";
 import { advance } from "../../../../src/protocol/live.ts";
+import { Ui } from "../../../../src/session/state.ts";
 import type { Held } from "../../../../src/protocol/live.ts";
 
 const root = join(import.meta.dirname, "..", "..", "..", "..");
@@ -466,7 +468,7 @@ const sidebarSteps = async (base: string, headers: Record<string, string>) => {
       await watcher.evaluate((key) => Reflect.set(globalThis, key, true), MARK);
 
       await page.locator(".sidebar-new").click();
-      await page.waitForURL(`${base}/`);
+      await page.waitForURL(`${base}/new`);
       ids.beta = await startSession(page, beta, PROMPTS.beta);
 
       await row(watcher, ids.beta).waitFor({ timeout: 30_000 });
@@ -583,10 +585,23 @@ const sidebarSteps = async (base: string, headers: Record<string, string>) => {
       const listing = {
         sidebar: await hand.locator(".sidebar").isVisible(),
         composer: await hand.getByLabel("First message").isVisible(),
-        hero: await hand.locator(".new-hero").isVisible(),
       };
 
       await hand.screenshot({ path: join(evidence, "sidebar-phone.png") });
+      await hand.locator(".sidebar-new").tap();
+      await hand.waitForURL(`${base}/new`);
+      await hand.getByLabel("First message").waitFor({ timeout: 30_000 });
+
+      const starting = {
+        sidebar: await hand.locator(".sidebar").isVisible(),
+        composer: await hand.getByLabel("First message").isVisible(),
+        back: await hand.locator(".back").isVisible(),
+      };
+
+      await hand.screenshot({ path: join(evidence, "new-phone.png") });
+      await hand.locator(".back").tap();
+      await hand.waitForURL(`${base}/`);
+      await row(hand, ids.alpha).waitFor({ timeout: 30_000 });
       await row(hand, ids.alpha).tap();
       await hand.waitForURL(`${base}/s/${ids.alpha}`);
       await hand.locator(".user-message").first().waitFor({ timeout: 30_000 });
@@ -604,11 +619,65 @@ const sidebarSteps = async (base: string, headers: Record<string, string>) => {
       return {
         ok:
           listing.sidebar &&
-          listing.composer &&
-          !listing.hero &&
+          !listing.composer &&
+          !starting.sidebar &&
+          starting.composer &&
+          starting.back &&
           !chatting.sidebar &&
           chatting.back,
-        detail: { listing, chatting, screenshots: ["sidebar-phone.png", "chat-phone.png"] },
+        detail: {
+          listing,
+          starting,
+          chatting,
+          screenshots: ["sidebar-phone.png", "new-phone.png", "chat-phone.png"],
+        },
+      };
+    });
+
+    await check("list-turn-not-behind-title", async () => {
+      const id = `verify-gamma-${process.pid}`;
+
+      await createSession(
+        origin,
+        { id, repo: `verify/gamma-${process.pid}`, text: PROMPTS.alpha },
+        `verify-gamma-${process.pid}`,
+      );
+
+      const settled = await list.until("the first turn settled on the list socket", (held) => {
+        const each = held.get(id);
+
+        return each !== undefined && Ui.guards.settled(each.ui) && each.title === null;
+      });
+      const settledRev = settled.get(id)?.rev ?? 0;
+
+      await submit({ ...origin, session: id }, PROMPTS.again, `verify-gamma-again-${process.pid}`);
+      await list.until(
+        "the second turn and the title on the list socket",
+        (held) => (held.get(id)?.rev ?? 0) > settledRev && held.get(id)?.title != null,
+      );
+
+      const ours = list
+        .frames()
+        .flatMap((frame) =>
+          ListFrame.guards.row(frame) && frame.row.id === id ? [frame.row] : [],
+        );
+      const turned = ours.findIndex(
+        (each) => each.rev > settledRev && Ui.guards.running_turn(each.ui),
+      );
+      const titled = ours.findIndex((each) => each.title !== null);
+
+      return {
+        ok: turned !== -1 && titled !== -1 && turned < titled,
+        detail: {
+          settledRev,
+          turned,
+          titled,
+          frames: ours.map((each) => ({
+            rev: each.rev,
+            ui: each.ui._tag,
+            titled: each.title !== null,
+          })),
+        },
       };
     });
 
