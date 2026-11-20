@@ -11,7 +11,15 @@ import { createServer, connect } from "node:net";
 import { join } from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
 import { parseArgs } from "node:util";
-import { Schema } from "effect";
+import { Option, Schema } from "effect";
+import { chromium } from "playwright-core";
+import type { Page } from "playwright-core";
+import type { Endpoint } from "../../../../src/protocol/client.ts";
+import { decodeFrame, liveUrl, submit } from "../../../../src/protocol/client.ts";
+import { advance } from "../../../../src/protocol/live.ts";
+import type { Held } from "../../../../src/protocol/live.ts";
+import type { Transcript } from "../../../../src/ui/transcript.ts";
+import { transcript } from "../../../../src/ui/transcript.ts";
 
 const root = join(import.meta.dirname, "..", "..", "..", "..");
 
@@ -37,15 +45,11 @@ const Pong = Schema.Struct({
   pings: Schema.Number,
 });
 
-const Refusal = Schema.Struct({ type: Schema.Literal("error"), message: Schema.String });
-
 const Bound = Schema.Struct({ port: Schema.Number });
 
 const healthOf = Schema.decodeUnknownSync(Schema.fromJsonString(Health));
 
 const pongOf = Schema.decodeUnknownSync(Schema.fromJsonString(Pong));
-
-const refusalOf = Schema.decodeUnknownSync(Schema.fromJsonString(Refusal));
 
 type Json =
   | string
@@ -61,12 +65,27 @@ type Step = { readonly name: string; readonly ok: boolean; readonly detail: Deta
 
 const steps: Array<Step> = [];
 
+const unrun: Array<string> = [];
+
+const TURN = 180_000;
+
+const PROMPTS = {
+  ui: "In about eighty words, describe how a river reaches the sea.",
+  once: "Name three colours of the rainbow.",
+  restart: "Write the numbers from one to sixty in words, one per line.",
+} as const;
+
 const record = (name: string, ok: boolean, detail: Detail) => {
   const index = String(steps.length + 1).padStart(2, "0");
 
   steps.push({ name, ok, detail });
   writeFileSync(join(evidence, `${index}-${name}.json`), `${JSON.stringify(detail, null, 2)}\n`);
   console.log(`${ok ? "pass" : "FAIL"} ${index} ${name}`);
+};
+
+const skip = (name: string, reason: string) => {
+  unrun.push(name);
+  console.log(`unrun ${name}: ${reason}`);
 };
 
 const check = async (name: string, run: () => Promise<{ ok: boolean; detail: Detail }>) => {
@@ -111,31 +130,170 @@ const accessHeaders = () => {
     : undefined;
 };
 
-const exchange = (url: string, headers: Record<string, string>) =>
-  new Promise<Array<string>>((resolve, reject) => {
-    const socket = new WebSocket(url, { headers });
-    const frames = [JSON.stringify({ type: "ping" }), "hello"];
-    const replies: Array<string> = [];
-    const timer = setTimeout(() => reject(new Error("The WebSocket went quiet.")), 10_000);
+const watchView = (endpoint: Endpoint) => {
+  const socket = new WebSocket(liveUrl(endpoint), { headers: { ...endpoint.headers } });
+  const waiters = new Set<() => void>();
+  let held: Held | undefined;
+  let latest: Transcript | undefined;
+  let frames = 0;
+  let ended: string | undefined;
 
-    socket.addEventListener("open", () => socket.send(frames[0] ?? ""));
-    socket.addEventListener("error", () => reject(new Error("The WebSocket failed to open.")));
-    socket.addEventListener("message", (event) => {
-      replies.push(String(event.data));
+  const notify = () => {
+    for (const wake of waiters) {
+      wake();
+    }
+  };
 
-      const next = frames[replies.length];
+  socket.addEventListener("message", (event) => {
+    const next = Option.flatMap(decodeFrame(event.data), (frame) => advance(held, frame));
 
-      if (next === undefined) {
-        clearTimeout(timer);
-        socket.close();
-        resolve(replies);
-      } else {
-        socket.send(next);
-      }
-    });
+    frames += 1;
+
+    if (Option.isNone(next)) {
+      ended = "The live view skipped a frame.";
+      socket.close();
+      notify();
+
+      return;
+    }
+
+    held = next.value;
+    latest = Option.getOrUndefined(transcript(next.value.view));
+    notify();
   });
 
-const drive = async (base: string, headers: Record<string, string>) => {
+  socket.addEventListener("close", () => {
+    ended ??= "The live socket closed.";
+    notify();
+  });
+
+  const until = (label: string, test: (model: Transcript) => boolean, ms = TURN) =>
+    new Promise<Transcript>((resolve, reject) => {
+      const done = () => {
+        clearTimeout(timer);
+        waiters.delete(wake);
+      };
+
+      const wake = () => {
+        if (latest !== undefined && test(latest)) {
+          done();
+          resolve(latest);
+        } else if (ended !== undefined) {
+          done();
+          reject(new Error(`${ended} Waiting for ${label}.`));
+        }
+      };
+
+      const timer = setTimeout(() => {
+        done();
+        reject(new Error(`Timed out waiting for ${label}.`));
+      }, ms);
+
+      waiters.add(wake);
+      wake();
+    });
+
+  return {
+    until,
+    frames: () => frames,
+    rev: () => held?.rev ?? null,
+    close: () => {
+      ended = "Closed by verify.";
+      socket.close();
+    },
+  };
+};
+
+const settled = (model: Transcript) => !model.busy && model.lines.at(-1)?.role === "assistant";
+
+const usersSaying = (model: Transcript, text: string) =>
+  model.lines.filter((line) => line.role === "user" && line.text === text).length;
+
+const answerAfter = (model: Transcript, text: string) => {
+  const at = model.lines.findIndex((line) => line.role === "user" && line.text === text);
+
+  return model.lines.slice(at + 1).find((line) => line.role === "assistant")?.text ?? "";
+};
+
+const SNAPSHOT = Schema.Struct({ _tag: Schema.Literal("snapshot"), rev: Schema.Number });
+
+const firstFrame = (endpoint: Endpoint) =>
+  new Promise<string>((resolve, reject) => {
+    const socket = new WebSocket(liveUrl(endpoint), { headers: { ...endpoint.headers } });
+    const timer = setTimeout(() => reject(new Error("The WebSocket went quiet.")), 10_000);
+
+    socket.addEventListener("error", () => reject(new Error("The WebSocket failed to open.")));
+    socket.addEventListener(
+      "message",
+      (event) => {
+        clearTimeout(timer);
+        socket.close();
+        resolve(String(event.data));
+      },
+      { once: true },
+    );
+  });
+
+const answers = (page: Page) => page.locator('.answer[data-role="assistant"]');
+
+const chatSteps = async (base: string, headers: Record<string, string>) => {
+  const name = `${session}-ui`;
+  const browser = await chromium.launch();
+
+  try {
+    const context = await browser.newContext({
+      extraHTTPHeaders: headers,
+      viewport: { width: 1100, height: 760 },
+    });
+
+    const page = await context.newPage();
+    let answer = "";
+
+    await check("chat-streams", async () => {
+      await page.goto(`${base}/s/${name}`);
+      await page.locator('.connection[data-state="open"]').waitFor({ timeout: 30_000 });
+      await page.getByLabel("Message").fill(PROMPTS.ui);
+      await page.getByLabel("Message").press("Enter");
+
+      const streaming = page.locator('.answer[data-streaming="true"]');
+
+      await streaming.waitFor({ timeout: TURN });
+
+      const streamed = (await streaming.textContent()) ?? "";
+
+      await page.locator(".live").waitFor({ state: "detached", timeout: TURN });
+      answer = (await answers(page).last().textContent()) ?? "";
+
+      return {
+        ok: streamed.trim() !== "" && answer.startsWith(streamed.trim().slice(0, 20)),
+        detail: { session: name, streamed, answer },
+      };
+    });
+
+    await check("chat-reload", async () => {
+      await page.reload();
+      await answers(page).last().waitFor({ timeout: 30_000 });
+
+      const users = await page.locator(".user-message").allTextContents();
+      const replies = await answers(page).allTextContents();
+
+      await page.screenshot({ path: join(evidence, "chat.png") });
+
+      return {
+        ok: users.length === 1 && users[0] === PROMPTS.ui && replies.at(-1) === answer,
+        detail: { users, replies, screenshot: "chat.png" },
+      };
+    });
+  } finally {
+    await browser.close();
+  }
+};
+
+const drive = async (
+  base: string,
+  headers: Record<string, string>,
+  restart: (() => Promise<void>) | undefined,
+) => {
   const ping = async () => {
     const response = await fetch(`${base}/api/sessions/${session}/ping`, {
       method: "POST",
@@ -177,25 +335,12 @@ const drive = async (base: string, headers: Record<string, string>) => {
     };
   });
 
-  await check("ping-websocket", async () => {
-    const [pong = "", refusal = ""] = await exchange(
-      `${base.replace(/^http/u, "ws")}/api/sessions/${session}/live`,
-      headers,
+  await check("live-snapshot", async () => {
+    const frame = Schema.decodeUnknownSync(Schema.fromJsonString(SNAPSHOT))(
+      await firstFrame({ base, session, headers }),
     );
 
-    const answered = pongOf(pong);
-    const refused = refusalOf(refusal);
-
-    return {
-      ok: answered.session === session && refused.message === "raiden expects a ping frame.",
-      detail: { pong: answered, refusal: refused },
-    };
-  });
-
-  await check("ping-persisted", async () => {
-    const after = await ping();
-
-    return { ok: after.status === 200 && after.body.pings >= 4, detail: after };
+    return { ok: frame.rev === 0, detail: frame };
   });
 
   await check("live-needs-upgrade", async () => {
@@ -212,6 +357,134 @@ const drive = async (base: string, headers: Record<string, string>) => {
 
     return { ok: response.status === 403, detail: { status: response.status } };
   });
+
+  await chatSteps(base, headers);
+
+  await check("submit-idempotent", async () => {
+    const endpoint = { base, session: `${session}-once`, headers };
+    const key = `verify-${process.pid}`;
+    const view = watchView(endpoint);
+
+    try {
+      const first = await submit(endpoint, PROMPTS.once, key);
+      const retried = await submit(endpoint, PROMPTS.once, key);
+      const model = await view.until("the turn to settle", settled);
+      const late = await submit(endpoint, PROMPTS.once, key);
+      const users = usersSaying(model, PROMPTS.once);
+      const replies = model.lines.filter((line) => line.role === "assistant").length;
+
+      return {
+        ok: first.accepted && !retried.accepted && !late.accepted && users === 1 && replies === 1,
+        detail: { first, retried, late, users, replies, answer: answerAfter(model, PROMPTS.once) },
+      };
+    } finally {
+      view.close();
+    }
+  });
+
+  if (restart === undefined) {
+    skip("restart-mid-turn", "a stage cannot be killed from here");
+
+    return;
+  }
+
+  await check("restart-mid-turn", async () => {
+    const endpoint = { base, session: `${session}-restart`, headers };
+    const before = watchView(endpoint);
+    let streamed = "";
+
+    try {
+      const receipt = await submit(endpoint, PROMPTS.restart, `verify-restart-${process.pid}`);
+      const mid = await before.until("streamed text", (model) => model.streaming !== "");
+
+      streamed = mid.streaming;
+
+      if (!receipt.accepted) {
+        return { ok: false, detail: { receipt } };
+      }
+    } finally {
+      before.close();
+    }
+
+    const killedAt = new Date().toISOString();
+
+    await restart();
+
+    const restartedAt = new Date().toISOString();
+    const after = watchView(endpoint);
+
+    try {
+      const opened = await after.until("the first view after restart", () => true, 30_000);
+      const model = await after.until("the turn to finish after restart", settled);
+      const answer = answerAfter(model, PROMPTS.restart);
+
+      return {
+        ok:
+          usersSaying(model, PROMPTS.restart) === 1 && answer !== "" && model.failure === undefined,
+        detail: {
+          streamedBeforeKill: streamed,
+          killedAt,
+          restartedAt,
+          finishedAt: new Date().toISOString(),
+          busyWhenReopened: opened.busy,
+          users: usersSaying(model, PROMPTS.restart),
+          answer,
+          failure: model.failure ?? null,
+        },
+      };
+    } finally {
+      after.close();
+    }
+  });
+};
+
+const launch = (port: number, logName: string) => {
+  const log = createWriteStream(join(evidence, logName));
+
+  const child = spawn("pnpm", ["dev", "--port", String(port), "--strictPort"], {
+    cwd: root,
+    detached: true,
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+
+  child.stdout.pipe(log);
+  child.stderr.pipe(log);
+  console.log(`launch pnpm dev pid ${child.pid} on http://localhost:${port}`);
+
+  return { child, log };
+};
+
+type Launched = ReturnType<typeof launch>;
+
+const ready = async (base: string, { child }: Launched) => {
+  const deadline = Date.now() + 60_000;
+  let up = false;
+
+  while (!up && Date.now() < deadline && child.exitCode === null) {
+    up = await fetch(`${base}/api/health`).then(
+      (response) => response.ok,
+      () => false,
+    );
+
+    if (!up) {
+      await pause(500);
+    }
+  }
+
+  return up;
+};
+
+const stop = async ({ child, log }: Launched, signal: NodeJS.Signals) => {
+  if (child.pid !== undefined && child.exitCode === null && child.signalCode === null) {
+    const exited = new Promise((resolve) => {
+      child.once("exit", resolve);
+    });
+
+    process.kill(-child.pid, signal);
+    await exited;
+  }
+
+  log.end();
 };
 
 const local = async () => {
@@ -226,49 +499,41 @@ const local = async () => {
 
   const port = await freePort();
   const base = `http://localhost:${port}`;
-  const log = createWriteStream(join(evidence, "dev.log"));
+  const pids: Array<number | null> = [];
+  let current = launch(port, "dev.log");
 
-  const child = spawn("pnpm", ["dev", "--port", String(port), "--strictPort"], {
-    cwd: root,
-    detached: true,
-    stdio: ["ignore", "pipe", "pipe"],
-  });
+  const own = () => {
+    pids.push(current.child.pid ?? null);
+    writeFileSync(join(evidence, "owned.json"), `${JSON.stringify({ pids, port, scaffolded })}\n`);
+  };
 
-  child.stdout.pipe(log);
-  child.stderr.pipe(log);
-  writeFileSync(
-    join(evidence, "owned.json"),
-    `${JSON.stringify({ pid: child.pid ?? null, port, scaffolded })}\n`,
-  );
-  console.log(`launch pnpm dev pid ${child.pid} on ${base}`);
+  const restart = async () => {
+    await stop(current, "SIGKILL");
 
-  try {
-    const deadline = Date.now() + 60_000;
-    let ready = false;
-
-    while (!ready && Date.now() < deadline && child.exitCode === null) {
-      ready = await fetch(`${base}/api/health`).then(
-        (response) => response.ok,
-        () => false,
-      );
-
-      if (!ready) {
-        await pause(500);
-      }
+    while (await listening(port)) {
+      await pause(200);
     }
 
-    if (ready) {
-      await drive(base, {});
+    current = launch(port, "dev-restarted.log");
+    own();
+
+    if (!(await ready(base, current))) {
+      throw new Error(
+        "pnpm dev never answered /api/health after the restart; see dev-restarted.log",
+      );
+    }
+  };
+
+  own();
+
+  try {
+    if (await ready(base, current)) {
+      await drive(base, {}, restart);
     } else {
       record("launch", false, { error: "pnpm dev never answered /api/health; see dev.log" });
     }
   } finally {
-    if (child.pid !== undefined && child.exitCode === null) {
-      process.kill(-child.pid, "SIGTERM");
-      await new Promise((resolve) => {
-        child.once("exit", resolve);
-      });
-    }
+    await stop(current, "SIGTERM");
 
     if (scaffolded) {
       rmSync(vars);
@@ -276,13 +541,7 @@ const local = async () => {
 
     const freed = !(await listening(port));
 
-    record("cleanup", freed, {
-      pid: child.pid ?? null,
-      port,
-      portFreed: freed,
-      removedDevVars: scaffolded,
-    });
-    log.end();
+    record("cleanup", freed, { pids, port, portFreed: freed, removedDevVars: scaffolded });
   }
 };
 
@@ -307,7 +566,7 @@ const staged = async (stage: string) => {
     return { ok: response.status !== 200, detail: { status: response.status } };
   });
 
-  await drive(base, headers);
+  await drive(base, headers, undefined);
 };
 
 if (values.stage === undefined) {
@@ -321,10 +580,10 @@ if (steps.length > 0) {
 
   writeFileSync(
     join(evidence, "summary.json"),
-    `${JSON.stringify({ session, failed, steps }, null, 2)}\n`,
+    `${JSON.stringify({ session, failed, unrun, steps }, null, 2)}\n`,
   );
   console.log(
-    `${failed.length === 0 ? "passed" : `failed: ${failed.join(", ")}`} · evidence ${evidence}`,
+    `${failed.length === 0 ? "passed" : `failed: ${failed.join(", ")}`}${unrun.length === 0 ? "" : ` · unrun: ${unrun.join(", ")}`} · evidence ${evidence}`,
   );
   process.exitCode = failed.length === 0 ? 0 : 1;
 }

@@ -17,11 +17,13 @@
     ],
   },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Session", "Home"] }],
+  "ai": { "binding": "AI", "remote": true },
   "observability": { "enabled": true },
   "env": {
     "dev": {
       "name": "raiden-dev",
       "version_metadata": { "binding": "CF_VERSION_METADATA" },
+      "ai": { "binding": "AI", "remote": true },
       "durable_objects": {
         "bindings": [
           { "name": "Session", "class_name": "Session" },
@@ -32,6 +34,7 @@
     "prod": {
       "name": "raiden",
       "version_metadata": { "binding": "CF_VERSION_METADATA" },
+      "ai": { "binding": "AI", "remote": true },
       "durable_objects": {
         "bindings": [
           { "name": "Session", "class_name": "Session" },

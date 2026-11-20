@@ -1,4 +1,5 @@
 import { SELF } from "cloudflare:test";
+import { Schema } from "effect";
 import { describe, expect, it } from "vitest";
 
 const ORIGIN = "https://raiden.test";
@@ -9,7 +10,15 @@ const ping = async (session: string) => {
   return response.json();
 };
 
-const live = async (session: string) => {
+const Snapshot = Schema.Struct({
+  _tag: Schema.Literal("snapshot"),
+  view: Schema.Record(Schema.String, Schema.Unknown),
+  rev: Schema.Number,
+});
+
+const decodeSnapshot = Schema.decodeUnknownSync(Schema.fromJsonString(Snapshot));
+
+const firstFrame = async (session: string) => {
   const response = await SELF.fetch(`${ORIGIN}/api/sessions/${session}/live`, {
     headers: { Upgrade: "websocket" },
   });
@@ -22,16 +31,21 @@ const live = async (session: string) => {
     throw new Error("The Session answered without a WebSocket.");
   }
 
+  const frame = new Promise<string>((resolve) => {
+    socket.addEventListener("message", (event) => resolve(String(event.data)), { once: true });
+  });
+
   socket.accept();
 
-  const reply = (frame: string) =>
-    new Promise<string>((resolve) => {
-      socket.addEventListener("message", (event) => resolve(String(event.data)), { once: true });
-      socket.send(frame);
-    });
+  const data = await frame;
 
-  return { reply, close: () => socket.close() };
+  socket.close();
+
+  return decodeSnapshot(data);
 };
+
+const post = (session: string, headers: Record<string, string>, body: string) =>
+  SELF.fetch(`${ORIGIN}/api/sessions/${session}/messages`, { method: "POST", headers, body });
 
 describe("Session", () => {
   it("answers a ping over HTTP from the object getByName names, counting in its SQLite", async () => {
@@ -40,16 +54,20 @@ describe("Session", () => {
     expect(await ping("beta")).toStrictEqual({ type: "pong", session: "beta", pings: 1 });
   });
 
-  it("answers a ping frame over its WebSocket and refuses any other frame", async () => {
-    const socket = await live("gamma");
+  it("opens the live socket with a snapshot frame at rev 0", async () => {
+    const frame = await firstFrame("gamma");
 
-    expect(await socket.reply(JSON.stringify({ type: "ping" }))).toBe(
-      JSON.stringify({ type: "pong", session: "gamma", pings: 1 }),
-    );
-    expect(await socket.reply("hello")).toBe(
-      JSON.stringify({ type: "error", message: "raiden expects a ping frame." }),
-    );
-    socket.close();
+    expect(frame.rev).toBe(0);
+    expect(Object.keys(frame.view)).toContain("entries");
+  });
+
+  it("refuses a submit without a usable Idempotency-Key or text", async () => {
+    const body = JSON.stringify({ text: "hello" });
+
+    expect((await post("epsilon", { "content-type": "application/json" }, body)).status).toBe(400);
+    expect((await post("epsilon", { "idempotency-key": "  " }, body)).status).toBe(400);
+    expect((await post("epsilon", { "idempotency-key": "k1" }, "{}")).status).toBe(400);
+    expect((await post("epsilon", { "idempotency-key": "k1" }, "nope")).status).toBe(400);
   });
 
   it("refuses a live request that isn't a WebSocket upgrade", async () => {

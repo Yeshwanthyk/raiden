@@ -1,29 +1,52 @@
-import { StrictMode, useEffect, useState } from "react";
+import {
+  createRootRoute,
+  createRoute,
+  createRouter,
+  Navigate,
+  Outlet,
+  RouterProvider,
+} from "@tanstack/react-router";
+import { StrictMode, useState } from "react";
 import { createRoot } from "react-dom/client";
+import { Chat } from "./chat.tsx";
+import "./app.css";
 
-const Health = () => {
-  const [status, setStatus] = useState("checking");
+const root = createRootRoute({ component: Outlet });
 
-  useEffect(() => {
-    void fetch("/api/health").then((response) =>
-      setStatus(response.ok ? "ok" : `${response.status}`),
-    );
-  }, []);
+const StartPage = () => {
+  const [sessionId] = useState(() => crypto.randomUUID());
 
-  return (
-    <main>
-      <h1>raiden</h1>
-      <p data-testid="health">health: {status}</p>
-    </main>
-  );
+  return <Navigate to="/s/$sessionId" params={{ sessionId }} replace />;
 };
 
-const root = document.querySelector("#root");
+const start = createRoute({ getParentRoute: () => root, path: "/", component: StartPage });
 
-if (root) {
-  createRoot(root).render(
+const ChatPage = () => {
+  const { sessionId } = chat.useParams();
+
+  return <Chat key={sessionId} session={sessionId} />;
+};
+
+const chat = createRoute({
+  getParentRoute: () => root,
+  path: "/s/$sessionId",
+  component: ChatPage,
+});
+
+const router = createRouter({ routeTree: root.addChildren([start, chat]) });
+
+declare module "@tanstack/react-router" {
+  interface Register {
+    router: typeof router;
+  }
+}
+
+const element = document.querySelector("#root");
+
+if (element) {
+  createRoot(element).render(
     <StrictMode>
-      <Health />
+      <RouterProvider router={router} />
     </StrictMode>,
   );
 }

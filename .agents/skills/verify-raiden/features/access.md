@@ -26,7 +26,7 @@ Only the owner reaches raiden: through Cloudflare Access on a stage, through `.d
 ## Proof
 
 `01-doctor-health.json`, the stage run's `01-access-refuses-anonymous.json`, and
-`07-cross-site-refused.json`.
+`06-cross-site-refused.json`.
 
 ## Gotchas
 

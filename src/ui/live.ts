@@ -1,0 +1,108 @@
+import { Option } from "effect";
+import { useEffect, useState } from "react";
+import type { Endpoint } from "../protocol/client.ts";
+import { decodeFrame, liveUrl } from "../protocol/client.ts";
+import { advance } from "../protocol/live.ts";
+import type { Held } from "../protocol/live.ts";
+import type { View } from "../protocol/session.ts";
+
+export type Connection = "connecting" | "open" | "reconnecting";
+
+const FIRST_DELAY = 1000;
+
+const MAX_DELAY = 30_000;
+
+const openLive = (
+  endpoint: Endpoint,
+  onView: (view: View) => void,
+  onConnection: (state: Connection) => void,
+) => {
+  let socket: WebSocket | undefined;
+  let held: Held | undefined;
+  let opened = false;
+  let stopped = false;
+  let delay = FIRST_DELAY;
+  let retry: ReturnType<typeof setTimeout> | undefined;
+
+  const connect = () => {
+    clearTimeout(retry);
+
+    if (stopped) {
+      return;
+    }
+
+    const current = new WebSocket(liveUrl(endpoint));
+
+    socket = current;
+    held = undefined;
+    onConnection(opened ? "reconnecting" : "connecting");
+
+    current.addEventListener("open", () => {
+      opened = true;
+      delay = FIRST_DELAY;
+      onConnection("open");
+    });
+
+    current.addEventListener("message", (event) => {
+      if (socket !== current) {
+        return;
+      }
+
+      const next = Option.flatMap(decodeFrame(event.data), (frame) => advance(held, frame));
+
+      if (Option.isNone(next)) {
+        current.close(4000, "The live view skipped a frame.");
+
+        return;
+      }
+
+      held = next.value;
+      onView(next.value.view);
+    });
+
+    current.addEventListener("close", () => {
+      if (socket !== current || stopped) {
+        return;
+      }
+
+      socket = undefined;
+      onConnection("reconnecting");
+      retry = setTimeout(connect, delay);
+      delay = Math.min(delay * 2, MAX_DELAY);
+    });
+  };
+
+  const reconnect = () => {
+    if (socket === undefined) {
+      connect();
+    }
+  };
+
+  const onVisibility = () => {
+    if (document.visibilityState === "visible") {
+      reconnect();
+    }
+  };
+
+  document.addEventListener("visibilitychange", onVisibility);
+  window.addEventListener("online", reconnect);
+  connect();
+
+  return () => {
+    stopped = true;
+    clearTimeout(retry);
+    document.removeEventListener("visibilitychange", onVisibility);
+    window.removeEventListener("online", reconnect);
+    socket?.close();
+  };
+};
+
+export const useLive = (endpoint: Endpoint) => {
+  const [view, setView] = useState<View>();
+
+  const [connection, setConnection] = useState<Connection>("connecting");
+
+  useEffect(() => openLive(endpoint, setView, setConnection), [endpoint]);
+
+  return { view, connection };
+};

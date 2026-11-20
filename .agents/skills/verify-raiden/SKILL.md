@@ -1,6 +1,6 @@
 ---
 name: verify-raiden
-description: Verify the raiden Worker end to end over HTTP and WebSocket (health and version, the UI shell, a Session Durable Object ping over HTTP and its WebSocket, Access and cross-site refusals), locally against `pnpm dev` or against the deployed `raiden-dev` stage. Use after any change to `wrangler.jsonc`, `vite.config.ts`, `src/worker.ts`, `src/access/`, or a Durable Object, and before calling a plan step done.
+description: Verify the raiden Worker end to end over HTTP, WebSocket and a headless browser (health and version, the UI shell, a Session Durable Object ping and live snapshot, one real Workers AI chat that streams, reloads, applies an Idempotency-Key once and finishes a turn across a SIGKILL of the dev server, Access and cross-site refusals), locally against `pnpm dev` or against the deployed `raiden-dev` stage. Use after any change to `wrangler.jsonc`, `vite.config.ts`, `src/worker.ts`, `src/access/`, or a Durable Object, and before calling a plan step done.
 ---
 
 # Verify raiden
@@ -13,7 +13,8 @@ WebSocket endpoints with `scripts/verify.ts`. What local cannot show is the gap 
 
 ## Launch
 
-Local (no token, no network beyond `localhost`):
+Local (no Access token; Workers AI is a remote binding even under `pnpm dev`, so it needs the
+`wrangler login` session and network):
 
 ```sh
 pnpm verify
@@ -63,35 +64,43 @@ Each run writes `work/verify/<stamp>-<pid>/`: one `<nn>-<step>.json` per step wi
 decoded body, `summary.json` (session, failed steps, all steps), `owned.json` (the dev server's
 PID and port, and whether `.dev.vars` was scaffolded), and `dev.log` (the dev server's output).
 `work/` is never committed. A pass needs the action and the state it caused read back through a
-second request: `05 ping-persisted` reads the count the WebSocket ping left in the object's
-SQLite. Evidence never holds the Access service token: it goes in request headers only.
+second request: `03 ping-http` reads the count back on its second ping, `08 chat-reload` rebuilds
+the transcript from a fresh snapshot, and `09 submit-idempotent` reads the entry count back from
+the live view. `chat.png` is a screenshot of the chat after the reload. Evidence never holds the Access service token: it goes in request headers only.
 
-Recorded local run, 2026-11-20 (wrangler 4.166.0, workerd 1.20261119.1):
+Recorded local run, 2026-11-20 (wrangler 4.166.0, workerd 1.20261119.1,
+`@cf/deepseek-ai/deepseek-v4.1-flash-1017`):
 
 ```text
-launch pnpm dev pid 62463 on http://localhost:62783
+launch pnpm dev pid 37267 on http://localhost:64146
 pass 01 doctor-health
 pass 02 ui-shell
 pass 03 ping-http
-pass 04 ping-websocket
-pass 05 ping-persisted
-pass 06 live-needs-upgrade
-pass 07 cross-site-refused
-pass 08 cleanup
-passed · evidence work/verify/20261120T204606Z-62453
+pass 04 live-snapshot
+pass 05 live-needs-upgrade
+pass 06 cross-site-refused
+pass 07 chat-streams
+pass 08 chat-reload
+pass 09 submit-idempotent
+launch pnpm dev pid 38622 on http://localhost:64146
+pass 10 restart-mid-turn
+pass 11 cleanup
+passed · evidence work/verify/20261120T211015Z-37211
 ```
 
-With the WebSocket refusal text changed in `src/session/object.ts` as a scratch break, the same
-run printed `failed: ping-websocket` and exited 1. The stage mode has not run: no Cloudflare or
-Access token was available.
+With `operationId` dropped from the submit in `src/session/object.ts` as a scratch break, the
+same run printed `failed: submit-idempotent` and exited 1. The stage mode has not run: no
+Cloudflare or Access token was available. On a stage, `restart-mid-turn` prints `unrun` and is
+listed under `unrun` in `summary.json`.
 
 ## Cleanup
 
-The script owns the dev server it spawned, its port, and a scaffolded `.dev.vars`. In a
-`finally`, it sends SIGTERM to the spawned process group by PID, waits for exit, deletes a
-scaffolded `.dev.vars`, and records `08 cleanup`, which fails unless the port no longer
+The script owns the dev servers it spawned (two when `restart-mid-turn` runs: it SIGKILLs the
+first and starts the second on the same port), that port, the headless browser, and a scaffolded
+`.dev.vars`. In a `finally`, it sends SIGTERM to the current process group by PID, waits for
+exit, deletes a scaffolded `.dev.vars`, and records `11 cleanup`, which fails unless the port no longer
 accepts connections. If a run is killed before that, read `owned.json` and
-`kill -TERM -<pid>`. Session objects stay in `.wrangler/state/` (local) or on the stage; their
+`kill -TERM -<pid>` for the last pid in `pids`. Session objects stay in `.wrangler/state/` (local) or on the stage; their
 names are unique per run, so nothing else reads them. Evidence stays.
 
 ## Features
