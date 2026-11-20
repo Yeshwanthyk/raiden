@@ -39,7 +39,9 @@ const Scripts = Schema.fromJsonString(
 );
 
 const Apps = Schema.fromJsonString(
-  Schema.Struct({ result: Schema.Array(Schema.Struct({ id: Schema.String, name: Schema.String })) }),
+  Schema.Struct({
+    result: Schema.Array(Schema.Struct({ id: Schema.String, name: Schema.String })),
+  }),
 );
 
 const App = Schema.fromJsonString(

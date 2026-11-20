@@ -66,4 +66,4 @@ with the step waiting for the turn to settle before the kill, `10 restart-mid-tu
 - Up to about a second of streamed text from before the kill can be generated again (S2); the
   step checks the settled answer, not that the stream continued from the same character.
 - `--stage dev` runs C1 to C3 and reports `restart-mid-turn` as unrun: a stage cannot be killed
-  from here. A redeploy of `raiden-dev` mid-turn is a separate step on the stage, not this one.
+  from here. [chat-survives-redeploy](chat-survives-redeploy.md) is the stage's version of C4.
