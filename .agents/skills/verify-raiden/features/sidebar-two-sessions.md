@@ -1,0 +1,70 @@
+# Sidebar: two sessions
+
+The sidebar lists every session from the Home object, grouped by repo, and stays live: a new
+session and its generated title reach every open browser through the read-only list socket
+`/api/live`, never through a reload, and no frame ever moves a row back.
+
+## Behaviors
+
+- S1: a session started from `/` (repo typed in the composer bar, first message, Enter) lands
+  on `/s/<id>`; another browser already on `/` shows its row without reloading.
+- S2: after the first turn settles, the Session asks the model for a title and Home sets it
+  once; every open sidebar replaces the muted first prompt with the title, without a reload.
+- S3: two sessions on two repos sit in two folds; clicking a row opens that session's chat and
+  marks the row `aria-current="page"`.
+- S4: the same session open in two browser contexts streams a follow-up to both; both end with
+  the same answer.
+- S5: below 768px, `/` is the session list with the composer under it, and a session hides the
+  list and shows a back button that returns to `/`.
+- S6: across every list frame for the run's sessions, a row's `rev` never goes down and a set
+  title never goes back to null; folding the frames reversed and doubled through
+  `src/protocol/list.ts` gives the same rows as folding them in order, and `GET /api/sessions`
+  agrees.
+
+## User entry points
+
+- A browser on `/` (new session, sidebar) and `/s/<id>`.
+- HTTP: `POST /api/sessions` with `Idempotency-Key` and `{ id, repo, text }`;
+  `GET /api/sessions` for the listing.
+- WebSocket: `/api/live`, read-only `row` frames carrying the whole row.
+
+## Drive
+
+1. `10 list-new-row-live`: a Node list socket opens first. Browser A starts `verify/alpha-<pid>`
+   from `/`; browser B opens `/`, waits for that row, and sets a page flag. A clicks the
+   sidebar `+` and starts `verify/beta-<pid>`. Expect B to show the beta row with the flag
+   still set, and the Node socket to hold both rows.
+2. `11 list-title-live`: wait in B for both rows' `.title` to lose `data-untitled`. Expect two
+   non-empty titles, the flag still set, and titles on the Node socket.
+3. `12 sidebar-two-sessions`: in A, check each row sits in its repo's fold, click alpha, then
+   beta. Expect each chat to show only its own first message. Writes `sidebar-desktop.png`.
+4. `13 chat-two-contexts`: A and B both open alpha; A sends a follow-up. Expect both to show
+   two user messages and the same last answer.
+5. `14 phone-layout`: a 390×844 touch context opens `/`, then taps the alpha row, then the
+   back button. Writes `sidebar-phone.png` and `chat-phone.png`.
+6. `15 list-no-rollback`: the S6 checks over the frames the Node socket recorded.
+
+## Proof
+
+`10-list-new-row-live.json` and `11-list-title-live.json` hold the ids, the no-reload flag and
+each row's rev, title and state as the socket saw it; `12-sidebar-two-sessions.json` holds the
+fold counts and both chats' user messages; `13-chat-two-contexts.json` holds both replies;
+`14-phone-layout.json` holds what was visible on each phone route; `15-list-no-rollback.json`
+holds the in-order, scrambled and fetched rows and any backward frame.
+
+Scratch breaks seen red: with `src/ui/sessions.tsx` ignoring live list frames, `10` failed
+waiting for the beta row in browser B; with `Home.title` not broadcasting, `11` timed out on
+`data-untitled`; with `groups` filing rows under the other repos, `12` hit four copies of one
+row; with `src/ui/live.ts` applying only the first snapshot, `13` never saw the second answer;
+with the phone rule that hides `.sidebar` on the chat route removed, `14` recorded
+`chatting.sidebar: true`; with the rev guard dropped from `merge`, `15` folded alpha back to
+`rev: 0, new` while the in-order fold held `rev: 5, settled`.
+
+## Gotchas
+
+- Titles come from the same Workers AI model as the turn, so S2 needs the remote AI binding.
+  A failed title call leaves the first prompt showing and fails step 11, never a stub title.
+- The sidebar shows `data-mark="unseen"` for a settled row whose rev is newer than the one this
+  browser last opened (localStorage); a fresh context sees every settled row as unseen.
+- Rows only reach the list once Home has them; a session driven only through
+  `/api/sessions/<id>/messages` (steps 07 to 09) has no Home row and no sidebar entry.

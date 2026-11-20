@@ -1,5 +1,6 @@
 import { Option, Predicate, Schema } from "effect";
-import type { View } from "../protocol/session.ts";
+import type { ConversationWatch } from "@earendil-works/pi-durable";
+import type { View } from "./session.ts";
 
 const Part = Schema.Struct({ type: Schema.String, text: Schema.optional(Schema.String) });
 
@@ -57,7 +58,7 @@ const lineOf = (entry: typeof Entry.Type) => {
   return role === undefined || text === "" ? [] : [{ id: entry.id, role, text } satisfies Line];
 };
 
-export const transcript = (view: View) =>
+export const transcript = (view: View | ConversationWatch["value"]) =>
   Option.map(conversationOf(view), (conversation) => {
     const live = conversation.docs["pi.live"];
 

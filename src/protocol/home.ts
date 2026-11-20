@@ -1,0 +1,50 @@
+import { Schema } from "effect";
+import { Ui } from "../session/state.ts";
+import { SubmitBody } from "./session.ts";
+
+export const SessionId = Schema.String.check(Schema.isPattern(/^[A-Za-z0-9_-]{1,64}$/u));
+
+export const Repo = Schema.String.check(
+  Schema.isPattern(/^[A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100}$/u),
+);
+
+export const Row = Schema.Struct({
+  id: Schema.String,
+  repo: Schema.String,
+  prompt: Schema.String,
+  title: Schema.NullOr(Schema.String),
+  rev: Schema.Number,
+  ui: Ui,
+  updated: Schema.Number,
+});
+
+export type Row = typeof Row.Type;
+
+export const Listing = Schema.Struct({
+  projects: Schema.Array(Schema.String),
+  sessions: Schema.Array(Row),
+});
+
+export type Listing = typeof Listing.Type;
+
+export const ListFrame = Schema.TaggedUnion({
+  row: { row: Row },
+  removed: { id: Schema.String },
+});
+
+export type ListFrame = typeof ListFrame.Type;
+
+export const CreateProject = Schema.Struct({ repo: Repo });
+
+export const CreateSession = Schema.Struct({ id: SessionId, repo: Repo, ...SubmitBody.fields });
+
+export const Created = Schema.Struct({ id: Schema.String, accepted: Schema.Boolean });
+
+export const Refused = Schema.Struct({
+  error: Schema.Struct({
+    _tag: Schema.Literals(["NoKey", "BadBody", "Conflict"]),
+    message: Schema.String,
+  }),
+});
+
+export type Refused = typeof Refused.Type;

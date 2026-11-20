@@ -1,10 +1,13 @@
 import { Access } from "./access/wiring.ts";
+import { OWNER } from "./home/object.ts";
 
 export { Home } from "./home/object.ts";
 
 export { Session } from "./session/object.ts";
 
 const SESSION_PATH = /^\/api\/sessions\/([A-Za-z0-9_-]{1,64})\/(?:ping|live|messages)$/u;
+
+const HOME_PATHS = new Set(["/api/live", "/api/sessions", "/api/projects"]);
 
 const foreign = (request: Request, url: URL) => {
   const origin = request.headers.get("Origin");
@@ -21,6 +24,10 @@ const foreign = (request: Request, url: URL) => {
 const route = (request: Request, env: Env, url: URL) => {
   if (url.pathname === "/api/health") {
     return Response.json({ name: "raiden", version: env.CF_VERSION_METADATA });
+  }
+
+  if (HOME_PATHS.has(url.pathname)) {
+    return env.Home.getByName(OWNER).fetch(request);
   }
 
   const session = SESSION_PATH.exec(url.pathname)?.[1];

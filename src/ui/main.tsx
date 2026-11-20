@@ -1,25 +1,30 @@
-import {
-  createRootRoute,
-  createRoute,
-  createRouter,
-  Navigate,
-  Outlet,
-  RouterProvider,
-} from "@tanstack/react-router";
-import { StrictMode, useState } from "react";
+import { createRootRoute, createRoute, createRouter, RouterProvider } from "@tanstack/react-router";
+import { Option, Schema } from "effect";
+import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { Chat } from "./chat.tsx";
+import { Layout } from "./layout.tsx";
+import { NewSession } from "./new-session.tsx";
 import "./app.css";
 
-const root = createRootRoute({ component: Outlet });
+const searchOf = Schema.decodeUnknownOption(
+  Schema.Struct({ repo: Schema.optional(Schema.String) }),
+);
+
+const root = createRootRoute({ component: Layout });
 
 const StartPage = () => {
-  const [sessionId] = useState(() => crypto.randomUUID());
+  const { repo } = start.useSearch();
 
-  return <Navigate to="/s/$sessionId" params={{ sessionId }} replace />;
+  return <NewSession key={repo ?? ""} preset={repo} />;
 };
 
-const start = createRoute({ getParentRoute: () => root, path: "/", component: StartPage });
+const start = createRoute({
+  getParentRoute: () => root,
+  path: "/",
+  validateSearch: (search) => Option.getOrElse(searchOf(search), () => ({ repo: undefined })),
+  component: StartPage,
+});
 
 const ChatPage = () => {
   const { sessionId } = chat.useParams();

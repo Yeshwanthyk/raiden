@@ -12,13 +12,12 @@ const FIRST_DELAY = 1000;
 
 const MAX_DELAY = 30_000;
 
-const openLive = (
-  endpoint: Endpoint,
-  onView: (view: View) => void,
+export const keepOpen = (
+  url: URL,
+  attach: (socket: WebSocket) => void,
   onConnection: (state: Connection) => void,
 ) => {
   let socket: WebSocket | undefined;
-  let held: Held | undefined;
   let opened = false;
   let stopped = false;
   let delay = FIRST_DELAY;
@@ -31,10 +30,9 @@ const openLive = (
       return;
     }
 
-    const current = new WebSocket(liveUrl(endpoint));
+    const current = new WebSocket(url);
 
     socket = current;
-    held = undefined;
     onConnection(opened ? "reconnecting" : "connecting");
 
     current.addEventListener("open", () => {
@@ -43,22 +41,7 @@ const openLive = (
       onConnection("open");
     });
 
-    current.addEventListener("message", (event) => {
-      if (socket !== current) {
-        return;
-      }
-
-      const next = Option.flatMap(decodeFrame(event.data), (frame) => advance(held, frame));
-
-      if (Option.isNone(next)) {
-        current.close(4000, "The live view skipped a frame.");
-
-        return;
-      }
-
-      held = next.value;
-      onView(next.value.view);
-    });
+    attach(current);
 
     current.addEventListener("close", () => {
       if (socket !== current || stopped) {
@@ -96,6 +79,32 @@ const openLive = (
     socket?.close();
   };
 };
+
+const openLive = (
+  endpoint: Endpoint,
+  onView: (view: View) => void,
+  onConnection: (state: Connection) => void,
+) =>
+  keepOpen(
+    liveUrl(endpoint),
+    (socket) => {
+      let held: Held | undefined;
+
+      socket.addEventListener("message", (event) => {
+        const next = Option.flatMap(decodeFrame(event.data), (frame) => advance(held, frame));
+
+        if (Option.isNone(next)) {
+          socket.close(4000, "The live view skipped a frame.");
+
+          return;
+        }
+
+        held = next.value;
+        onView(next.value.view);
+      });
+    },
+    onConnection,
+  );
 
 export const useLive = (endpoint: Endpoint) => {
   const [view, setView] = useState<View>();

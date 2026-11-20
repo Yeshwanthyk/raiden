@@ -1,0 +1,91 @@
+import { Option } from "effect";
+import { createContext, useContext, useEffect, useState } from "react";
+import type { ReactNode } from "react";
+import type { Origin } from "../protocol/client.ts";
+import { decodeListFrame, listSessions, listUrl } from "../protocol/client.ts";
+import type { ListFrame } from "../protocol/home.ts";
+import { fold, merge } from "../protocol/list.ts";
+import type { Rows } from "../protocol/list.ts";
+import { keepOpen } from "./live.ts";
+import type { Connection } from "./live.ts";
+
+export const PAGE = { base: window.location.origin, headers: {} } satisfies Origin;
+
+export type Sessions = {
+  readonly rows: Rows;
+  readonly projects: ReadonlyArray<string>;
+  readonly loaded: boolean;
+  readonly connection: Connection;
+};
+
+const EMPTY: Sessions = { rows: new Map(), projects: [], loaded: false, connection: "connecting" };
+
+const openList = (update: (change: (sessions: Sessions) => Sessions) => void) =>
+  keepOpen(
+    listUrl(PAGE),
+    (socket) => {
+      let pending: Array<ListFrame> | undefined = [];
+
+      socket.addEventListener("message", (event) => {
+        const frame = decodeListFrame(event.data);
+
+        if (Option.isNone(frame)) {
+          return;
+        }
+
+        if (pending === undefined) {
+          update((sessions) => ({ ...sessions, rows: fold(sessions.rows, frame.value) }));
+        } else {
+          pending.push(frame.value);
+        }
+      });
+
+      socket.addEventListener("open", () => {
+        listSessions(PAGE).then(
+          (listing) => {
+            const buffered = pending ?? [];
+
+            pending = undefined;
+            update((sessions) => ({
+              ...sessions,
+              projects: listing.projects,
+              loaded: true,
+              rows: buffered.reduce(fold, listing.sessions.reduce(merge, sessions.rows)),
+            }));
+          },
+          () => socket.close(4000, "The session list failed to load."),
+        );
+      });
+    },
+    (connection) => update((sessions) => ({ ...sessions, connection })),
+  );
+
+const SessionsContext = createContext(EMPTY);
+
+export const SessionsProvider = ({ children }: { children: ReactNode }) => {
+  const [sessions, setSessions] = useState(EMPTY);
+
+  useEffect(() => openList(setSessions), []);
+
+  return <SessionsContext value={sessions}>{children}</SessionsContext>;
+};
+
+export const useSessions = () => useContext(SessionsContext);
+
+const SEEN = "raiden:seen:";
+
+export const seenRev = (id: string) => {
+  try {
+    return Number(localStorage.getItem(`${SEEN}${id}`) ?? 0);
+  } catch {
+    return 0;
+  }
+};
+
+export const markSeen = (id: string, rev: number) => {
+  try {
+    localStorage.setItem(`${SEEN}${id}`, String(rev));
+  } catch {
+    return;
+  }
+};
