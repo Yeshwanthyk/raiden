@@ -8,3 +8,11 @@ Settled choices. Code that disagrees is wrong; change this file first to change 
 - Lint: oxlint 1.94 with tsrs (type-aware + typeCheck), `@cloudflare/oxlint-config`, landmines, vendored anti-slop (with Effect rules), raiden rules.
 - Effect 4.1.5, vendored at `vendor/effect`, checked by `pnpm vendor:check`.
 - Package manager: pnpm.
+- Shape: `docs/shape.md` (unit A) is the precedent map. ky for the DO, protocol, providers and config; scotty for folders, test lanes and e2e.
+- Vault stays in `Home`. `Session` reads a model token from `Home` over RPC at the start of each turn and holds it in memory until it expires; it never stores it.
+- Workspace git in `Session` fetches through `ctx.exports.GithubProxy({ props: { session } })`; no GitHub token is held by `Session` or a container (I4, I5).
+- Commands go over HTTP with an `Idempotency-Key`, through one typed client shared by the UI, CLI and e2e (scotty `docs/design.md:59-111`). The WebSocket carries only the live view (snapshot, then events).
+- The Worker refuses every request when the dev Access var is set together with a real `ACCESS_AUD`.
+- I2 is enforced by raiden, not computer: on pull-back a container's write silently overwrites a Workspace write made during the command (S1, `docs/spikes/s1-container.md`). Lock direction is settled in `docs/model.md`.
+- Local runs never fake Cloudflare: `pnpm dev` uses the production entry and `wrangler.jsonc`; what can't run locally (Access, containers, ChatGPT egress, hibernation) is proved on `raiden-dev`.
+- A ChatGPT proof counts only from `raiden-dev`: chatgpt.com accepts the laptop's egress and may refuse a Worker's.
