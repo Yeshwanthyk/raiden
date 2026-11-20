@@ -1,8 +1,8 @@
 import { describe, expect, it } from "@effect/vitest";
 import { Arbitrary, Schema } from "effect";
-import { decide, fold, invariants, view } from "./fold.ts";
-import type { Observed, State } from "./state.ts";
-import { Command, Decision, Event, Lock, Phase, Ship, initial } from "./state.ts";
+import { decide, fold, invariants, keep, owed, publish, reconcile, view } from "./fold.ts";
+import type { Observed, Published, State } from "./state.ts";
+import { Command, Decision, Event, Lock, Phase, Ship, Ui, initial } from "./state.ts";
 
 type Step =
   | { readonly observed: Observed; readonly command: Command; readonly expect: string }
@@ -16,11 +16,17 @@ type Row = {
   readonly path: ReadonlyArray<string>;
 };
 
-const idle = { busy: false, answered: false, dirty: false } satisfies Observed;
+const idle = { busy: false, answered: false, changes: false, ahead: false } satisfies Observed;
 const busy = { ...idle, busy: true } satisfies Observed;
 const answered = { ...idle, answered: true } satisfies Observed;
-const changed = { ...answered, dirty: true } satisfies Observed;
+const changed = { ...answered, changes: true } satisfies Observed;
+const unshipped = { ...answered, ahead: true } satisfies Observed;
 const unconfigured = { ...idle, failure: "Provider is not configured: chatgpt" } satisfies Observed;
+
+const blocked = {
+  ...idle,
+  failure: "<!DOCTYPE html><title>Unable to load site</title>",
+} satisfies Observed;
 
 const label = (decision: Decision) =>
   Decision.match(decision, {
@@ -46,6 +52,7 @@ const apply = (state: State, step: Step) => {
 const play = (state: State, steps: ReadonlyArray<Step>) => {
   let current = state;
   const path: Array<string> = [];
+  const uis: Array<Ui> = [];
 
   for (const step of steps) {
     const result = apply(current, step);
@@ -56,10 +63,12 @@ const play = (state: State, steps: ReadonlyArray<Step>) => {
 
     current = result.state;
     expect(invariants(current)).toEqual([]);
-    path.push(view(current, step.observed)._tag);
+    const ui = view(current, step.observed);
+    uis.push(ui);
+    path.push(ui._tag);
   }
 
-  return { state: current, path };
+  return { state: current, path, uis };
 };
 
 const cmd = (command: Command, expected: string, observed: Observed = idle) =>
@@ -70,10 +79,19 @@ const on = (event: Event, observed: Observed = idle) => ({ observed, event }) sa
 const see = (observed: Observed) => ({ observed }) satisfies Step;
 
 const create = Command.cases.create.make({ repo: "acme/app", branch: "main", key: "c1" });
+const prompt = { text: "fix the login bug", operationId: "m0" };
+const createWithPrompt = Command.cases.create.make({ ...create, prompt });
 const cloned = Event.cases.cloned.make({ head: "h1" });
+const drained = (operationId: string) => Event.cases.drained.make({ operationId });
 const submit = (key: string) => Command.cases.submit.make({ key });
 const write = Command.cases.write.make({});
-const exec = (id: string) => Command.cases.exec.make({ exec: id });
+const exec = (id: string) => Command.cases.exec.make({ exec: id, command: "npm test" });
+const serve = Command.cases.serve.make({ command: "pnpm dev --port 5173" });
+const preview = Command.cases.preview.make({});
+const restart = Command.cases.sandbox.make({ action: "restart" });
+const stop = Command.cases.stop.make({});
+const setModel = Command.cases.set_model.make({ model: "workers-ai/llama" });
+const remove = (key: string) => Command.cases.delete.make({ key });
 
 const ended = (id: string, outcome: "pulled" | "lost") =>
   Event.cases.exec_ended.make({ exec: id, outcome });
@@ -82,11 +100,27 @@ const ship = (key: string) => Command.cases.ship.make({ key });
 const committed = (key: string) => Event.cases.ship_committed.make({ key, head: "h2" });
 const pr = { number: 12, url: "https://github.com/acme/app/pull/12", head: "h2" };
 const opened = (key: string) => Event.cases.ship_opened.make({ key, pr });
-const pull = (key: string) => Command.cases.pull.make({ key });
+const pull = (key: string) => Command.cases.pull.make({ key, machine: "mbp" });
+const pulledAt = (key: string) => Event.cases.pulled.make({ key, head: "h2" });
+
+const push = (key: string, from: string, hash: string) =>
+  Command.cases.push.make({ key, pull: from, hash });
+
+const pushed = (key: string) => Event.cases.pushed.make({ key, head: "h9" });
+const reclaim = (key: string) => Command.cases.reclaim.make({ key });
 const woke = (running: boolean) => Event.cases.woke.make({ busy: running });
 const recovered = Event.cases.recovered.make({});
+const purged = Event.cases.purged.make({});
+
+const pullDown = (key: string, observed: Observed = idle) => [
+  cmd(pull(key), "append", observed),
+  on(committed(key)),
+  on(pulledAt(key)),
+];
 
 const ready = fold(apply(initial, cmd(create, "append")).state, cloned);
+
+const pulledDown = pullDown("p1").reduce((state, step) => apply(state, step).state, ready);
 
 const rows: ReadonlyArray<Row> = [
   {
@@ -94,6 +128,42 @@ const rows: ReadonlyArray<Row> = [
     protects: "binding is written once",
     steps: [cmd(create, "append"), on(cloned)],
     path: ["cloning", "ready"],
+  },
+  {
+    name: "first prompt survives the clone",
+    protects: "the prompt has a durable owner until pi accepts it",
+    steps: [
+      cmd(createWithPrompt, "append"),
+      on(cloned),
+      cmd(pull("p1"), "refuse:busy"),
+      on(drained("other")),
+      on(drained("m0"), busy),
+      see(answered),
+    ],
+    path: ["cloning", "running_turn", "running_turn", "running_turn", "running_turn", "settled"],
+  },
+  {
+    name: "first prompt kept through a failed clone",
+    protects: "retry keeps the prompt; nothing is sent without a tree",
+    steps: [
+      cmd(createWithPrompt, "append"),
+      on(Event.cases.clone_failed.make({ reason: "timeout", retryable: true })),
+      cmd(Command.cases.retry_clone.make({ key: "r1" }), "append"),
+      on(cloned),
+      on(drained("m0"), busy),
+    ],
+    path: ["cloning", "error", "cloning", "running_turn", "running_turn"],
+  },
+  {
+    name: "pull with an undrained prompt under a container command",
+    protects: "a pending first prompt counts as a running turn (minimized from the property test)",
+    steps: [
+      cmd(createWithPrompt, "append"),
+      on(cloned),
+      cmd(exec("x"), "append"),
+      cmd(pull("p1"), "refuse:busy"),
+    ],
+    path: ["cloning", "running_turn", "running_command", "running_command"],
   },
   {
     name: "clone fails, retry clones",
@@ -181,6 +251,30 @@ const rows: ReadonlyArray<Row> = [
     ],
   },
   {
+    name: "dev server and preview beside a container command",
+    protects: "a push for serve or preview never lands under a command's copy",
+    steps: [
+      cmd(exec("x"), "append", busy),
+      cmd(serve, "wait", busy),
+      cmd(preview, "wait", busy),
+      cmd(restart, "refuse:locked", busy),
+      on(ended("x", "pulled"), busy),
+      cmd(serve, "go", busy),
+      cmd(preview, "go", busy),
+      cmd(restart, "go", busy),
+    ],
+    path: [
+      "running_command",
+      "running_command",
+      "running_command",
+      "running_command",
+      "running_turn",
+      "running_turn",
+      "running_turn",
+      "running_turn",
+    ],
+  },
+  {
     name: "container killed mid-command",
     protects: "I2/I1: lost pull-back frees the lock, Workspace unchanged",
     steps: [cmd(exec("x"), "append", busy), on(ended("x", "lost"), busy), cmd(write, "go", busy)],
@@ -227,8 +321,9 @@ const rows: ReadonlyArray<Row> = [
       on(opened("s1")),
       cmd(ship("s1"), "duplicate"),
       see(changed),
+      see(unshipped),
     ],
-    path: ["shipping", "shipping", "shipping", "pr_open", "pr_open", "settled"],
+    path: ["shipping", "shipping", "shipping", "pr_open", "pr_open", "settled", "settled"],
   },
   {
     name: "push rejected by the proxy",
@@ -248,17 +343,26 @@ const rows: ReadonlyArray<Row> = [
     path: ["running_turn"],
   },
   {
-    name: "turn starts while ship pushes",
-    protects: "the push holds no Workspace lock",
+    name: "submit while ship pushes",
+    protects: "the composer is disabled while shipping; a resumed run's writes still go",
     steps: [
       cmd(ship("s1"), "append", changed),
+      cmd(submit("m2"), "refuse:locked", changed),
       on(committed("s1"), changed),
-      cmd(submit("m2"), "go", changed),
+      cmd(submit("m2"), "refuse:locked", changed),
       cmd(write, "go", busy),
       on(opened("s1"), busy),
-      see(changed),
+      cmd(submit("m2"), "go", changed),
     ],
-    path: ["shipping", "shipping", "shipping", "running_turn", "running_turn", "settled"],
+    path: [
+      "shipping",
+      "shipping",
+      "shipping",
+      "shipping",
+      "running_turn",
+      "running_turn",
+      "settled",
+    ],
   },
   {
     name: "pull while a turn runs",
@@ -267,38 +371,84 @@ const rows: ReadonlyArray<Row> = [
     path: ["running_turn"],
   },
   {
+    name: "pull carries unshipped files",
+    protects: "I6: pull commits and pushes the branch before the laptop takes it",
+    steps: [
+      cmd(pull("p1"), "append", changed),
+      cmd(write, "wait", changed),
+      on(pulledAt("p1"), changed),
+      on(committed("p1"), changed),
+      on(opened("p1")),
+      on(pulledAt("p1")),
+    ],
+    path: ["shipping", "shipping", "shipping", "shipping", "shipping", "pulled"],
+  },
+  {
     name: "pull twice",
     protects: "I6: one pull holds the session",
     steps: [
       cmd(pull("p1"), "append", answered),
       cmd(pull("p1"), "duplicate"),
+      on(committed("p1")),
+      on(pulledAt("p1")),
       cmd(pull("p2"), "refuse:already_pulled"),
       cmd(submit("m1"), "refuse:pulled"),
       cmd(write, "refuse:pulled"),
+      cmd(setModel, "refuse:pulled"),
     ],
-    path: ["pulled", "pulled", "pulled", "pulled", "pulled"],
+    path: ["shipping", "shipping", "shipping", "pulled", "pulled", "pulled", "pulled", "pulled"],
+  },
+  {
+    name: "pull push fails",
+    protects: "I6: the session stays in the cloud and the pull can be retried",
+    steps: [
+      cmd(pull("p1"), "append"),
+      on(committed("p1")),
+      on(Event.cases.ship_failed.make({ key: "p1", reason: "rejected" })),
+      cmd(pull("p1"), "duplicate"),
+      cmd(pull("p2"), "append"),
+    ],
+    path: ["shipping", "shipping", "error", "error", "shipping"],
   },
   {
     name: "push after the web took the session back and ran a turn",
-    protects: "I6: a stale push never lands",
+    protects: "I6: Take back fences the laptop's pull id",
     steps: [
-      cmd(pull("p1"), "append"),
-      cmd(Command.cases.reclaim.make({ key: "t1" }), "append"),
+      ...pullDown("p1"),
+      cmd(reclaim("t1"), "append"),
       cmd(submit("m3"), "go"),
       see(answered),
-      cmd(Command.cases.push.make({ key: "u1", pull: "p1", head: "h9" }), "refuse:stale", answered),
+      cmd(push("u1", "p1", "a"), "refuse:stale", answered),
     ],
-    path: ["pulled", "ready", "ready", "settled", "settled"],
+    path: ["shipping", "shipping", "pulled", "ready", "ready", "settled", "settled"],
   },
   {
-    name: "push matching the pull",
-    protects: "I6: the session returns with the pushed head",
+    name: "push matching the pull imports once",
+    protects: "I6: one import per pull and payload, settled on the same DO",
     steps: [
-      cmd(pull("p1"), "append"),
-      cmd(Command.cases.push.make({ key: "u1", pull: "p1", head: "h9" }), "append"),
-      cmd(Command.cases.push.make({ key: "u1", pull: "p1", head: "h9" }), "duplicate"),
+      ...pullDown("p1"),
+      cmd(push("u1", "p1", "a"), "append"),
+      cmd(push("u1", "p1", "a"), "duplicate"),
+      cmd(push("u2", "p1", "a"), "duplicate"),
+      cmd(push("u3", "p1", "b"), "refuse:locked"),
+      cmd(reclaim("t1"), "refuse:locked"),
+      on(pushed("u9")),
+      on(pushed("u1")),
+      cmd(push("u1", "p1", "a"), "duplicate"),
     ],
-    path: ["pulled", "ready", "ready"],
+    path: [
+      "shipping",
+      "shipping",
+      "pulled",
+      "pulled",
+      "pulled",
+      "pulled",
+      "pulled",
+      "pulled",
+      "pulled",
+      "ready",
+      "ready",
+    ],
   },
   {
     name: "second tab reconnects",
@@ -329,6 +479,18 @@ const rows: ReadonlyArray<Row> = [
     path: ["shipping", "resuming", "resuming", "error"],
   },
   {
+    name: "redeploy while ship pushes",
+    protects: "a lock-free push is still owed after a restart",
+    steps: [
+      cmd(ship("s1"), "append", changed),
+      on(committed("s1"), changed),
+      on(woke(false)),
+      on(recovered),
+      on(opened("s1")),
+    ],
+    path: ["shipping", "shipping", "resuming", "shipping", "pr_open"],
+  },
+  {
     name: "redeploy during the clone",
     protects: "a cut clone is a retryable failure",
     steps: [
@@ -348,10 +510,39 @@ const rows: ReadonlyArray<Row> = [
     ],
     path: ["shipping", "shipping", "shipping"],
   },
+  {
+    name: "stop, then delete",
+    protects: "delete is terminal and purges once",
+    steps: [
+      cmd(stop, "go", busy),
+      cmd(exec("x"), "append", busy),
+      cmd(remove("d1"), "append", busy),
+      cmd(submit("m1"), "refuse:deleted"),
+      cmd(stop, "refuse:deleted"),
+      cmd(remove("d2"), "duplicate"),
+      on(ended("x", "lost")),
+      on(purged),
+      cmd(Command.cases.retry_clone.make({ key: "r1" }), "refuse:deleted"),
+    ],
+    path: [
+      "running_turn",
+      "running_command",
+      "deleted",
+      "deleted",
+      "deleted",
+      "deleted",
+      "deleted",
+      "deleted",
+      "deleted",
+    ],
+  },
 ];
 
 const fresh = new Set([
   "create and clone",
+  "first prompt survives the clone",
+  "first prompt kept through a failed clone",
+  "pull with an undrained prompt under a container command",
   "clone fails, retry clones",
   "create again: same binding is a duplicate, another is a conflict",
   "phone and laptop submit together",
@@ -366,22 +557,60 @@ describe("session scenarios", () => {
     });
   }
 
-  it("records the pushed head", () => {
+  it("records the pushed head as the new base", () => {
     const { state } = play(ready, [
-      cmd(pull("p1"), "append"),
-      cmd(Command.cases.push.make({ key: "u1", pull: "p1", head: "h9" }), "append"),
+      ...pullDown("p1"),
+      cmd(push("u1", "p1", "a"), "append"),
+      on(pushed("u1")),
     ]);
 
-    expect(Phase.guards.ready(state.phase) && state.phase.head).toBe("h9");
+    expect(Phase.guards.ready(state.phase) && state.phase.base).toBe("h9");
+  });
+
+  it("a pull moves the base to the pushed head and names the machine", () => {
+    const { state, uis } = play(ready, pullDown("p1", changed));
+
+    expect(Phase.guards.pulled(state.phase) && state.phase.base).toBe("h2");
+    expect(uis.at(-1)).toEqual(Ui.cases.pulled.make({ machine: "mbp" }));
+  });
+
+  it("the UI carries the command, the PR number and the failure kind", () => {
+    const { uis } = play(ready, [
+      cmd(exec("x"), "append", busy),
+      on(ended("x", "pulled")),
+      cmd(ship("s1"), "append", changed),
+      on(committed("s1")),
+      on(opened("s1")),
+      see(unconfigured),
+      see(blocked),
+    ]);
+
+    expect(uis[0]).toEqual(Ui.cases.running_command.make({ command: "npm test" }));
+    expect(uis[4]).toEqual(Ui.cases.pr_open.make({ number: 12 }));
+    expect(uis[5]).toEqual(Ui.cases.error.make({ cause: "sign_in", detail: unconfigured.failure }));
+    expect(uis[6]).toEqual(
+      Ui.cases.error.make({ cause: "blocked", detail: "ChatGPT blocked this request" }),
+    );
+  });
+
+  it("owes a drain until pi takes the first prompt", () => {
+    const steps = [cmd(createWithPrompt, "append"), on(cloned), on(drained("m0"))];
+    const owing = steps.map((_, index) => owed(play(initial, steps.slice(0, index + 1)).state));
+
+    expect(owing).toEqual([["clone"], ["drain"], []]);
   });
 });
 
 describe("out-of-phase events change nothing", () => {
-  const locked = fold(ready, Event.cases.exec_started.make({ exec: "x" }));
+  const locked = fold(ready, Event.cases.exec_started.make({ exec: "x", command: "npm test" }));
   const committing = play(ready, [cmd(ship("s1"), "append", changed)]).state;
-  const pulled = play(ready, [cmd(pull("p1"), "append")]).state;
+  const pulling = play(ready, [cmd(pull("p1"), "append")]).state;
+  const pulled = play(ready, pullDown("p1")).state;
+  const importing = play(pulled, [cmd(push("u1", "p1", "a"), "append")]).state;
   const pushing = fold(committing, committed("s1"));
-  const waking = fold(ready, woke(true));
+  const pullPushing = fold(pulling, committed("p1"));
+  const deleted = fold(ready, Event.cases.deleted.make({ key: "d1" }));
+  const prompted = play(initial, [cmd(createWithPrompt, "append"), on(cloned)]).state;
 
   const cases: ReadonlyArray<readonly [string, State, Event]> = [
     [
@@ -396,31 +625,63 @@ describe("out-of-phase events change nothing", () => {
       Event.cases.clone_failed.make({ reason: "x", retryable: true }),
     ],
     ["clone_retried while ready", ready, Event.cases.clone_retried.make({ key: "r" })],
-    ["exec_started while locked", locked, Event.cases.exec_started.make({ exec: "y" })],
+    ["drained for another prompt", prompted, drained("m7")],
+    ["drained with no prompt", ready, drained("m0")],
+    [
+      "exec_started while locked",
+      locked,
+      Event.cases.exec_started.make({ exec: "y", command: "ls" }),
+    ],
     ["exec_ended for another exec", locked, ended("y", "pulled")],
     ["exec_ended with no lock", ready, ended("x", "pulled")],
     ["ship_started while locked", locked, Event.cases.ship_started.make({ key: "s" })],
     ["ship_committed for another ship", committing, committed("s2")],
     ["ship_opened before commit", committing, opened("s1")],
+    ["ship_opened for a pull", pullPushing, opened("p1")],
     [
       "ship_failed for another ship",
       committing,
       Event.cases.ship_failed.make({ key: "s2", reason: "error" }),
     ],
-    ["pulled while locked", locked, Event.cases.pulled.make({ key: "p" })],
-    ["pulled while committing", committing, Event.cases.pulled.make({ key: "p" })],
-    ["pulled while pushing", pushing, Event.cases.pulled.make({ key: "p" })],
-    ["pulled while recovering", waking, Event.cases.pulled.make({ key: "p" })],
+    ["pulled while locked", locked, pulledAt("p")],
+    ["pulled while committing the pull", pulling, pulledAt("p1")],
+    ["pulled for a PR ship", pushing, pulledAt("s1")],
+    ["pulled for another pull", pullPushing, pulledAt("p2")],
+    ["pulled while recovering", fold(pullPushing, woke(false)), pulledAt("p1")],
     ["ship_started while pushing", pushing, Event.cases.ship_started.make({ key: "s3" })],
     ["reclaimed while ready", ready, Event.cases.reclaimed.make({ key: "t" })],
+    ["reclaimed while importing", importing, Event.cases.reclaimed.make({ key: "t" })],
     [
-      "pushed for another pull",
+      "push_started for another pull",
       pulled,
-      Event.cases.pushed.make({ key: "u", pull: "p2", head: "h" }),
+      Event.cases.push_started.make({ key: "u", pull: "p2", hash: "a" }),
     ],
-    ["exec_started while pulled", pulled, Event.cases.exec_started.make({ exec: "x" })],
+    [
+      "push_started while importing",
+      importing,
+      Event.cases.push_started.make({ key: "u2", pull: "p1", hash: "b" }),
+    ],
+    ["pushed with no import", pulled, pushed("u1")],
+    ["pushed for another import", importing, pushed("u2")],
+    [
+      "exec_started while pulled",
+      pulled,
+      Event.cases.exec_started.make({ exec: "x", command: "ls" }),
+    ],
     ["recovered while locked", fold(locked, woke(false)), recovered],
+    ["recovered while live", ready, recovered],
+    ["woke while idle", ready, woke(false)],
     ["cloned before create", initial, cloned],
+    ["purged before delete", ready, purged],
+    ["purged twice", fold(deleted, purged), purged],
+    ["deleted twice", deleted, Event.cases.deleted.make({ key: "d2" })],
+    ["cloned after delete", deleted, cloned],
+    ["woke after delete", deleted, woke(true)],
+    [
+      "exec_started after delete",
+      deleted,
+      Event.cases.exec_started.make({ exec: "x", command: "" }),
+    ],
   ];
 
   for (const [name, state, event] of cases) {
@@ -434,18 +695,27 @@ const host: ReadonlyArray<Step> = [
   see(idle),
   see(busy),
   see(answered),
+  see(changed),
   see(unconfigured),
+  see(blocked),
   cmd(create, ""),
+  cmd(createWithPrompt, ""),
   cmd(Command.cases.create.make({ ...create, branch: "dev", key: "c2" }), ""),
   on(cloned),
   on(Event.cases.clone_failed.make({ reason: "x", retryable: true })),
   on(Event.cases.clone_failed.make({ reason: "x", retryable: false })),
   cmd(Command.cases.retry_clone.make({ key: "r1" }), ""),
   cmd(Command.cases.retry_clone.make({ key: "r2" }), ""),
+  on(drained("m0")),
   cmd(submit("m1"), ""),
+  cmd(stop, ""),
+  cmd(setModel, ""),
   cmd(write, ""),
   cmd(exec("x"), ""),
   cmd(exec("y"), ""),
+  cmd(serve, ""),
+  cmd(preview, ""),
+  cmd(restart, ""),
   on(ended("x", "pulled")),
   on(ended("y", "lost")),
   cmd(ship("s1"), ""),
@@ -458,13 +728,29 @@ const host: ReadonlyArray<Step> = [
   on(Event.cases.ship_failed.make({ key: "s2", reason: "interrupted" })),
   cmd(pull("p1"), ""),
   cmd(pull("p2"), ""),
-  cmd(Command.cases.reclaim.make({ key: "t1" }), ""),
-  cmd(Command.cases.reclaim.make({ key: "t2" }), ""),
-  cmd(Command.cases.push.make({ key: "u1", pull: "p1", head: "h3" }), ""),
-  cmd(Command.cases.push.make({ key: "u2", pull: "p2", head: "h4" }), ""),
+  on(committed("p1")),
+  on(committed("p2")),
+  on(pulledAt("p1")),
+  on(pulledAt("p2")),
+  on(Event.cases.ship_failed.make({ key: "p1", reason: "rejected" })),
+  cmd(reclaim("t1"), ""),
+  cmd(reclaim("t2"), ""),
+  cmd(push("u1", "p1", "a"), ""),
+  cmd(push("u2", "p1", "b"), ""),
+  cmd(push("u3", "p2", "a"), ""),
+  on(pushed("u1")),
+  on(pushed("u3")),
   on(woke(true)),
   on(woke(false)),
   on(recovered),
+  cmd(remove("d1"), ""),
+  on(purged),
+  see(idle),
+  see(answered),
+  see(changed),
+  see(busy),
+  see(idle),
+  see(answered),
 ];
 
 const pick = Arbitrary.map(
@@ -474,28 +760,98 @@ const pick = Arbitrary.map(
 
 const reached = new Set<string>();
 
-const placement = (state: State) =>
+const placements = (state: State) =>
   Phase.match(state.phase, {
-    new: () => "new",
-    cloning: () => "cloning",
-    clone_failed: () => "clone_failed",
-    pulled: () => "pulled",
-    ready: (phase) =>
+    new: () => ["new"],
+    cloning: (cloning) => ["cloning", ...(cloning.prompt === undefined ? [] : ["cloning/prompt"])],
+    clone_failed: () => ["clone_failed"],
+    pulled: (pulled) => ["pulled", ...(pulled.importing === undefined ? [] : ["pulled/importing"])],
+    deleted: (deleted) => [deleted.purged ? "deleted/purged" : "deleted"],
+    ready: (phase) => [
       `ready/${phase.lock._tag}/${phase.ship._tag}/${phase.recovering ? "recovering" : "live"}`,
+      ...(phase.prompt === undefined ? [] : ["ready/prompt"]),
+      ...(Lock.guards.commit(phase.lock) && phase.lock.machine !== undefined
+        ? ["ready/commit/pull"]
+        : []),
+      ...(Ship.guards.pushing(phase.ship) && phase.ship.machine !== undefined
+        ? ["ready/pushing/pull"]
+        : []),
+    ],
   });
+
+const settled = (state: State) =>
+  Phase.match(state.phase, {
+    new: () => true,
+    cloning: () => false,
+    clone_failed: () => true,
+    pulled: (pulled) => pulled.importing === undefined,
+    deleted: (deleted) => deleted.purged,
+    ready: (phase) =>
+      phase.prompt === undefined &&
+      !phase.recovering &&
+      Lock.guards.free(phase.lock) &&
+      !Ship.guards.pushing(phase.ship),
+  });
+
+const everyCommand: ReadonlyArray<Command> = [
+  create,
+  Command.cases.retry_clone.make({ key: "r9" }),
+  submit("m9"),
+  stop,
+  setModel,
+  write,
+  exec("z"),
+  serve,
+  preview,
+  restart,
+  ship("s9"),
+  pull("p9"),
+  reclaim("t9"),
+  push("u9", "p9", "z"),
+];
+
+const blockedPull = (ready: Phase) =>
+  Phase.guards.ready(ready) && ready.prompt !== undefined ? "refuse:busy" : "refuse:locked";
 
 const check = (state: State, observed: Observed) => {
   expect(invariants(state)).toEqual([]);
   view(state, observed);
+  expect(owed(state).length === 0).toBe(settled(state));
+
+  for (const outcome of ["pulled", "lost"] as const) {
+    const woken = fold(state, woke(true));
+    const after = reconcile(woken, outcome).reduce(fold, woken);
+
+    expect(invariants(after)).toEqual([]);
+
+    if (Phase.guards.ready(after.phase)) {
+      expect(after.phase.recovering).toBe(false);
+      expect(after.phase.lock).toEqual(Lock.cases.free.make({}));
+    }
+  }
 
   if (Phase.guards.ready(state.phase) && !Lock.guards.free(state.phase.lock)) {
     expect(label(decide(state, observed, write))).toBe("wait");
     expect(label(decide(state, observed, exec("z")))).toBe("wait");
-    expect(label(decide(state, idle, pull("p9")))).toBe("refuse:locked");
+    expect(label(decide(state, idle, pull("p9")))).toBe(blockedPull(state.phase));
   }
 
-  if (Phase.guards.ready(state.phase) && Ship.guards.pushing(state.phase.ship)) {
-    expect(label(decide(state, idle, pull("p9")))).toBe("refuse:locked");
+  if (Phase.guards.ready(state.phase) && Lock.guards.exec(state.phase.lock)) {
+    expect(label(decide(state, observed, serve))).toBe("wait");
+    expect(label(decide(state, observed, preview))).toBe("wait");
+    expect(label(decide(state, observed, restart))).toBe("refuse:locked");
+  }
+
+  if (
+    Phase.guards.ready(state.phase) &&
+    (Lock.guards.commit(state.phase.lock) || Ship.guards.pushing(state.phase.ship))
+  ) {
+    expect(label(decide(state, observed, submit("m9")))).toBe("refuse:locked");
+    expect(label(decide(state, idle, pull("p9")))).toBe(blockedPull(state.phase));
+  }
+
+  if (Phase.guards.ready(state.phase) && state.phase.prompt !== undefined) {
+    expect(label(decide(state, idle, pull("p9")))).toBe("refuse:busy");
   }
 
   if (Phase.guards.pulled(state.phase)) {
@@ -503,20 +859,34 @@ const check = (state: State, observed: Observed) => {
     expect(label(decide(state, observed, write))).toBe("refuse:pulled");
     expect(view(state, observed)._tag).toBe("pulled");
   }
+
+  if (Phase.guards.pulled(state.phase) && state.phase.importing !== undefined) {
+    expect(label(decide(state, observed, reclaim("t9")))).toBe("refuse:locked");
+  }
+
+  if (Phase.guards.deleted(state.phase)) {
+    for (const command of everyCommand) {
+      expect(label(decide(state, observed, command))).toBe("refuse:deleted");
+    }
+  }
 };
 
 it.prop(
-  "any host sequence keeps invariants, the Workspace lock and one writer",
-  [Arbitrary.array(pick, { minLength: 1, maxLength: 60 })],
+  "any host sequence keeps invariants, the Workspace lock, one writer and an owed job",
+  [Arbitrary.array(pick, { minLength: 30, maxLength: 80 })],
   ([steps]) => {
-    for (const start of [initial, ready]) {
+    for (const start of [initial, ready, pulledDown]) {
       let state = start;
 
       for (const step of steps) {
         const before = state;
         const result = apply(state, step);
         state = result.state;
-        reached.add(placement(state));
+
+        for (const name of placements(state)) {
+          reached.add(name);
+        }
+
         check(state, step.observed);
 
         if (result.decision === "append") {
@@ -533,15 +903,20 @@ it.prop(
       }
     }
   },
-  { arbitrary: { runs: 2000 } },
+  { arbitrary: { runs: 1000 }, timeout: 30_000 },
 );
 
-it("the generated sequences reach every lock and ship placement", () => {
+it("the generated sequences reach every phase, lock, ship and pull placement", () => {
   for (const reachedName of [
     "new",
     "cloning",
+    "cloning/prompt",
     "clone_failed",
     "pulled",
+    "pulled/importing",
+    "deleted",
+    "deleted/purged",
+    "ready/prompt",
     "ready/free/idle/live",
     "ready/exec/idle/live",
     "ready/commit/idle/live",
@@ -549,7 +924,66 @@ it("the generated sequences reach every lock and ship placement", () => {
     "ready/free/failed/live",
     "ready/exec/idle/recovering",
     "ready/commit/idle/recovering",
+    "ready/free/pushing/recovering",
+    "ready/commit/pull",
+    "ready/pushing/pull",
   ]) {
     expect(reached, reachedName).toContain(reachedName);
   }
 });
+
+const uiPool: ReadonlyArray<Ui> = [
+  Ui.cases.ready.make({}),
+  Ui.cases.running_turn.make({}),
+  Ui.cases.running_command.make({ command: "npm test" }),
+  Ui.cases.running_command.make({ command: "pnpm build" }),
+  Ui.cases.pr_open.make({ number: 12 }),
+  Ui.cases.settled.make({}),
+];
+
+const pickUi = Arbitrary.map(
+  Arbitrary.schema(Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: uiPool.length - 1 }))),
+  (index) => uiPool[index] ?? Ui.cases.ready.make({}),
+);
+
+const anyIndex = Arbitrary.schema(Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 999 })));
+
+it.prop(
+  "the index row follows every view change and converges under reordered, repeated delivery",
+  [
+    Arbitrary.array(pickUi, { minLength: 1, maxLength: 30 }),
+    Arbitrary.array(anyIndex, { maxLength: 40 }),
+    anyIndex,
+  ],
+  ([uis, deliveries, at]) => {
+    const sent: Array<Published> = [];
+    let last: Published | undefined;
+
+    for (const ui of uis) {
+      const next = publish(last, ui);
+
+      expect(next.rev).toBeGreaterThanOrEqual(last?.rev ?? 0);
+      expect(next.rev > (last?.rev ?? 0)).toBe(
+        last === undefined || JSON.stringify(last.ui) !== JSON.stringify(ui),
+      );
+      expect(next.ui).toEqual(ui);
+      sent.push(next);
+      last = next;
+    }
+
+    const final = sent.at(-1);
+    const order = deliveries.map((index) => sent[index % sent.length]);
+    order.splice(at % (order.length + 1), 0, final);
+
+    let row: Published | undefined;
+
+    for (const incoming of order) {
+      if (incoming !== undefined) {
+        row = keep(row, incoming);
+      }
+    }
+
+    expect(row).toEqual(final);
+  },
+  { arbitrary: { runs: 500 } },
+);
