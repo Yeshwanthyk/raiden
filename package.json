@@ -6,14 +6,14 @@
   "scripts": {
     "dev": "vite dev",
     "build": "vite build",
-    "deploy:dev": "CLOUDFLARE_ENV=dev vite build && wrangler deploy",
+    "deploy:dev": "CLOUDFLARE_ENV=dev vite build && wrangler deploy && node --experimental-strip-types --no-warnings deploy/access.ts",
     "deploy:prod": "CLOUDFLARE_ENV=prod vite build && wrangler deploy",
     "types": "wrangler types env.d.ts --include-runtime false --env-file /dev/null > /dev/null",
     "fmt": "oxfmt --disable-nested-config --write .",
     "fmt:check": "oxfmt --disable-nested-config --check .",
     "lint": "pnpm -s types && oxlint --disable-nested-config && pnpm -s vendor:check",
     "vendor:check": "node --experimental-strip-types --no-warnings scripts/check-vendor.ts",
-    "typecheck": "pnpm -s types && tsc -p tsconfig.json && tsc -p .agents/skills/verify-raiden/scripts",
+    "typecheck": "pnpm -s types && tsc -p tsconfig.json && tsc -p .agents/skills/verify-raiden/scripts && tsc -p deploy",
     "verify": "node --experimental-strip-types --no-warnings .agents/skills/verify-raiden/scripts/verify.ts",
     "test": "vitest run",
     "check": "pnpm -s fmt:check && pnpm -s lint && pnpm -s typecheck && pnpm -s test"

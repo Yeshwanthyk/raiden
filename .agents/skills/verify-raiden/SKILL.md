@@ -1,6 +1,6 @@
 ---
 name: verify-raiden
-description: Verify the raiden Worker end to end over HTTP, WebSocket and a headless browser (health and version, the UI shell, a Session Durable Object ping and live snapshot, one real Workers AI chat that streams, reloads, applies an Idempotency-Key once and finishes a turn across a SIGKILL of the dev server, Access and cross-site refusals), locally against `pnpm dev` or against the deployed `raiden-dev` stage. Use after any change to `wrangler.jsonc`, `vite.config.ts`, `src/worker.ts`, `src/access/`, or a Durable Object, and before calling a plan step done.
+description: Verify the raiden Worker end to end over HTTP, WebSocket and a headless browser (health and version, the UI shell, a Session Durable Object ping and live snapshot, one real Workers AI chat that streams, reloads, applies an Idempotency-Key once and finishes a turn across a SIGKILL of the dev server or a real redeploy of the stage, Access and cross-site refusals), locally against `pnpm dev` or against the deployed `raiden-dev` stage. Use after any change to `wrangler.jsonc`, `vite.config.ts`, `src/worker.ts`, `src/access/`, or a Durable Object, and before calling a plan step done.
 ---
 
 # Verify raiden
@@ -26,22 +26,27 @@ group, and waits up to 60 s for `GET /api/health` to answer 200. Dev admission c
 script copies `.dev.vars.example` as scaffolding and deletes it at cleanup. An existing
 `.dev.vars` is used as is and never touched.
 
-Stage (`raiden-dev`, deployed with `pnpm deploy:dev`; this skill does not deploy):
+Stage (`raiden-dev`, set up with `pnpm deploy:dev`, see `docs/setup.md`):
 
 ```sh
-RAIDEN_URL=https://<raiden-dev host> CF_ACCESS_CLIENT_ID=<id> CF_ACCESS_CLIENT_SECRET=<secret> pnpm verify --stage dev
+cloudflared access login https://raiden-dev.yeshyendamuri.dev
+. work/dev-env.sh
+CLOUDFLARE_API_TOKEN=$(security find-generic-password -s scotty-cloudflare -w) pnpm verify --stage dev
 ```
 
-It needs an Access application in front of `raiden-dev`, a service token that application
-allows, and the Worker secrets `ACCESS_TEAM_DOMAIN`, `ACCESS_AUD` and `ACCESS_EMAILS`. Missing
-any of the three variables, it exits 3 and drives nothing. Never `--stage prod`; the script
-refuses any stage but `dev`.
+It reads the owner's Access token with `cloudflared access token -app=$RAIDEN_URL` and sends it
+as the `cf-access-token` header (fetch and WebSocket) and the `CF_Authorization` cookie
+(Chromium). Without `RAIDEN_URL`, the Cloudflare token and account id, or an Access token, it
+exits 3 and drives nothing; with no Access token the message is
+`run cloudflared access login <url>`. The `redeploy-mid-turn` step runs `wrangler deploy` of the
+checked-out branch to `raiden-dev`, and refuses unless the build names `raiden-dev`. Never
+`--stage prod`; the script refuses any stage but `dev`.
 
 ## Doctor
 
 Step `01 doctor-health`: `GET /api/health` answers 200 with `{ name: "raiden", version: { id,
 tag, timestamp } }`, decoded with Schema. Locally that proves the Worker is up and dev admission
-works; on the stage it also proves the service token passes Access and the Worker's own JWT
+works; on the stage it also proves the owner's token passes Access and the Worker's own JWT
 check. It proves nothing about Durable Objects.
 
 ## Drive
@@ -66,13 +71,15 @@ PID and port, and whether `.dev.vars` was scaffolded), and `dev.log` (the dev se
 `work/` is never committed. A pass needs the action and the state it caused read back through a
 second request: `03 ping-http` reads the count back on its second ping, `08 chat-reload` rebuilds
 the transcript from a fresh snapshot, and `09 submit-idempotent` reads the entry count back from
-the live view. `chat.png` is a screenshot of the chat after the reload. Evidence never holds the Access service token: it goes in request headers only.
+the live view. `chat.png` is a screenshot of the chat after the reload. Evidence never holds the
+Access token: it goes in request headers and the browser cookie only. A stage run adds
+`build.log`, `deploy.log` and `tail.log` from `redeploy-mid-turn`.
 
 Recorded local run, 2026-11-20 (wrangler 4.166.0, workerd 1.20261119.1,
 `@cf/deepseek-ai/deepseek-v4.1-flash-1017`):
 
 ```text
-launch pnpm dev pid 56395 on http://localhost:53456
+launch pnpm dev pid 67428 on http://localhost:54079
 pass 01 doctor-health
 pass 02 ui-shell
 pass 03 ping-http
@@ -89,17 +96,17 @@ pass 13 chat-two-contexts
 pass 14 phone-layout
 pass 15 list-turn-not-behind-title
 pass 16 list-no-rollback
-launch pnpm dev pid 57427 on http://localhost:53456
+launch pnpm dev pid 68237 on http://localhost:54079
 pass 17 restart-mid-turn
+unrun redeploy-mid-turn: only a stage is redeployed
 pass 18 cleanup
-passed · evidence work/verify/20261120T225504Z-56387
+passed · unrun: redeploy-mid-turn · evidence work/verify/20261120T225951Z-67419
 ```
 
 Scratch breaks: with `operationId` dropped from the submit in `src/session/object.ts`, the same
 run printed `failed: submit-idempotent` and exited 1; with `restart-mid-turn` waiting for the turn
-to settle before the kill, it printed `failed: restart-mid-turn` (`busyWhenReopened: false`). The stage mode has not run: no
-Cloudflare or Access token was available. On a stage, `restart-mid-turn` prints `unrun` and is
-listed under `unrun` in `summary.json`.
+to settle before the kill, it printed `failed: restart-mid-turn` (`busyWhenReopened: false`). Locally `redeploy-mid-turn` prints `unrun`; on a stage
+`restart-mid-turn` does. Both are listed under `unrun` in `summary.json`.
 
 ## Cleanup
 

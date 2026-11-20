@@ -80,3 +80,6 @@ with the phone rule that hides `.sidebar` on the chat route removed, `14` record
 - Home's tables have no migrations before its first release. Local state from an older schema
   (for example `creates` without `body`) makes every `POST /api/sessions` answer 500 and steps 10
   to 16 time out on `/s/<id>`; move `.wrangler/state/v3/do/raiden-Home` aside and rerun.
+- Steps 10 to 16 run in both modes. On `--stage dev` they create `verify/alpha-<pid>`,
+  `verify/beta-<pid>` and `verify/gamma-<pid>` rows in the stage's Home, which stay: nothing
+  deletes a session yet.
