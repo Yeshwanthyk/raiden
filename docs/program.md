@@ -16,3 +16,10 @@ Coordinator: the parent thread. Each unit runs in its own child thread and workt
 | F2. Model fixes from the challenge        | Opus 5.5 high                                  | `docs/model.md`, `src/session/`                           | challenge        | done: 124 tests, 17 planted breaks caught                                |
 | H. Deploy raiden-dev (reuse scotty setup) | Opus 5.5 high                                  | `deploy/`, dev env, verify stage-dev                      | chunk 1          | running                                                                  |
 | Chunks 1–8                                | Opus 5.5 each, reviewed by a separate Opus 5.5 | per chunk                                                 | F, G, spikes     | chunk 1 running                                                          |
+
+Deferred from the chunk 1 review, each assigned to a later chunk:
+
+- Typed error contract for session commands (`NoKey`, `BadBody`, `SubmitFailed` with refusals, per `docs/shape.md:116`); the composer shows only the message.
+- Move `Conversation`/`transcript` into `src/protocol/` and memoize it in the chat.
+- Reconnect at once after a rev gap (close code 4000).
+- `SubmitBody.text`: non-blank and a max length.
