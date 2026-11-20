@@ -420,7 +420,10 @@ const drive = async (
 
       return {
         ok:
-          usersSaying(model, PROMPTS.restart) === 1 && answer !== "" && model.failure === undefined,
+          opened.busy &&
+          usersSaying(model, PROMPTS.restart) === 1 &&
+          answer !== "" &&
+          model.failure === undefined,
         detail: {
           streamedBeforeKill: streamed,
           killedAt,

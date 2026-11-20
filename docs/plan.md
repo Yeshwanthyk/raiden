@@ -61,8 +61,8 @@ Each chunk ends deployed to a dev stage and proved there. S1–S3 are spikes tha
 
 ### 4. Running code (after 3 and S1)
 
-- Do: register `worker-shell` (default) + `container` backends with plain-language descriptions so the model picks the right one. Stream exec output into the transcript. Expose the container's dev-server port only if S1 showed a way.
-- Proof: "run the tests" on the test repo runs in the container and passes; kill the container and the next command starts a new one with the files intact.
+- Do: register `worker-shell` (default) + `container` backends with plain-language descriptions so the model picks the right one. Stream exec output into the transcript. A `serve` mode runs a dev server with no lock and no pull-back: the host calls `Workspace.push()` before it starts and before each preview or screenshot, and files the server writes stay in the container, which the tool tells the agent (`docs/model.md` §Serve mode). The container tool and `serve` are registered only where the stage has containers, so this chunk's container parts are proved on `raiden-dev`.
+- Proof (`raiden-dev`): "run the tests" on the test repo runs in the container and passes; kill the container and the next command starts a new one with the files intact; "start the dev server" serves on 5173 and the preview tab shows a file edited after it started.
 
 ### 5. Model login (after S2; independent of 3–4)
 
@@ -71,12 +71,12 @@ Each chunk ends deployed to a dev stage and proved there. S1–S3 are spikes tha
 
 ### 6. Screenshots, video, images (after 3)
 
-- Do: R2 bucket for session files. Pasted images become pi `ImageContent`. A `screenshot` tool uses Cloudflare Browser Run (port ky `src/browse/browse.ts`, 289 lines, no logins), a dev-server URL if S1 allows, otherwise a public URL. Recordings follow ky `src/files/media.ts`. Inline tiles in the transcript.
+- Do: R2 bucket for session files. Pasted images become pi `ImageContent`, fitted so one message's images stay under the 8 MB Durable Object row limit after base64 (Cloudflare DO limits page; pi-durable fits each image to 2000 px and 4.5 MiB, `tools/image-processor.d.ts:3-10`, but not the total); originals go to R2. A `screenshot` tool uses Cloudflare Browser Run (port ky `src/browse/browse.ts`, 289 lines, no logins) on the `serve` dev server after a `Workspace.push()`, otherwise a public URL. Recordings follow ky `src/files/media.ts`. Inline tiles in the transcript.
 - Proof: "screenshot example.com" shows inline; a pasted screenshot is described correctly by the model; a recorded clip plays inline.
 
 ### 7. Pull down and continue (after 3 and S3)
 
-- Do: CLI `raiden pull <id>`: `git fetch` + checkout `raiden/<id>`, then the transcript as a pi CLI session if S3 passed, otherwise as markdown. Also `raiden push` (a local pi session goes in as a new Session DO) if S3 passed in that direction.
+- Do: CLI `raiden pull <id>`: `git fetch` + checkout `raiden/<id>`, then the transcript as a pi CLI session if S3 passed, otherwise as markdown. Pull first commits and pushes the cloud's changes to `raiden/<id>` (ship without a PR) and only then marks the session pulled. Also `raiden push`: the local pi session is imported into the same Session DO, keyed by the pull id and a payload hash, with the S3 `cliId ↔ entryId` map (`docs/model.md` §Pull and push).
 - Proof: pull a cloud session; `pi --session <id>` shows the cloud turns and continues locally (or the markdown fallback is there).
 
 ### 8. UI polish (after 1; ongoing)
@@ -109,9 +109,9 @@ S1, S2, S3 in parallel → 1 (+ V1 created) → 2 → V2 model → 3 → {4 (+ V
 - **Doctor (read-only):** the stage URL answers behind Access with the service token; the Home DO answers; Vault has a GitHub token and at least one model; the fixture repo is reachable.
 - **Drive:** the UI through Playwright (new session, prompt, watch the stream, open the diff panel, Ship), plus the WebSocket/HTTP API for checks that need no UI.
 - **Fixture:** a dedicated GitHub repo `raiden-fixture` (small Vite + React app with one passing test), so PRs and branches never touch real work. Cleanup deletes the `raiden/<id>` branches, PRs and sessions the run created, by id.
-- **Feature map** (`features/README.md`), one recipe per chunk proof: chat-survives-redeploy (1), sidebar-two-sessions (2), edit-to-PR (3), run-tests-in-container (4), model-login (5), screenshot-inline (6), pull-down (7).
+- **Feature map** (`features/README.md`), one recipe per chunk proof: chat-survives-restart (1), sidebar-two-sessions (2), edit-to-PR (3), run-tests-in-container (4), model-login (5), screenshot-inline (6), pull-down (7).
 - **Every chunk's "Proof" above is that chunk's recipe passing through `verify-raiden`**, with its evidence (screenshots, PR URL, frames) kept under `verify-raiden/runs/<date>/`.
-- Done when one recipe (chat-survives-redeploy) passes end to end cold, and cleanup leaves no owned sessions or branches.
+- Done when one recipe (chat-survives-restart) passes end to end cold, and cleanup leaves no owned sessions or branches.
 
 ### V2. Invariants model (invariants, Model branch; written before chunk 3, updated at 4 and 7)
 

@@ -4,8 +4,8 @@ const Key = Schema.String;
 
 export const Lock = Schema.TaggedUnion({
   free: {},
-  exec: { exec: Schema.String },
-  commit: { ship: Key },
+  exec: { exec: Schema.String, command: Schema.String },
+  commit: { ship: Key, machine: Schema.optional(Schema.String) },
 });
 
 export const ShipFailure = Schema.Literals([
@@ -18,7 +18,7 @@ export const ShipFailure = Schema.Literals([
 
 export const Ship = Schema.TaggedUnion({
   idle: {},
-  pushing: { ship: Key, head: Schema.String },
+  pushing: { ship: Key, head: Schema.String, machine: Schema.optional(Schema.String) },
   failed: { ship: Key, reason: ShipFailure },
 });
 
@@ -28,26 +28,42 @@ export const Pr = Schema.Struct({
   head: Schema.String,
 });
 
+export const Prompt = Schema.Struct({ text: Schema.String, operationId: Key });
+
+export const Import = Schema.Struct({ key: Key, hash: Schema.String });
+
 const Bound = { repo: Schema.String, branch: Schema.String };
+
+const Waiting = { prompt: Schema.optional(Prompt) };
 
 export const Phase = Schema.TaggedUnion({
   new: {},
-  cloning: { ...Bound, attempt: Schema.Number },
+  cloning: { ...Bound, ...Waiting, attempt: Schema.Number },
   clone_failed: {
     ...Bound,
+    ...Waiting,
     attempt: Schema.Number,
     reason: Schema.String,
     retryable: Schema.Boolean,
   },
   ready: {
     ...Bound,
-    head: Schema.String,
+    ...Waiting,
+    base: Schema.String,
     lock: Lock,
     ship: Ship,
     pr: Schema.optional(Pr),
     recovering: Schema.Boolean,
   },
-  pulled: { ...Bound, head: Schema.String, pr: Schema.optional(Pr), pull: Key },
+  pulled: {
+    ...Bound,
+    base: Schema.String,
+    pr: Schema.optional(Pr),
+    pull: Key,
+    machine: Schema.String,
+    importing: Schema.optional(Import),
+  },
+  deleted: { purged: Schema.Boolean },
 });
 
 export const State = Schema.Struct({
@@ -64,35 +80,47 @@ export const initial: State = { keys: [], phase: Phase.cases.new.make({}) };
 export const ExecOutcome = Schema.Literals(["pulled", "lost"]);
 
 export const Event = Schema.TaggedUnion({
-  created: { ...Bound, key: Key },
+  created: { ...Bound, ...Waiting, key: Key },
   cloned: { head: Schema.String },
   clone_failed: { reason: Schema.String, retryable: Schema.Boolean },
   clone_retried: { key: Key },
-  exec_started: { exec: Schema.String },
+  drained: { operationId: Key },
+  exec_started: { exec: Schema.String, command: Schema.String },
   exec_ended: { exec: Schema.String, outcome: ExecOutcome },
-  ship_started: { key: Key },
+  ship_started: { key: Key, machine: Schema.optional(Schema.String) },
   ship_committed: { key: Key, head: Schema.String },
   ship_opened: { key: Key, pr: Pr },
   ship_failed: { key: Key, reason: ShipFailure },
-  pulled: { key: Key },
+  pulled: { key: Key, head: Schema.String },
   reclaimed: { key: Key },
-  pushed: { key: Key, pull: Key, head: Schema.String },
+  push_started: { key: Key, pull: Key, hash: Schema.String },
+  pushed: { key: Key, head: Schema.String },
   woke: { busy: Schema.Boolean },
   recovered: {},
+  deleted: { key: Key },
+  purged: {},
 });
 
 export type Event = typeof Event.Type;
 
+export const SandboxAction = Schema.Literals(["stop", "restart"]);
+
 export const Command = Schema.TaggedUnion({
-  create: { ...Bound, key: Key },
+  create: { ...Bound, ...Waiting, key: Key },
   retry_clone: { key: Key },
   submit: { key: Key },
+  stop: {},
+  set_model: { model: Schema.String },
   write: {},
-  exec: { exec: Schema.String },
+  exec: { exec: Schema.String, command: Schema.String },
+  serve: { command: Schema.String },
+  preview: {},
+  sandbox: { action: SandboxAction },
   ship: { key: Key },
-  pull: { key: Key },
+  pull: { key: Key, machine: Schema.String },
   reclaim: { key: Key },
-  push: { key: Key, pull: Key, head: Schema.String },
+  push: { key: Key, pull: Key, hash: Schema.String },
+  delete: { key: Key },
 });
 
 export type Command = typeof Command.Type;
@@ -100,7 +128,8 @@ export type Command = typeof Command.Type;
 export const Observed = Schema.Struct({
   busy: Schema.Boolean,
   answered: Schema.Boolean,
-  dirty: Schema.Boolean,
+  changes: Schema.Boolean,
+  ahead: Schema.Boolean,
   failure: Schema.optional(Schema.String),
 });
 
@@ -116,6 +145,7 @@ export const Refusal = Schema.Literals([
   "not_pulled",
   "already_pulled",
   "stale",
+  "deleted",
 ]);
 
 export const Decision = Schema.TaggedUnion({
@@ -128,18 +158,37 @@ export const Decision = Schema.TaggedUnion({
 
 export type Decision = typeof Decision.Type;
 
+export const Job = Schema.Literals([
+  "clone",
+  "drain",
+  "exec_deadline",
+  "commit",
+  "push",
+  "reconcile",
+  "import",
+  "purge",
+]);
+
 export const Ui = Schema.TaggedUnion({
   new: {},
   cloning: {},
   ready: {},
   running_turn: {},
-  running_command: {},
+  running_command: { command: Schema.String },
   settled: {},
   shipping: {},
-  pr_open: {},
-  pulled: {},
+  pr_open: { number: Schema.Number },
+  pulled: { machine: Schema.String },
   resuming: {},
-  error: { cause: Schema.Literals(["clone", "run", "ship"]), detail: Schema.String },
+  error: {
+    cause: Schema.Literals(["clone", "sign_in", "blocked", "run", "ship"]),
+    detail: Schema.String,
+  },
+  deleted: {},
 });
 
 export type Ui = typeof Ui.Type;
+
+export const Published = Schema.Struct({ rev: Schema.Number, ui: Ui });
+
+export type Published = typeof Published.Type;

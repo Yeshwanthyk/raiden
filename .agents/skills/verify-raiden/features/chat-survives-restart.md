@@ -1,4 +1,4 @@
-# Chat survives redeploy
+# Chat survives restart
 
 One chat with the real model, Workers AI `@cf/deepseek-ai/deepseek-v4.1-flash-1017` through
 `PiHarness`, streams its answer, keeps its transcript, applies each message once, and finishes
@@ -15,8 +15,9 @@ a turn that the Worker died in the middle of.
   `accepted: true` once and `accepted: false` on every retry, during and after the turn; the
   transcript holds one user entry and one answer.
 - C4: when the dev server is killed with SIGKILL while text is streaming and started again on
-  the same port and `.wrangler` state, the turn finishes with no submit or retry from any
-  client. One user entry, a non-empty answer, no `runFailure`.
+  the same port and `.wrangler` state, the turn is still running when the live view reopens and
+  then finishes with no submit or retry from any client. One user entry, a non-empty answer, no
+  `runFailure`. A turn that settled before the kill fails the step.
 
 ## User entry points
 
@@ -38,7 +39,8 @@ a turn that the Worker died in the middle of.
 4. `10 restart-mid-turn`, local only: on `<run>-restart`, submit and watch the live view until
    streamed text is non-empty; SIGKILL the dev server's process group; wait for the port to
    close; start `pnpm dev` again on the same port; open a new read-only live socket. Expect
-   the turn to settle with one user entry and an answer.
+   its first view to be busy (the turn did not finish before the kill), then the turn to settle
+   with one user entry and an answer.
 
 ## Proof
 
@@ -48,8 +50,10 @@ receipts and the counts; `10-restart-mid-turn.json` holds the text streamed befo
 the kill, restart and finish times, whether the reopened view was still busy, and the answer.
 `dev-restarted.log` is the second server's output.
 
-With `operationId` dropped from the submit in `src/session/object.ts` as a scratch break,
-`09 submit-idempotent` failed with three accepted receipts, two user entries and two answers.
+Scratch breaks seen red: with `operationId` dropped from the submit in `src/session/object.ts`,
+`09 submit-idempotent` failed with three accepted receipts, two user entries and two answers;
+with the step waiting for the turn to settle before the kill, `10 restart-mid-turn` failed on
+`busyWhenReopened: false`.
 
 ## Gotchas
 
@@ -62,4 +66,4 @@ With `operationId` dropped from the submit in `src/session/object.ts` as a scrat
 - Up to about a second of streamed text from before the kill can be generated again (S2); the
   step checks the settled answer, not that the stream continued from the same character.
 - `--stage dev` runs C1 to C3 and reports `restart-mid-turn` as unrun: a stage cannot be killed
-  from here.
+  from here. A redeploy of `raiden-dev` mid-turn is a separate step on the stage, not this one.

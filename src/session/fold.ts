@@ -1,7 +1,10 @@
-import type { Observed, Refusal, State } from "./state.ts";
+import { Schema } from "effect";
+import type { ExecOutcome, Job, Observed, Published, Refusal, State } from "./state.ts";
 import { Command, Decision, Event, Lock, Phase, Ship, Ui } from "./state.ts";
 
 type Ready = typeof Phase.cases.ready.Type;
+
+type Bound = { readonly repo: string; readonly branch: string };
 
 const free = Lock.cases.free.make({});
 const idle = Ship.cases.idle.make({});
@@ -27,8 +30,30 @@ const inReady = (state: State, update: (ready: Ready) => Phase | undefined, key?
 const quiet = (ready: Ready) =>
   Lock.guards.free(ready.lock) && !Ship.guards.pushing(ready.ship) && !ready.recovering;
 
-const opened = (repo: string, branch: string, head: string, pr: Ready["pr"]) =>
-  Phase.cases.ready.make({ repo, branch, head, pr, lock: free, ship: idle, recovering: false });
+const shipping = (ready: Ready) =>
+  Lock.guards.commit(ready.lock) || Ship.guards.pushing(ready.ship);
+
+const opened = (bound: Bound, base: string, pr: Ready["pr"], prompt?: Ready["prompt"]) =>
+  Phase.cases.ready.make({
+    repo: bound.repo,
+    branch: bound.branch,
+    base,
+    pr,
+    prompt,
+    lock: free,
+    ship: idle,
+    recovering: false,
+  });
+
+const cut = (phase: typeof Phase.cases.cloning.Type, reason: string, retryable: boolean) =>
+  Phase.cases.clone_failed.make({
+    repo: phase.repo,
+    branch: phase.branch,
+    prompt: phase.prompt,
+    attempt: phase.attempt,
+    reason,
+    retryable,
+  });
 
 export const fold: (state: State, event: Event) => State = (state, event) => {
   const phase = state.phase;
@@ -38,27 +63,21 @@ export const fold: (state: State, event: Event) => State = (state, event) => {
       Phase.guards.new(phase)
         ? to(
             state,
-            Phase.cases.cloning.make({ repo: created.repo, branch: created.branch, attempt: 1 }),
+            Phase.cases.cloning.make({
+              repo: created.repo,
+              branch: created.branch,
+              prompt: created.prompt,
+              attempt: 1,
+            }),
             created.key,
           )
         : state,
     cloned: (cloned) =>
       Phase.guards.cloning(phase)
-        ? to(state, opened(phase.repo, phase.branch, cloned.head, undefined))
+        ? to(state, opened(phase, cloned.head, undefined, phase.prompt))
         : state,
     clone_failed: (failed) =>
-      Phase.guards.cloning(phase)
-        ? to(
-            state,
-            Phase.cases.clone_failed.make({
-              repo: phase.repo,
-              branch: phase.branch,
-              attempt: phase.attempt,
-              reason: failed.reason,
-              retryable: failed.retryable,
-            }),
-          )
-        : state,
+      Phase.guards.cloning(phase) ? to(state, cut(phase, failed.reason, failed.retryable)) : state,
     clone_retried: (retried) =>
       Phase.guards.clone_failed(phase) && phase.retryable
         ? to(
@@ -66,15 +85,25 @@ export const fold: (state: State, event: Event) => State = (state, event) => {
             Phase.cases.cloning.make({
               repo: phase.repo,
               branch: phase.branch,
+              prompt: phase.prompt,
               attempt: phase.attempt + 1,
             }),
             retried.key,
           )
         : state,
+    drained: (drained) =>
+      inReady(state, (ready) =>
+        ready.prompt?.operationId === drained.operationId
+          ? { ...ready, prompt: undefined }
+          : undefined,
+      ),
     exec_started: (started) =>
       inReady(state, (ready) =>
         Lock.guards.free(ready.lock)
-          ? { ...ready, lock: Lock.cases.exec.make({ exec: started.exec }) }
+          ? {
+              ...ready,
+              lock: Lock.cases.exec.make({ exec: started.exec, command: started.command }),
+            }
           : undefined,
       ),
     exec_ended: (ended) =>
@@ -88,7 +117,11 @@ export const fold: (state: State, event: Event) => State = (state, event) => {
         state,
         (ready) =>
           Lock.guards.free(ready.lock) && !Ship.guards.pushing(ready.ship)
-            ? { ...ready, lock: Lock.cases.commit.make({ ship: started.key }), ship: idle }
+            ? {
+                ...ready,
+                lock: Lock.cases.commit.make({ ship: started.key, machine: started.machine }),
+                ship: idle,
+              }
             : undefined,
         started.key,
       ),
@@ -98,14 +131,20 @@ export const fold: (state: State, event: Event) => State = (state, event) => {
           ? {
               ...ready,
               lock: free,
-              ship: Ship.cases.pushing.make({ ship: committed.key, head: committed.head }),
+              ship: Ship.cases.pushing.make({
+                ship: committed.key,
+                head: committed.head,
+                machine: ready.lock.machine,
+              }),
             }
           : undefined,
       ),
     ship_opened: (shipped) =>
       inReady(state, (ready) =>
-        Ship.guards.pushing(ready.ship) && ready.ship.ship === shipped.key
-          ? { ...ready, ship: idle, pr: shipped.pr }
+        Ship.guards.pushing(ready.ship) &&
+        ready.ship.ship === shipped.key &&
+        ready.ship.machine === undefined
+          ? { ...ready, ship: idle, pr: shipped.pr, base: ready.ship.head }
           : undefined,
       ),
     ship_failed: (failed) =>
@@ -121,42 +160,42 @@ export const fold: (state: State, event: Event) => State = (state, event) => {
           : undefined;
       }),
     pulled: (pulled) =>
-      inReady(
-        state,
-        (ready) =>
-          quiet(ready)
-            ? Phase.cases.pulled.make({
-                repo: ready.repo,
-                branch: ready.branch,
-                head: ready.head,
-                pr: ready.pr,
-                pull: pulled.key,
-              })
-            : undefined,
-        pulled.key,
+      inReady(state, (ready) =>
+        Ship.guards.pushing(ready.ship) &&
+        ready.ship.ship === pulled.key &&
+        ready.ship.machine !== undefined &&
+        Lock.guards.free(ready.lock) &&
+        !ready.recovering &&
+        ready.prompt === undefined
+          ? Phase.cases.pulled.make({
+              repo: ready.repo,
+              branch: ready.branch,
+              base: pulled.head,
+              pr: ready.pr,
+              pull: pulled.key,
+              machine: ready.ship.machine,
+            })
+          : undefined,
       ),
     reclaimed: (reclaimed) =>
-      Phase.guards.pulled(phase)
-        ? to(state, opened(phase.repo, phase.branch, phase.head, phase.pr), reclaimed.key)
+      Phase.guards.pulled(phase) && phase.importing === undefined
+        ? to(state, opened(phase, phase.base, phase.pr), reclaimed.key)
+        : state,
+    push_started: (started) =>
+      Phase.guards.pulled(phase) && phase.pull === started.pull && phase.importing === undefined
+        ? to(state, { ...phase, importing: { key: started.key, hash: started.hash } }, started.key)
         : state,
     pushed: (pushed) =>
-      Phase.guards.pulled(phase) && phase.pull === pushed.pull
-        ? to(state, opened(phase.repo, phase.branch, pushed.head, phase.pr), pushed.key)
+      Phase.guards.pulled(phase) && phase.importing?.key === pushed.key
+        ? to(state, opened(phase, pushed.head, phase.pr))
         : state,
     woke: (woke) =>
       Phase.guards.cloning(phase)
-        ? to(
-            state,
-            Phase.cases.clone_failed.make({
-              repo: phase.repo,
-              branch: phase.branch,
-              attempt: phase.attempt,
-              reason: "interrupted",
-              retryable: true,
-            }),
-          )
+        ? to(state, cut(phase, "interrupted", true))
         : inReady(state, (ready) =>
-            woke.busy || !Lock.guards.free(ready.lock) ? { ...ready, recovering: true } : undefined,
+            woke.busy || !Lock.guards.free(ready.lock) || Ship.guards.pushing(ready.ship)
+              ? { ...ready, recovering: true }
+              : undefined,
           ),
     recovered: () =>
       inReady(state, (ready) =>
@@ -164,6 +203,14 @@ export const fold: (state: State, event: Event) => State = (state, event) => {
           ? { ...ready, recovering: false }
           : undefined,
       ),
+    deleted: (deleted) =>
+      Phase.guards.deleted(phase)
+        ? state
+        : to(state, Phase.cases.deleted.make({ purged: false }), deleted.key),
+    purged: () =>
+      Phase.guards.deleted(phase) && !phase.purged
+        ? to(state, Phase.cases.deleted.make({ purged: true }))
+        : state,
   });
 };
 
@@ -178,19 +225,31 @@ export const decide: (state: State, observed: Observed, command: Command) => Dec
   const phase = state.phase;
   const seen = (key: string) => state.keys.includes(key);
 
+  if (Phase.guards.deleted(phase)) {
+    return Command.guards.delete(command) ? duplicate : refuse("deleted");
+  }
+
   const shippable = (ready: Ready) => {
-    if (observed.busy) {
+    if (observed.busy || ready.prompt !== undefined) {
       return refuse("busy");
     }
 
     return quiet(ready) ? undefined : refuse("locked");
   };
 
+  const container = (busy: Decision) =>
+    Phase.guards.ready(phase) ? (Lock.guards.exec(phase.lock) ? busy : go) : gate(phase);
+
   return Command.match(command, {
     create: (create) => {
       if (Phase.guards.new(phase)) {
         return append(
-          Event.cases.created.make({ repo: create.repo, branch: create.branch, key: create.key }),
+          Event.cases.created.make({
+            repo: create.repo,
+            branch: create.branch,
+            prompt: create.prompt,
+            key: create.key,
+          }),
         );
       }
 
@@ -207,7 +266,15 @@ export const decide: (state: State, observed: Observed, command: Command) => Dec
         ? append(Event.cases.clone_retried.make({ key: retry.key }))
         : refuse("not_failed");
     },
-    submit: () => (Phase.guards.ready(phase) ? go : gate(phase)),
+    submit: () => {
+      if (!Phase.guards.ready(phase)) {
+        return gate(phase);
+      }
+
+      return shipping(phase) ? refuse("locked") : go;
+    },
+    stop: () => (Phase.guards.ready(phase) ? go : gate(phase)),
+    set_model: () => (Phase.guards.pulled(phase) ? refuse("pulled") : go),
     write: () => {
       if (!Phase.guards.ready(phase)) {
         return gate(phase);
@@ -221,9 +288,12 @@ export const decide: (state: State, observed: Observed, command: Command) => Dec
       }
 
       return Lock.guards.free(phase.lock)
-        ? append(Event.cases.exec_started.make({ exec: exec.exec }))
+        ? append(Event.cases.exec_started.make({ exec: exec.exec, command: exec.command }))
         : wait;
     },
+    serve: () => container(wait),
+    preview: () => container(wait),
+    sandbox: () => container(refuse("locked")),
     ship: (ship) => {
       if (seen(ship.key)) {
         return duplicate;
@@ -248,16 +318,23 @@ export const decide: (state: State, observed: Observed, command: Command) => Dec
         return gate(phase);
       }
 
-      return shippable(phase) ?? append(Event.cases.pulled.make({ key: pull.key }));
+      return (
+        shippable(phase) ??
+        append(Event.cases.ship_started.make({ key: pull.key, machine: pull.machine }))
+      );
     },
     reclaim: (reclaim) => {
       if (seen(reclaim.key)) {
         return duplicate;
       }
 
-      return Phase.guards.pulled(phase)
+      if (!Phase.guards.pulled(phase)) {
+        return refuse("not_pulled");
+      }
+
+      return phase.importing === undefined
         ? append(Event.cases.reclaimed.make({ key: reclaim.key }))
-        : refuse("not_pulled");
+        : refuse("locked");
     },
     push: (push) => {
       if (seen(push.key)) {
@@ -272,11 +349,30 @@ export const decide: (state: State, observed: Observed, command: Command) => Dec
         return gate(phase);
       }
 
-      return phase.pull === push.pull
-        ? append(Event.cases.pushed.make({ key: push.key, pull: push.pull, head: push.head }))
-        : refuse("stale");
+      if (phase.pull !== push.pull) {
+        return refuse("stale");
+      }
+
+      if (phase.importing !== undefined) {
+        return phase.importing.hash === push.hash ? duplicate : refuse("locked");
+      }
+
+      return append(
+        Event.cases.push_started.make({ key: push.key, pull: push.pull, hash: push.hash }),
+      );
     },
+    delete: (remove) => append(Event.cases.deleted.make({ key: remove.key })),
   });
+};
+
+const failed = (detail: string) => {
+  if (detail.includes("Provider is not configured")) {
+    return Ui.cases.error.make({ cause: "sign_in", detail });
+  }
+
+  return /<html|<!doctype/i.test(detail)
+    ? Ui.cases.error.make({ cause: "blocked", detail: "ChatGPT blocked this request" })
+    : Ui.cases.error.make({ cause: "run", detail });
 };
 
 const readyView = (ready: Ready, observed: Observed) => {
@@ -285,27 +381,27 @@ const readyView = (ready: Ready, observed: Observed) => {
   }
 
   if (Lock.guards.exec(ready.lock)) {
-    return Ui.cases.running_command.make({});
+    return Ui.cases.running_command.make({ command: ready.lock.command });
   }
 
-  if (observed.busy) {
+  if (observed.busy || ready.prompt !== undefined) {
     return Ui.cases.running_turn.make({});
   }
 
-  if (Lock.guards.commit(ready.lock) || Ship.guards.pushing(ready.ship)) {
+  if (shipping(ready)) {
     return Ui.cases.shipping.make({});
   }
 
   if (observed.failure !== undefined) {
-    return Ui.cases.error.make({ cause: "run", detail: observed.failure });
+    return failed(observed.failure);
   }
 
   if (Ship.guards.failed(ready.ship)) {
     return Ui.cases.error.make({ cause: "ship", detail: ready.ship.reason });
   }
 
-  if (ready.pr !== undefined && !observed.dirty) {
-    return Ui.cases.pr_open.make({});
+  if (ready.pr !== undefined && !observed.changes && !observed.ahead) {
+    return Ui.cases.pr_open.make({ number: ready.pr.number });
   }
 
   return observed.answered ? Ui.cases.settled.make({}) : Ui.cases.ready.make({});
@@ -315,10 +411,59 @@ export const view: (state: State, observed: Observed) => Ui = (state, observed) 
   Phase.match(state.phase, {
     new: () => Ui.cases.new.make({}),
     cloning: () => Ui.cases.cloning.make({}),
-    clone_failed: (failed) => Ui.cases.error.make({ cause: "clone", detail: failed.reason }),
+    clone_failed: (cloneFailed) =>
+      Ui.cases.error.make({ cause: "clone", detail: cloneFailed.reason }),
     ready: (ready) => readyView(ready, observed),
-    pulled: () => Ui.cases.pulled.make({}),
+    pulled: (pulled) => Ui.cases.pulled.make({ machine: pulled.machine }),
+    deleted: () => Ui.cases.deleted.make({}),
   });
+
+const when = (holds: boolean, job: typeof Job.Type) => (holds ? [job] : []);
+
+export const owed: (state: State) => ReadonlyArray<typeof Job.Type> = (state) =>
+  Phase.match(state.phase, {
+    new: () => [],
+    cloning: () => when(true, "clone"),
+    clone_failed: () => [],
+    ready: (ready) => [
+      ...when(ready.prompt !== undefined, "drain"),
+      ...when(Lock.guards.exec(ready.lock), "exec_deadline"),
+      ...when(Lock.guards.commit(ready.lock), "commit"),
+      ...when(Ship.guards.pushing(ready.ship), "push"),
+      ...when(ready.recovering, "reconcile"),
+    ],
+    pulled: (pulled) => when(pulled.importing !== undefined, "import"),
+    deleted: (deleted) => when(!deleted.purged, "purge"),
+  });
+
+export const reconcile: (state: State, outcome: typeof ExecOutcome.Type) => ReadonlyArray<Event> = (
+  state,
+  outcome,
+) => {
+  if (!Phase.guards.ready(state.phase) || !state.phase.recovering) {
+    return [];
+  }
+
+  const lock = state.phase.lock;
+
+  return [
+    ...(Lock.guards.exec(lock) ? [Event.cases.exec_ended.make({ exec: lock.exec, outcome })] : []),
+    ...(Lock.guards.commit(lock)
+      ? [Event.cases.ship_failed.make({ key: lock.ship, reason: "interrupted" })]
+      : []),
+    Event.cases.recovered.make({}),
+  ];
+};
+
+const sameUi = Schema.toEquivalence(Ui);
+
+export const publish: (last: Published | undefined, ui: Ui) => Published = (last, ui) =>
+  last !== undefined && sameUi(last.ui, ui) ? last : { rev: (last?.rev ?? 0) + 1, ui };
+
+export const keep: (stored: Published | undefined, incoming: Published) => Published = (
+  stored,
+  incoming,
+) => (stored !== undefined && stored.rev >= incoming.rev ? stored : incoming);
 
 export const invariants: (state: State) => ReadonlyArray<string> = (state) => [
   ...(new Set(state.keys).size === state.keys.length ? [] : ["a command key was applied twice"]),

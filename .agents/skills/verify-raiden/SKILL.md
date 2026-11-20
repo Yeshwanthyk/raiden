@@ -72,7 +72,7 @@ Recorded local run, 2026-11-20 (wrangler 4.166.0, workerd 1.20261119.1,
 `@cf/deepseek-ai/deepseek-v4.1-flash-1017`):
 
 ```text
-launch pnpm dev pid 37267 on http://localhost:64146
+launch pnpm dev pid 36654 on http://localhost:65416
 pass 01 doctor-health
 pass 02 ui-shell
 pass 03 ping-http
@@ -82,14 +82,15 @@ pass 06 cross-site-refused
 pass 07 chat-streams
 pass 08 chat-reload
 pass 09 submit-idempotent
-launch pnpm dev pid 38622 on http://localhost:64146
+launch pnpm dev pid 37633 on http://localhost:65416
 pass 10 restart-mid-turn
 pass 11 cleanup
-passed · evidence work/verify/20261120T211015Z-37211
+passed · evidence work/verify/20261120T213349Z-36646
 ```
 
-With `operationId` dropped from the submit in `src/session/object.ts` as a scratch break, the
-same run printed `failed: submit-idempotent` and exited 1. The stage mode has not run: no
+Scratch breaks: with `operationId` dropped from the submit in `src/session/object.ts`, the same
+run printed `failed: submit-idempotent` and exited 1; with `restart-mid-turn` waiting for the turn
+to settle before the kill, it printed `failed: restart-mid-turn` (`busyWhenReopened: false`). The stage mode has not run: no
 Cloudflare or Access token was available. On a stage, `restart-mid-turn` prints `unrun` and is
 listed under `unrun` in `summary.json`.
 

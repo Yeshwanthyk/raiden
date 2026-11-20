@@ -5,8 +5,9 @@ import type { ConversationWatch } from "@earendil-works/pi-durable";
 import { PiHarness } from "agents/harness/pi";
 import { Lifecycle } from "agents/lifecycle";
 import { createAI } from "agents/models/pi-ai";
-import { Option, Schema } from "effect";
-import { IdempotencyKey, LiveFrame, Op, SubmitBody, View } from "../protocol/session.ts";
+import { Data, Option, Schema } from "effect";
+import { IdempotencyKey, SubmitBody } from "../protocol/session.ts";
+import type { FrameOps } from "../protocol/session.ts";
 
 const MODEL = "@cf/deepseek-ai/deepseek-v4.1-flash-1017";
 
@@ -18,9 +19,14 @@ const keyOf = Schema.decodeUnknownOption(IdempotencyKey);
 
 const bodyOf = Schema.decodeUnknownOption(Schema.fromJsonString(SubmitBody));
 
-const viewOf = Schema.decodeUnknownSync(Schema.fromJsonString(View));
+export const READ_ONLY = "The live socket is read-only.";
 
-const opsOf = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Array(Op)));
+type Outgoing = Data.TaggedEnum<{
+  snapshot: { readonly view: ConversationWatch["value"]; readonly rev: number };
+  ops: { readonly ops: FrameOps; readonly rev: number };
+}>;
+
+const Frame = Data.taggedEnum<Outgoing>();
 
 const refuse = (message: string, status: number) => Response.json({ error: message }, { status });
 
@@ -80,11 +86,7 @@ export class Session extends DurableObject<Env> {
     const live: Live = { watch, rev: 0 };
 
     this.#views.set(socket, live);
-    socket.send(
-      JSON.stringify(
-        LiveFrame.cases.snapshot.make({ view: viewOf(JSON.stringify(watch.value)), rev: live.rev }),
-      ),
-    );
+    socket.send(JSON.stringify(Frame.snapshot({ view: watch.value, rev: live.rev })));
 
     watch.start(async (call) => {
       if (this.#views.get(socket) !== live) {
@@ -92,23 +94,18 @@ export class Session extends DurableObject<Env> {
       }
 
       if (call.kind === "failed") {
-        socket.close(1011, "The live view failed.");
+        void this.#end(socket, 1011, "The live view failed.");
 
         return;
       }
 
       live.rev += 1;
-      socket.send(
-        JSON.stringify(
-          LiveFrame.cases.ops.make({ ops: opsOf(JSON.stringify(call.ops)), rev: live.rev }),
-        ),
-      );
+      socket.send(JSON.stringify(Frame.ops({ ops: call.ops, rev: live.rev })));
     });
 
-    void watch.closed.then(() => {
+    void watch.closed.then(async () => {
       if (this.#views.get(socket) === live) {
-        this.#views.delete(socket);
-        socket.close(1011, "The live view ended.");
+        await this.#end(socket, 1011, "The live view ended.");
       }
     });
   }
@@ -118,6 +115,11 @@ export class Session extends DurableObject<Env> {
 
     this.#views.delete(socket);
     await live?.watch.stop();
+  }
+
+  async #end(socket: WebSocket, code: number, reason: string) {
+    await this.#detach(socket);
+    socket.close(code, reason);
   }
 
   async #submit(request: Request) {
@@ -177,7 +179,7 @@ export class Session extends DurableObject<Env> {
   }
 
   override async webSocketMessage(socket: WebSocket) {
-    socket.close(1008, "The live socket is read-only.");
+    await this.#end(socket, 1008, READ_ONLY);
   }
 
   override async webSocketClose(socket: WebSocket, code: number, reason: string) {

@@ -15,6 +15,7 @@ export default defineConfig({
       {
         plugins: [
           cloudflareTest({
+            remoteBindings: false,
             wrangler: { configPath: "./wrangler.jsonc" },
             miniflare: {
               bindings: { RAIDEN_DEV: "1", RAIDEN_DEV_EMAIL: OWNER, ACCESS_EMAILS: OWNER },
