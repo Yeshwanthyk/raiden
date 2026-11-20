@@ -103,7 +103,7 @@ The state model belongs to its own unit; this table only says how each state loo
 Three rules sit behind the table.
 
 1. The mark is quiet by default. Only working, unseen and failed draw one (`scotty:components/Sidebar.tsx:33`), so a long list reads as a list of titles.
-2. A recovery is one button on the notice: Retry clone, Sign in again (to Settings), Retry turn, or Take back for a pulled session.
+2. A recovery is one button on the notice: Retry clone, Sign in again (to Settings), Retry turn (also on "ChatGPT blocked this request"), or Take back for a pulled session.
 3. A phone and a laptop on the same session show the same stream; neither shows a presence indicator. Offline is the tab title and a held outbox (`ky:ui/online.ts:10`).
 
 ## Flows

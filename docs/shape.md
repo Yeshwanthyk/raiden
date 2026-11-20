@@ -144,7 +144,7 @@ Read rows through `SqliteClient` and a Schema per row (scotty `src/session/log.t
 - _Device rows._ scotty keeps one device row (scotty `src/creds/object.ts:194`, `CHECK (id = 1)`). ky keeps one row per login with its own `poll_at`. Raiden takes ky: the alarm then polls each login on its own schedule, and a retried login doesn't overwrite one in flight.
 - _Vault's home._ ky gives the vault its own DO (ky `src/vault.ts:117`). `docs/decisions.md:6` puts it in `Home`, so raiden keeps ky's tables and methods inside `Home`.
 
-**Known constraint.** chatgpt.com answers Worker egress with 403. ky retries through its container (ky `src/providers/sources/chatgpt.ts:30-60`), and scotty runs the ChatGPT client in the container (scotty `docs/design.md:392`). Spike S2 decides raiden's route.
+**Known constraint.** chatgpt.com answers Worker egress with 403. ky retries through its container (ky `src/providers/sources/chatgpt.ts:30-60`), and scotty runs the ChatGPT client in the container (scotty `docs/design.md:392`). S2 settled the route: ky's container fallback in a separate egress-only container class (`docs/decisions.md`).
 
 ## 6. GitHub through a Worker proxy
 
@@ -241,7 +241,7 @@ scotty groups code by owner (scotty `docs/design.md:18-55`); ky names files by r
 | `src/worker.ts`                   | The entry: `worker(access)`, routing, assets                                                             | ky `src/server.ts:1371`; scotty `src/worker.ts`                                                   |
 | `src/core/edge.ts`                | `Edge`, `Refusable`; the only `Effect.run*` site in `src/`                                               | ky `src/core/edge.ts`                                                                             |
 | `src/access/`                     | `contract.ts` (header, schemas, errors), `access.ts` (`Keys`, `signedIn`), `wiring.ts` (`Access.refuse`) | ky `src/access/`                                                                                  |
-| `src/session/object.ts`           | `Session` DO: harness, workspace, sockets, alarm                                                         | scotty `src/session/object.ts`; ky `src/server.ts:114`                                            |
+| `src/session/object.ts`           | `Session` DO: harness, workspace, sockets, host job                                                      | scotty `src/session/object.ts`; ky `src/server.ts:114`                                            |
 | `src/session/workspace.ts`        | Workspace tools as `ToolRegistration`s with `replay` safe/unsafe                                         | ky `src/workspace.ts:10-150`                                                                      |
 | `src/session/sockets.ts`          | Watch, reattach, frame decode and dispatch                                                               | ky `src/sockets.ts`                                                                               |
 | `src/session/fold.ts`, `state.ts` | Pure state, if `docs/model.md` adds a log                                                                | scotty `src/session/fold.ts`, `log.ts`                                                            |
