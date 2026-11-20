@@ -15,12 +15,24 @@ import { parseArgs } from "node:util";
 import { Option, Schema } from "effect";
 import { chromium } from "playwright-core";
 import type { Page } from "playwright-core";
-import type { Endpoint } from "../../../../src/protocol/client.ts";
-import { decodeFrame, liveUrl, submit } from "../../../../src/protocol/client.ts";
+import type { Endpoint, Origin } from "../../../../src/protocol/client.ts";
+import {
+  createSession,
+  decodeFrame,
+  decodeListFrame,
+  listSessions,
+  listUrl,
+  liveUrl,
+  submit,
+} from "../../../../src/protocol/client.ts";
+import type { Transcript } from "../../../../src/protocol/conversation.ts";
+import { transcript } from "../../../../src/protocol/conversation.ts";
+import { ListFrame } from "../../../../src/protocol/home.ts";
+import { fold } from "../../../../src/protocol/list.ts";
+import type { Rows } from "../../../../src/protocol/list.ts";
 import { advance } from "../../../../src/protocol/live.ts";
+import { Ui } from "../../../../src/session/state.ts";
 import type { Held } from "../../../../src/protocol/live.ts";
-import type { Transcript } from "../../../../src/ui/transcript.ts";
-import { transcript } from "../../../../src/ui/transcript.ts";
 
 const root = join(import.meta.dirname, "..", "..", "..", "..");
 
@@ -74,6 +86,9 @@ const PROMPTS = {
   ui: "In about eighty words, describe how a river reaches the sea.",
   once: "Name three colours of the rainbow.",
   restart: "Write the numbers from one to sixty in words, one per line.",
+  alpha: "In one sentence, explain what a lighthouse does.",
+  beta: "Name two prime numbers greater than ten.",
+  again: "Now say it again in five words.",
   redeploy: "Write the numbers from one to two hundred in words, one per line.",
 } as const;
 
@@ -267,6 +282,109 @@ const firstFrame = (endpoint: Endpoint) =>
     );
   });
 
+const watchList = (origin: Origin) => {
+  const socket = new WebSocket(listUrl(origin), { headers: { ...origin.headers } });
+  const frames: Array<ListFrame> = [];
+  const waiters = new Set<() => void>();
+  let rows: Rows = new Map();
+  let ended: string | undefined;
+
+  const notify = () => {
+    for (const wake of waiters) {
+      wake();
+    }
+  };
+
+  const opened = new Promise<void>((resolve, reject) => {
+    socket.addEventListener("open", () => resolve(), { once: true });
+    socket.addEventListener("error", () => reject(new Error("The list socket failed to open.")), {
+      once: true,
+    });
+  });
+
+  socket.addEventListener("message", (event) => {
+    const frame = decodeListFrame(event.data);
+
+    if (Option.isSome(frame)) {
+      frames.push(frame.value);
+      rows = fold(rows, frame.value);
+    }
+
+    notify();
+  });
+
+  socket.addEventListener("close", () => {
+    ended ??= "The list socket closed.";
+    notify();
+  });
+
+  const until = (label: string, test: (rows: Rows) => boolean, ms = TURN) =>
+    new Promise<Rows>((resolve, reject) => {
+      const done = () => {
+        clearTimeout(timer);
+        waiters.delete(wake);
+      };
+
+      const wake = () => {
+        if (test(rows)) {
+          done();
+          resolve(rows);
+        } else if (ended !== undefined) {
+          done();
+          reject(new Error(`${ended} Waiting for ${label}.`));
+        }
+      };
+
+      const timer = setTimeout(() => {
+        done();
+        reject(new Error(`Timed out waiting for ${label}.`));
+      }, ms);
+
+      waiters.add(wake);
+      wake();
+    });
+
+  return {
+    opened,
+    until,
+    frames: () => frames,
+    close: () => {
+      ended = "Closed by verify.";
+      socket.close();
+    },
+  };
+};
+
+const backwards = (frames: ReadonlyArray<ListFrame>) => {
+  const held = new Map<string, { rev: number; titled: boolean }>();
+  const found: Array<string> = [];
+
+  for (const frame of frames) {
+    if (ListFrame.guards.row(frame)) {
+      const { id, rev, title } = frame.row;
+      const last = held.get(id);
+
+      if (last !== undefined && (rev < last.rev || (last.titled && title === null))) {
+        found.push(`${id}@${rev}`);
+      }
+
+      held.set(id, {
+        rev: Math.max(rev, last?.rev ?? rev),
+        titled: title !== null || (last?.titled ?? false),
+      });
+    }
+  }
+
+  return found;
+};
+
+const brief = (rows: Rows, ids: ReadonlyArray<string>) =>
+  ids.map((id) => {
+    const row = rows.get(id);
+
+    return { id, rev: row?.rev ?? null, title: row?.title ?? null, ui: row?.ui._tag ?? null };
+  });
+
 const answers = (page: Page) => page.locator('.answer[data-role="assistant"]');
 
 const chatSteps = async (
@@ -324,6 +442,328 @@ const chatSteps = async (
       };
     });
   } finally {
+    await browser.close();
+  }
+};
+
+const startSession = async (page: Page, repo: string, text: string) => {
+  await page.getByLabel("Repo").fill(repo);
+  await page.getByLabel("First message").fill(text);
+  await page.getByLabel("First message").press("Enter");
+  await page.waitForURL(/\/s\/[^/]+$/u, { timeout: 30_000 });
+
+  return decodeURIComponent(new URL(page.url()).pathname.split("/").at(-1) ?? "");
+};
+
+const row = (page: Page, id: string) => page.locator(`.session-row[data-session="${id}"]`);
+
+const MARK = "raidenVerifyMark";
+
+const marked = (page: Page) => page.evaluate((key) => Reflect.get(globalThis, key) === true, MARK);
+
+const settledIn = async (page: Page, count: number) => {
+  await answers(page)
+    .nth(count - 1)
+    .waitFor({ timeout: TURN });
+  await page.locator(".live").waitFor({ state: "detached", timeout: TURN });
+
+  return (await answers(page).last().textContent()) ?? "";
+};
+
+const sidebarSteps = async (
+  base: string,
+  headers: Record<string, string>,
+  cookies: ReadonlyArray<Cookie>,
+) => {
+  const origin = { base, headers } satisfies Origin;
+  const alpha = `verify/alpha-${process.pid}`;
+  const beta = `verify/beta-${process.pid}`;
+  const list = watchList(origin);
+  const browser = await chromium.launch();
+  const ids = { alpha: "", beta: "" };
+
+  try {
+    await list.opened;
+
+    const context = await browser.newContext({
+      extraHTTPHeaders: headers,
+      viewport: { width: 1280, height: 800 },
+    });
+    const other = await browser.newContext({
+      extraHTTPHeaders: headers,
+      viewport: { width: 1280, height: 800 },
+    });
+    await context.addCookies([...cookies]);
+    await other.addCookies([...cookies]);
+
+    const page = await context.newPage();
+    const watcher = await other.newPage();
+
+    await check("list-new-row-live", async () => {
+      await page.goto(`${base}/`);
+      await page
+        .locator('.list-connection[data-state="open"]')
+        .waitFor({ state: "attached", timeout: 30_000 });
+      ids.alpha = await startSession(page, alpha, PROMPTS.alpha);
+
+      await watcher.goto(`${base}/`);
+      await watcher
+        .locator('.list-connection[data-state="open"]')
+        .waitFor({ state: "attached", timeout: 30_000 });
+      await row(watcher, ids.alpha).waitFor({ timeout: 30_000 });
+      await watcher.evaluate((key) => Reflect.set(globalThis, key, true), MARK);
+
+      await page.locator(".sidebar-new").click();
+      await page.waitForURL(`${base}/new`);
+      ids.beta = await startSession(page, beta, PROMPTS.beta);
+
+      await row(watcher, ids.beta).waitFor({ timeout: 30_000 });
+
+      const rows = await list.until(
+        "both rows on the list socket",
+        (held) => held.has(ids.alpha) && held.has(ids.beta),
+        30_000,
+      );
+
+      return {
+        ok: (await marked(watcher)) && rows.get(ids.beta)?.repo === beta,
+        detail: { ids, noReload: await marked(watcher), rows: brief(rows, [ids.alpha, ids.beta]) },
+      };
+    });
+
+    await check("list-title-live", async () => {
+      const titled = (id: string) => row(watcher, id).locator(".title:not([data-untitled])");
+
+      await titled(ids.alpha).waitFor({ timeout: TURN });
+      await titled(ids.beta).waitFor({ timeout: TURN });
+
+      const titles = [await titled(ids.alpha).textContent(), await titled(ids.beta).textContent()];
+      const rows = await list.until(
+        "both titles on the list socket",
+        (held) => held.get(ids.alpha)?.title != null && held.get(ids.beta)?.title != null,
+        30_000,
+      );
+
+      return {
+        ok: (await marked(watcher)) && titles.every((title) => (title ?? "").trim() !== ""),
+        detail: {
+          titles,
+          noReload: await marked(watcher),
+          rows: brief(rows, [ids.alpha, ids.beta]),
+        },
+      };
+    });
+
+    await check("sidebar-two-sessions", async () => {
+      const grouped = [
+        await page
+          .locator(`.fold-group[data-repo="${alpha}"] [data-session="${ids.alpha}"]`)
+          .count(),
+        await page.locator(`.fold-group[data-repo="${beta}"] [data-session="${ids.beta}"]`).count(),
+      ];
+
+      await row(page, ids.alpha).click();
+      await page.waitForURL(`${base}/s/${ids.alpha}`);
+      await page.locator(".user-message").first().waitFor({ timeout: 30_000 });
+
+      const first = await page.locator(".user-message").allTextContents();
+      const current = await row(page, ids.alpha).getAttribute("aria-current");
+
+      await page.screenshot({ path: join(evidence, "sidebar-desktop.png") });
+
+      await row(page, ids.beta).click();
+      await page.waitForURL(`${base}/s/${ids.beta}`);
+      await page.locator(".user-message", { hasText: PROMPTS.beta }).waitFor({ timeout: 30_000 });
+
+      const second = await page.locator(".user-message").allTextContents();
+
+      return {
+        ok:
+          grouped.every((count) => count === 1) &&
+          current === "page" &&
+          first.length === 1 &&
+          first[0] === PROMPTS.alpha &&
+          second.length === 1 &&
+          second[0] === PROMPTS.beta,
+        detail: { grouped, current, first, second, screenshot: "sidebar-desktop.png" },
+      };
+    });
+
+    await check("chat-two-contexts", async () => {
+      await page.goto(`${base}/s/${ids.alpha}`);
+      await watcher.goto(`${base}/s/${ids.alpha}`);
+
+      for (const each of [page, watcher]) {
+        await each.locator('.connection[data-state="open"]').waitFor({ timeout: 30_000 });
+        await settledIn(each, 1);
+      }
+
+      await page.getByLabel("Message").fill(PROMPTS.again);
+      await page.getByLabel("Message").press("Enter");
+
+      const replies = [await settledIn(page, 2), await settledIn(watcher, 2)];
+      const users = [
+        await page.locator(".user-message").allTextContents(),
+        await watcher.locator(".user-message").allTextContents(),
+      ];
+
+      return {
+        ok:
+          replies[0] !== "" &&
+          replies[0] === replies[1] &&
+          users.every((each) => each.length === 2 && each[1] === PROMPTS.again),
+        detail: { replies, users },
+      };
+    });
+
+    await check("phone-layout", async () => {
+      const phone = await browser.newContext({
+        extraHTTPHeaders: headers,
+        viewport: { width: 390, height: 844 },
+        isMobile: true,
+        hasTouch: true,
+      });
+
+      await phone.addCookies([...cookies]);
+
+      const hand = await phone.newPage();
+
+      await hand.goto(`${base}/`);
+      await row(hand, ids.alpha).waitFor({ timeout: 30_000 });
+
+      const listing = {
+        sidebar: await hand.locator(".sidebar").isVisible(),
+        composer: await hand.getByLabel("First message").isVisible(),
+      };
+
+      await hand.screenshot({ path: join(evidence, "sidebar-phone.png") });
+      await hand.locator(".sidebar-new").tap();
+      await hand.waitForURL(`${base}/new`);
+      await hand.getByLabel("First message").waitFor({ timeout: 30_000 });
+
+      const starting = {
+        sidebar: await hand.locator(".sidebar").isVisible(),
+        composer: await hand.getByLabel("First message").isVisible(),
+        back: await hand.locator(".back").isVisible(),
+      };
+
+      await hand.screenshot({ path: join(evidence, "new-phone.png") });
+      await hand.locator(".back").tap();
+      await hand.waitForURL(`${base}/`);
+      await row(hand, ids.alpha).waitFor({ timeout: 30_000 });
+      await row(hand, ids.alpha).tap();
+      await hand.waitForURL(`${base}/s/${ids.alpha}`);
+      await hand.locator(".user-message").first().waitFor({ timeout: 30_000 });
+
+      const chatting = {
+        sidebar: await hand.locator(".sidebar").isVisible(),
+        back: await hand.locator(".back").isVisible(),
+      };
+
+      await hand.screenshot({ path: join(evidence, "chat-phone.png") });
+      await hand.locator(".back").tap();
+      await hand.waitForURL(`${base}/`);
+      await phone.close();
+
+      return {
+        ok:
+          listing.sidebar &&
+          !listing.composer &&
+          !starting.sidebar &&
+          starting.composer &&
+          starting.back &&
+          !chatting.sidebar &&
+          chatting.back,
+        detail: {
+          listing,
+          starting,
+          chatting,
+          screenshots: ["sidebar-phone.png", "new-phone.png", "chat-phone.png"],
+        },
+      };
+    });
+
+    await check("list-turn-not-behind-title", async () => {
+      const id = `verify-gamma-${process.pid}`;
+
+      await createSession(
+        origin,
+        { id, repo: `verify/gamma-${process.pid}`, text: PROMPTS.alpha },
+        `verify-gamma-${process.pid}`,
+      );
+
+      const settled = await list.until("the first turn settled on the list socket", (held) => {
+        const each = held.get(id);
+
+        return each !== undefined && Ui.guards.settled(each.ui) && each.title === null;
+      });
+      const settledRev = settled.get(id)?.rev ?? 0;
+
+      await submit({ ...origin, session: id }, PROMPTS.again, `verify-gamma-again-${process.pid}`);
+      await list.until(
+        "the second turn and the title on the list socket",
+        (held) => (held.get(id)?.rev ?? 0) > settledRev && held.get(id)?.title != null,
+      );
+
+      const ours = list
+        .frames()
+        .flatMap((frame) =>
+          ListFrame.guards.row(frame) && frame.row.id === id ? [frame.row] : [],
+        );
+      const turned = ours.findIndex(
+        (each) => each.rev > settledRev && Ui.guards.running_turn(each.ui),
+      );
+      const titled = ours.findIndex((each) => each.title !== null);
+
+      return {
+        ok: turned !== -1 && titled !== -1 && turned < titled,
+        detail: {
+          settledRev,
+          turned,
+          titled,
+          frames: ours.map((each) => ({
+            rev: each.rev,
+            ui: each.ui._tag,
+            titled: each.title !== null,
+          })),
+        },
+      };
+    });
+
+    await check("list-no-rollback", async () => {
+      const frames = list.frames();
+      const ours = frames.filter(
+        (frame) =>
+          ListFrame.guards.row(frame) && (frame.row.id === ids.alpha || frame.row.id === ids.beta),
+      );
+      const inOrder = ours.reduce(fold, new Map());
+      const scrambled = [...ours]
+        .reverse()
+        .flatMap((frame) => [frame, frame])
+        .reduce(fold, new Map());
+      const listing = await listSessions(origin);
+      const fetched = new Map(listing.sessions.map((each) => [each.id, each]));
+      const expected = brief(inOrder, [ids.alpha, ids.beta]);
+
+      return {
+        ok:
+          ids.alpha !== "" &&
+          ids.beta !== "" &&
+          ours.length > 0 &&
+          backwards(frames).length === 0 &&
+          JSON.stringify(brief(scrambled, [ids.alpha, ids.beta])) === JSON.stringify(expected) &&
+          JSON.stringify(brief(fetched, [ids.alpha, ids.beta])) === JSON.stringify(expected),
+        detail: {
+          frames: ours.length,
+          backwards: backwards(frames),
+          inOrder: expected,
+          scrambled: brief(scrambled, [ids.alpha, ids.beta]),
+          fetched: brief(fetched, [ids.alpha, ids.beta]),
+        },
+      };
+    });
+  } finally {
+    list.close();
     await browser.close();
   }
 };
@@ -420,6 +860,8 @@ const drive = async (
       view.close();
     }
   });
+
+  await sidebarSteps(base, headers, cookies);
 };
 
 const restartMidTurn = (base: string, restart: () => Promise<void>) =>

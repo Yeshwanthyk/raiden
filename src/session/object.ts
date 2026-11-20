@@ -4,14 +4,84 @@ import { createRegistry, Harness } from "@earendil-works/pi-durable";
 import type { ConversationWatch } from "@earendil-works/pi-durable";
 import { PiHarness } from "agents/harness/pi";
 import { Lifecycle } from "agents/lifecycle";
+import type { LifecycleJob, LifecycleJobContext } from "agents/lifecycle";
 import { createAI } from "agents/models/pi-ai";
 import { Data, Option, Schema } from "effect";
+import { transcript } from "../protocol/conversation.ts";
+import type { Transcript } from "../protocol/conversation.ts";
+import { OWNER } from "../home/object.ts";
 import { IdempotencyKey, SubmitBody } from "../protocol/session.ts";
 import type { FrameOps } from "../protocol/session.ts";
+import { publish, view } from "./fold.ts";
+import { Lock, Phase, Ship, Ui } from "./state.ts";
+import type { Observed, Published, State } from "./state.ts";
 
 const MODEL = "@cf/deepseek-ai/deepseek-v4.1-flash-1017";
 
 const PREAMBLE = "You are raiden, a coding assistant. Answer plainly and briefly.";
+
+const TITLE_PROMPT =
+  "You name things for a list. Reply with a title of two to six words for the text the user sends: what it is about, in sentence case, with no quotes and no final period. Reply with the title alone.";
+
+const TITLE_CHARS = 60;
+
+const INPUT_CHARS = 6000;
+
+const PUBLISH = "publish";
+
+const RETRY_FIRST = 1000;
+
+const RETRY_MOST = 60_000;
+
+export const retryAt = (job: LifecycleJob, now: number) =>
+  now + Math.min(RETRY_MOST, Math.max(RETRY_FIRST, now - job.createdAt * 1000));
+
+export const UNCLONED_READY: State = {
+  keys: [],
+  phase: Phase.cases.ready.make({
+    repo: "",
+    branch: "",
+    base: "",
+    lock: Lock.cases.free.make({}),
+    ship: Ship.cases.idle.make({}),
+    recovering: false,
+  }),
+};
+
+const IDLE = { busy: false, answered: false, changes: false, ahead: false } satisfies Observed;
+
+export const observe = (model: Transcript) => {
+  const seen = {
+    ...IDLE,
+    busy: model.busy,
+    answered: model.lines.some((line) => line.role === "assistant"),
+  } satisfies Observed;
+
+  return model.failure === undefined
+    ? seen
+    : ({ ...seen, failure: model.failure } satisfies Observed);
+};
+
+const cleanTitle = (reply: string) => {
+  const line =
+    reply
+      .trim()
+      .split("\n")
+      .find((part) => part.trim() !== "")
+      ?.trim() ?? "";
+
+  const bare = line
+    .replace(/^title\s*:\s*/iu, "")
+    .replaceAll(/^[#*_`>\s-]+|[*_`\s]+$/gu, "")
+    .replace(/^["'“‘](.*)["'”’]$/u, "$1")
+    .trim();
+
+  return bare.length > TITLE_CHARS ? `${bare.slice(0, TITLE_CHARS - 1)}…` : bare;
+};
+
+const publishedOf = Schema.decodeUnknownOption(
+  Schema.Struct({ rev: Schema.Number, ui: Schema.fromJsonString(Ui), acked: Schema.Number }),
+);
 
 const countOf = Schema.decodeUnknownOption(Schema.Struct({ count: Schema.Number }));
 
@@ -39,6 +109,12 @@ export class Session extends DurableObject<Env> {
 
   #views = new Map<WebSocket, Live>();
 
+  #mirror: ConversationWatch | undefined;
+
+  #pushes = Promise.resolve();
+
+  #titling = false;
+
   #harness = new PiHarness({
     harness: ({ storage, context, onWake }) => {
       const models = createModels();
@@ -50,15 +126,20 @@ export class Session extends DurableObject<Env> {
     defaults: { model: this.#ai(MODEL), thinkingLevel: "low" },
   });
 
+  #lifecycle = Lifecycle.install(this);
+
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS pings (at INTEGER NOT NULL)");
+    ctx.storage.sql.exec(
+      "CREATE TABLE IF NOT EXISTS published (slot INTEGER PRIMARY KEY CHECK (slot = 0), rev INTEGER NOT NULL, ui TEXT NOT NULL, acked INTEGER NOT NULL)",
+    );
     this.#registry.install({
       name: "raiden",
       sections: [{ key: "preamble", render: () => PREAMBLE, tag: false }],
       tools: [],
     });
-    Lifecycle.install(this).use(this.#harness);
+    this.#lifecycle.use(this.#harness);
   }
 
   async onStart() {
@@ -66,6 +147,136 @@ export class Session extends DurableObject<Env> {
       if (!this.#views.has(socket)) {
         this.#attach(socket, await this.#harness.session().watch());
       }
+    }
+
+    if (this.#mirror === undefined) {
+      const mirror = await this.#harness.session().watch();
+
+      this.#mirror = mirror;
+      this.#observe(mirror.value);
+      mirror.start(async (call) => {
+        if (call.kind === "value") {
+          this.#observe(call.value);
+        }
+      });
+    }
+  }
+
+  async begin(text: string, key: string) {
+    await this.#lifecycle.start();
+
+    const receipt = await this.#harness.session().submit(text, { operationId: key });
+
+    return { operationId: receipt.operationId, accepted: receipt.accepted };
+  }
+
+  #published() {
+    const [row] = this.ctx.storage.sql
+      .exec("SELECT rev, ui, acked FROM published WHERE slot = 0")
+      .toArray()
+      .flatMap((raw) => Option.toArray(publishedOf(raw)));
+
+    return row;
+  }
+
+  #observe(value: ConversationWatch["value"]) {
+    const id = this.ctx.id.name;
+
+    const model = transcript(value);
+
+    if (id === undefined || Option.isNone(model)) {
+      return;
+    }
+
+    const last = this.#published();
+
+    const next = publish(last, view(UNCLONED_READY, observe(model.value)));
+
+    if (next !== last) {
+      this.ctx.storage.sql.exec(
+        "INSERT OR REPLACE INTO published (slot, rev, ui, acked) VALUES (0, ?, ?, 0)",
+        next.rev,
+        JSON.stringify(next.ui),
+      );
+    }
+
+    this.#pushes = this.#pushes
+      .then(() => this.#push(id))
+      .catch(() => this.#owe())
+      .catch(() => undefined);
+  }
+
+  async #owe() {
+    if (this.#lifecycle.jobs.get(PUBLISH) === undefined) {
+      await this.#lifecycle.jobs.push({ id: PUBLISH, fn: PUBLISH, time: Date.now() + RETRY_FIRST });
+    }
+  }
+
+  async onJob({ job }: LifecycleJobContext) {
+    const id = this.ctx.id.name;
+
+    if (job.id !== PUBLISH || id === undefined) {
+      return undefined;
+    }
+
+    const pushed = await this.#push(id).then(
+      () => true,
+      () => false,
+    );
+
+    return pushed ? undefined : { rescheduleAt: retryAt(job, Date.now()) };
+  }
+
+  async #push(id: string) {
+    const row = this.#published();
+
+    if (row === undefined || row.acked === 1) {
+      return;
+    }
+
+    const published = { rev: row.rev, ui: row.ui } satisfies Published;
+
+    const ack = await this.env.Home.getByName(OWNER).publish(id, published);
+
+    this.ctx.storage.sql.exec("UPDATE published SET acked = 1 WHERE rev = ?", row.rev);
+
+    if (ack.known && !ack.titled && Ui.guards.settled(row.ui)) {
+      this.ctx.waitUntil(this.#title(id).catch(() => undefined));
+    }
+  }
+
+  async #title(id: string) {
+    const model = this.#mirror === undefined ? Option.none() : transcript(this.#mirror.value);
+
+    const first = Option.isSome(model)
+      ? model.value.lines.find((line) => line.role === "user")?.text
+      : undefined;
+
+    if (first === undefined || this.#titling) {
+      return;
+    }
+
+    this.#titling = true;
+
+    const models = createModels();
+
+    models.setProvider(this.#ai.provider);
+
+    const reply = await models
+      .completeSimple(this.#ai(MODEL), {
+        systemPrompt: TITLE_PROMPT,
+        messages: [{ role: "user", content: first.slice(0, INPUT_CHARS), timestamp: Date.now() }],
+      })
+      .finally(() => {
+        this.#titling = false;
+      });
+
+    const title = cleanTitle(
+      reply.content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join(""),
+    );
+
+    if (reply.stopReason !== "error" && title !== "") {
+      await this.env.Home.getByName(OWNER).title(id, title);
     }
   }
 

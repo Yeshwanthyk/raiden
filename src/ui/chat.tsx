@@ -1,11 +1,14 @@
+import { Link } from "@tanstack/react-router";
 import { Option } from "effect";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { KeyboardEvent } from "react";
 import type { Endpoint } from "../protocol/client.ts";
 import { submit } from "../protocol/client.ts";
 import { useLive } from "./live.ts";
-import type { Transcript } from "./transcript.ts";
-import { transcript } from "./transcript.ts";
+import { markSeen, useSessions } from "./sessions.tsx";
+import type { Transcript } from "../protocol/conversation.ts";
+import { transcript } from "../protocol/conversation.ts";
+import { firstLine } from "../protocol/list.ts";
 
 type Pending = { readonly text: string; readonly key: string };
 
@@ -47,6 +50,16 @@ export const Chat = ({ session }: { session: string }) => {
   );
 
   const { view, connection } = useLive(endpoint);
+
+  const row = useSessions().rows.get(session);
+
+  const seen = row?.rev;
+
+  useEffect(() => {
+    if (seen !== undefined) {
+      markSeen(session, seen);
+    }
+  }, [session, seen]);
 
   const [draft, setDraft] = useState("");
 
@@ -99,8 +112,13 @@ export const Chat = ({ session }: { session: string }) => {
   return (
     <main className="chat">
       <header className="chat-header">
-        <span className="brand">raiden</span>
-        <span className="quiet">{session}</span>
+        <Link to="/" className="back" aria-label="Sessions">
+          ‹
+        </Link>
+        <span className="chat-title">
+          {row === undefined ? session : (row.title ?? firstLine(row.prompt))}
+        </span>
+        {row === undefined ? null : <span className="quiet chat-repo">{row.repo}</span>}
         <span className="connection" data-state={connection}>
           {connection}
         </span>

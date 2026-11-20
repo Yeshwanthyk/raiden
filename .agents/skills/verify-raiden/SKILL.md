@@ -79,7 +79,7 @@ Recorded local run, 2026-11-20 (wrangler 4.166.0, workerd 1.20261119.1,
 `@cf/deepseek-ai/deepseek-v4.1-flash-1017`):
 
 ```text
-launch pnpm dev pid 86721 on http://localhost:49896
+launch pnpm dev pid 67428 on http://localhost:54079
 pass 01 doctor-health
 pass 02 ui-shell
 pass 03 ping-http
@@ -89,11 +89,18 @@ pass 06 cross-site-refused
 pass 07 chat-streams
 pass 08 chat-reload
 pass 09 submit-idempotent
-launch pnpm dev pid 87369 on http://localhost:49896
-pass 10 restart-mid-turn
+pass 10 list-new-row-live
+pass 11 list-title-live
+pass 12 sidebar-two-sessions
+pass 13 chat-two-contexts
+pass 14 phone-layout
+pass 15 list-turn-not-behind-title
+pass 16 list-no-rollback
+launch pnpm dev pid 68237 on http://localhost:54079
+pass 17 restart-mid-turn
 unrun redeploy-mid-turn: only a stage is redeployed
-pass 11 cleanup
-passed · unrun: redeploy-mid-turn · evidence work/verify/20261120T214959Z-86713
+pass 18 cleanup
+passed · unrun: redeploy-mid-turn · evidence work/verify/20261120T225951Z-67419
 ```
 
 Scratch breaks: with `operationId` dropped from the submit in `src/session/object.ts`, the same
