@@ -4,7 +4,7 @@ export { Home } from "./home/object.ts";
 
 export { Session } from "./session/object.ts";
 
-const SESSION_PATH = /^\/api\/sessions\/([A-Za-z0-9_-]{1,64})\/(?:ping|live)$/u;
+const SESSION_PATH = /^\/api\/sessions\/([A-Za-z0-9_-]{1,64})\/(?:ping|live|messages)$/u;
 
 const foreign = (request: Request, url: URL) => {
   const origin = request.headers.get("Origin");
@@ -13,8 +13,8 @@ const foreign = (request: Request, url: URL) => {
     origin !== null &&
     origin !== url.origin &&
     url.pathname.startsWith("/api/") &&
-    request.method !== "GET" &&
-    request.method !== "HEAD"
+    ((request.method !== "GET" && request.method !== "HEAD") ||
+      request.headers.get("Upgrade") === "websocket")
   );
 };
 

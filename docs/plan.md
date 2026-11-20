@@ -109,9 +109,9 @@ S1, S2, S3 in parallel → 1 (+ V1 created) → 2 → V2 model → 3 → {4 (+ V
 - **Doctor (read-only):** the stage URL answers behind Access with the service token; the Home DO answers; Vault has a GitHub token and at least one model; the fixture repo is reachable.
 - **Drive:** the UI through Playwright (new session, prompt, watch the stream, open the diff panel, Ship), plus the WebSocket/HTTP API for checks that need no UI.
 - **Fixture:** a dedicated GitHub repo `raiden-fixture` (small Vite + React app with one passing test), so PRs and branches never touch real work. Cleanup deletes the `raiden/<id>` branches, PRs and sessions the run created, by id.
-- **Feature map** (`features/README.md`), one recipe per chunk proof: chat-survives-redeploy (1), sidebar-two-sessions (2), edit-to-PR (3), run-tests-in-container (4), model-login (5), screenshot-inline (6), pull-down (7).
+- **Feature map** (`features/README.md`), one recipe per chunk proof: chat-survives-restart (1), sidebar-two-sessions (2), edit-to-PR (3), run-tests-in-container (4), model-login (5), screenshot-inline (6), pull-down (7).
 - **Every chunk's "Proof" above is that chunk's recipe passing through `verify-raiden`**, with its evidence (screenshots, PR URL, frames) kept under `verify-raiden/runs/<date>/`.
-- Done when one recipe (chat-survives-redeploy) passes end to end cold, and cleanup leaves no owned sessions or branches.
+- Done when one recipe (chat-survives-restart) passes end to end cold, and cleanup leaves no owned sessions or branches.
 
 ### V2. Invariants model (invariants, Model branch; written before chunk 3, updated at 4 and 7)
 

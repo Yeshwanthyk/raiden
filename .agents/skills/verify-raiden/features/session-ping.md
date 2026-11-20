@@ -1,16 +1,16 @@
 # Session ping
 
-A chat's Session object, reached by name, answers over HTTP and over its WebSocket and remembers
-how often it was pinged.
+A chat's Session object, reached by name, answers over HTTP, remembers how often it was pinged,
+and opens its read-only live socket with a snapshot.
 
 ## Behaviors
 
 - S1: `POST /api/sessions/<name>/ping` answers `{ type: "pong", session: <name>, pings: n }`,
   with `n` one higher on each call.
-- S2: `GET /api/sessions/<name>/live` with a WebSocket upgrade answers 101; a `{"type":"ping"}`
-  frame gets a pong frame; any other frame gets
-  `{ type: "error", message: "raiden expects a ping frame." }`.
-- S3: the count is kept in the object's SQLite, so an HTTP ping after a WebSocket ping sees it.
+- S2: `GET /api/sessions/<name>/live` with a WebSocket upgrade answers 101 and sends a
+  `snapshot` frame with `rev` 0 first. The socket is read-only; a frame from the client closes it
+  with 1008.
+- S3: the count is kept in the object's SQLite.
 - S4: `GET /api/sessions/<name>/live` without an upgrade answers 426.
 
 ## User entry points
@@ -22,15 +22,14 @@ how often it was pinged.
 
 1. Two `POST .../ping` on a fresh name: expect 200 twice, `session` equal to the name, `pings`
    1 then 2.
-2. Open `ws://<host>/api/sessions/<name>/live`, send `{"type":"ping"}`: expect a pong for the
-   same name with `pings` 3. Send `hello`: expect the error frame.
-3. `POST .../ping` again: expect `pings` at least 4.
-4. `GET .../live` without an upgrade: expect 426.
+2. Open `ws://<host>/api/sessions/<name>/live`: expect a first frame that decodes to
+   `{ _tag: "snapshot", rev: 0 }`.
+3. `GET .../live` without an upgrade: expect 426.
 
 ## Proof
 
-`03-ping-http.json`, `04-ping-websocket.json`, `05-ping-persisted.json` and
-`06-live-needs-upgrade.json` hold each status and decoded body.
+`03-ping-http.json`, `04-live-snapshot.json` and `05-live-needs-upgrade.json` hold each status
+and decoded body.
 
 ## Gotchas
 
