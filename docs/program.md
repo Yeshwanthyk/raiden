@@ -14,7 +14,7 @@ Coordinator: the parent thread. Each unit runs in its own child thread and workt
 | G. Local stack = prod + verify-raiden     | Opus 5.5                                       | `wrangler`/`vite` config, `.agents/skills/verify-raiden/` | A                | done `eb4fd06`: pnpm check 47 tests; pnpm verify 8/8 locally             |
 | Design challenge of A + F + E             | Fable 5.2 + GPT-6 Astra                        | read-only                                                 | A, E, F          | done: 12 findings, applied by F2                                         |
 | F2. Model fixes from the challenge        | Opus 5.5 high                                  | `docs/model.md`, `src/session/`                           | challenge        | done: 124 tests, 17 planted breaks caught                                |
-| H. Deploy raiden-dev (reuse scotty setup) | Opus 5.5 high                                  | `deploy/`, dev env, verify stage-dev                      | chunk 1          | running                                                                  |
+| H. Deploy raiden-dev (reuse scotty setup) | Opus 5.5 high                                  | `deploy/`, dev env, verify stage-dev                      | chunk 1          | merged `eb4eca7`; stage verify waits on sign-in                          |
 | Chunks 1–8                                | Opus 5.5 each, reviewed by a separate Opus 5.5 | per chunk                                                 | F, G, spikes     | chunk 1 done (review fixes `7b9eff1`); chunk 2 running                   |
 
 Deferred from the chunk 1 review, each assigned to a later chunk:
