@@ -1,0 +1,115 @@
+import { env } from "cloudflare:workers";
+import { SELF } from "cloudflare:test";
+import { describe, expect, it } from "vitest";
+import raiden from "./worker.ts";
+
+const ORIGIN = "https://raiden.test";
+
+const OWNER = "owner@raiden.test";
+
+const ASSERTION = "Cf-Access-Jwt-Assertion";
+
+const PROD = {
+  ACCESS_TEAM_DOMAIN: "raiden.cloudflareaccess.com",
+  ACCESS_AUD: "0123456789abcdef",
+  ACCESS_EMAILS: OWNER,
+};
+
+const PATHS = [
+  ["/", "GET"],
+  ["/api/health", "GET"],
+  ["/api/sessions/a/ping", "POST"],
+  ["/api/sessions/a/live", "GET"],
+] as const;
+
+const fetchWith = async (vars: Record<string, string>, path: string, init: RequestInit = {}) => {
+  const response = await raiden.fetch(new Request(`${ORIGIN}${path}`, init), {
+    CF_VERSION_METADATA: env.CF_VERSION_METADATA,
+    ASSETS: env.ASSETS,
+    Session: env.Session,
+    Home: env.Home,
+    ...vars,
+  });
+
+  return { status: response.status, body: await response.text() };
+};
+
+describe("Access", () => {
+  it("refuses every path when the dev var is set beside a real ACCESS_AUD", async () => {
+    for (const [path, method] of PATHS) {
+      const answer = await fetchWith({ ...PROD, RAIDEN_DEV: "1", RAIDEN_DEV_EMAIL: OWNER }, path, {
+        method,
+      });
+
+      expect(answer, path).toStrictEqual({
+        status: 500,
+        body: "raiden refuses every request: RAIDEN_DEV is set on a Worker that has a real ACCESS_AUD.",
+      });
+    }
+  });
+
+  it("refuses every path when Access isn't set up", async () => {
+    for (const vars of [
+      {},
+      { ACCESS_EMAILS: OWNER },
+      { ACCESS_EMAILS: OWNER, ACCESS_AUD: PROD.ACCESS_AUD },
+    ]) {
+      for (const [path, method] of PATHS) {
+        const answer = await fetchWith(vars, path, { method });
+
+        expect(answer.status, `${path} with ${Object.keys(vars).join(",")}`).toBe(500);
+        expect(answer.body).toContain("Access isn't set up");
+      }
+    }
+  });
+
+  it("refuses requests with no JWT, a malformed JWT or only the forged email header", async () => {
+    const tries = [
+      {},
+      { [ASSERTION]: "not-a-jwt" },
+      { [ASSERTION]: "a.b.c" },
+      { "Cf-Access-Authenticated-User-Email": OWNER },
+    ];
+
+    for (const headers of tries) {
+      for (const [path, method] of PATHS) {
+        const answer = await fetchWith(PROD, path, { method, headers });
+
+        expect(answer, `${path} with ${JSON.stringify(headers)}`).toStrictEqual({
+          status: 401,
+          body: "Sign in to raiden through Cloudflare Access.",
+        });
+      }
+    }
+  });
+
+  it("refuses a dev email that isn't allowed", async () => {
+    const answer = await fetchWith(
+      { RAIDEN_DEV: "1", RAIDEN_DEV_EMAIL: "someone@else.test", ACCESS_EMAILS: OWNER },
+      "/api/health",
+    );
+
+    expect(answer.status).toBe(401);
+  });
+
+  it("admits the dev email and answers health with the version metadata", async () => {
+    const response = await SELF.fetch(`${ORIGIN}/api/health`);
+
+    expect(response.status).toBe(200);
+    const version = env.CF_VERSION_METADATA;
+
+    expect(await response.json()).toStrictEqual({
+      name: "raiden",
+      version: { id: version.id, tag: version.tag, timestamp: version.timestamp },
+    });
+  });
+
+  it("refuses a cross-site write to the API", async () => {
+    const response = await SELF.fetch(`${ORIGIN}/api/sessions/a/ping`, {
+      method: "POST",
+      headers: { Origin: "https://elsewhere.test" },
+    });
+
+    expect(response.status).toBe(403);
+  });
+});

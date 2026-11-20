@@ -4,31 +4,56 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "dev": "vite dev",
+    "build": "vite build",
+    "deploy:dev": "CLOUDFLARE_ENV=dev vite build && wrangler deploy",
+    "deploy:prod": "CLOUDFLARE_ENV=prod vite build && wrangler deploy",
+    "types": "wrangler types env.d.ts --include-runtime false --env-file /dev/null > /dev/null",
     "fmt": "oxfmt --disable-nested-config --write .",
     "fmt:check": "oxfmt --disable-nested-config --check .",
-    "lint": "oxlint --disable-nested-config && pnpm -s vendor:check",
+    "lint": "pnpm -s types && oxlint --disable-nested-config && pnpm -s vendor:check",
     "vendor:check": "node --experimental-strip-types --no-warnings scripts/check-vendor.ts",
-    "typecheck": "tsc -p tsconfig.json",
+    "typecheck": "pnpm -s types && tsc -p tsconfig.json && tsc -p .agents/skills/verify-raiden/scripts",
+    "verify": "node --experimental-strip-types --no-warnings .agents/skills/verify-raiden/scripts/verify.ts",
     "test": "vitest run",
     "check": "pnpm -s fmt:check && pnpm -s lint && pnpm -s typecheck && pnpm -s test"
   },
   "dependencies": {
-    "effect": "4.1.5"
+    "effect": "4.1.5",
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
   },
   "devDependencies": {
     "@cloudflare/oxlint-config": "0.1.0",
+    "@cloudflare/vite-plugin": "1.70.1",
+    "@cloudflare/vitest-plugin": "1.9.0",
+    "@cloudflare/workers-types": "5.20261120.1",
     "@effect/vitest": "4.1.5",
     "@interfere/landmines": "0.1.1",
     "@oxlint/plugins": "1.94.0",
     "@types/node": "26.6.6",
+    "@types/react": "19.3.0",
+    "@types/react-dom": "19.3.0",
+    "@vitejs/plugin-react": "6.3.0",
     "oxfmt": "0.79.0",
     "oxlint": "1.94.0",
     "tsrs": "7.1.0-beta.tsrs3",
     "typescript": "7.0.2",
-    "vitest": "5.1.1"
+    "vite": "8.3.8",
+    "vitest": "5.1.1",
+    "wrangler": "4.166.0"
   },
   "engines": {
     "node": ">=22.18"
   },
-  "packageManager": "pnpm@10.32.1"
+  "packageManager": "pnpm@10.32.1",
+  "pnpm": {
+    "overrides": {
+      "miniflare": "5.20261119.0-beta"
+    },
+    "onlyBuiltDependencies": [
+      "esbuild",
+      "workerd"
+    ]
+  }
 }

@@ -1,7 +1,32 @@
+import { cloudflareTest } from "@cloudflare/vitest-plugin";
 import { defineConfig } from "vitest/config";
+
+const OWNER = "owner@raiden.test";
 
 export default defineConfig({
   test: {
-    include: ["src/**/*.test.ts", "tools/oxlint/raiden/*.test.ts"],
+    projects: [
+      {
+        test: {
+          name: "unit",
+          include: ["src/**/fold*.test.ts", "tools/oxlint/raiden/*.test.ts"],
+        },
+      },
+      {
+        plugins: [
+          cloudflareTest({
+            wrangler: { configPath: "./wrangler.jsonc" },
+            miniflare: {
+              bindings: { RAIDEN_DEV: "1", RAIDEN_DEV_EMAIL: OWNER, ACCESS_EMAILS: OWNER },
+            },
+          }),
+        ],
+        test: {
+          name: "contract",
+          include: ["src/**/*.test.ts"],
+          exclude: ["src/**/fold*.test.ts"],
+        },
+      },
+    ],
   },
 });

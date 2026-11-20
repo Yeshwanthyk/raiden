@@ -1,0 +1,62 @@
+import { Access } from "./access/wiring.ts";
+
+export { Home } from "./home/object.ts";
+
+export { Session } from "./session/object.ts";
+
+const SESSION_PATH = /^\/api\/sessions\/([A-Za-z0-9_-]{1,64})\/(?:ping|live)$/u;
+
+const foreign = (request: Request, url: URL) => {
+  const origin = request.headers.get("Origin");
+
+  return (
+    origin !== null &&
+    origin !== url.origin &&
+    url.pathname.startsWith("/api/") &&
+    request.method !== "GET" &&
+    request.method !== "HEAD"
+  );
+};
+
+const route = (request: Request, env: Env, url: URL) => {
+  if (url.pathname === "/api/health") {
+    return Response.json({ name: "raiden", version: env.CF_VERSION_METADATA });
+  }
+
+  const session = SESSION_PATH.exec(url.pathname)?.[1];
+
+  if (session !== undefined) {
+    return env.Session.getByName(session).fetch(request);
+  }
+
+  if (url.pathname.startsWith("/api/")) {
+    return Response.json({ error: "Not found." }, { status: 404 });
+  }
+
+  return env.ASSETS.fetch(request);
+};
+
+export const worker = (access: Access) =>
+  ({
+    async fetch(request: Request, env: Env) {
+      const url = new URL(request.url);
+
+      try {
+        const refused = await access.refuse(request, env);
+
+        if (refused) {
+          return refused;
+        }
+
+        if (foreign(request, url)) {
+          return new Response("Forbidden.", { status: 403 });
+        }
+
+        return await route(request, env, url);
+      } catch (error) {
+        return Response.json({ error: String(error) }, { status: 500 });
+      }
+    },
+  }) satisfies ExportedHandler<Env>;
+
+export default worker(new Access());
