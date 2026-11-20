@@ -13,8 +13,8 @@ const foreign = (request: Request, url: URL) => {
     origin !== null &&
     origin !== url.origin &&
     url.pathname.startsWith("/api/") &&
-    request.method !== "GET" &&
-    request.method !== "HEAD"
+    ((request.method !== "GET" && request.method !== "HEAD") ||
+      request.headers.get("Upgrade") === "websocket")
   );
 };
 

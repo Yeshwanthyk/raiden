@@ -33,7 +33,10 @@ export const Op = Schema.Union([
     Schema.Number,
     Schema.mutable(Schema.Array(Json)),
   ]),
+  Schema.Tuple([Schema.Literal("m"), Path, Schema.mutable(Schema.Array(Schema.Number))]),
 ]);
+
+export type FrameOps = ReadonlyArray<typeof Op.Type>;
 
 export const View = Schema.Record(Schema.String, Json);
 

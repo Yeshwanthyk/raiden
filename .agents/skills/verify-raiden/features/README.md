@@ -14,12 +14,12 @@
 
 ## Recipes
 
-| Recipe                                              | Covers                                                                     | Steps                                             |
-| --------------------------------------------------- | -------------------------------------------------------------------------- | ------------------------------------------------- |
-| [health](health.md)                                 | the Worker answers with its name and deployed version; the UI shell loads  | 01, 02                                            |
-| [session-ping](session-ping.md)                     | a named Session object answers over HTTP, keeps state, opens a live socket | 03, 04, 05                                        |
-| [chat-survives-redeploy](chat-survives-redeploy.md) | one real chat streams, reloads, applies a key once, and outlives a SIGKILL | 07, 08, 09, 10 (local only)                       |
-| [access](access.md)                                 | who may reach raiden: dev admission, anonymous and cross-site refusal      | 01, 06, and `access-refuses-anonymous` on a stage |
+| Recipe                                            | Covers                                                                              | Steps                                             |
+| ------------------------------------------------- | ----------------------------------------------------------------------------------- | ------------------------------------------------- |
+| [health](health.md)                               | the Worker answers with its name and deployed version; the UI shell loads           | 01, 02                                            |
+| [session-ping](session-ping.md)                   | a named Session object answers over HTTP, keeps state, opens a live socket          | 03, 04, 05                                        |
+| [chat-survives-restart](chat-survives-restart.md) | one real chat streams, reloads, applies a key once, and outlives a mid-turn SIGKILL | 07, 08, 09, 10 (local only)                       |
+| [access](access.md)                               | who may reach raiden: dev admission, anonymous and cross-site refusal               | 01, 06, and `access-refuses-anonymous` on a stage |
 
 ## Not covered
 
