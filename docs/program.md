@@ -15,11 +15,19 @@ Coordinator: the parent thread. Each unit runs in its own child thread and workt
 | Design challenge of A + F + E             | Fable 5.2 + GPT-6 Astra                        | read-only                                                 | A, E, F          | done: 12 findings, applied by F2                                         |
 | F2. Model fixes from the challenge        | Opus 5.5 high                                  | `docs/model.md`, `src/session/`                           | challenge        | done: 124 tests, 17 planted breaks caught                                |
 | H. Deploy raiden-dev (reuse scotty setup) | Opus 5.5 high                                  | `deploy/`, dev env, verify stage-dev                      | chunk 1          | merged `eb4eca7`; stage verify waits on sign-in                          |
-| Chunks 1–8                                | Opus 5.5 each, reviewed by a separate Opus 5.5 | per chunk                                                 | F, G, spikes     | chunk 1 done (review fixes `7b9eff1`); chunk 2 running                   |
+| Chunks 1–8                                | Opus 5.5 each, reviewed by a separate Opus 5.5 | per chunk                                                 | F, G, spikes     | chunk 1 done (`7b9eff1`); chunk 2 done (`3de9474`); V2 next              |
 
 Deferred from the chunk 1 review, each assigned to a later chunk:
 
 - Typed error contract for session commands (`NoKey`, `BadBody`, `SubmitFailed` with refusals, per `docs/shape.md:116`); the composer shows only the message.
-- Move `Conversation`/`transcript` into `src/protocol/` and memoize it in the chat.
+- Memoize `Conversation` in the chat (moved to `src/protocol/` in chunk 2).
 - Reconnect at once after a rev gap (close code 4000).
 - `SubmitBody.text`: non-blank and a max length.
+
+Deferred from the chunk 2 review:
+
+- Producer for the `removed` list frame (session delete).
+- Tests log "Binding AI needs to be run remotely": no local Workers AI path without a fake.
+- The publish-retry test uses about 3 s of the 5 s per-test limit.
+- Size cuts: fold `creates` into a `key` column on `sessions`; share browser and step helpers in `verify.ts`.
+- Stage proof of the sidebar steps (10–16) waits on `pnpm verify --stage dev`.
