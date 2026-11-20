@@ -21,9 +21,9 @@ The shape raiden's code copies. Each part gives raiden's choice and the preceden
 
 1. The browser opens `/api/sessions/<id>/live`. `src/worker.ts` checks the Access JWT, then calls `env.Session.getByName(id).fetch(request)` (part 1).
 2. `Session` accepts the socket with a session tag and sends `hello`, then an `events` batch that starts with a `snapshot` (part 3).
-3. The browser sends a command frame with an `id`. `Session` decodes it with Schema in `webSocketMessage` and runs it through its `Edge` (parts 3 and 4).
+3. The browser sends a command as `POST /api/sessions/<id>/<command>` with an `Idempotency-Key`, through the one typed client. `Session` decodes it with Schema and runs it through its `Edge`; the key becomes pi's `operationId` (parts 3 and 4, `docs/decisions.md`).
 4. PiHarness runs the turn. The model call goes through a provider `Source`, which asks `Home` for the token (part 5). Workspace tools read and write repo files in the same SQLite (part 2).
-5. Harness events stream to every socket on that session as `events` frames, and the command's `id` gets one `result` or `error` (part 3).
+5. Harness events stream to every socket on that session as `events` frames. The HTTP reply says only accepted or duplicate; it and the live ops can arrive in either order, so the client renders from the live view (part 3).
 6. A push from a container goes to `github.internal`, which `GithubProxy` forwards only for `refs/heads/raiden/<session>` (part 6).
 7. If the DO hibernates, `reattach()` on wake gives each socket a fresh snapshot. If the socket drops, the client reconnects and gets a fresh snapshot too (part 3).
 
@@ -90,10 +90,10 @@ Read rows through `SqliteClient` and a Schema per row (scotty `src/session/log.t
 
 | Concern            | Raiden                                                                                                                 | Precedent                                                                                               |
 | ------------------ | ---------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
-| Server frames      | `hello {session, tools, version}`; `events {session, events}`; `result {id, result}`; `error {id?, message}`           | ky `src/protocol.ts:162-225`                                                                            |
+| Server frames      | `hello {session, tools, version}`; `events {session, events}`; `error {message}`                                       | ky `src/protocol.ts:162-225`                                                                            |
 | First batch        | Every watch starts with `events` whose first event is a `snapshot` that replaces client state                          | ky `src/sockets.ts:686-703`; scotty `src/session/object.ts:942`                                         |
-| Client frames      | Commands, each with an `id`; each `id` gets exactly one `result` or `error`                                            | ky `src/client-messages.ts:1-8`, `:39`                                                                  |
-| Decoding           | `Schema.decodeUnknownEffect(Schema.fromJsonString(ClientMessage))` once in `webSocketMessage`; failure → `error` frame | scotty `ui/src/data/core.ts:75-97` (Schema per frame); ky `src/sockets.ts:826` (one decode at the edge) |
+| Client frames      | None. Commands go over HTTP with an `Idempotency-Key` (`docs/decisions.md`); the socket is read-only                   | ky `src/client-messages.ts:1-8`, `:39`                                                                  |
+| Decoding           | Schema decode of each HTTP command body once at the edge; failure → 400                                                | scotty `ui/src/data/core.ts:75-97` (Schema per frame); ky `src/sockets.ts:826` (one decode at the edge) |
 | Liveness           | `ctx.setWebSocketAutoResponse(PING, PONG)`, answered without waking the DO                                             | ky `src/server.ts:701`, ky `src/protocol.ts:262-264`                                                    |
 | Socket tags        | `getConnectionTags` tags each socket with its session                                                                  | ky `src/sockets.ts:62`, `:583-602`                                                                      |
 | After hibernation  | `reattach()` on wake gives every surviving socket a fresh watch                                                        | ky `src/sockets.ts:605-615`                                                                             |
