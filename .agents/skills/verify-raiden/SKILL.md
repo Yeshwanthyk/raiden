@@ -1,0 +1,106 @@
+---
+name: verify-raiden
+description: Verify the raiden Worker end to end over HTTP and WebSocket (health and version, the UI shell, a Session Durable Object ping over HTTP and its WebSocket, Access and cross-site refusals), locally against `pnpm dev` or against the deployed `raiden-dev` stage. Use after any change to `wrangler.jsonc`, `vite.config.ts`, `src/worker.ts`, `src/access/`, or a Durable Object, and before calling a plan step done.
+---
+
+# Verify raiden
+
+raiden is one Worker (`src/worker.ts`) on one config (`wrangler.jsonc`). `pnpm dev` runs that
+Worker in workerd through `@cloudflare/vite-plugin`; a stage deploy builds the same entry with
+`CLOUDFLARE_ENV=<stage> vite build`. This skill drives either one through its HTTP and
+WebSocket endpoints with `scripts/verify.ts`. What local cannot show is the gap table in
+`docs/shape.md` part 8.
+
+## Launch
+
+Local (no token, no network beyond `localhost`):
+
+```sh
+pnpm verify
+```
+
+The script picks a free port, starts `pnpm dev --port <port> --strictPort` as its own process
+group, and waits up to 60 s for `GET /api/health` to answer 200. Dev admission comes from
+`.dev.vars` (`RAIDEN_DEV=1`, `RAIDEN_DEV_EMAIL`, `ACCESS_EMAILS`); when the file is missing the
+script copies `.dev.vars.example` as scaffolding and deletes it at cleanup. An existing
+`.dev.vars` is used as is and never touched.
+
+Stage (`raiden-dev`, deployed with `pnpm deploy:dev`; this skill does not deploy):
+
+```sh
+RAIDEN_URL=https://<raiden-dev host> CF_ACCESS_CLIENT_ID=<id> CF_ACCESS_CLIENT_SECRET=<secret> pnpm verify --stage dev
+```
+
+It needs an Access application in front of `raiden-dev`, a service token that application
+allows, and the Worker secrets `ACCESS_TEAM_DOMAIN`, `ACCESS_AUD` and `ACCESS_EMAILS`. Missing
+any of the three variables, it exits 3 and drives nothing. Never `--stage prod`; the script
+refuses any stage but `dev`.
+
+## Doctor
+
+Step `01 doctor-health`: `GET /api/health` answers 200 with `{ name: "raiden", version: { id,
+tag, timestamp } }`, decoded with Schema. Locally that proves the Worker is up and dev admission
+works; on the stage it also proves the service token passes Access and the Worker's own JWT
+check. It proves nothing about Durable Objects.
+
+## Drive
+
+`scripts/verify.ts` runs the steps in [features](features/README.md) against one fresh session
+name, `verify-<utc stamp>-<pid>`, so runs never share a Durable Object. Each step prints
+`pass|FAIL <nn> <name>`; the run exits 0 when every step passed, 1 otherwise, 3 when setup is
+missing.
+
+To drive one endpoint by hand against a running `pnpm dev`:
+
+```sh
+curl -s localhost:<port>/api/health
+curl -s -X POST localhost:<port>/api/sessions/<name>/ping
+```
+
+## Evidence
+
+Each run writes `work/verify/<stamp>-<pid>/`: one `<nn>-<step>.json` per step with the status and
+decoded body, `summary.json` (session, failed steps, all steps), `owned.json` (the dev server's
+PID and port, and whether `.dev.vars` was scaffolded), and `dev.log` (the dev server's output).
+`work/` is never committed. A pass needs the action and the state it caused read back through a
+second request: `05 ping-persisted` reads the count the WebSocket ping left in the object's
+SQLite. Evidence never holds the Access service token: it goes in request headers only.
+
+Recorded local run, 2026-11-20 (wrangler 4.166.0, workerd 1.20261119.1):
+
+```text
+launch pnpm dev pid 62463 on http://localhost:62783
+pass 01 doctor-health
+pass 02 ui-shell
+pass 03 ping-http
+pass 04 ping-websocket
+pass 05 ping-persisted
+pass 06 live-needs-upgrade
+pass 07 cross-site-refused
+pass 08 cleanup
+passed · evidence work/verify/20261120T204606Z-62453
+```
+
+With the WebSocket refusal text changed in `src/session/object.ts` as a scratch break, the same
+run printed `failed: ping-websocket` and exited 1. The stage mode has not run: no Cloudflare or
+Access token was available.
+
+## Cleanup
+
+The script owns the dev server it spawned, its port, and a scaffolded `.dev.vars`. In a
+`finally`, it sends SIGTERM to the spawned process group by PID, waits for exit, deletes a
+scaffolded `.dev.vars`, and records `08 cleanup`, which fails unless the port no longer
+accepts connections. If a run is killed before that, read `owned.json` and
+`kill -TERM -<pid>`. Session objects stay in `.wrangler/state/` (local) or on the stage; their
+names are unique per run, so nothing else reads them. Evidence stays.
+
+## Features
+
+[Feature index](features/README.md) lists every recipe and what it covers. Passing one recipe
+proves only that recipe.
+
+## Keeping this current
+
+A change to a route, a Durable Object's protocol, or the Access rules updates the matching
+recipe and step in `scripts/verify.ts`, and reruns `pnpm verify`. `pnpm typecheck` type-checks
+the script through `scripts/tsconfig.json`.
