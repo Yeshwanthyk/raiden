@@ -16,3 +16,4 @@ Settled choices. Code that disagrees is wrong; change this file first to change 
 - I2 is enforced by raiden, not computer: on pull-back a container's write silently overwrites a Workspace write made during the command (S1, `docs/spikes/s1-container.md`). Lock direction is settled in `docs/model.md`.
 - Local runs never fake Cloudflare: `pnpm dev` uses the production entry and `wrangler.jsonc`; what can't run locally (Access, containers, ChatGPT egress, hibernation) is proved on `raiden-dev`.
 - A ChatGPT proof counts only from `raiden-dev`: chatgpt.com accepts the laptop's egress and may refuse a Worker's.
+- UI: `docs/ui/design.md` (unit E) is the UI spec. "Sandbox" means the session's container; there are no repo-less sessions. Ship is a header button. Take back (push) ships, since S3 proved push. The preview tab uses `fetchPort` (S1, from source). Plain CSS and TanStack Router follow scotty. `@pierre/words` is checked in chunk 3, with Streamdown as the fallback.

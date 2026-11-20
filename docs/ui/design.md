@@ -39,22 +39,22 @@ The header keeps one loud thing on the phone: the status pill while a turn runs,
 
 ## Screens and components
 
-| Piece | What it is | Copies |
-| --- | --- | --- |
-| Sidebar top | Brand, hide button, search field (⌘K), new-session button | `scotty:components/Sidebar.tsx:290-365`, `global.css:508-651` |
-| Project group | One fold per project (repo): name, session count, "+" to start a session there | `Fold`, `scotty:components/Sidebar.tsx:224`, `global.css:725-775` |
-| Session row | Mark, one-line title, trailing slot | `Row`, `scotty:components/Sidebar.tsx:161`, `global.css:783-829` |
-| Status mark | Shows only news: spinner while working, green dot when unseen, red dot when failed, otherwise empty | `StatusMark`, `scotty:components/Sidebar.tsx:33`, `global.css:241-277` |
-| Sidebar foot | Projects, Settings, and which models are signed in | `scotty:components/Sidebar.tsx:436`, `global.css:3424` |
-| Session header | Title, `owner/repo · raiden/<id>`, status pill, diff-stat button, Ship, session menu | `scotty:routes/s.$sessionId.tsx:265-344`, `SessionLine :458` |
-| Status pill | The session's state in a word or short phrase; a shorter word on the phone | `StatusPill`, `scotty:components/Lifecycle.tsx:21`, `global.css:286-320` |
-| Thread | Turns: user bubble, work log, changes card, media, answer, turn end | `scotty:components/Thread.tsx:57-361`; `ky:chat-kit/Thread.tsx:16-201` |
-| Composer | A card with the text, attach, model chip, sandbox chip, and Send or Stop | `scotty:components/Composer.tsx:94-278`, `global.css:1892-2049` |
-| Side panel | Tabs: Changes, Files, Media | `scotty:components/SidePanel.tsx:12-35`, `global.css:2100-2165` |
-| Lightbox | Full-size image or video over the app | `scotty:components/Lightbox.tsx:8`, `ky:ui/Lightbox.tsx:8-16` |
-| New session | The composer as a card with a repo picker in its bar | `scotty:components/NewSession.tsx:388-521` |
-| Settings | Models, GitHub, Projects, Appearance | `scotty:components/Settings.tsx:225, :1658` |
-| Menus | Session menu, model menu, command menu, bottom sheet on the phone | `scotty:components/Menu.tsx:16`, `CommandMenu.tsx:23`, `global.css:2419`; `ky:ui/Sheet.tsx:5` |
+| Piece          | What it is                                                                                          | Copies                                                                                        |
+| -------------- | --------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
+| Sidebar top    | Brand, hide button, search field (⌘K), new-session button                                           | `scotty:components/Sidebar.tsx:290-365`, `global.css:508-651`                                 |
+| Project group  | One fold per project (repo): name, session count, "+" to start a session there                      | `Fold`, `scotty:components/Sidebar.tsx:224`, `global.css:725-775`                             |
+| Session row    | Mark, one-line title, trailing slot                                                                 | `Row`, `scotty:components/Sidebar.tsx:161`, `global.css:783-829`                              |
+| Status mark    | Shows only news: spinner while working, green dot when unseen, red dot when failed, otherwise empty | `StatusMark`, `scotty:components/Sidebar.tsx:33`, `global.css:241-277`                        |
+| Sidebar foot   | Projects, Settings, and which models are signed in                                                  | `scotty:components/Sidebar.tsx:436`, `global.css:3424`                                        |
+| Session header | Title, `owner/repo · raiden/<id>`, status pill, diff-stat button, Ship, session menu                | `scotty:routes/s.$sessionId.tsx:265-344`, `SessionLine :458`                                  |
+| Status pill    | The session's state in a word or short phrase; a shorter word on the phone                          | `StatusPill`, `scotty:components/Lifecycle.tsx:21`, `global.css:286-320`                      |
+| Thread         | Turns: user bubble, work log, changes card, media, answer, turn end                                 | `scotty:components/Thread.tsx:57-361`; `ky:chat-kit/Thread.tsx:16-201`                        |
+| Composer       | A card with the text, attach, model chip, sandbox chip, and Send or Stop                            | `scotty:components/Composer.tsx:94-278`, `global.css:1892-2049`                               |
+| Side panel     | Tabs: Changes, Files, Media                                                                         | `scotty:components/SidePanel.tsx:12-35`, `global.css:2100-2165`                               |
+| Lightbox       | Full-size image or video over the app                                                               | `scotty:components/Lightbox.tsx:8`, `ky:ui/Lightbox.tsx:8-16`                                 |
+| New session    | The composer as a card with a repo picker in its bar                                                | `scotty:components/NewSession.tsx:388-521`                                                    |
+| Settings       | Models, GitHub, Projects, Appearance                                                                | `scotty:components/Settings.tsx:225, :1658`                                                   |
+| Menus          | Session menu, model menu, command menu, bottom sheet on the phone                                   | `scotty:components/Menu.tsx:16`, `CommandMenu.tsx:23`, `global.css:2419`; `ky:ui/Sheet.tsx:5` |
 
 **Sidebar rows.** A row is one line: mark, title, trailing slot. The slot carries the one fact worth a glance: the running command or step while working, the PR number once shipped, `↓ <machine>` when pulled down, a short failure such as "Clone failed", and otherwise the age (`ago`, `scotty:data/status.ts:158`). A session with no generated title yet shows its first prompt line, muted (`ky:ui/Sidebar.tsx:126`). A new row slides in and a failing row flashes once (`scotty:global.css:799, :814`). Groups are ordered by latest activity, and a group shows its five most recent sessions with "Show more" under them.
 
@@ -86,19 +86,19 @@ An assistant turn has fixed slots, top to bottom: work log, changes card, media,
 
 The state model belongs to its own unit; this table only says how each state looks. "Row" is the sidebar row and "pill" is the header pill.
 
-| State | Row | Header | Thread | Composer |
-| --- | --- | --- | --- | --- |
-| New | Slides in, spinner | Pill "Starting" | The prompt, then boot steps with "Creating session" active (`BootSteps`, `scotty:components/Lifecycle.tsx:54-62`) | Enabled; text queues |
-| Cloning | Spinner, slot "Cloning" | Pill "Cloning" | Boot steps: "Cloning owner/repo" shimmers | Enabled; text queues |
-| Ready | No mark, age | No pill | Empty, or straight into the first turn | Focused |
-| Running a turn | Spinner | Pill "Working" | Live work log, streaming answer, live line | Stop when empty; text steers |
-| Running a command in the container | Spinner, slot shows the command | Pill "Running npm test" | Tool row with spinner, `container` chip and streaming output | Same; sandbox chip shows a dot |
-| Settled | Green dot until opened, then age | No pill; diff-stat and Ship if there are changes | Work log collapsed, changes card, media, answer, turn end (`scotty:global.css:1688`) | Enabled |
-| Shipping | Spinner, slot "Shipping" | Pill "Shipping"; Ship disabled | Boot-steps list: Commit, Push `raiden/<id>`, Open PR | Disabled until done |
-| PR open | Slot `#12` in the done colour | Pill "PR #12", a link; Ship reads "Push update" when there are unshipped changes | Notice "Opened PR #12" (`Notice`, `scotty:components/Thread.tsx:319`) | Enabled; same branch |
-| Pulled down | Title muted, slot `↓ mbp` | Outline pill "Pulled · mbp" (`scotty:global.css:316`) | Lifecycle notice with the local command (`LifecycleNotice`, `scotty:components/Lifecycle.tsx:86`) | Disabled: "Pulled down. Continue locally." |
-| Resuming after a redeploy | Spinner stays | Pill "Resuming" | Live line "Reconnecting", then a quiet "Resumed after a restart"; a step that was cut and cannot be replayed gets the interrupted pill (`scotty:global.css:1700`) | Text is held and sent on reconnect (`ky:outbox.ts:10`) |
-| Error | Red dot, slot names the failure, flashes once | Danger pill "Failed" | Lifecycle notice in the error tone: one plain sentence and one recovery button (`scotty:data/status.ts:130-138`, `global.css:1647`) | Enabled, unless the clone failed |
+| State                              | Row                                           | Header                                                                           | Thread                                                                                                                                                            | Composer                                               |
+| ---------------------------------- | --------------------------------------------- | -------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------ |
+| New                                | Slides in, spinner                            | Pill "Starting"                                                                  | The prompt, then boot steps with "Creating session" active (`BootSteps`, `scotty:components/Lifecycle.tsx:54-62`)                                                 | Enabled; text queues                                   |
+| Cloning                            | Spinner, slot "Cloning"                       | Pill "Cloning"                                                                   | Boot steps: "Cloning owner/repo" shimmers                                                                                                                         | Enabled; text queues                                   |
+| Ready                              | No mark, age                                  | No pill                                                                          | Empty, or straight into the first turn                                                                                                                            | Focused                                                |
+| Running a turn                     | Spinner                                       | Pill "Working"                                                                   | Live work log, streaming answer, live line                                                                                                                        | Stop when empty; text steers                           |
+| Running a command in the container | Spinner, slot shows the command               | Pill "Running npm test"                                                          | Tool row with spinner, `container` chip and streaming output                                                                                                      | Same; sandbox chip shows a dot                         |
+| Settled                            | Green dot until opened, then age              | No pill; diff-stat and Ship if there are changes                                 | Work log collapsed, changes card, media, answer, turn end (`scotty:global.css:1688`)                                                                              | Enabled                                                |
+| Shipping                           | Spinner, slot "Shipping"                      | Pill "Shipping"; Ship disabled                                                   | Boot-steps list: Commit, Push `raiden/<id>`, Open PR                                                                                                              | Disabled until done                                    |
+| PR open                            | Slot `#12` in the done colour                 | Pill "PR #12", a link; Ship reads "Push update" when there are unshipped changes | Notice "Opened PR #12" (`Notice`, `scotty:components/Thread.tsx:319`)                                                                                             | Enabled; same branch                                   |
+| Pulled down                        | Title muted, slot `↓ mbp`                     | Outline pill "Pulled · mbp" (`scotty:global.css:316`)                            | Lifecycle notice with the local command (`LifecycleNotice`, `scotty:components/Lifecycle.tsx:86`)                                                                 | Disabled: "Pulled down. Continue locally."             |
+| Resuming after a redeploy          | Spinner stays                                 | Pill "Resuming"                                                                  | Live line "Reconnecting", then a quiet "Resumed after a restart"; a step that was cut and cannot be replayed gets the interrupted pill (`scotty:global.css:1700`) | Text is held and sent on reconnect (`ky:outbox.ts:10`) |
+| Error                              | Red dot, slot names the failure, flashes once | Danger pill "Failed"                                                             | Lifecycle notice in the error tone: one plain sentence and one recovery button (`scotty:data/status.ts:130-138`, `global.css:1647`)                               | Enabled, unless the clone failed                       |
 
 Three rules sit behind the table.
 
@@ -133,15 +133,15 @@ Three rules sit behind the table.
 
 ## Where this departs from the precedents
 
-| Change | Why |
-| --- | --- |
-| Sidebar groups by project, not by day (`scotty:data/status.ts:178-186`) | The plan groups sessions by project; the fold component is unchanged |
+| Change                                                                         | Why                                                                                                                          |
+| ------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------- |
+| Sidebar groups by project, not by day (`scotty:data/status.ts:178-186`)        | The plan groups sessions by project; the fold component is unchanged                                                         |
 | One-line rows with a trailing slot, not scotty's two-line row with a meta line | The repo is the group heading, so the meta line had nothing left to say; the trailing time is ky's (`ky:ui/Sidebar.tsx:156`) |
-| A changes card in the thread as well as the panel | From ky (`ky:ui/Changes.tsx:86`); it separates "this turn" from "this branch" |
-| `container` chip on tool rows, and a sandbox chip in the composer | New: raiden has two exec backends, and which one ran a command explains its speed and failures |
-| Panel tabs are 40px, under the header | scotty's are 48px; two 48px bars stacked looked heavy in the mock |
-| Media tab, renamed from scotty's Files | Files now means the repo tree |
-| Ship button and PR pill | New: scotty has no ship step |
+| A changes card in the thread as well as the panel                              | From ky (`ky:ui/Changes.tsx:86`); it separates "this turn" from "this branch"                                                |
+| `container` chip on tool rows, and a sandbox chip in the composer              | New: raiden has two exec backends, and which one ran a command explains its speed and failures                               |
+| Panel tabs are 40px, under the header                                          | scotty's are 48px; two 48px bars stacked looked heavy in the mock                                                            |
+| Media tab, renamed from scotty's Files                                         | Files now means the repo tree                                                                                                |
+| Ship button and PR pill                                                        | New: scotty has no ship step                                                                                                 |
 
 ## Open questions
 
