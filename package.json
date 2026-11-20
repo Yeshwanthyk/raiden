@@ -1,0 +1,34 @@
+{
+  "name": "raiden",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "fmt": "oxfmt --disable-nested-config --write .",
+    "fmt:check": "oxfmt --disable-nested-config --check .",
+    "lint": "oxlint --disable-nested-config && pnpm -s vendor:check",
+    "vendor:check": "node --experimental-strip-types --no-warnings scripts/check-vendor.ts",
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "vitest run",
+    "check": "pnpm -s fmt:check && pnpm -s lint && pnpm -s typecheck && pnpm -s test"
+  },
+  "dependencies": {
+    "effect": "4.1.5"
+  },
+  "devDependencies": {
+    "@cloudflare/oxlint-config": "0.1.0",
+    "@effect/vitest": "4.1.5",
+    "@interfere/landmines": "0.1.1",
+    "@oxlint/plugins": "1.94.0",
+    "@types/node": "26.6.6",
+    "oxfmt": "0.79.0",
+    "oxlint": "1.94.0",
+    "tsrs": "7.1.0-beta.tsrs3",
+    "typescript": "7.0.2",
+    "vitest": "5.1.1"
+  },
+  "engines": {
+    "node": ">=22.18"
+  },
+  "packageManager": "pnpm@10.32.1"
+}
