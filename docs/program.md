@@ -2,20 +2,20 @@
 
 Coordinator: the parent thread. Each unit runs in its own child thread and worktree, branching from `main`. The coordinator reviews each unit's evidence, merges it to `main`, and updates this file.
 
-| Unit                                      | Owner (model)                                  | Owns                                                      | Needs            | State                                                                    |
-| ----------------------------------------- | ---------------------------------------------- | --------------------------------------------------------- | ---------------- | ------------------------------------------------------------------------ |
-| Foundation: lint stack, vendored Effect   | coordinator                                    | repo root                                                 | —                | done `ed106b4`                                                           |
-| A. Shape brief                            | Opus 5.5                                       | `docs/shape.md`                                           | —                | done `345a64a`                                                           |
-| B. Spike S1: container on a real repo     | Opus 5.5                                       | `work/spikes/s1`                                          | Cloudflare token | partial `92b105d`: Q3, Q4 from source; Q1, Q2 need a deploy              |
-| C. Spike S2: PiHarness + ChatGPT token    | Opus 5.5                                       | `work/spikes/s2`                                          | ChatGPT sign-in  | done `7c57de5`: harness yes; ChatGPT blocked 403, needs a real token     |
-| D. Spike S3: pi-durable ↔ pi CLI JSONL    | Opus 5.5                                       | `work/spikes/s3`                                          | —                | done `161d6bc`: works with loss; see `docs/spikes/s3-session-convert.md` |
-| E. UI design                              | Fable 5.2                                      | `docs/ui/`                                                | —                | done `21a7b9e`                                                           |
-| F. State model (I1–I6, statechart)        | Opus 5.5 high                                  | `docs/model.md`, `src/session/state.ts`                   | A                | done `86a2724`                                                           |
-| G. Local stack = prod + verify-raiden     | Opus 5.5                                       | `wrangler`/`vite` config, `.agents/skills/verify-raiden/` | A                | done `eb4fd06`: pnpm check 47 tests; pnpm verify 8/8 locally             |
-| Design challenge of A + F + E             | Fable 5.2 + GPT-6 Astra                        | read-only                                                 | A, E, F          | done: 12 findings, applied by F2                                         |
-| F2. Model fixes from the challenge        | Opus 5.5 high                                  | `docs/model.md`, `src/session/`                           | challenge        | done: 124 tests, 17 planted breaks caught                                |
-| H. Deploy raiden-dev (reuse scotty setup) | Opus 5.5 high                                  | `deploy/`, dev env, verify stage-dev                      | chunk 1          | merged `eb4eca7`; stage verify waits on sign-in                          |
-| Chunks 1–8                                | Opus 5.5 each, reviewed by a separate Opus 5.5 | per chunk                                                 | F, G, spikes     | chunk 1 done (`7b9eff1`); chunk 2 done (`3de9474`); V2 next              |
+| Unit                                      | Owner (model)                                  | Owns                                                      | Needs            | State                                                                                                               |
+| ----------------------------------------- | ---------------------------------------------- | --------------------------------------------------------- | ---------------- | ------------------------------------------------------------------------------------------------------------------- |
+| Foundation: lint stack, vendored Effect   | coordinator                                    | repo root                                                 | —                | done `ed106b4`                                                                                                      |
+| A. Shape brief                            | Opus 5.5                                       | `docs/shape.md`                                           | —                | done `345a64a`                                                                                                      |
+| B. Spike S1: container on a real repo     | Opus 5.5                                       | `work/spikes/s1`                                          | Cloudflare token | partial `92b105d`: Q3, Q4 from source; Q1, Q2 need a deploy                                                         |
+| C. Spike S2: PiHarness + ChatGPT token    | Opus 5.5                                       | `work/spikes/s2`                                          | ChatGPT sign-in  | done `7c57de5`: harness yes; ChatGPT blocked 403, needs a real token                                                |
+| D. Spike S3: pi-durable ↔ pi CLI JSONL    | Opus 5.5                                       | `work/spikes/s3`                                          | —                | done `161d6bc`: works with loss; see `docs/spikes/s3-session-convert.md`                                            |
+| E. UI design                              | Fable 5.2                                      | `docs/ui/`                                                | —                | done `21a7b9e`                                                                                                      |
+| F. State model (I1–I6, statechart)        | Opus 5.5 high                                  | `docs/model.md`, `src/session/state.ts`                   | A                | done `86a2724`                                                                                                      |
+| G. Local stack = prod + verify-raiden     | Opus 5.5                                       | `wrangler`/`vite` config, `.agents/skills/verify-raiden/` | A                | done `eb4fd06`: pnpm check 47 tests; pnpm verify 8/8 locally                                                        |
+| Design challenge of A + F + E             | Fable 5.2 + GPT-6 Astra                        | read-only                                                 | A, E, F          | done: 12 findings, applied by F2                                                                                    |
+| F2. Model fixes from the challenge        | Opus 5.5 high                                  | `docs/model.md`, `src/session/`                           | challenge        | done: 124 tests, 17 planted breaks caught                                                                           |
+| H. Deploy raiden-dev (reuse scotty setup) | Opus 5.5 high                                  | `deploy/`, dev env, verify stage-dev                      | chunk 1          | merged `eb4eca7`; stage verify waits on sign-in                                                                     |
+| Chunks 1–8                                | Opus 5.5 each, reviewed by a separate Opus 5.5 | per chunk                                                 | F, G, spikes     | chunk 1 done (`7b9eff1`); chunk 2 done (`3de9474`); chunk 3 done with V2 folded in (`047e950`); chunks 4, 5, 6 next |
 
 Deferred from the chunk 1 review, each assigned to a later chunk:
 
@@ -31,3 +31,10 @@ Deferred from the chunk 2 review:
 - The publish-retry test uses about 3 s of the 5 s per-test limit.
 - Size cuts: fold `creates` into a `key` column on `sessions`; share browser and step helpers in `verify.ts`.
 - Stage proof of the sidebar steps (10–16) waits on `pnpm verify --stage dev`.
+
+Deferred from the chunk 3 review:
+
+- I1 under a crash between an effect and its record: pi-durable has no hook to inject one; the replay test covers replay-safe marks only.
+- Ship popover with an editable title and body, and Commit, Push and PR step rows in the chat: to the UI chunk.
+- Size: about 1,270 lines against a budget of about 1,100.
+- Stage proof of edit-to-PR waits on `pnpm verify --stage dev`.
