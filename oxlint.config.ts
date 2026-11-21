@@ -93,5 +93,9 @@ export default defineConfig({
       files: ["src/**/fold.ts"],
       rules: { "raiden/pure-fold": "error" },
     },
+    {
+      files: ["src/session/**"],
+      rules: { "raiden/no-proxy-token": "error" },
+    },
   ],
 });

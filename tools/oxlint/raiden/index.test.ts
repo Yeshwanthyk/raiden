@@ -46,6 +46,20 @@ tester.run("no-throw-in-generator", rules["no-throw-in-generator"], {
   ],
 });
 
+tester.run("no-proxy-token", rules["no-proxy-token"], {
+  valid: [
+    "const login = await home.repo(id);",
+    "const { repo } = await home.tokenless(id);",
+    "const tokenForProxy = 1;",
+  ],
+  invalid: [
+    { code: "const login = await home.tokenForProxy(id);", errors: 1 },
+    { code: "const login = await env.Home.getByName(OWNER).tokenForProxy(id);", errors: 1 },
+    { code: "const login = await home['tokenForProxy'](id);", errors: 1 },
+    { code: "const { tokenForProxy } = home;", errors: 1 },
+  ],
+});
+
 tester.run("pure-fold", rules["pure-fold"], {
   valid: [
     "const due = event.at + 30_000;",

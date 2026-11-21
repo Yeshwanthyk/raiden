@@ -81,7 +81,8 @@ const see = (observed: Observed) => ({ observed }) satisfies Step;
 const create = Command.cases.create.make({ repo: "acme/app", branch: "main", key: "c1" });
 const prompt = { text: "fix the login bug", operationId: "m0" };
 const createWithPrompt = Command.cases.create.make({ ...create, prompt });
-const cloned = Event.cases.cloned.make({ head: "h1" });
+const cloned = Event.cases.cloned.make({ head: "h1", defaultBranch: "main" });
+const turnEnded = (operationId: string) => Event.cases.turn_ended.make({ operationId });
 const drained = (operationId: string) => Event.cases.drained.make({ operationId });
 const submit = (key: string) => Command.cases.submit.make({ key });
 const write = Command.cases.write.make({});
@@ -138,7 +139,7 @@ const rows: ReadonlyArray<Row> = [
       cmd(pull("p1"), "refuse:busy"),
       on(drained("other")),
       on(drained("m0"), busy),
-      see(answered),
+      on(turnEnded("m0"), answered),
     ],
     path: ["cloning", "running_turn", "running_turn", "running_turn", "running_turn", "settled"],
   },
@@ -193,18 +194,32 @@ const rows: ReadonlyArray<Row> = [
     steps: [
       cmd(create, "append"),
       on(cloned),
-      cmd(submit("phone"), "go"),
+      cmd(submit("phone"), "append"),
       see(busy),
-      cmd(submit("laptop"), "go", busy),
-      see(answered),
+      cmd(submit("laptop"), "append", busy),
+      on(turnEnded("phone"), busy),
+      on(turnEnded("laptop"), answered),
     ],
-    path: ["cloning", "ready", "ready", "running_turn", "running_turn", "settled"],
+    path: [
+      "cloning",
+      "ready",
+      "running_turn",
+      "running_turn",
+      "running_turn",
+      "running_turn",
+      "settled",
+    ],
   },
   {
     name: "retry after a dropped socket",
     protects: "I3: same operationId reaches pi, which answers accepted: false",
-    steps: [cmd(submit("m1"), "go"), see(busy), cmd(submit("m1"), "go", busy), see(answered)],
-    path: ["ready", "running_turn", "running_turn", "settled"],
+    steps: [
+      cmd(submit("m1"), "append"),
+      see(busy),
+      cmd(submit("m1"), "go", busy),
+      on(turnEnded("m1"), answered),
+    ],
+    path: ["running_turn", "running_turn", "running_turn", "settled"],
   },
   {
     name: "submit while cloning",
@@ -305,11 +320,11 @@ const rows: ReadonlyArray<Row> = [
     steps: [
       see(busy),
       see(unconfigured),
-      cmd(submit("m1"), "go", unconfigured),
+      cmd(submit("m1"), "append", unconfigured),
       see(busy),
-      see(answered),
+      on(turnEnded("m1"), answered),
     ],
-    path: ["running_turn", "error", "error", "running_turn", "settled"],
+    path: ["running_turn", "error", "running_turn", "running_turn", "settled"],
   },
   {
     name: "ship opens a PR",
@@ -343,6 +358,59 @@ const rows: ReadonlyArray<Row> = [
     path: ["running_turn"],
   },
   {
+    name: "ship right after a submit, before pi reports the turn",
+    protects: "the logged turn, not the mirrored transcript, makes ship wait",
+    steps: [
+      cmd(submit("m1"), "append", changed),
+      cmd(ship("s1"), "refuse:busy", changed),
+      cmd(pull("p1"), "refuse:busy", changed),
+      on(turnEnded("m1"), changed),
+      cmd(ship("s1"), "append", changed),
+    ],
+    path: ["running_turn", "running_turn", "running_turn", "settled", "shipping"],
+  },
+  {
+    name: "ship right after the first prompt drains",
+    protects: "the drained prompt stays a running turn until pi ends it",
+    steps: [
+      cmd(createWithPrompt, "append"),
+      on(cloned),
+      on(drained("m0"), changed),
+      cmd(ship("s1"), "refuse:busy", changed),
+      on(turnEnded("m0"), changed),
+      cmd(ship("s1"), "append", changed),
+    ],
+    path: ["cloning", "running_turn", "running_turn", "running_turn", "settled", "shipping"],
+  },
+  {
+    name: "ship with nothing to ship",
+    protects: "ship refuses a clean tree; pull still hands the branch over",
+    steps: [
+      cmd(ship("s1"), "refuse:no_changes"),
+      cmd(ship("s1"), "refuse:no_changes", answered),
+      cmd(ship("s1"), "append", unshipped),
+      on(committed("s1"), unshipped),
+      on(opened("s1"), answered),
+      cmd(ship("s2"), "refuse:no_changes", answered),
+      cmd(ship("s2"), "append", changed),
+      on(committed("s2"), answered),
+      on(opened("s2"), answered),
+      cmd(pull("p1"), "append", answered),
+    ],
+    path: [
+      "ready",
+      "settled",
+      "shipping",
+      "shipping",
+      "pr_open",
+      "pr_open",
+      "shipping",
+      "shipping",
+      "pr_open",
+      "shipping",
+    ],
+  },
+  {
     name: "submit while ship pushes",
     protects: "the composer is disabled while shipping; a resumed run's writes still go",
     steps: [
@@ -352,7 +420,7 @@ const rows: ReadonlyArray<Row> = [
       cmd(submit("m2"), "refuse:locked", changed),
       cmd(write, "go", busy),
       on(opened("s1"), busy),
-      cmd(submit("m2"), "go", changed),
+      cmd(submit("m2"), "append", changed),
     ],
     path: [
       "shipping",
@@ -361,7 +429,7 @@ const rows: ReadonlyArray<Row> = [
       "shipping",
       "running_turn",
       "running_turn",
-      "settled",
+      "running_turn",
     ],
   },
   {
@@ -416,11 +484,11 @@ const rows: ReadonlyArray<Row> = [
     steps: [
       ...pullDown("p1"),
       cmd(reclaim("t1"), "append"),
-      cmd(submit("m3"), "go"),
-      see(answered),
+      cmd(submit("m3"), "append"),
+      on(turnEnded("m3"), answered),
       cmd(push("u1", "p1", "a"), "refuse:stale", answered),
     ],
-    path: ["shipping", "shipping", "pulled", "ready", "ready", "settled", "settled"],
+    path: ["shipping", "shipping", "pulled", "ready", "running_turn", "settled", "settled"],
   },
   {
     name: "push matching the pull imports once",
@@ -469,14 +537,15 @@ const rows: ReadonlyArray<Row> = [
   },
   {
     name: "redeploy during the ship commit",
-    protects: "I2: an interrupted commit frees the lock as a ship failure",
+    protects: "I2: the commit job reruns on wake, before reconcile, and the ship goes on",
     steps: [
       cmd(ship("s1"), "append", changed),
       on(woke(false), changed),
-      on(Event.cases.ship_failed.make({ key: "s1", reason: "interrupted" }), changed),
+      on(committed("s1"), changed),
       on(recovered, changed),
+      on(opened("s1")),
     ],
-    path: ["shipping", "resuming", "resuming", "error"],
+    path: ["shipping", "resuming", "resuming", "shipping", "pr_open"],
   },
   {
     name: "redeploy while ship pushes",
@@ -548,6 +617,7 @@ const fresh = new Set([
   "phone and laptop submit together",
   "submit while cloning",
   "redeploy during the clone",
+  "ship right after the first prompt drains",
 ]);
 
 describe("session scenarios", () => {
@@ -591,6 +661,55 @@ describe("session scenarios", () => {
     expect(uis[6]).toEqual(
       Ui.cases.error.make({ cause: "blocked", detail: "ChatGPT blocked this request" }),
     );
+  });
+
+  it("offers Ship on a dirty tree, Push update once a PR is open, and nothing when clean", () => {
+    const { uis } = play(ready, [
+      see(answered),
+      see(changed),
+      see(unshipped),
+      cmd(ship("s1"), "append", changed),
+      on(committed("s1"), changed),
+      on(opened("s1"), answered),
+      see(changed),
+      see({ ...changed, failure: "boom" }),
+      on(Event.cases.woke.make({ busy: false }), changed),
+    ]);
+
+    const failedClone = play(initial, [
+      cmd(create, "append"),
+      on(Event.cases.clone_failed.make({ reason: "x", retryable: true }), changed),
+    ]).uis;
+
+    const failedShip = play(ready, [
+      cmd(ship("s1"), "append", changed),
+      on(Event.cases.ship_failed.make({ key: "s1", reason: "refused" }), changed),
+    ]).uis;
+
+    expect(uis.slice(0, 3)).toStrictEqual([
+      Ui.cases.settled.make({}),
+      Ui.cases.settled.make({ ship: "ship" }),
+      Ui.cases.settled.make({ ship: "ship" }),
+    ]);
+    expect(uis[5]).toStrictEqual(Ui.cases.pr_open.make({ number: 12 }));
+    expect(uis[6]).toStrictEqual(Ui.cases.settled.make({ ship: "update" }));
+    expect(uis[7]).toStrictEqual(
+      Ui.cases.error.make({ cause: "run", detail: "boom", ship: "update" }),
+    );
+    expect(uis[8]).toStrictEqual(Ui.cases.settled.make({ ship: "update" }));
+    expect(failedClone.at(-1)).toStrictEqual(Ui.cases.error.make({ cause: "clone", detail: "x" }));
+    expect(failedShip.at(-1)).toStrictEqual(
+      Ui.cases.error.make({ cause: "ship", detail: "refused", ship: "ship" }),
+    );
+  });
+
+  it("reruns a commit found locked on wake before it reconciles", () => {
+    const woken = play(ready, [cmd(ship("s1"), "append", changed), on(woke(false), changed)]).state;
+    const recommitted = fold(woken, committed("s1"));
+
+    expect(owed(woken)[0]).toBe("commit");
+    expect(owed(recommitted)).toEqual(["push", "reconcile"]);
+    expect(reconcile(recommitted, "lost")).toEqual([recovered]);
   });
 
   it("owes a drain until pi takes the first prompt", () => {
@@ -708,6 +827,10 @@ const host: ReadonlyArray<Step> = [
   cmd(Command.cases.retry_clone.make({ key: "r2" }), ""),
   on(drained("m0")),
   cmd(submit("m1"), ""),
+  cmd(submit("m2"), ""),
+  on(turnEnded("m0")),
+  on(turnEnded("m1")),
+  on(turnEnded("m2")),
   cmd(stop, ""),
   cmd(setModel, ""),
   cmd(write, ""),
@@ -770,6 +893,8 @@ const placements = (state: State) =>
     ready: (phase) => [
       `ready/${phase.lock._tag}/${phase.ship._tag}/${phase.recovering ? "recovering" : "live"}`,
       ...(phase.prompt === undefined ? [] : ["ready/prompt"]),
+      ...(phase.turns.length === 0 ? [] : ["ready/turn"]),
+      ...(phase.turns.length > 1 ? ["ready/turns"] : []),
       ...(Lock.guards.commit(phase.lock) && phase.lock.machine !== undefined
         ? ["ready/commit/pull"]
         : []),
@@ -811,7 +936,9 @@ const everyCommand: ReadonlyArray<Command> = [
 ];
 
 const blockedPull = (ready: Phase) =>
-  Phase.guards.ready(ready) && ready.prompt !== undefined ? "refuse:busy" : "refuse:locked";
+  Phase.guards.ready(ready) && (ready.prompt !== undefined || ready.turns.length > 0)
+    ? "refuse:busy"
+    : "refuse:locked";
 
 const check = (state: State, observed: Observed) => {
   expect(invariants(state)).toEqual([]);
@@ -852,6 +979,21 @@ const check = (state: State, observed: Observed) => {
 
   if (Phase.guards.ready(state.phase) && state.phase.prompt !== undefined) {
     expect(label(decide(state, idle, pull("p9")))).toBe("refuse:busy");
+  }
+
+  if (Phase.guards.ready(state.phase) && state.phase.turns.length > 0) {
+    expect(label(decide(state, { ...idle, changes: true }, ship("s9")))).toBe("refuse:busy");
+    expect(label(decide(state, idle, pull("p9")))).toMatch(/^refuse:(busy|locked)$/u);
+  }
+
+  const offered = view(state, observed);
+
+  expect("ship" in offered && offered.ship !== undefined).toBe(
+    label(decide(state, observed, ship("s9"))) === "append",
+  );
+
+  if (!observed.changes && !observed.ahead) {
+    expect(label(decide(state, observed, ship("s9")))).not.toBe("append");
   }
 
   if (Phase.guards.pulled(state.phase)) {
@@ -917,6 +1059,8 @@ it("the generated sequences reach every phase, lock, ship and pull placement", (
     "deleted",
     "deleted/purged",
     "ready/prompt",
+    "ready/turn",
+    "ready/turns",
     "ready/free/idle/live",
     "ready/exec/idle/live",
     "ready/commit/idle/live",

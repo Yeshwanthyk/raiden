@@ -109,7 +109,7 @@ const ready = async (session: string) => {
 
   const events = [
     Event.cases.created.make({ repo: "acme/seeded", branch: `raiden/${session}`, key: "seed" }),
-    Event.cases.cloned.make({ head: "0".repeat(40) }),
+    Event.cases.cloned.make({ head: "0".repeat(40), defaultBranch: "main" }),
   ];
 
   await runInDurableObject(stub, (_, state) => {
@@ -164,8 +164,8 @@ const Step = fc.oneof(
   fc.record({ kind: fc.constant("evict"), key: fc.constant("") }),
 );
 
-describe("I1: a replay-safe tool is one a replay can't change", () => {
-  it("marks safe exactly the tools whose second run after an eviction changes nothing", async () => {
+describe("I1 stand-in: replay-safe marks match idempotence, with no mid-call crash", () => {
+  it("marks safe exactly the tools where running twice across an eviction equals running once", async () => {
     const marked = await runInDurableObject(env.Session.getByName("replay-registry"), (_, state) =>
       Object.fromEntries(
         createWorkspaceTools(workspaceOf(state), () => true).map((tool) => [

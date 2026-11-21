@@ -10,9 +10,18 @@ export const clone = async (workspace: Workspace, repo: string, branch: string) 
   try {
     await workspace.fs.rm(ROOT, { recursive: true, force: true });
     await workspace.git.clone({ url: remote(repo), dir: ROOT, singleBranch: true, noTags: true });
+
+    const defaultBranch = await workspace.git.currentBranch({ dir: ROOT });
+
+    if (defaultBranch === undefined) {
+      return { ok: false, reason: `${repo} has no default branch to start from.` } as const;
+    }
+
     await workspace.git.branch({ dir: ROOT, name: branch, checkout: true });
 
-    return { ok: true, head: await workspace.git.revParse({ dir: ROOT, ref: "HEAD" }) } as const;
+    const head = await workspace.git.revParse({ dir: ROOT, ref: "HEAD" });
+
+    return { ok: true, head, defaultBranch } as const;
   } catch (error) {
     return { ok: false, reason: String(error) } as const;
   }

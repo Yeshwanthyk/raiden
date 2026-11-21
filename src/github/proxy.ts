@@ -15,25 +15,13 @@ const PATH =
 
 const SERVICES = new Set(["git-upload-pack", "git-receive-pack"]);
 
-const DROPPED = [
-  "host",
-  "authorization",
-  "proxy-authorization",
-  "cookie",
-  "x-api-key",
-  "x-github-token",
-  "x-forwarded-for",
-  "connection",
-  "keep-alive",
-  "proxy-connection",
-  "te",
-  "trailer",
-  "transfer-encoding",
-  "upgrade",
-  "content-length",
-];
+const FORWARDED = ["accept", "content-type", "git-protocol", "user-agent"];
 
-const DELETED = /^0{40}$/u;
+const OID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u;
+
+const COMMAND = /^([0-9a-f]{40}|[0-9a-f]{64}) ([0-9a-f]{40}|[0-9a-f]{64}) (\S+)\n?$/u;
+
+const DELETED = /^0+$/u;
 
 const API = "https://api.github.com";
 
@@ -44,6 +32,7 @@ const refuse = (status: number, text: string) => new Response(`${text}\n`, { sta
 export const onlyRef = (body: Uint8Array, ref: string) => {
   const text = new TextDecoder("latin1");
   let offset = 0;
+  let commands = 0;
 
   while (offset + 4 <= body.length) {
     const size = text.decode(body.subarray(offset, offset + 4));
@@ -55,7 +44,7 @@ export const onlyRef = (body: Uint8Array, ref: string) => {
     const length = Number.parseInt(size, 16);
 
     if (length === 0) {
-      return true;
+      return commands === 1;
     }
 
     if (length < 4 || offset + length > body.length) {
@@ -67,17 +56,39 @@ export const onlyRef = (body: Uint8Array, ref: string) => {
     offset += length;
 
     if (line.startsWith("shallow ")) {
+      if (!OID.test(line.slice("shallow ".length).replace(/\n$/u, ""))) {
+        return false;
+      }
+
       continue;
     }
 
-    const [, next, name] = line.trimEnd().split(" ");
+    const [, old = "", next = "", name] = COMMAND.exec(line) ?? [];
 
-    if (name !== ref || next === undefined || DELETED.test(next)) {
+    commands += 1;
+
+    if (name !== ref || old.length !== next.length || DELETED.test(next)) {
       return false;
     }
   }
 
   return false;
+};
+
+export const forwarded = (incoming: Headers, token: string) => {
+  const headers = new Headers();
+
+  for (const name of FORWARDED) {
+    const value = incoming.get(name);
+
+    if (value !== null) {
+      headers.set(name, value);
+    }
+  }
+
+  headers.set("authorization", `Basic ${btoa(`x-access-token:${token}`)}`);
+
+  return headers;
 };
 
 const rateLimited = (headers: Headers) =>
@@ -128,13 +139,7 @@ export const proxyGit = async (request: Request, session: string, login: Login) 
     return refuse(401, "No GitHub token is set");
   }
 
-  const headers = new Headers(request.headers);
-
-  for (const name of DROPPED) {
-    headers.delete(name);
-  }
-
-  headers.set("authorization", `Basic ${btoa(`x-access-token:${login.token}`)}`);
+  const headers = forwarded(request.headers, login.token);
 
   const answer = await fetch(`https://github.com/${login.repo}.git/${route}${url.search}`, {
     method: request.method,
@@ -162,10 +167,6 @@ const pullsOf = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Array(Pu
 
 const pullOf = Schema.decodeUnknownOption(Schema.fromJsonString(Pull));
 
-const repoOf = Schema.decodeUnknownOption(
-  Schema.fromJsonString(Schema.Struct({ default_branch: Schema.String })),
-);
-
 const failure = (answer: Response) => {
   if (answer.status === 429 || (answer.status === 403 && rateLimited(answer.headers))) {
     return { ok: false, reason: "rate_limited" } satisfies Opened;
@@ -181,7 +182,13 @@ const failure = (answer: Response) => {
 const opened = (pull: typeof Pull.Type) =>
   ({ ok: true, number: pull.number, url: pull.html_url, head: pull.head.sha }) satisfies Opened;
 
-export const openPull = async (session: string, login: Login, title: string, body: string) => {
+export type PullRequest = {
+  readonly title: string;
+  readonly body: string;
+  readonly base: string;
+};
+
+export const openPull = async (session: string, login: Login, request: PullRequest) => {
   if (login.repo === null || login.token === null) {
     return { ok: false, reason: "refused" } satisfies Opened;
   }
@@ -212,22 +219,15 @@ export const openPull = async (session: string, login: Login, title: string, bod
     return opened(open);
   }
 
-  const described = await fetch(`${API}/repos/${repo}`, { headers });
-
-  if (!described.ok) {
-    return failure(described);
-  }
-
-  const base = repoOf(await described.text());
-
-  if (Option.isNone(base)) {
-    return { ok: false, reason: "error" } satisfies Opened;
-  }
-
   const created = await fetch(`${API}/repos/${repo}/pulls`, {
     method: "POST",
     headers,
-    body: JSON.stringify({ title, body, head: branchOf(session), base: base.value.default_branch }),
+    body: JSON.stringify({
+      title: request.title,
+      body: request.body,
+      head: branchOf(session),
+      base: request.base,
+    }),
   });
 
   if (!created.ok) {
@@ -242,7 +242,7 @@ export const openPull = async (session: string, login: Login, title: string, bod
 
 export class GithubProxy extends WorkerEntrypoint<Env, Partial<{ session: string }>> {
   async #login(session: string) {
-    return this.env.Home.getByName(OWNER).github(session);
+    return this.env.Home.getByName(OWNER).tokenForProxy(session);
   }
 
   override async fetch(request: Request) {
@@ -257,19 +257,19 @@ export class GithubProxy extends WorkerEntrypoint<Env, Partial<{ session: string
     const answer = await proxyGit(request, session, login);
 
     if (answer.status === 401 && login.token !== null && (await checkToken(login.token)) === 401) {
-      await this.env.Home.getByName(OWNER).refused();
+      await this.env.Home.getByName(OWNER).refused(login.token);
     }
 
     return answer;
   }
 
-  async openPull(title: string, body: string) {
+  async openPull(request: PullRequest) {
     const { session } = this.ctx.props;
 
     if (session === undefined) {
       return { ok: false, reason: "refused" } satisfies Opened;
     }
 
-    return openPull(session, await this.#login(session), title, body);
+    return openPull(session, await this.#login(session), request);
   }
 }

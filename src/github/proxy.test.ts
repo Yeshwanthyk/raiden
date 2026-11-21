@@ -3,7 +3,7 @@ import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
 import { OWNER } from "../home/object.ts";
 import { Ui } from "../session/state.ts";
-import { branchOf, onlyRef } from "./proxy.ts";
+import { branchOf, forwarded, onlyRef } from "./proxy.ts";
 
 const CANARY = "canary-token-the-proxy-must-not-send";
 
@@ -12,6 +12,12 @@ const ZERO = "0".repeat(40);
 const ONE = "1".repeat(40);
 
 const TWO = "2".repeat(40);
+
+const ZERO64 = "0".repeat(64);
+
+const ONE64 = "1".repeat(64);
+
+const TWO64 = "2".repeat(64);
 
 const home = () => env.Home.getByName(OWNER);
 
@@ -95,6 +101,65 @@ describe("onlyRef", () => {
     expect(onlyRef(new TextEncoder().encode("zzzz"), ref)).toBe(false);
     expect(onlyRef(new TextEncoder().encode(pkt(`${ONE} ${TWO} ${ref}\n`)), ref)).toBe(false);
   });
+
+  it("takes exactly one command with hex oids of one length, 40 or 64", () => {
+    const ref = own("s1");
+
+    const shallow = (oid: string) =>
+      new TextEncoder().encode(
+        `${pkt(`shallow ${oid}\n`)}${pkt(`${ONE} ${TWO} ${ref}\0report-status\n`)}0000PACK`,
+      );
+
+    expect([
+      onlyRef(pushBody([[ONE64, TWO64, ref]]), ref),
+      onlyRef(pushBody([[ZERO64, TWO64, ref]]), ref),
+      onlyRef(shallow(ONE), ref),
+    ]).toStrictEqual([true, true, true]);
+    expect([
+      onlyRef(pushBody([[ONE64, ZERO64, ref]]), ref),
+      onlyRef(pushBody([[ONE, TWO64, ref]]), ref),
+      onlyRef(pushBody([[ONE64, TWO, ref]]), ref),
+      onlyRef(pushBody([["g".repeat(40), TWO, ref]]), ref),
+      onlyRef(pushBody([[ONE, "G".repeat(40), ref]]), ref),
+      onlyRef(pushBody([[ONE, `${TWO}0`, ref]]), ref),
+      onlyRef(pushBody([[`${ONE} `, TWO, ref]]), ref),
+      onlyRef(
+        pushBody([
+          [ONE, TWO, ref],
+          [TWO, ONE, ref],
+        ]),
+        ref,
+      ),
+      onlyRef(new TextEncoder().encode("0000PACK"), ref),
+      onlyRef(shallow("x".repeat(40)), ref),
+    ]).toStrictEqual([false, false, false, false, false, false, false, false, false, false]);
+  });
+});
+
+describe("forwarded", () => {
+  it("sends GitHub only the git headers and the vault token", () => {
+    const incoming = new Headers({
+      accept: "application/x-git-receive-pack-result",
+      "content-type": "application/x-git-receive-pack-request",
+      "git-protocol": "version=2",
+      "user-agent": "git/isomorphic-git",
+      authorization: "Bearer stolen",
+      cookie: "session=1",
+      host: "evil.example",
+      "x-github-token": "stolen",
+      "x-forwarded-for": "10.0.0.1",
+      "content-length": "9",
+      "x-anything-else": "1",
+    });
+
+    expect([...forwarded(incoming, "tok").entries()]).toStrictEqual([
+      ["accept", "application/x-git-receive-pack-result"],
+      ["authorization", `Basic ${btoa("x-access-token:tok")}`],
+      ["content-type", "application/x-git-receive-pack-request"],
+      ["git-protocol", "version=2"],
+      ["user-agent", "git/isomorphic-git"],
+    ]);
+  });
 });
 
 describe("GithubProxy", () => {
@@ -161,6 +226,17 @@ describe("GithubProxy", () => {
 
     expect(pushed.status).toBe(401);
     expect(listed.status).toBe(401);
+  });
+
+  it("marks the vault refused only for the token GitHub refused", async () => {
+    await seed("proxy-vault", "token-b");
+    await home().refused("token-a");
+
+    const afterOld = await vault();
+
+    await home().refused("token-b");
+
+    expect([afterOld, await vault()]).toStrictEqual([["active"], ["refused"]]);
   });
 
   it("refuses a session Home doesn't know", async () => {

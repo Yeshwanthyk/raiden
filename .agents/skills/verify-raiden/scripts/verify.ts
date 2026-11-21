@@ -424,6 +424,10 @@ const brief = (rows: Rows, ids: ReadonlyArray<string>) =>
 
 const answers = (page: Page) => page.locator('.answer[data-role="assistant"]');
 
+const shipButton = (page: Page) => page.locator(".header-button[data-primary]");
+
+const chatIn = (page: Page, ui: string) => page.locator(`main.chat[data-ui="${ui}"]`);
+
 const chatSteps = async (
   base: string,
   headers: Record<string, string>,
@@ -476,6 +480,21 @@ const chatSteps = async (
       return {
         ok: users.length === 1 && users[0] === PROMPTS.ui && replies.at(-1) === answer,
         detail: { users, replies, screenshot: "chat.png" },
+      };
+    });
+
+    await check("ship-hidden-clean", async () => {
+      await chatIn(page, "settled").waitFor({ timeout: 30_000 });
+
+      const buttons = await shipButton(page).count();
+
+      await page.screenshot({ path: join(evidence, "ship-hidden-clean.png") });
+
+      const { diff } = await changes({ base, headers, session: name });
+
+      return {
+        ok: buttons === 0 && diff === "",
+        detail: { session: name, buttons, diff, screenshot: "ship-hidden-clean.png" },
       };
     });
   } finally {
@@ -881,10 +900,11 @@ const repoSteps = async (
         retry: await failure.getByRole("button", { name: "Retry" }).isVisible(),
         cloning: await page.getByText("Cloning").isVisible(),
         working: await page.locator(".live").isVisible(),
+        ship: await shipButton(page).count(),
       };
 
       return {
-        ok: shown.failed && shown.retry && !shown.cloning && !shown.working,
+        ok: shown.failed && shown.retry && !shown.cloning && !shown.working && shown.ship === 0,
         detail: {
           id,
           repo: missing,
@@ -945,6 +965,12 @@ const repoSteps = async (
 
       const desktop = await panel(page);
 
+      const offered = page.locator('.header-button[data-ship="ship"]');
+
+      await offered.waitFor({ timeout: 30_000 });
+
+      const label = (await offered.textContent()) ?? "";
+
       await page.screenshot({ path: join(evidence, "changes-desktop.png") });
       await hand.goto(`${base}/s/${pr.id}`);
       await hand.locator('.connection[data-state="open"]').waitFor({ timeout: 30_000 });
@@ -956,11 +982,12 @@ const repoSteps = async (
       const { diff } = await changes({ ...origin, session: pr.id });
 
       return {
-        ok: desktop === 1 && mobile === 1 && diff.includes(`+# ${title}`),
+        ok: desktop === 1 && mobile === 1 && label === "Ship" && diff.includes(`+# ${title}`),
         detail: {
           id: pr.id,
           desktop,
           mobile,
+          label,
           diff,
           screenshots: ["changes-desktop.png", "changes-phone.png"],
         },
@@ -968,12 +995,16 @@ const repoSteps = async (
     });
 
     await check("ship-opens-pr", async () => {
-      await page.locator(".header-button[data-primary]").click();
+      await page.locator('.header-button[data-ship="ship"]').click();
 
       const link = page.locator('.session-state[data-state="pr_open"] a');
 
       await link.waitFor({ timeout: TURN });
+      await chatIn(page, "pr_open").waitFor({ timeout: 30_000 });
       pr.number = Number((await link.getAttribute("href"))?.split("/").at(-1));
+
+      const buttons = await shipButton(page).count();
+
       await page.screenshot({ path: join(evidence, "pr-open-desktop.png") });
       await hand.goto(`${base}/s/${pr.id}`);
       await hand.locator('.session-state[data-state="pr_open"] a').waitFor({ timeout: 30_000 });
@@ -999,16 +1030,80 @@ const repoSteps = async (
         ok:
           viewed.headRefName === `raiden/${pr.id}` &&
           viewed.state === "OPEN" &&
+          buttons === 0 &&
           files.length === 1 &&
           files[0] === "README.md" &&
           diff.includes(`+# ${title}`),
         detail: {
           number: pr.number,
+          buttons,
           head: viewed.headRefName,
           state: viewed.state,
           files,
           diff,
           screenshots: ["pr-open-desktop.png", "pr-open-phone.png"],
+        },
+      };
+    });
+
+    await check("push-update", async () => {
+      const again = `${title} v2`;
+
+      await page.getByLabel("Message").fill(`Change the README title to "${again}".`);
+      await page.getByLabel("Message").press("Enter");
+      await settledIn(page, 2);
+
+      const offered = page.locator('.header-button[data-ship="update"]');
+
+      await offered.waitFor({ timeout: 30_000 });
+
+      const label = (await offered.textContent()) ?? "";
+
+      await page.screenshot({ path: join(evidence, "push-update.png") });
+      await offered.click();
+      await chatIn(page, "shipping")
+        .or(chatIn(page, "pr_open"))
+        .first()
+        .waitFor({ timeout: 30_000 });
+      await chatIn(page, "pr_open").waitFor({ timeout: TURN });
+
+      const number = Number(
+        (await page.locator('.session-state[data-state="pr_open"] a').getAttribute("href"))
+          ?.split("/")
+          .at(-1),
+      );
+      const viewed = Schema.decodeUnknownSync(PullRequest)(
+        (
+          await gh([
+            "pr",
+            "view",
+            String(pr.number),
+            "--repo",
+            fixture,
+            "--json",
+            "headRefName,state,files",
+          ])
+        ).out,
+      );
+      const diff = (await gh(["pr", "diff", String(pr.number), "--repo", fixture])).out;
+      const files = viewed.files.map((file) => file.path);
+
+      return {
+        ok:
+          label === "Push update" &&
+          number === pr.number &&
+          viewed.state === "OPEN" &&
+          files.length === 1 &&
+          files[0] === "README.md" &&
+          diff.includes(`+# ${again}`) &&
+          (await shipButton(page).count()) === 0,
+        detail: {
+          label,
+          number,
+          state: viewed.state,
+          files,
+          diff,
+          screenshot: "push-update.png",
         },
       };
     });

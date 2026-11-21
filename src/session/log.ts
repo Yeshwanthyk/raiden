@@ -10,9 +10,14 @@ export const openLog = (sql: SqlStorage) => {
   );
 
   let state = sql
-    .exec("SELECT data FROM events ORDER BY seq")
+    .exec("SELECT seq, data FROM events ORDER BY seq")
     .toArray()
-    .flatMap((raw) => Option.toArray(rowOf(raw)))
+    .map((raw) =>
+      Option.getOrThrowWith(
+        rowOf(raw),
+        () => new Error(`Session event ${String(raw.seq)} does not decode as an Event.`),
+      ),
+    )
     .reduce((folded, row) => fold(folded, row.data), initial);
 
   return {

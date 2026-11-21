@@ -195,6 +195,40 @@ const pureFold = rule("The fold is pure", (context) => {
   };
 });
 
+const PROXY_TOKEN = "tokenForProxy";
+
+const noProxyToken = rule("Only the GitHub proxy reads the vault token", (context) => {
+  const message = `${PROXY_TOKEN} hands out the GitHub token. Only src/github/proxy.ts calls it; a Session reaches GitHub through the GithubProxy binding.`;
+
+  return {
+    MemberExpression(node) {
+      const name = node.computed
+        ? node.property.type === "Literal"
+          ? node.property.value
+          : undefined
+        : node.property.type === "Identifier"
+          ? node.property.name
+          : undefined;
+
+      if (name === PROXY_TOKEN) {
+        context.report({ node, message });
+      }
+    },
+    ObjectPattern(node) {
+      for (const property of node.properties) {
+        if (
+          property.type === "Property" &&
+          !property.computed &&
+          property.key.type === "Identifier" &&
+          property.key.name === PROXY_TOKEN
+        ) {
+          context.report({ node: property, message });
+        }
+      }
+    },
+  };
+});
+
 export default {
   meta: { name: "raiden" },
   rules: {
@@ -203,5 +237,6 @@ export default {
     "no-type-assertion": noTypeAssertion,
     "no-throw-in-generator": noThrowInGenerator,
     "pure-fold": pureFold,
+    "no-proxy-token": noProxyToken,
   },
 };

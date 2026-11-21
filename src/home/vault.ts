@@ -33,8 +33,12 @@ export const openVault = (sql: SqlStorage) => {
         Date.now(),
       );
     },
-    refuse: () => {
-      sql.exec("UPDATE vault_secrets SET status = 'refused' WHERE kind = ?", GITHUB);
+    refuse: (token: string) => {
+      sql.exec(
+        "UPDATE vault_secrets SET status = 'refused' WHERE kind = ? AND value = ?",
+        GITHUB,
+        token,
+      );
     },
   };
 };

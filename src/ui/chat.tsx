@@ -1,11 +1,12 @@
 import { Link } from "@tanstack/react-router";
-import { Option } from "effect";
+import { Option, Predicate } from "effect";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { KeyboardEvent } from "react";
 import type { Endpoint } from "../protocol/client.ts";
 import { retryClone, ship, submit } from "../protocol/client.ts";
 import type { Row } from "../protocol/home.ts";
 import { Ui } from "../session/state.ts";
+import type { ShipAction } from "../session/state.ts";
 import { Changes } from "./changes.tsx";
 import { useLive } from "./live.ts";
 import { markSeen, useSessions } from "./sessions.tsx";
@@ -46,9 +47,14 @@ const Thread = ({ model }: { model: Transcript }) => (
   </div>
 );
 
-const SHIPPABLE = new Set(["ready", "settled", "error", "pr_open"]);
+const SHIP_LABEL = { ship: "Ship", update: "Push update" } satisfies Record<
+  typeof ShipAction.Type,
+  string
+>;
 
-type Act = (run: (key: string) => ReturnType<typeof ship>) => void;
+const offered = (ui: Ui) => ("ship" in ui ? ui.ship : undefined);
+
+type Act = (action: string, run: (key: string) => ReturnType<typeof ship>) => void;
 
 const Failure = ({
   row,
@@ -82,7 +88,7 @@ const Failure = ({
         type="button"
         className="state-button"
         onClick={() =>
-          act(async (key) =>
+          act("retry", async (key) =>
             retryClone({ base: window.location.origin, session: row.id, headers: {} }, key),
           )
         }
@@ -136,6 +142,8 @@ export const Chat = ({ session }: { session: string }) => {
 
   const seen = row?.rev;
 
+  const action = row === undefined ? undefined : offered(row.ui);
+
   useEffect(() => {
     if (seen !== undefined) {
       markSeen(session, seen);
@@ -148,12 +156,22 @@ export const Chat = ({ session }: { session: string }) => {
 
   const [panel, setPanel] = useState(false);
 
-  const act: Act = (run) => {
+  const keys = useRef(new Map<string, string>());
+
+  const act: Act = (action, run) => {
+    const key = keys.current.get(action) ?? crypto.randomUUID();
+
+    keys.current.set(action, key);
     setNote(undefined);
     void (async () => {
       try {
-        await run(crypto.randomUUID());
+        await run(key);
+        keys.current.delete(action);
       } catch (error) {
+        if (Predicate.hasProperty(error, "status")) {
+          keys.current.delete(action);
+        }
+
         setNote(String(error));
       }
     })();
@@ -204,7 +222,7 @@ export const Chat = ({ session }: { session: string }) => {
   };
 
   return (
-    <main className="chat">
+    <main className="chat" data-ui={row?.ui._tag}>
       <header className="chat-header">
         <Link to="/" className="back" aria-label="Sessions">
           ‹
@@ -224,16 +242,17 @@ export const Chat = ({ session }: { session: string }) => {
         >
           Changes
         </button>
-        {row !== undefined && SHIPPABLE.has(row.ui._tag) ? (
+        {action === undefined ? null : (
           <button
             type="button"
             className="header-button"
             data-primary="true"
-            onClick={() => act(async (key) => ship(endpoint, key))}
+            data-ship={action}
+            onClick={() => act("ship", async (key) => ship(endpoint, key))}
           >
-            Ship
+            {SHIP_LABEL[action]}
           </button>
-        ) : null}
+        )}
       </header>
       {row === undefined ? null : <State row={row} act={act} />}
       <div className="chat-body" data-panel={panel || undefined}>

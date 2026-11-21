@@ -125,6 +125,8 @@ export class Session extends DurableObject<Env> {
 
   #titling = false;
 
+  #following = new Set<string>();
+
   #log = openLog(this.ctx.storage.sql);
 
   #workspace = openWorkspace(this.ctx.storage, async (input, init) =>
@@ -185,6 +187,13 @@ export class Session extends DurableObject<Env> {
     await this.#adopt();
     await this.#inspect();
     this.#publish();
+
+    const phase = this.#log.state().phase;
+
+    for (const turn of Phase.guards.ready(phase) ? phase.turns : []) {
+      this.#follow(turn);
+    }
+
     mirror.start(async (call) => {
       if (call.kind === "value") {
         this.#seen(call.value);
@@ -261,6 +270,31 @@ export class Session extends DurableObject<Env> {
     }
   }
 
+  #follow(operationId: string) {
+    if (this.#following.has(operationId)) {
+      return;
+    }
+
+    this.#following.add(operationId);
+    void this.#harness
+      .session()
+      .wait(operationId)
+      .catch(() => undefined)
+      .then(async () => this.#inspect())
+      .then(() => this.#endTurn(operationId))
+      .finally(() => this.#following.delete(operationId));
+  }
+
+  #endTurn(operationId: string) {
+    const ended = Event.cases.turn_ended.make({ operationId });
+
+    if (fold(this.#log.state(), ended) !== this.#log.state()) {
+      this.#log.append([ended], "turn", operationId);
+    }
+
+    this.#publish();
+  }
+
   async #inspect() {
     const phase = this.#log.state().phase;
 
@@ -302,7 +336,7 @@ export class Session extends DurableObject<Env> {
       this.#log.append(
         [
           cloned.ok
-            ? Event.cases.cloned.make({ head: cloned.head })
+            ? Event.cases.cloned.make({ head: cloned.head, defaultBranch: cloned.defaultBranch })
             : Event.cases.clone_failed.make({ reason: cloned.reason, retryable: true }),
         ],
         "clone",
@@ -313,6 +347,7 @@ export class Session extends DurableObject<Env> {
 
       await this.#harness.session().submit(text, { operationId });
       this.#log.append([Event.cases.drained.make({ operationId })], "drain");
+      this.#follow(operationId);
     } else if (job === "commit" && Phase.guards.ready(phase) && Lock.guards.commit(phase.lock)) {
       const key = phase.lock.ship;
 
@@ -333,9 +368,11 @@ export class Session extends DurableObject<Env> {
       const pushed = await push(this.#workspace, phase.repo, phase.branch);
 
       const pull = pushed.ok
-        ? await this.ctx.exports
-            .GithubProxy({ props: { session: id } })
-            .openPull(this.#title(`raiden ${id}`), `Opened from raiden session ${id}.`)
+        ? await this.ctx.exports.GithubProxy({ props: { session: id } }).openPull({
+            title: this.#title(`raiden ${id}`),
+            body: `Opened from raiden session ${id}.`,
+            base: phase.defaultBranch,
+          })
         : pushed;
 
       this.#log.append(
@@ -538,21 +575,31 @@ export class Session extends DurableObject<Env> {
       return refuse("Idempotency-Key must be non-blank and at most 256 characters.", 400);
     }
 
-    const body = bodyOf(await request.text());
-
-    if (Option.isNone(body)) {
-      return refuse('The body must be {"text": <non-empty string>}.', 400);
-    }
-
     const decision = this.#decide(Command.cases.submit.make({ key: key.value }));
 
     if (Decision.guards.refuse(decision)) {
       return refuse(decision.reason, 409);
     }
 
+    if (Decision.guards.append(decision)) {
+      this.#log.append(decision.events, "user", key.value);
+      this.#publish();
+    }
+
+    const body = bodyOf(await request.text());
+
+    if (Option.isNone(body)) {
+      if (Decision.guards.append(decision)) {
+        this.#endTurn(key.value);
+      }
+
+      return refuse('The body must be {"text": <non-empty string>}.', 400);
+    }
+
     const submitted = await this.#harness
       .session()
-      .submit(body.value.text, { operationId: key.value });
+      .submit(body.value.text, { operationId: key.value })
+      .finally(() => this.#follow(key.value));
 
     return Response.json(
       { operationId: submitted.operationId, accepted: submitted.accepted },

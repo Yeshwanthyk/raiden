@@ -188,7 +188,7 @@ export class Home extends DurableObject<Env> {
     return { known: true, titled: stored.title !== null };
   }
 
-  github(id: string) {
+  tokenForProxy(id: string) {
     return { repo: this.#row(id)?.repo ?? null, token: this.#vault.token() };
   }
 
@@ -196,8 +196,8 @@ export class Home extends DurableObject<Env> {
     return this.#row(id)?.repo ?? null;
   }
 
-  refused() {
-    this.#vault.refuse();
+  refused(token: string) {
+    this.#vault.refuse(token);
   }
 
   async #store(request: Request) {

@@ -1,10 +1,10 @@
 import { Schema } from "effect";
-import type { ExecOutcome, Job, Observed, Published, Refusal, State } from "./state.ts";
+import type { ExecOutcome, Job, Observed, Published, Refusal, ShipAction, State } from "./state.ts";
 import { Command, Decision, Event, Lock, Phase, Ship, Ui } from "./state.ts";
 
 type Ready = typeof Phase.cases.ready.Type;
 
-type Bound = { readonly repo: string; readonly branch: string };
+type Bound = { readonly repo: string; readonly branch: string; readonly defaultBranch: string };
 
 const free = Lock.cases.free.make({});
 const idle = Ship.cases.idle.make({});
@@ -33,11 +33,18 @@ const quiet = (ready: Ready) =>
 const shipping = (ready: Ready) =>
   Lock.guards.commit(ready.lock) || Ship.guards.pushing(ready.ship);
 
+const working = (ready: Ready, observed: Observed) =>
+  observed.busy || ready.prompt !== undefined || ready.turns.length > 0;
+
+const dirty = (observed: Observed) => observed.changes || observed.ahead;
+
 const opened = (bound: Bound, base: string, pr: Ready["pr"], prompt?: Ready["prompt"]) =>
   Phase.cases.ready.make({
     repo: bound.repo,
     branch: bound.branch,
+    defaultBranch: bound.defaultBranch,
     base,
+    turns: [],
     pr,
     prompt,
     lock: free,
@@ -74,7 +81,15 @@ export const fold: (state: State, event: Event) => State = (state, event) => {
         : state,
     cloned: (cloned) =>
       Phase.guards.cloning(phase)
-        ? to(state, opened(phase, cloned.head, undefined, phase.prompt))
+        ? to(
+            state,
+            opened(
+              { ...phase, defaultBranch: cloned.defaultBranch },
+              cloned.head,
+              undefined,
+              phase.prompt,
+            ),
+          )
         : state,
     clone_failed: (failed) =>
       Phase.guards.cloning(phase) ? to(state, cut(phase, failed.reason, failed.retryable)) : state,
@@ -94,7 +109,19 @@ export const fold: (state: State, event: Event) => State = (state, event) => {
     drained: (drained) =>
       inReady(state, (ready) =>
         ready.prompt?.operationId === drained.operationId
-          ? { ...ready, prompt: undefined }
+          ? { ...ready, prompt: undefined, turns: [...ready.turns, drained.operationId] }
+          : undefined,
+      ),
+    submitted: (submitted) =>
+      inReady(state, (ready) =>
+        ready.turns.includes(submitted.operationId) || shipping(ready)
+          ? undefined
+          : { ...ready, turns: [...ready.turns, submitted.operationId] },
+      ),
+    turn_ended: (ended) =>
+      inReady(state, (ready) =>
+        ready.turns.includes(ended.operationId)
+          ? { ...ready, turns: ready.turns.filter((turn) => turn !== ended.operationId) }
           : undefined,
       ),
     exec_started: (started) =>
@@ -170,6 +197,7 @@ export const fold: (state: State, event: Event) => State = (state, event) => {
           ? Phase.cases.pulled.make({
               repo: ready.repo,
               branch: ready.branch,
+              defaultBranch: ready.defaultBranch,
               base: pulled.head,
               pr: ready.pr,
               pull: pulled.key,
@@ -230,7 +258,7 @@ export const decide: (state: State, observed: Observed, command: Command) => Dec
   }
 
   const shippable = (ready: Ready) => {
-    if (observed.busy || ready.prompt !== undefined) {
+    if (working(ready, observed)) {
       return refuse("busy");
     }
 
@@ -266,12 +294,18 @@ export const decide: (state: State, observed: Observed, command: Command) => Dec
         ? append(Event.cases.clone_retried.make({ key: retry.key }))
         : refuse("not_failed");
     },
-    submit: () => {
+    submit: (submit) => {
       if (!Phase.guards.ready(phase)) {
         return gate(phase);
       }
 
-      return shipping(phase) ? refuse("locked") : go;
+      if (shipping(phase)) {
+        return refuse("locked");
+      }
+
+      return phase.turns.includes(submit.key)
+        ? go
+        : append(Event.cases.submitted.make({ operationId: submit.key }));
     },
     stop: () => (Phase.guards.ready(phase) ? go : gate(phase)),
     set_model: () => (Phase.guards.pulled(phase) ? refuse("pulled") : go),
@@ -303,7 +337,12 @@ export const decide: (state: State, observed: Observed, command: Command) => Dec
         return gate(phase);
       }
 
-      return shippable(phase) ?? append(Event.cases.ship_started.make({ key: ship.key }));
+      return (
+        shippable(phase) ??
+        (dirty(observed)
+          ? append(Event.cases.ship_started.make({ key: ship.key }))
+          : refuse("no_changes"))
+      );
     },
     pull: (pull) => {
       if (seen(pull.key)) {
@@ -365,14 +404,24 @@ export const decide: (state: State, observed: Observed, command: Command) => Dec
   });
 };
 
-const failed = (detail: string) => {
+type Offer = { readonly ship?: typeof ShipAction.Type };
+
+const failed = (detail: string, offer: Offer) => {
   if (detail.includes("Provider is not configured")) {
-    return Ui.cases.error.make({ cause: "sign_in", detail });
+    return Ui.cases.error.make({ cause: "sign_in", detail, ...offer });
   }
 
   return /<html|<!doctype/i.test(detail)
-    ? Ui.cases.error.make({ cause: "blocked", detail: "ChatGPT blocked this request" })
-    : Ui.cases.error.make({ cause: "run", detail });
+    ? Ui.cases.error.make({ cause: "blocked", detail: "ChatGPT blocked this request", ...offer })
+    : Ui.cases.error.make({ cause: "run", detail, ...offer });
+};
+
+const offerOf = (ready: Ready, observed: Observed) => {
+  if (!dirty(observed)) {
+    return {} satisfies Offer;
+  }
+
+  return { ship: ready.pr === undefined ? "ship" : "update" } satisfies Offer;
 };
 
 const readyView = (ready: Ready, observed: Observed) => {
@@ -384,7 +433,7 @@ const readyView = (ready: Ready, observed: Observed) => {
     return Ui.cases.running_command.make({ command: ready.lock.command });
   }
 
-  if (observed.busy || ready.prompt !== undefined) {
+  if (working(ready, observed)) {
     return Ui.cases.running_turn.make({});
   }
 
@@ -392,19 +441,21 @@ const readyView = (ready: Ready, observed: Observed) => {
     return Ui.cases.shipping.make({});
   }
 
+  const offer = offerOf(ready, observed);
+
   if (observed.failure !== undefined) {
-    return failed(observed.failure);
+    return failed(observed.failure, offer);
   }
 
   if (Ship.guards.failed(ready.ship)) {
-    return Ui.cases.error.make({ cause: "ship", detail: ready.ship.reason });
+    return Ui.cases.error.make({ cause: "ship", detail: ready.ship.reason, ...offer });
   }
 
-  if (ready.pr !== undefined && !observed.changes && !observed.ahead) {
+  if (ready.pr !== undefined && !dirty(observed)) {
     return Ui.cases.pr_open.make({ number: ready.pr.number });
   }
 
-  return observed.answered ? Ui.cases.settled.make({}) : Ui.cases.ready.make({});
+  return observed.answered ? Ui.cases.settled.make(offer) : Ui.cases.ready.make(offer);
 };
 
 export const view: (state: State, observed: Observed) => Ui = (state, observed) =>
