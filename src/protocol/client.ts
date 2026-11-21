@@ -1,7 +1,7 @@
 import { Option, Schema } from "effect";
-import { Created, ListFrame, Listing, Refused } from "./home.ts";
+import { Created, ListFrame, Listing, Refused, VaultStatus } from "./home.ts";
 import type { CreateSession } from "./home.ts";
-import { LiveFrame, Receipt } from "./session.ts";
+import { Changes, LiveFrame, Receipt } from "./session.ts";
 
 export type Origin = {
   readonly base: string;
@@ -25,6 +25,10 @@ export class RequestFailed extends Error {
 }
 
 const receiptOf = Schema.decodeUnknownOption(Schema.fromJsonString(Receipt));
+
+const changesOf = Schema.decodeUnknownOption(Schema.fromJsonString(Changes));
+
+const vaultOf = Schema.decodeUnknownOption(Schema.fromJsonString(VaultStatus));
 
 const createdOf = Schema.decodeUnknownOption(Schema.fromJsonString(Created));
 
@@ -98,6 +102,22 @@ const command = async <A>(
 export const submit = (endpoint: Endpoint, text: string, key: string) =>
   command(endpoint, sessionUrl(endpoint, "messages"), key, JSON.stringify({ text }), receiptOf);
 
+export const ship = (endpoint: Endpoint, key: string) =>
+  command(endpoint, sessionUrl(endpoint, "ship"), key, "{}", receiptOf);
+
+export const retryClone = (endpoint: Endpoint, key: string) =>
+  command(endpoint, sessionUrl(endpoint, "retry"), key, "{}", receiptOf);
+
+export const changes = async (endpoint: Endpoint) => {
+  const response = await fetch(sessionUrl(endpoint, "changes"), {
+    headers: { ...endpoint.headers, accept: "application/json" },
+    credentials: "same-origin",
+    cache: "no-store",
+  });
+
+  return answered(response, changesOf, "Changes");
+};
+
 export const createSession = (origin: Origin, request: typeof CreateSession.Type, key: string) =>
   command(origin, new URL("/api/sessions", origin.base), key, JSON.stringify(request), createdOf);
 
@@ -109,4 +129,16 @@ export const listSessions = async (origin: Origin) => {
   });
 
   return answered(response, listingOf, "List");
+};
+
+export const storeGithubToken = async (origin: Origin, token: string) => {
+  const response = await fetch(new URL("/api/vault/github", origin.base), {
+    method: "PUT",
+    headers: { ...origin.headers, accept: "application/json", "content-type": "application/json" },
+    body: JSON.stringify({ token }),
+    credentials: "same-origin",
+    cache: "no-store",
+  });
+
+  return answered(response, vaultOf, "Vault");
 };

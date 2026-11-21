@@ -291,7 +291,9 @@ describe("Home", () => {
     await runInDurableObject(home(), (_, state) => {
       state.storage.sql.exec("ALTER TABLE sessions RENAME TO sessions_held");
     });
-    await runInDurableObject(session, (instance) => instance.begin("Say hi", "retry-key-1"));
+    await runInDurableObject(session, (instance) =>
+      instance.begin("owner/raiden-fixture", "Say hi", "retry-key-1"),
+    );
 
     const owed = () =>
       runInDurableObject(session, (_, state) =>

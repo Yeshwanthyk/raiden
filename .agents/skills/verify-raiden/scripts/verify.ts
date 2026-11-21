@@ -4,6 +4,7 @@ import {
   createWriteStream,
   existsSync,
   mkdirSync,
+  readdirSync,
   readFileSync,
   rmSync,
   writeFileSync,
@@ -17,12 +18,14 @@ import { chromium } from "playwright-core";
 import type { Page } from "playwright-core";
 import type { Endpoint, Origin } from "../../../../src/protocol/client.ts";
 import {
+  changes,
   createSession,
   decodeFrame,
   decodeListFrame,
   listSessions,
   listUrl,
   liveUrl,
+  storeGithubToken,
   submit,
 } from "../../../../src/protocol/client.ts";
 import type { Transcript } from "../../../../src/protocol/conversation.ts";
@@ -116,6 +119,14 @@ const TailEvent = Schema.fromJsonString(
 
 type Tailed = typeof TailEvent.Type;
 
+const PullRequest = Schema.fromJsonString(
+  Schema.Struct({
+    headRefName: Schema.String,
+    state: Schema.String,
+    files: Schema.Array(Schema.Struct({ path: Schema.String })),
+  }),
+);
+
 const record = (name: string, ok: boolean, detail: Detail) => {
   const index = String(steps.length + 1).padStart(2, "0");
 
@@ -175,6 +186,32 @@ const accessToken = (base: string) =>
       },
     );
   });
+
+const gh = (args: ReadonlyArray<string>) =>
+  new Promise<{ code: number; out: string }>((resolve) => {
+    execFile("gh", [...args], { timeout: 60_000 }, (error, stdout) => {
+      resolve({ code: error === null ? 0 : 1, out: stdout.trim() });
+    });
+  });
+
+const githubToken = async () => {
+  const { code, out } = await gh(["auth", "token"]);
+
+  return code === 0 && out !== "" ? out : undefined;
+};
+
+const fixtureRepo = async () => `${(await gh(["api", "user", "-q", ".login"])).out}/raiden-fixture`;
+
+const mainSha = async (repo: string) =>
+  (await gh(["api", `repos/${repo}/git/ref/heads/main`, "-q", ".object.sha"])).out;
+
+const readTree = (dir: string) =>
+  existsSync(dir)
+    ? readdirSync(dir, { recursive: true, withFileTypes: true })
+        .filter((entry) => entry.isFile())
+        .map((entry) => readFileSync(join(entry.parentPath, entry.name), "utf8"))
+        .join("\n")
+    : "";
 
 type Cookie = { readonly name: string; readonly value: string; readonly url: string };
 
@@ -391,8 +428,9 @@ const chatSteps = async (
   base: string,
   headers: Record<string, string>,
   cookies: ReadonlyArray<Cookie>,
+  fixture: string,
 ) => {
-  const name = `${session}-ui`;
+  let name = "";
   const browser = await chromium.launch();
 
   try {
@@ -407,10 +445,9 @@ const chatSteps = async (
     let answer = "";
 
     await check("chat-streams", async () => {
-      await page.goto(`${base}/s/${name}`);
+      await page.goto(`${base}/`);
+      name = await startSession(page, fixture, PROMPTS.ui);
       await page.locator('.connection[data-state="open"]').waitFor({ timeout: 30_000 });
-      await page.getByLabel("Message").fill(PROMPTS.ui);
-      await page.getByLabel("Message").press("Enter");
 
       const streaming = page.locator('.answer[data-streaming="true"]');
 
@@ -474,10 +511,9 @@ const sidebarSteps = async (
   base: string,
   headers: Record<string, string>,
   cookies: ReadonlyArray<Cookie>,
+  fixture: string,
 ) => {
   const origin = { base, headers } satisfies Origin;
-  const alpha = `verify/alpha-${process.pid}`;
-  const beta = `verify/beta-${process.pid}`;
   const list = watchList(origin);
   const browser = await chromium.launch();
   const ids = { alpha: "", beta: "" };
@@ -504,7 +540,7 @@ const sidebarSteps = async (
       await page
         .locator('.list-connection[data-state="open"]')
         .waitFor({ state: "attached", timeout: 30_000 });
-      ids.alpha = await startSession(page, alpha, PROMPTS.alpha);
+      ids.alpha = await startSession(page, fixture, PROMPTS.alpha);
 
       await watcher.goto(`${base}/`);
       await watcher
@@ -515,7 +551,7 @@ const sidebarSteps = async (
 
       await page.locator(".sidebar-new").click();
       await page.waitForURL(`${base}/new`);
-      ids.beta = await startSession(page, beta, PROMPTS.beta);
+      ids.beta = await startSession(page, fixture, PROMPTS.beta);
 
       await row(watcher, ids.beta).waitFor({ timeout: 30_000 });
 
@@ -526,7 +562,7 @@ const sidebarSteps = async (
       );
 
       return {
-        ok: (await marked(watcher)) && rows.get(ids.beta)?.repo === beta,
+        ok: (await marked(watcher)) && rows.get(ids.beta)?.repo === fixture,
         detail: { ids, noReload: await marked(watcher), rows: brief(rows, [ids.alpha, ids.beta]) },
       };
     });
@@ -557,9 +593,11 @@ const sidebarSteps = async (
     await check("sidebar-two-sessions", async () => {
       const grouped = [
         await page
-          .locator(`.fold-group[data-repo="${alpha}"] [data-session="${ids.alpha}"]`)
+          .locator(`.fold-group[data-repo="${fixture}"] [data-session="${ids.alpha}"]`)
           .count(),
-        await page.locator(`.fold-group[data-repo="${beta}"] [data-session="${ids.beta}"]`).count(),
+        await page
+          .locator(`.fold-group[data-repo="${fixture}"] [data-session="${ids.beta}"]`)
+          .count(),
       ];
 
       await row(page, ids.alpha).click();
@@ -688,7 +726,7 @@ const sidebarSteps = async (
 
       await createSession(
         origin,
-        { id, repo: `verify/gamma-${process.pid}`, text: PROMPTS.alpha },
+        { id, repo: fixture, text: PROMPTS.alpha },
         `verify-gamma-${process.pid}`,
       );
 
@@ -768,10 +806,303 @@ const sidebarSteps = async (
   }
 };
 
+const cloneFailed = (rows: Rows, id: string) => {
+  const ui = rows.get(id)?.ui;
+
+  return ui !== undefined && Ui.guards.error(ui) && ui.cause === "clone";
+};
+
+const repoSteps = async (
+  base: string,
+  headers: Record<string, string>,
+  cookies: ReadonlyArray<Cookie>,
+  fixture: string,
+  token: string | undefined,
+) => {
+  const origin = { base, headers } satisfies Origin;
+  const title = `Raiden Fixture ${process.pid}`;
+  const frames: Array<string> = [];
+  const pr = { id: "", number: 0 };
+  const mainBefore = await mainSha(fixture);
+  const list = watchList(origin);
+  const browser = await chromium.launch();
+
+  const capture = (page: Page) => {
+    page.on("websocket", (socket) => {
+      socket.on("framereceived", (frame) => frames.push(String(frame.payload)));
+    });
+
+    return page;
+  };
+
+  try {
+    await list.opened;
+
+    const context = await browser.newContext({
+      extraHTTPHeaders: headers,
+      viewport: { width: 1280, height: 800 },
+    });
+    const phone = await browser.newContext({
+      extraHTTPHeaders: headers,
+      viewport: { width: 390, height: 844 },
+      isMobile: true,
+      hasTouch: true,
+    });
+
+    await context.addCookies([...cookies]);
+    await phone.addCookies([...cookies]);
+
+    const page = capture(await context.newPage());
+    const hand = capture(await phone.newPage());
+    const failure = page.locator('.session-state[data-state="clone_failed"]');
+
+    await check("clone-failed-retry", async () => {
+      const missing = `${fixture}-missing`;
+
+      await page.goto(`${base}/new`);
+
+      const id = await startSession(page, missing, PROMPTS.alpha);
+      const first = await list.until("the clone to fail", (rows) => cloneFailed(rows, id), 60_000);
+      const failedRev = first.get(id)?.rev ?? 0;
+
+      await failure.getByRole("button", { name: "Retry" }).click();
+
+      const again = await list.until(
+        "the retried clone to fail again",
+        (rows) => (rows.get(id)?.rev ?? 0) > failedRev && cloneFailed(rows, id),
+        60_000,
+      );
+
+      await failure.waitFor({ timeout: 30_000 });
+      await page.screenshot({ path: join(evidence, "clone-failed.png") });
+
+      const shown = {
+        failed: await failure.isVisible(),
+        retry: await failure.getByRole("button", { name: "Retry" }).isVisible(),
+        cloning: await page.getByText("Cloning").isVisible(),
+        working: await page.locator(".live").isVisible(),
+      };
+
+      return {
+        ok: shown.failed && shown.retry && !shown.cloning && !shown.working,
+        detail: {
+          id,
+          repo: missing,
+          failedRev,
+          retriedRev: again.get(id)?.rev ?? null,
+          shown,
+          screenshot: "clone-failed.png",
+        },
+      };
+    });
+
+    const listing = await listSessions(origin);
+    const older = listing.sessions.filter((each) => each.repo.startsWith("verify/alpha-"));
+    const adopted = older.find((each) => !Ui.guards.error(each.ui)) ?? older[0];
+
+    if (adopted === undefined) {
+      skip("adopted-clone-failed", "this state holds no session from before repos were cloned");
+    } else {
+      await check("adopted-clone-failed", async () => {
+        await page.goto(`${base}/s/${adopted.id}`);
+        await failure.waitFor({ timeout: 60_000 });
+        await page.locator(".user-message").first().waitFor({ timeout: 30_000 });
+        await page.screenshot({ path: join(evidence, "adopted-clone-failed.png") });
+
+        const shown = {
+          retry: await failure.getByRole("button", { name: "Retry" }).isVisible(),
+          users: await page.locator(".user-message").count(),
+          working: await page.locator(".live").isVisible(),
+        };
+
+        return {
+          ok: shown.retry && shown.users > 0 && !shown.working,
+          detail: {
+            id: adopted.id,
+            repo: adopted.repo,
+            uiBefore: adopted.ui._tag,
+            shown,
+            screenshot: "adopted-clone-failed.png",
+          },
+        };
+      });
+    }
+
+    await check("edit-shows-diff", async () => {
+      await page.goto(`${base}/new`);
+      pr.id = await startSession(page, fixture, `Change the README title to "${title}".`);
+      await settledIn(page, 1);
+
+      const panel = async (each: Page) => {
+        await each.getByRole("button", { name: "Changes" }).click();
+
+        const file = each.locator('.change-file[data-file="README.md"]');
+
+        await file.getByText(title).first().waitFor({ timeout: 30_000 });
+
+        return file.count();
+      };
+
+      const desktop = await panel(page);
+
+      await page.screenshot({ path: join(evidence, "changes-desktop.png") });
+      await hand.goto(`${base}/s/${pr.id}`);
+      await hand.locator('.connection[data-state="open"]').waitFor({ timeout: 30_000 });
+
+      const mobile = await panel(hand);
+
+      await hand.screenshot({ path: join(evidence, "changes-phone.png") });
+
+      const { diff } = await changes({ ...origin, session: pr.id });
+
+      return {
+        ok: desktop === 1 && mobile === 1 && diff.includes(`+# ${title}`),
+        detail: {
+          id: pr.id,
+          desktop,
+          mobile,
+          diff,
+          screenshots: ["changes-desktop.png", "changes-phone.png"],
+        },
+      };
+    });
+
+    await check("ship-opens-pr", async () => {
+      await page.locator(".header-button[data-primary]").click();
+
+      const link = page.locator('.session-state[data-state="pr_open"] a');
+
+      await link.waitFor({ timeout: TURN });
+      pr.number = Number((await link.getAttribute("href"))?.split("/").at(-1));
+      await page.screenshot({ path: join(evidence, "pr-open-desktop.png") });
+      await hand.goto(`${base}/s/${pr.id}`);
+      await hand.locator('.session-state[data-state="pr_open"] a').waitFor({ timeout: 30_000 });
+      await hand.screenshot({ path: join(evidence, "pr-open-phone.png") });
+
+      const viewed = Schema.decodeUnknownSync(PullRequest)(
+        (
+          await gh([
+            "pr",
+            "view",
+            String(pr.number),
+            "--repo",
+            fixture,
+            "--json",
+            "headRefName,state,files",
+          ])
+        ).out,
+      );
+      const diff = (await gh(["pr", "diff", String(pr.number), "--repo", fixture])).out;
+      const files = viewed.files.map((file) => file.path);
+
+      return {
+        ok:
+          viewed.headRefName === `raiden/${pr.id}` &&
+          viewed.state === "OPEN" &&
+          files.length === 1 &&
+          files[0] === "README.md" &&
+          diff.includes(`+# ${title}`),
+        detail: {
+          number: pr.number,
+          head: viewed.headRefName,
+          state: viewed.state,
+          files,
+          diff,
+          screenshots: ["pr-open-desktop.png", "pr-open-phone.png"],
+        },
+      };
+    });
+
+    await check("i5-push-scope", async () => {
+      const contract = await run(
+        ["vitest", "run", "src/github/proxy.test.ts"],
+        "proxy-contract.log",
+        {},
+      );
+      const mainAfter = await mainSha(fixture);
+
+      return {
+        ok: contract === 0 && mainBefore !== "" && mainAfter === mainBefore,
+        detail: { contract, log: "proxy-contract.log", mainBefore, mainAfter },
+      };
+    });
+
+    await check("i4-token-absent", async () => {
+      const built = await run(["vite", "build"], "build.log");
+      const sources = {
+        socketFrames: frames.join("\n"),
+        liveSnapshot: await firstFrame({ ...origin, session: pr.id }),
+        listing: JSON.stringify(await listSessions(origin)),
+        bundle: readTree(join(root, "dist")),
+        evidence: readTree(evidence),
+      };
+      const found =
+        token === undefined
+          ? ["no token to look for"]
+          : Object.entries(sources).flatMap(([name, text]) => (text.includes(token) ? [name] : []));
+
+      return {
+        ok: built === 0 && frames.length > 0 && found.length === 0,
+        detail: {
+          built,
+          frames: frames.length,
+          scanned: Object.fromEntries(
+            Object.entries(sources).map(([name, text]) => [name, text.length]),
+          ),
+          found,
+        },
+      };
+    });
+  } finally {
+    await check("pr-cleanup", async () => {
+      if (pr.id === "") {
+        return { ok: true, detail: { skipped: "no edit session" } };
+      }
+
+      const branch = `repos/${fixture}/git/refs/heads/raiden/${pr.id}`;
+      const closed =
+        pr.number > 0 ? await gh(["pr", "close", String(pr.number), "--repo", fixture]) : null;
+      const deleted = await gh(["api", "-X", "DELETE", branch]);
+      const gone = await gh(["api", `repos/${fixture}/git/ref/heads/raiden/${pr.id}`]);
+      const state =
+        pr.number > 0
+          ? (
+              await gh([
+                "pr",
+                "view",
+                String(pr.number),
+                "--repo",
+                fixture,
+                "--json",
+                "state",
+                "-q",
+                ".state",
+              ])
+            ).out
+          : null;
+
+      return {
+        ok: gone.out.includes('"Not Found"') && (pr.number === 0 || state === "CLOSED"),
+        detail: {
+          number: pr.number,
+          branch: `raiden/${pr.id}`,
+          closed: closed?.code ?? null,
+          deleted: deleted.code,
+          state,
+          refGone: gone.out.includes('"Not Found"'),
+        },
+      };
+    });
+    list.close();
+    await browser.close();
+  }
+};
+
 const drive = async (
   base: string,
   headers: Record<string, string>,
   cookies: ReadonlyArray<Cookie>,
+  fixture: string,
 ) => {
   const ping = async () => {
     const response = await fetch(`${base}/api/sessions/${session}/ping`, {
@@ -837,7 +1168,19 @@ const drive = async (
     return { ok: response.status === 403, detail: { status: response.status } };
   });
 
-  await chatSteps(base, headers, cookies);
+  const token = await githubToken();
+
+  await check("vault-write", async () => {
+    if (token === undefined) {
+      return { ok: false, detail: { error: "gh auth token printed nothing" } };
+    }
+
+    const status = await storeGithubToken({ base, headers }, token);
+
+    return { ok: status.github === "active", detail: { status } };
+  });
+
+  await chatSteps(base, headers, cookies, fixture);
 
   await check("submit-idempotent", async () => {
     const endpoint = { base, session: `${session}-once`, headers };
@@ -845,12 +1188,25 @@ const drive = async (
     const view = watchView(endpoint);
 
     try {
+      await createSession(
+        { base, headers },
+        { id: endpoint.session, repo: fixture, text: PROMPTS.alpha },
+        `verify-once-create-${process.pid}`,
+      );
+      await view.until("the first turn to settle", settled);
+
       const first = await submit(endpoint, PROMPTS.once, key);
       const retried = await submit(endpoint, PROMPTS.once, key);
-      const model = await view.until("the turn to settle", settled);
+      const model = await view.until(
+        "the turn to settle",
+        (each) => settled(each) && usersSaying(each, PROMPTS.once) > 0,
+      );
       const late = await submit(endpoint, PROMPTS.once, key);
       const users = usersSaying(model, PROMPTS.once);
-      const replies = model.lines.filter((line) => line.role === "assistant").length;
+      const at = model.lines.findIndex(
+        (line) => line.role === "user" && line.text === PROMPTS.once,
+      );
+      const replies = model.lines.slice(at + 1).filter((line) => line.role === "assistant").length;
 
       return {
         ok: first.accepted && !retried.accepted && !late.accepted && users === 1 && replies === 1,
@@ -861,17 +1217,22 @@ const drive = async (
     }
   });
 
-  await sidebarSteps(base, headers, cookies);
+  await sidebarSteps(base, headers, cookies, fixture);
+  await repoSteps(base, headers, cookies, fixture, token);
 };
 
-const restartMidTurn = (base: string, restart: () => Promise<void>) =>
+const restartMidTurn = (base: string, fixture: string, restart: () => Promise<void>) =>
   check("restart-mid-turn", async () => {
     const endpoint = { base, session: `${session}-restart`, headers: {} };
     const before = watchView(endpoint);
     let streamed = "";
 
     try {
-      const receipt = await submit(endpoint, PROMPTS.restart, `verify-restart-${process.pid}`);
+      const receipt = await createSession(
+        { base, headers: {} },
+        { id: endpoint.session, repo: fixture, text: PROMPTS.restart },
+        `verify-restart-${process.pid}`,
+      );
       const mid = await before.until("streamed text", (model) => model.streaming !== "");
 
       streamed = mid.streaming;
@@ -917,13 +1278,17 @@ const restartMidTurn = (base: string, restart: () => Promise<void>) =>
     }
   });
 
-const run = (args: ReadonlyArray<string>, logName: string) =>
+const run = (
+  args: ReadonlyArray<string>,
+  logName: string,
+  extra: Record<string, string> = { CLOUDFLARE_ENV: "dev" },
+) =>
   new Promise<number | null>((resolve, reject) => {
     const log = createWriteStream(join(evidence, logName), { flags: "a" });
 
     const child = spawn("pnpm", ["exec", ...args], {
       cwd: root,
-      env: { ...process.env, CLOUDFLARE_ENV: "dev" },
+      env: { ...process.env, ...extra },
       stdio: ["ignore", "pipe", "pipe"],
     });
 
@@ -1255,8 +1620,10 @@ const local = async () => {
 
   try {
     if (await ready(base, current)) {
-      await drive(base, {}, []);
-      await restartMidTurn(base, restart);
+      const fixture = await fixtureRepo();
+
+      await drive(base, {}, [], fixture);
+      await restartMidTurn(base, fixture, restart);
       skip("redeploy-mid-turn", "only a stage is redeployed");
     } else {
       record("launch", false, { error: "pnpm dev never answered /api/health; see dev.log" });
@@ -1318,9 +1685,12 @@ const staged = async (stage: string) => {
     };
   });
 
-  await drive(base, { "cf-access-token": token }, [
-    { name: "CF_Authorization", value: token, url: base },
-  ]);
+  await drive(
+    base,
+    { "cf-access-token": token },
+    [{ name: "CF_Authorization", value: token, url: base }],
+    await fixtureRepo(),
+  );
   skip("restart-mid-turn", "a stage cannot be killed from here; redeploy-mid-turn covers it");
   await redeployMidTurn(base, { "cf-access-token": token });
 };

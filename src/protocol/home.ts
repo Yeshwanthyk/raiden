@@ -46,3 +46,11 @@ export const Refused = Schema.Struct({
 });
 
 export type Refused = typeof Refused.Type;
+
+export const GithubStatus = Schema.Literals(["missing", "active", "refused"]);
+
+export const VaultStatus = Schema.Struct({ github: GithubStatus });
+
+export const VaultBody = Schema.Struct({
+  token: Schema.String.check(Schema.isTrimmed(), Schema.isNonEmpty(), Schema.isMaxLength(255)),
+});

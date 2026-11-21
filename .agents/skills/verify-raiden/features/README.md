@@ -11,7 +11,10 @@
 - Driving: plain `fetch`, Node's `WebSocket`, the shared client in `src/protocol/client.ts`, and
   headless Chromium through `playwright-core` (the browser Playwright caches, no download).
 - Evidence: `work/verify/<stamp>-<pid>/`, one JSON file per step, kept after cleanup.
-- Cleanup: the spawned dev server's process group by PID, then a scaffolded `.dev.vars`.
+- Cleanup: the spawned dev server's process group by PID, then a scaffolded `.dev.vars`; the
+  run's PR is closed and its `raiden/<id>` branch deleted by id.
+- GitHub: `gh` must be logged in; its token goes to the local vault in memory only, and the
+  only repo written is `<login>/raiden-fixture`.
 
 ## Recipes
 
@@ -19,8 +22,9 @@
 | --------------------------------------------------- | ------------------------------------------------------------------------------------------------ | ------------------------------------------------- |
 | [health](health.md)                                 | the Worker answers with its name and deployed version; the UI shell loads                        | 01, 02                                            |
 | [session-ping](session-ping.md)                     | a named Session object answers over HTTP, keeps state, opens a live socket                       | 03, 04, 05                                        |
-| [chat-survives-restart](chat-survives-restart.md)   | one real chat streams, reloads, applies a key once, and outlives a mid-turn SIGKILL              | 07, 08, 09, 17 (local only)                       |
-| [sidebar-two-sessions](sidebar-two-sessions.md)     | two sessions on two repos in the sidebar, live rows and titles, two contexts, phone, no rollback | 10, 11, 12, 13, 14, 15, 16                        |
+| [chat-survives-restart](chat-survives-restart.md)   | one real chat streams, reloads, applies a key once, and outlives a mid-turn SIGKILL              | 08, 09, 10, 25 (local only)                       |
+| [sidebar-two-sessions](sidebar-two-sessions.md)     | two sessions in the fixture's fold, live rows and titles, two contexts, phone, no rollback       | 11 to 17                                          |
+| [edit-to-pr](edit-to-pr.md)                         | vault, clone, the changes panel, Ship to a PR, push scope (I5), token absence (I4), clone-failed | 07, 18 to 24                                      |
 | [chat-survives-redeploy](chat-survives-redeploy.md) | a turn on `raiden-dev` finishes across a real redeploy, resumed by the alarm alone               | `redeploy-mid-turn` (stage only)                  |
 | [access](access.md)                                 | who may reach raiden: dev admission, anonymous and cross-site refusal                            | 01, 06, and `access-refuses-anonymous` on a stage |
 
@@ -29,7 +33,9 @@
 - The JWT path with a real Access token is driven only by `--stage dev`. Forged, missing and
   malformed tokens, and the dev-guard refusal, are covered by the contract tests in
   `src/worker.test.ts`, not here.
-- The UI beyond chat and the sidebar: no Workspace, panel or tools yet.
+- A push to `main` or another repo is refused by the proxy contract test (step 22), not by a
+  push from the dev server: no route pushes anything but the session's own branch.
+- Terminal commands and containers: the Workspace tools are file tools only.
 - `removed` list frames: nothing deletes a session yet.
 - `restart-mid-turn` on a stage and `redeploy-mid-turn` locally: each mode reports the other's
   step unrun.

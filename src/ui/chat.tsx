@@ -3,7 +3,10 @@ import { Option } from "effect";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { KeyboardEvent } from "react";
 import type { Endpoint } from "../protocol/client.ts";
-import { submit } from "../protocol/client.ts";
+import { retryClone, ship, submit } from "../protocol/client.ts";
+import type { Row } from "../protocol/home.ts";
+import { Ui } from "../session/state.ts";
+import { Changes } from "./changes.tsx";
 import { useLive } from "./live.ts";
 import { markSeen, useSessions } from "./sessions.tsx";
 import type { Transcript } from "../protocol/conversation.ts";
@@ -43,6 +46,84 @@ const Thread = ({ model }: { model: Transcript }) => (
   </div>
 );
 
+const SHIPPABLE = new Set(["ready", "settled", "error", "pr_open"]);
+
+type Act = (run: (key: string) => ReturnType<typeof ship>) => void;
+
+const Failure = ({
+  row,
+  cause,
+  detail,
+  act,
+}: {
+  row: Row;
+  cause: string;
+  detail: string;
+  act: Act;
+}) => {
+  if (cause === "ship") {
+    return (
+      <div className="session-state" data-state="ship_failed" data-tone="error">
+        Ship failed: {detail}
+      </div>
+    );
+  }
+
+  if (cause !== "clone") {
+    return null;
+  }
+
+  return (
+    <div className="session-state" data-state="clone_failed" data-tone="error">
+      <span>
+        Couldn’t clone {row.repo}: {detail}
+      </span>
+      <button
+        type="button"
+        className="state-button"
+        onClick={() =>
+          act(async (key) =>
+            retryClone({ base: window.location.origin, session: row.id, headers: {} }, key),
+          )
+        }
+      >
+        Retry
+      </button>
+    </div>
+  );
+};
+
+const State = ({ row, act }: { row: Row; act: Act }) =>
+  Ui.match(row.ui, {
+    new: () => null,
+    cloning: () => <div className="session-state">Cloning {row.repo}…</div>,
+    ready: () => null,
+    running_turn: () => null,
+    running_command: () => null,
+    settled: () => null,
+    shipping: () => (
+      <div className="session-state" data-state="shipping">
+        Committing, pushing and opening a pull request…
+      </div>
+    ),
+    pr_open: (open) => (
+      <div className="session-state" data-state="pr_open">
+        <a
+          href={`https://github.com/${row.repo}/pull/${open.number}`}
+          target="_blank"
+          rel="noreferrer"
+        >
+          Pull request #{open.number}
+        </a>{" "}
+        is open on {row.repo}.
+      </div>
+    ),
+    pulled: () => null,
+    resuming: () => <div className="session-state">Resuming…</div>,
+    deleted: () => null,
+    error: (error) => <Failure row={row} cause={error.cause} detail={error.detail} act={act} />,
+  });
+
 export const Chat = ({ session }: { session: string }) => {
   const endpoint = useMemo(
     () => ({ base: window.location.origin, session, headers: {} }) satisfies Endpoint,
@@ -64,6 +145,19 @@ export const Chat = ({ session }: { session: string }) => {
   const [draft, setDraft] = useState("");
 
   const [note, setNote] = useState<string>();
+
+  const [panel, setPanel] = useState(false);
+
+  const act: Act = (run) => {
+    setNote(undefined);
+    void (async () => {
+      try {
+        await run(crypto.randomUUID());
+      } catch (error) {
+        setNote(String(error));
+      }
+    })();
+  };
 
   const failed = useRef<Pending>(undefined);
 
@@ -122,16 +216,38 @@ export const Chat = ({ session }: { session: string }) => {
         <span className="connection" data-state={connection}>
           {connection}
         </span>
+        <button
+          type="button"
+          className="header-button"
+          aria-pressed={panel}
+          onClick={() => setPanel((open) => !open)}
+        >
+          Changes
+        </button>
+        {row !== undefined && SHIPPABLE.has(row.ui._tag) ? (
+          <button
+            type="button"
+            className="header-button"
+            data-primary="true"
+            onClick={() => act(async (key) => ship(endpoint, key))}
+          >
+            Ship
+          </button>
+        ) : null}
       </header>
-      <div className="thread" ref={thread}>
-        {Option.match(model, {
-          onNone: () => (
-            <div className="thread-inner quiet">
-              {view === undefined ? "Loading…" : "Unreadable view."}
-            </div>
-          ),
-          onSome: (value) => <Thread model={value} />,
-        })}
+      {row === undefined ? null : <State row={row} act={act} />}
+      <div className="chat-body" data-panel={panel || undefined}>
+        <div className="thread" ref={thread}>
+          {Option.match(model, {
+            onNone: () => (
+              <div className="thread-inner quiet">
+                {view === undefined ? "Loading…" : "Unreadable view."}
+              </div>
+            ),
+            onSome: (value) => <Thread model={value} />,
+          })}
+        </div>
+        {panel ? <Changes endpoint={endpoint} rev={row?.rev} /> : null}
       </div>
       <div className="composer-wrap">
         {note === undefined ? null : <div className="composer-note">{note}</div>}

@@ -21,7 +21,7 @@ Raiden stores only facts no library records. Turn state belongs to pi-durable an
 | Session list row                         | Home                               | `sessions(id, repo, prompt, title, rev, ui, updated)`; `prompt` is the first line of the first message, at most 120 chars | projection pushed by Session    |
 | Project, logins, keys                    | Home                               | `projects`, `vault_logins`, `vault_secrets`, `vault_keys`                                                                 | Home RPC                        |
 
-`Observed` is passed into `decide` and `view`, so a guard always reads pi's live value and the Workspace's live git status. Commands run under one Session command mutex (scotty's log semaphore), so a guard that reads `busy` cannot race a submit.
+`Observed` is passed into `decide` and `view`, so a guard always reads pi's live value and the Workspace's live git status. `decide` and its append run synchronously in the single-threaded DO, so a guard that reads `busy` cannot race a submit; no separate mutex is held.
 
 ## Session statechart
 
@@ -119,7 +119,7 @@ Raiden writes no alarm code. `owed(state)` lists the work a state still needs: `
 S1 measured that pull-back overwrites a Workspace write made during a container command (`dist/index.js:5198`). Raiden therefore makes the Workspace the only writer while a container holds a copy:
 
 1. One lock per Session. Exclusive holders: a container command, held from the push to the container until pull-back returns, and ship's git commit (for a ship or a pull). Shared holders: file-writing tools and worker-shell exec. Read-only tools take nothing.
-2. Direction: **writers wait for the command, never the reverse.** A shared writer waits while an exclusive holder holds the lock; an exclusive holder waits for in-flight shared writes to drain. In memory this is one Effect `Semaphore` of N permits (writer 1, exclusive N).
+2. Direction: **writers wait for the command, never the reverse.** A shared writer waits while an exclusive holder holds the lock; an exclusive holder waits for in-flight shared writes to drain. Without containers the only exclusive holder is ship's commit, which `decide` refuses while a turn runs, so the lock is the folded `ready.lock`: a writer tool asks `decide(write)` and gets an error result while it is held. The waiting form (one Semaphore of N permits) returns with the container tool.
 3. The exclusive hold is durable: `exec_started` / `ship_started` are logged before the container push or commit, so a restarted DO still sees the lock.
 4. The container tool is `replay: "unsafe"` and `executionMode: "sequential"`, so pi never reruns it and never runs a write beside it in the same round. It is registered only when the stage has containers (`docs/shape.md` §parity row 2).
 

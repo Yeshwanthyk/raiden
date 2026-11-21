@@ -1,6 +1,6 @@
 import { DurableObject } from "cloudflare:workers";
 import { Option, Schema } from "effect";
-import { CreateSession, ListFrame, Row } from "../protocol/home.ts";
+import { CreateSession, ListFrame, Row, VaultBody } from "../protocol/home.ts";
 import type { Listing } from "../protocol/home.ts";
 import { firstLine } from "../protocol/list.ts";
 import { IdempotencyKey } from "../protocol/session.ts";
@@ -8,6 +8,7 @@ import { keep } from "../session/fold.ts";
 import { Ui } from "../session/state.ts";
 import type { Published } from "../session/state.ts";
 import { answer, BadBody, Conflict, NoKey } from "./contract.ts";
+import { checkToken, openVault } from "./vault.ts";
 
 export const OWNER = "owner";
 
@@ -38,7 +39,11 @@ const keyOf = Schema.decodeUnknownOption(IdempotencyKey);
 
 const sessionOf = Schema.decodeUnknownOption(Schema.fromJsonString(CreateSession));
 
+const vaultOf = Schema.decodeUnknownOption(Schema.fromJsonString(VaultBody));
+
 export class Home extends DurableObject<Env> {
+  #vault = openVault(this.ctx.storage.sql);
+
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS projects (repo TEXT PRIMARY KEY)");
@@ -149,7 +154,7 @@ export class Home extends DurableObject<Env> {
       return answer(new Conflict({ id }));
     }
 
-    const receipt = await this.env.Session.getByName(id).begin(text, key.value);
+    const receipt = await this.env.Session.getByName(id).begin(repo, text, key.value);
 
     return Response.json({ id, accepted: receipt.accepted }, { status: 202 });
   }
@@ -183,6 +188,40 @@ export class Home extends DurableObject<Env> {
     return { known: true, titled: stored.title !== null };
   }
 
+  github(id: string) {
+    return { repo: this.#row(id)?.repo ?? null, token: this.#vault.token() };
+  }
+
+  repo(id: string) {
+    return this.#row(id)?.repo ?? null;
+  }
+
+  refused() {
+    this.#vault.refuse();
+  }
+
+  async #store(request: Request) {
+    const body = vaultOf(await request.text());
+
+    if (Option.isNone(body)) {
+      return Response.json({ error: 'The body must be {"token": <string>}.' }, { status: 400 });
+    }
+
+    const status = await checkToken(body.value.token);
+
+    if (status === 401) {
+      return Response.json({ error: "GitHub refused this token." }, { status: 422 });
+    }
+
+    if (status !== 200) {
+      return Response.json({ error: `GitHub answered ${status}.` }, { status: 502 });
+    }
+
+    this.#vault.store(body.value.token);
+
+    return Response.json({ github: this.#vault.status() });
+  }
+
   title(id: string, title: string) {
     const written = this.ctx.storage.sql.exec(
       "UPDATE sessions SET title = ? WHERE id = ? AND title IS NULL",
@@ -204,6 +243,14 @@ export class Home extends DurableObject<Env> {
 
     if (pathname === "/api/live") {
       return this.#live(request);
+    }
+
+    if (pathname === "/api/vault" && request.method === "GET") {
+      return Response.json({ github: this.#vault.status() });
+    }
+
+    if (pathname === "/api/vault/github" && request.method === "PUT") {
+      return this.#store(request);
     }
 
     if (pathname === "/api/sessions" && request.method === "GET") {

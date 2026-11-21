@@ -1,8 +1,10 @@
-import { SELF } from "cloudflare:test";
+import { evictDurableObject, runInDurableObject, SELF } from "cloudflare:test";
+import { env } from "cloudflare:workers";
 import { Option } from "effect";
 import { describe, expect, it } from "vitest";
 import { decodeFrame } from "../protocol/client.ts";
 import { READ_ONLY } from "./object.ts";
+import { Event } from "./state.ts";
 
 const ORIGIN = "https://raiden.test";
 
@@ -36,6 +38,27 @@ const open = async (session: string) => {
   socket.accept();
 
   return { socket, frame: Option.getOrThrow(decodeFrame(await first)), closed };
+};
+
+const ready = async (session: string) => {
+  const stub = env.Session.getByName(session);
+
+  const events = [
+    Event.cases.created.make({ repo: "acme/seeded", branch: `raiden/${session}`, key: "seed" }),
+    Event.cases.cloned.make({ head: "0".repeat(40) }),
+  ];
+
+  await runInDurableObject(stub, (_, state) => {
+    for (const event of events) {
+      state.storage.sql.exec(
+        "INSERT INTO events (at, src, kind, op, data) VALUES (?, 'seed', ?, NULL, ?)",
+        Date.now(),
+        event._tag,
+        JSON.stringify(event),
+      );
+    }
+  });
+  await evictDurableObject(stub);
 };
 
 const post = (session: string, headers: Record<string, string>, body: string) =>
@@ -78,6 +101,9 @@ describe("Session", () => {
   it("accepts a submit once per Idempotency-Key", async () => {
     const headers = { "content-type": "application/json", "idempotency-key": "once-1" };
     const body = JSON.stringify({ text: "hello" });
+
+    await ready("theta");
+
     const first = await post("theta", headers, body);
     const again = await post("theta", headers, body);
 
@@ -85,6 +111,16 @@ describe("Session", () => {
     expect(await first.json()).toStrictEqual({ operationId: "once-1", accepted: true });
     expect(again.status).toBe(202);
     expect(await again.json()).toStrictEqual({ operationId: "once-1", accepted: false });
+  });
+
+  it("refuses a submit before the repository is cloned", async () => {
+    const response = await post(
+      "iota",
+      { "content-type": "application/json", "idempotency-key": "early-1" },
+      JSON.stringify({ text: "hello" }),
+    );
+
+    expect(response.status).toBe(409);
   });
 
   it("refuses a submit without a usable Idempotency-Key or text", async () => {

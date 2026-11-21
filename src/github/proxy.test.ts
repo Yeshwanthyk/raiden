@@ -1,0 +1,176 @@
+import { runInDurableObject } from "cloudflare:test";
+import { env } from "cloudflare:workers";
+import { describe, expect, it } from "vitest";
+import { OWNER } from "../home/object.ts";
+import { Ui } from "../session/state.ts";
+import { branchOf, onlyRef } from "./proxy.ts";
+
+const CANARY = "canary-token-the-proxy-must-not-send";
+
+const ZERO = "0".repeat(40);
+
+const ONE = "1".repeat(40);
+
+const TWO = "2".repeat(40);
+
+const home = () => env.Home.getByName(OWNER);
+
+const pkt = (line: string) => `${(line.length + 4).toString(16).padStart(4, "0")}${line}`;
+
+const pushBody = (updates: ReadonlyArray<readonly [string, string, string]>) =>
+  new TextEncoder().encode(
+    `${updates
+      .map(([old, next, ref], index) =>
+        pkt(index === 0 ? `${old} ${next} ${ref}\0report-status\n` : `${old} ${next} ${ref}\n`),
+      )
+      .join("")}0000PACK`,
+  );
+
+const own = (session: string) => `refs/heads/${branchOf(session)}`;
+
+const seed = async (session: string, token: string | null) =>
+  runInDurableObject(home(), (_, state) => {
+    state.storage.sql.exec(
+      "INSERT OR REPLACE INTO sessions (id, repo, prompt, title, rev, ui, updated) VALUES (?, 'acme/widget', 'Seeded', NULL, 0, ?, 0)",
+      session,
+      JSON.stringify(Ui.cases.new.make({})),
+    );
+    state.storage.sql.exec("DELETE FROM vault_secrets");
+
+    if (token !== null) {
+      state.storage.sql.exec(
+        "INSERT INTO vault_secrets (kind, value, status, updated) VALUES ('github', ?, 'active', 0)",
+        token,
+      );
+    }
+  });
+
+const vault = async () =>
+  runInDurableObject(home(), (_, state) =>
+    state.storage.sql
+      .exec("SELECT status FROM vault_secrets")
+      .toArray()
+      .map((row) => row.status),
+  );
+
+const through = async (session: string, url: string, init: RequestInit) =>
+  runInDurableObject(env.Session.getByName(session), async (_, state) => {
+    const answer = await state.exports
+      .GithubProxy({ props: { session } })
+      .fetch(new Request(url, init));
+
+    return { status: answer.status, text: await answer.text() };
+  });
+
+const receive = (
+  session: string,
+  repo: string,
+  body: Uint8Array<ArrayBuffer>,
+  headers: Record<string, string> = {},
+) =>
+  through(session, `https://github.com/${repo}.git/git-receive-pack`, {
+    method: "POST",
+    headers: { "content-type": "application/x-git-receive-pack-request", ...headers },
+    body,
+  });
+
+describe("onlyRef", () => {
+  it("accepts one update to the session's branch and nothing else", () => {
+    const ref = own("s1");
+
+    expect(onlyRef(pushBody([[ONE, TWO, ref]]), ref)).toBe(true);
+    expect(onlyRef(pushBody([[ZERO, TWO, ref]]), ref)).toBe(true);
+    expect(onlyRef(pushBody([[ONE, ZERO, ref]]), ref)).toBe(false);
+    expect(onlyRef(pushBody([[ONE, TWO, "refs/heads/main"]]), ref)).toBe(false);
+    expect(onlyRef(pushBody([[ONE, TWO, `${ref}-x`]]), ref)).toBe(false);
+    expect(
+      onlyRef(
+        pushBody([
+          [ONE, TWO, ref],
+          [ONE, TWO, "refs/heads/main"],
+        ]),
+        ref,
+      ),
+    ).toBe(false);
+    expect(onlyRef(new TextEncoder().encode("zzzz"), ref)).toBe(false);
+    expect(onlyRef(new TextEncoder().encode(pkt(`${ONE} ${TWO} ${ref}\n`)), ref)).toBe(false);
+  });
+});
+
+describe("GithubProxy", () => {
+  it("refuses every push but the session's own branch before it reads the token", async () => {
+    const session = "proxy-refuse";
+
+    await seed(session, CANARY);
+
+    const refused = [
+      await receive(session, "acme/widget", pushBody([[ONE, TWO, "refs/heads/main"]])),
+      await receive(session, "acme/widget", pushBody([[ONE, TWO, `${own(session)}-evil`]])),
+      await receive(session, "acme/widget", pushBody([[ONE, ZERO, own(session)]])),
+      await receive(
+        session,
+        "acme/widget",
+        pushBody([
+          [ONE, TWO, own(session)],
+          [ONE, TWO, "refs/heads/main"],
+        ]),
+      ),
+      await receive(session, "acme/widget", pushBody([[ONE, TWO, own(session)]]), {
+        "content-encoding": "gzip",
+      }),
+      await receive(session, "acme/other", pushBody([[ONE, TWO, own(session)]])),
+      await through(
+        session,
+        "https://github.com/acme/other.git/info/refs?service=git-upload-pack",
+        {
+          method: "GET",
+        },
+      ),
+      await through(session, "https://github.com/acme/widget.git/info/refs?service=git-foo", {
+        method: "GET",
+      }),
+    ];
+
+    expect(refused.map((answer) => answer.status)).toStrictEqual(refused.map(() => 403));
+    expect(refused.map((answer) => answer.text).join("")).not.toContain(CANARY);
+    expect(await vault()).toStrictEqual(["active"]);
+  });
+
+  it("refuses a host or path that is not a git route", async () => {
+    const session = "proxy-route";
+
+    await seed(session, CANARY);
+
+    const elsewhere = await through(session, "https://api.github.com/user", { method: "GET" });
+
+    expect(elsewhere.status).toBe(404);
+  });
+
+  it("lets the session's own push through to the token step", async () => {
+    const session = "proxy-own";
+
+    await seed(session, null);
+
+    const pushed = await receive(session, "acme/widget", pushBody([[ONE, TWO, own(session)]]));
+
+    const listed = await through(
+      session,
+      "https://github.com/ACME/widget.git/info/refs?service=git-receive-pack",
+      { method: "GET" },
+    );
+
+    expect(pushed.status).toBe(401);
+    expect(listed.status).toBe(401);
+  });
+
+  it("refuses a session Home doesn't know", async () => {
+    const session = "proxy-unknown";
+
+    await seed("proxy-someone-else", CANARY);
+
+    const answer = await receive(session, "acme/widget", pushBody([[ONE, TWO, own(session)]]));
+
+    expect(answer.status).toBe(403);
+    expect(await vault()).toStrictEqual(["active"]);
+  });
+});
