@@ -30,11 +30,10 @@ Deferred from the chunk 2 review:
 - Tests log "Binding AI needs to be run remotely": no local Workers AI path without a fake.
 - The publish-retry test uses about 3 s of the 5 s per-test limit.
 - Size cuts: fold `creates` into a `key` column on `sessions`; share browser and step helpers in `verify.ts`.
-- Stage proof of the sidebar steps (10–16) waits on `pnpm verify --stage dev`.
 
 Deferred from the chunk 3 review:
 
 - I1 under a crash between an effect and its record: pi-durable has no hook to inject one; the replay test covers replay-safe marks only.
 - Ship popover with an editable title and body, and Commit, Push and PR step rows in the chat: to the UI chunk.
 - Size: about 1,270 lines against a budget of about 1,100.
-- Stage proof of edit-to-PR waits on `pnpm verify --stage dev`.
+- Stage proof: `pnpm verify --stage dev` passes on raiden-dev (`20261121T153035Z-54407`). A busy Durable Object keeps the old code until it idles, so redeploy-mid-turn proves the turn spans the deploy; resuming on new code after an eviction is proved locally by restart-mid-turn.

@@ -92,7 +92,8 @@ const PROMPTS = {
   alpha: "In one sentence, explain what a lighthouse does.",
   beta: "Name two prime numbers greater than ten.",
   again: "Now say it again in five words.",
-  redeploy: "Write the numbers from one to two hundred in words, one per line.",
+  redeploy:
+    "Do these one at a time, each with its own tool call: write the numbers from one to two hundred in words, one per line, to a.txt; then two hundred one to four hundred to b.txt; then four hundred one to six hundred to c.txt; then six hundred one to eight hundred to d.txt; then eight hundred one to one thousand to e.txt; then one thousand one to twelve hundred to f.txt. Then reply with the six file names.",
 } as const;
 
 const STAGE = "raiden-dev";
@@ -109,7 +110,7 @@ const TailEvent = Schema.fromJsonString(
       Schema.NullOr(
         Schema.Struct({
           request: Schema.optional(Schema.Struct({ url: Schema.String })),
-          scheduledTime: Schema.optional(Schema.Number),
+          scheduledTime: Schema.optional(Schema.Union([Schema.String, Schema.Number])),
           cron: Schema.optional(Schema.String),
         }),
       ),
@@ -1520,7 +1521,7 @@ const summary = (event: Tailed) => ({
   at: event.eventTimestamp ?? null,
 });
 
-const redeployMidTurn = (base: string, headers: Record<string, string>) =>
+const redeployMidTurn = (base: string, headers: Record<string, string>, fixture: string) =>
   check("redeploy-mid-turn", async () => {
     const versionNow = async () =>
       healthOf(await (await fetch(`${base}/api/health`, { headers })).text()).version.id;
@@ -1556,10 +1557,14 @@ const redeployMidTurn = (base: string, headers: Record<string, string>) =>
       let accepted = false;
 
       try {
-        accepted = (await submit(endpoint, PROMPTS.redeploy, `verify-redeploy-${process.pid}`))
-          .accepted;
-        streamed = (await before.until("streamed text", (model) => model.streaming !== ""))
-          .streaming;
+        accepted = (
+          await createSession(
+            { base, headers },
+            { id: endpoint.session, repo: fixture, text: PROMPTS.redeploy },
+            `verify-redeploy-${process.pid}`,
+          )
+        ).accepted;
+        streamed = (await before.until("the turn to start", (model) => model.busy)).streaming;
       } finally {
         before.close();
       }
@@ -1574,15 +1579,16 @@ const redeployMidTurn = (base: string, headers: Record<string, string>) =>
         versionAfter = await versionNow();
       }
 
-      const liveAt = new Date().toISOString();
+      const liveMs = Date.now();
+      const liveAt = new Date(liveMs).toISOString();
 
       if (deployed !== 0 || versionAfter === versionBefore) {
         return { ok: false, detail: { deployed, versionBefore, versionAfter, streamed } };
       }
 
       const alarm = await tailed.until(
-        "an alarm on the new version",
-        (event) => event.scriptVersion?.id === versionAfter && isAlarm(event),
+        "an alarm after the new version went live",
+        (event) => isAlarm(event) && (event.eventTimestamp ?? 0) > liveMs,
         TURN,
       );
 
@@ -1590,7 +1596,7 @@ const redeployMidTurn = (base: string, headers: Record<string, string>) =>
       const after = watchView(endpoint);
 
       try {
-        const first = await after.until("the first view after the redeploy", () => true, 30_000);
+        const first = await after.until("the turn to finish after the redeploy", settled, TURN);
         const answer = answerAfter(first, PROMPTS.redeploy);
         const users = usersSaying(first, PROMPTS.redeploy);
 
@@ -1780,14 +1786,16 @@ const staged = async (stage: string) => {
     };
   });
 
+  const fixture = await fixtureRepo();
+
   await drive(
     base,
     { "cf-access-token": token },
     [{ name: "CF_Authorization", value: token, url: base }],
-    await fixtureRepo(),
+    fixture,
   );
   skip("restart-mid-turn", "a stage cannot be killed from here; redeploy-mid-turn covers it");
-  await redeployMidTurn(base, { "cf-access-token": token });
+  await redeployMidTurn(base, { "cf-access-token": token }, fixture);
 };
 
 if (values.stage === undefined) {
