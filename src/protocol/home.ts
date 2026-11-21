@@ -5,7 +5,7 @@ import { SubmitBody } from "./session.ts";
 export const SessionId = Schema.String.check(Schema.isPattern(/^[A-Za-z0-9_-]{1,64}$/u));
 
 export const Repo = Schema.String.check(
-  Schema.isPattern(/^[A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100}$/u),
+  Schema.isPattern(/^(?!\.+\/)[A-Za-z0-9_.-]{1,100}\/(?!\.+$)[A-Za-z0-9_.-]{1,100}$/u),
 );
 
 export const Row = Schema.Struct({
@@ -46,3 +46,11 @@ export const Refused = Schema.Struct({
 });
 
 export type Refused = typeof Refused.Type;
+
+export const GithubStatus = Schema.Literals(["missing", "active", "refused"]);
+
+export const VaultStatus = Schema.Struct({ github: GithubStatus });
+
+export const VaultBody = Schema.Struct({
+  token: Schema.String.check(Schema.isTrimmed(), Schema.isNonEmpty(), Schema.isMaxLength(255)),
+});

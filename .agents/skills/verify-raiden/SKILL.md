@@ -1,6 +1,6 @@
 ---
 name: verify-raiden
-description: Verify the raiden Worker end to end over HTTP, WebSocket and a headless browser (health and version, the UI shell, a Session Durable Object ping and live snapshot, one real Workers AI chat that streams, reloads, applies an Idempotency-Key once and finishes a turn across a SIGKILL of the dev server or a real redeploy of the stage, Access and cross-site refusals), locally against `pnpm dev` or against the deployed `raiden-dev` stage. Use after any change to `wrangler.jsonc`, `vite.config.ts`, `src/worker.ts`, `src/access/`, or a Durable Object, and before calling a plan step done.
+description: Verify the raiden Worker end to end over HTTP, WebSocket and a headless browser (health and version, the UI shell, a Session Durable Object ping and live snapshot, one real Workers AI chat that streams, reloads, applies an Idempotency-Key once and finishes a turn across a SIGKILL of the dev server or a real redeploy of the stage, a session on the private raiden-fixture repo that edits the README, shows the diff in the changes panel and ships a PR, the GitHub proxy's push scope, the token's absence from frames, transcript and bundle, clone-failed with Retry, Access and cross-site refusals), locally against `pnpm dev` or against the deployed `raiden-dev` stage. Use after any change to `wrangler.jsonc`, `vite.config.ts`, `src/worker.ts`, `src/access/`, `src/github/`, or a Durable Object, and before calling a plan step done.
 ---
 
 # Verify raiden
@@ -14,7 +14,8 @@ WebSocket endpoints with `scripts/verify.ts`. What local cannot show is the gap 
 ## Launch
 
 Local (no Access token; Workers AI is a remote binding even under `pnpm dev`, so it needs the
-`wrangler login` session and network):
+`wrangler login` session and network; the repo steps need `gh auth login` with access to
+`<login>/raiden-fixture`, whose token the run writes to the local Home vault without printing it):
 
 ```sh
 pnpm verify
@@ -69,38 +70,49 @@ Each run writes `work/verify/<stamp>-<pid>/`: one `<nn>-<step>.json` per step wi
 decoded body, `summary.json` (session, failed steps, all steps), `owned.json` (the dev server's
 PID and port, and whether `.dev.vars` was scaffolded), and `dev.log` (the dev server's output).
 `work/` is never committed. A pass needs the action and the state it caused read back through a
-second request: `03 ping-http` reads the count back on its second ping, `08 chat-reload` rebuilds
-the transcript from a fresh snapshot, and `09 submit-idempotent` reads the entry count back from
-the live view. `chat.png` is a screenshot of the chat after the reload. Evidence never holds the
-Access token: it goes in request headers and the browser cookie only. A stage run adds
+second request: `03 ping-http` reads the count back on its second ping, `09 chat-reload` rebuilds
+the transcript from a fresh snapshot, `10 submit-idempotent` reads the entry count back from
+the live view, and `21 ship-opens-pr` reads the PR back with `gh`. `chat.png` is a screenshot of the chat after the reload; `changes-*.png`, `pr-open-*.png`,
+`clone-failed.png` and `adopted-clone-failed.png` come from [edit-to-pr](features/edit-to-pr.md).
+Evidence never holds the Access token or the GitHub token: the first goes in request headers and
+the browser cookie only, the second in one request body, and `i4-token-absent` searches the
+evidence directory for it. A stage run adds
 `build.log`, `deploy.log` and `tail.log` from `redeploy-mid-turn`.
 
-Recorded local run, 2026-11-20 (wrangler 4.166.0, workerd 1.20261119.1,
-`@cf/deepseek-ai/deepseek-v4.1-flash-1017`):
+Recorded local run, 2026-11-21 (wrangler 4.166.0, workerd 1.20261119.1,
+`@cf/deepseek-ai/deepseek-v4.1-flash-1017`, fixture `main` at `4b00ce5`, PR #2 opened and closed):
 
 ```text
-launch pnpm dev pid 67428 on http://localhost:54079
+launch pnpm dev pid 28861 on http://localhost:58286
 pass 01 doctor-health
 pass 02 ui-shell
 pass 03 ping-http
 pass 04 live-snapshot
 pass 05 live-needs-upgrade
 pass 06 cross-site-refused
-pass 07 chat-streams
-pass 08 chat-reload
-pass 09 submit-idempotent
-pass 10 list-new-row-live
-pass 11 list-title-live
-pass 12 sidebar-two-sessions
-pass 13 chat-two-contexts
-pass 14 phone-layout
-pass 15 list-turn-not-behind-title
-pass 16 list-no-rollback
-launch pnpm dev pid 68237 on http://localhost:54079
-pass 17 restart-mid-turn
+pass 07 vault-write
+pass 08 chat-streams
+pass 09 chat-reload
+pass 10 submit-idempotent
+pass 11 list-new-row-live
+pass 12 list-title-live
+pass 13 sidebar-two-sessions
+pass 14 chat-two-contexts
+pass 15 phone-layout
+pass 16 list-turn-not-behind-title
+pass 17 list-no-rollback
+pass 18 clone-failed-retry
+pass 19 adopted-clone-failed
+pass 20 edit-shows-diff
+pass 21 ship-opens-pr
+pass 22 i5-push-scope
+pass 23 i4-token-absent
+pass 24 pr-cleanup
+launch pnpm dev pid 31393 on http://localhost:58286
+pass 25 restart-mid-turn
 unrun redeploy-mid-turn: only a stage is redeployed
-pass 18 cleanup
-passed · unrun: redeploy-mid-turn · evidence work/verify/20261120T225951Z-67419
+pass 26 cleanup
+passed · unrun: redeploy-mid-turn · evidence work/verify/20261121T015532Z-28853
 ```
 
 Scratch breaks: with `operationId` dropped from the submit in `src/session/object.ts`, the same
@@ -110,10 +122,11 @@ to settle before the kill, it printed `failed: restart-mid-turn` (`busyWhenReope
 
 ## Cleanup
 
-The script owns the dev servers it spawned (two when `restart-mid-turn` runs: it SIGKILLs the
+The script owns the fixture PR and `raiden/<id>` branch it made (`pr-cleanup` closes and deletes
+them by id, in a `finally`), the dev servers it spawned (two when `restart-mid-turn` runs: it SIGKILLs the
 first and starts the second on the same port), that port, the headless browser, and a scaffolded
 `.dev.vars`. In a `finally`, it sends SIGTERM to the current process group by PID, waits for
-exit, deletes a scaffolded `.dev.vars`, and records `11 cleanup`, which fails unless the port no longer
+exit, deletes a scaffolded `.dev.vars`, and records `cleanup`, which fails unless the port no longer
 accepts connections. If a run is killed before that, read `owned.json` and
 `kill -TERM -<pid>` for the last pid in `pids`. Session objects stay in `.wrangler/state/` (local) or on the stage; their
 names are unique per run, so nothing else reads them. Evidence stays.

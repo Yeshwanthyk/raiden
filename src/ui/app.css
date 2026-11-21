@@ -545,6 +545,109 @@ a {
   cursor: default;
 }
 
+.header-button {
+  flex: none;
+  height: 28px;
+  padding: 0 11px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: var(--raised);
+  color: var(--ink);
+  font: inherit;
+  font-size: 12.5px;
+  cursor: pointer;
+}
+
+.header-button[aria-pressed="true"] {
+  background: var(--selected);
+}
+
+.header-button[data-primary] {
+  background: var(--ink);
+  color: var(--bg);
+}
+
+.session-state {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 20px;
+  border-bottom: 1px solid var(--line);
+  background: var(--raised);
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.session-state[data-tone="error"] {
+  color: var(--danger);
+}
+
+.session-state a {
+  color: var(--working);
+  font-weight: 600;
+}
+
+.state-button {
+  flex: none;
+  margin-left: auto;
+  height: 26px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  box-shadow: inset 0 0 0 1px var(--line-strong);
+  color: var(--ink);
+  font: inherit;
+  font-size: 12.5px;
+  cursor: pointer;
+}
+
+.chat-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+}
+
+.chat-body .thread {
+  flex: 1;
+  min-width: 0;
+}
+
+.changes {
+  flex: 0 0 min(52%, 46rem);
+  min-width: 0;
+  overflow-y: auto;
+  border-left: 1px solid var(--line);
+  background: var(--surface);
+}
+
+.changes-empty {
+  padding: 20px;
+  font-size: 13px;
+}
+
+.change-files {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.change-file + .change-file {
+  border-top: 1px solid var(--line);
+}
+
+.change-name {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface);
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+
 @media (max-width: 767px) {
   .composer textarea,
   .repo-field {
@@ -591,5 +694,18 @@ a {
 
   .chat-repo {
     display: none;
+  }
+
+  .session-state {
+    padding: 8px 12px;
+  }
+
+  .chat-body[data-panel] .thread {
+    display: none;
+  }
+
+  .changes {
+    flex: 1;
+    border-left: 0;
   }
 }

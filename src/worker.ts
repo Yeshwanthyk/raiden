@@ -5,9 +5,12 @@ export { Home } from "./home/object.ts";
 
 export { Session } from "./session/object.ts";
 
-const SESSION_PATH = /^\/api\/sessions\/([A-Za-z0-9_-]{1,64})\/(?:ping|live|messages)$/u;
+export { GithubProxy } from "./github/proxy.ts";
 
-const HOME_PATHS = new Set(["/api/live", "/api/sessions"]);
+const SESSION_PATH =
+  /^\/api\/sessions\/([A-Za-z0-9_-]{1,64})\/(?:ping|live|messages|changes|ship|retry)$/u;
+
+const HOME_PATHS = new Set(["/api/live", "/api/sessions", "/api/vault", "/api/vault/github"]);
 
 const foreign = (request: Request, url: URL) => {
   const origin = request.headers.get("Origin");

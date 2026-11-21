@@ -1,8 +1,11 @@
-import { SELF } from "cloudflare:test";
+import { evictDurableObject, runInDurableObject, SELF } from "cloudflare:test";
+import { env } from "cloudflare:workers";
 import { Option } from "effect";
 import { describe, expect, it } from "vitest";
 import { decodeFrame } from "../protocol/client.ts";
 import { READ_ONLY } from "./object.ts";
+import { Event } from "./state.ts";
+import { openWorkspace, ROOT } from "./workspace.ts";
 
 const ORIGIN = "https://raiden.test";
 
@@ -38,8 +41,66 @@ const open = async (session: string) => {
   return { socket, frame: Option.getOrThrow(decodeFrame(await first)), closed };
 };
 
+const checkout = async (state: DurableObjectState, edited: boolean) => {
+  const workspace = openWorkspace(state.storage, fetch);
+
+  await workspace.fs.mkdir(ROOT, { recursive: true });
+  await workspace.git.init({ dir: ROOT, defaultBranch: "main" });
+  await workspace.fs.writeFile(`${ROOT}/README.md`, "# seeded\n");
+  await workspace.git.add({ dir: ROOT, paths: ["README.md"] });
+
+  const made = await workspace.git.commit({
+    dir: ROOT,
+    message: "seed",
+    author: { name: "seed", email: "seed@example.com" },
+  });
+
+  if (edited) {
+    await workspace.fs.writeFile(`${ROOT}/README.md`, "# edited, and longer\n");
+  }
+
+  return made.oid;
+};
+
+const ready = async (session: string, tree?: "clean" | "edited") => {
+  const stub = env.Session.getByName(session);
+
+  const head =
+    tree === undefined
+      ? "0".repeat(40)
+      : await runInDurableObject(stub, async (_, state) => checkout(state, tree === "edited"));
+
+  const events = [
+    Event.cases.created.make({ repo: "acme/seeded", branch: `raiden/${session}`, key: "seed" }),
+    Event.cases.cloned.make({ head, defaultBranch: "main" }),
+  ];
+
+  await runInDurableObject(stub, (_, state) => {
+    for (const event of events) {
+      state.storage.sql.exec(
+        "INSERT INTO events (at, src, kind, op, data) VALUES (?, 'seed', ?, NULL, ?)",
+        Date.now(),
+        event._tag,
+        JSON.stringify(event),
+      );
+    }
+  });
+  await evictDurableObject(stub);
+};
+
 const post = (session: string, headers: Record<string, string>, body: string) =>
   SELF.fetch(`${ORIGIN}/api/sessions/${session}/messages`, { method: "POST", headers, body });
+
+const ship = (session: string, key: string) =>
+  SELF.fetch(`${ORIGIN}/api/sessions/${session}/ship`, {
+    method: "POST",
+    headers: { "idempotency-key": key },
+  });
+
+const said = async (response: Response) => ({
+  status: response.status,
+  body: await response.json(),
+});
 
 describe("Session", () => {
   it("answers a ping over HTTP from the object getByName names, counting in its SQLite", async () => {
@@ -78,6 +139,9 @@ describe("Session", () => {
   it("accepts a submit once per Idempotency-Key", async () => {
     const headers = { "content-type": "application/json", "idempotency-key": "once-1" };
     const body = JSON.stringify({ text: "hello" });
+
+    await ready("theta");
+
     const first = await post("theta", headers, body);
     const again = await post("theta", headers, body);
 
@@ -87,13 +151,60 @@ describe("Session", () => {
     expect(await again.json()).toStrictEqual({ operationId: "once-1", accepted: false });
   });
 
+  it("refuses a Ship sent right behind a submit as busy", async () => {
+    await ready("lambda", "edited");
+
+    const submitted = post(
+      "lambda",
+      { "content-type": "application/json", "idempotency-key": "race-1" },
+      JSON.stringify({ text: "hello" }),
+    );
+
+    const shipped = ship("lambda", "race-ship-1");
+
+    const [turn, answer] = await Promise.all([submitted, shipped]);
+
+    expect(await said(turn)).toStrictEqual({
+      status: 202,
+      body: { operationId: "race-1", accepted: true },
+    });
+    expect(await said(answer)).toStrictEqual({ status: 409, body: { error: "busy" } });
+  });
+
+  it("ships an edited tree and refuses a clean one as no_changes", async () => {
+    await ready("mu", "edited");
+    await ready("nu", "clean");
+
+    expect(await said(await ship("mu", "mu-1"))).toStrictEqual({
+      status: 202,
+      body: { operationId: "mu-1", accepted: true },
+    });
+    expect(await said(await ship("nu", "nu-1"))).toStrictEqual({
+      status: 409,
+      body: { error: "no_changes" },
+    });
+  });
+
+  it("refuses a submit before the repository is cloned", async () => {
+    const response = await post(
+      "iota",
+      { "content-type": "application/json", "idempotency-key": "early-1" },
+      JSON.stringify({ text: "hello" }),
+    );
+
+    expect(response.status).toBe(409);
+  });
+
   it("refuses a submit without a usable Idempotency-Key or text", async () => {
     const body = JSON.stringify({ text: "hello" });
+
+    await ready("epsilon", "edited");
 
     expect((await post("epsilon", { "content-type": "application/json" }, body)).status).toBe(400);
     expect((await post("epsilon", { "idempotency-key": "  " }, body)).status).toBe(400);
     expect((await post("epsilon", { "idempotency-key": "k1" }, "{}")).status).toBe(400);
     expect((await post("epsilon", { "idempotency-key": "k1" }, "nope")).status).toBe(400);
+    expect((await ship("epsilon", "epsilon-ship")).status).toBe(202);
   });
 
   it("refuses a live request that isn't a WebSocket upgrade", async () => {

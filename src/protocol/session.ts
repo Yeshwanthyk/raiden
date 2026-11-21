@@ -48,3 +48,7 @@ export const LiveFrame = Schema.TaggedUnion({
 });
 
 export type LiveFrame = typeof LiveFrame.Type;
+
+export const Changes = Schema.Struct({ diff: Schema.String });
+
+export type Changes = typeof Changes.Type;

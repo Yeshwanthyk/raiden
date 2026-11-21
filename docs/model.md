@@ -6,38 +6,40 @@ The states a session and Home can be in, who owns each one, and which transition
 
 Raiden stores only facts no library records. Turn state belongs to pi-durable and is read, never copied.
 
-| State                                    | Owner                              | Stored in                                                                                                                 | Raiden reads it as              |
-| ---------------------------------------- | ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------- | ------------------------------- |
-| Turn running, queued input, partial text | pi-durable                         | `docs["pi.live"].run`, `.generation`, `pi.inbox` (Session SQLite)                                                         | `Observed.busy`                 |
-| Turn failure                             | pi-durable                         | `docs["pi.live"].runFailure` (`detail` is user-facing); op ends `unanswered` + reason                                     | `Observed.failure` (= `detail`) |
-| Turn answered                            | pi-durable                         | transcript entries (`pi.assistant`), op status `done`                                                                     | `Observed.answered`             |
-| Submit dedupe                            | pi-durable                         | `requestId` = `operationId`, same SQLite as the transcript                                                                | `PiReceipt.accepted`            |
-| Uncommitted files                        | Workspace (`@cloudflare/computer`) | Workspace files vs the index                                                                                              | `Observed.changes`              |
-| Commits not on the remote branch         | Workspace git                      | local branch vs `refs/remotes/origin/<branch>`                                                                            | `Observed.ahead`                |
-| Binding, clone, prompt, lock, ship, pull | Session (raiden)                   | `events(seq, at, src, kind, op, data)`, folded by `fold` (scotty `log.ts:19-65`)                                          | `State`                         |
-| Command keys                             | Session (raiden)                   | `State.keys`, folded from the same log                                                                                    | `decide` → `duplicate`          |
-| Published row and its ack                | Session (raiden)                   | `published(rev, ui, acked)`, one row                                                                                      | `publish` → `Published`         |
-| Owed host work                           | agents `Lifecycle`                 | one fixed-id row in `cf_agents_jobs` (`dist/lifecycle-CB5Dmtrt.js:444`)                                                   | derived: `owed(state)`          |
-| Session list row                         | Home                               | `sessions(id, repo, prompt, title, rev, ui, updated)`; `prompt` is the first line of the first message, at most 120 chars | projection pushed by Session    |
-| Project, logins, keys                    | Home                               | `projects`, `vault_logins`, `vault_secrets`, `vault_keys`                                                                 | Home RPC                        |
+| State                                           | Owner                              | Stored in                                                                                                                   | Raiden reads it as              |
+| ----------------------------------------------- | ---------------------------------- | --------------------------------------------------------------------------------------------------------------------------- | ------------------------------- |
+| Turn running, queued input, partial text        | pi-durable                         | `docs["pi.live"].run`, `.generation`, `pi.inbox` (Session SQLite)                                                           | `Observed.busy`                 |
+| Turn failure                                    | pi-durable                         | `docs["pi.live"].runFailure` (`detail` is user-facing); op ends `unanswered` + reason                                       | `Observed.failure` (= `detail`) |
+| Turn answered                                   | pi-durable                         | transcript entries (`pi.assistant`), op status `done`                                                                       | `Observed.answered`             |
+| Submit dedupe                                   | pi-durable                         | `requestId` = `operationId`, same SQLite as the transcript                                                                  | `PiReceipt.accepted`            |
+| Uncommitted files                               | Workspace (`@cloudflare/computer`) | Workspace files vs the index                                                                                                | `Observed.changes`              |
+| Commits not on the remote branch                | Workspace git                      | local branch vs `refs/remotes/origin/<branch>`                                                                              | `Observed.ahead`                |
+| Binding, clone, prompt, turns, lock, ship, pull | Session (raiden)                   | `events(seq, at, src, kind, op, data)`, folded by `fold` (scotty `log.ts:19-65`); a row that does not decode fails the open | `State`                         |
+| Command keys                                    | Session (raiden)                   | `State.keys`, folded from the same log                                                                                      | `decide` → `duplicate`          |
+| Published row and its ack                       | Session (raiden)                   | `published(rev, ui, acked)`, one row                                                                                        | `publish` → `Published`         |
+| Owed host work                                  | agents `Lifecycle`                 | one fixed-id row in `cf_agents_jobs` (`dist/lifecycle-CB5Dmtrt.js:444`)                                                     | derived: `owed(state)`          |
+| Session list row                                | Home                               | `sessions(id, repo, prompt, title, rev, ui, updated)`; `prompt` is the first line of the first message, at most 120 chars   | projection pushed by Session    |
+| Project, logins, keys                           | Home                               | `projects`, `vault_logins`, `vault_secrets`, `vault_keys`                                                                   | Home RPC                        |
 
-`Observed` is passed into `decide` and `view`, so a guard always reads pi's live value and the Workspace's live git status. Commands run under one Session command mutex (scotty's log semaphore), so a guard that reads `busy` cannot race a submit.
+`Observed` is passed into `decide` and `view`, so a guard always reads pi's live value and the Workspace's live git status. pi reports `busy` only after it starts the run, so `busy` alone lags a submit. A submit therefore logs `submitted{operationId}` in the same synchronous block as its `decide`, before it reads the request body or calls pi; `ready.turns` holds that id until `turn_ended`, which the Session appends when pi's `wait(operationId)` settles (or at once if the body is bad). A Ship decided after the submit sees the turn and answers `refuse:busy`. No separate mutex is held.
 
 ## Session statechart
 
 `State = { keys, phase }`. Lock and ship exist only inside `ready`, so a pulled, cloning or deleted session cannot hold a lock or a ship in flight.
 
-| Phase          | Fields                                                       | Meaning                                                 |
-| -------------- | ------------------------------------------------------------ | ------------------------------------------------------- |
-| `new`          | —                                                            | DO exists, nothing bound                                |
-| `cloning`      | repo, branch, prompt?, attempt ≥ 1                           | Workspace clone through `GithubProxy` in progress       |
-| `clone_failed` | repo, branch, prompt?, attempt, reason, retryable            | Clone ended without a tree                              |
-| `ready`        | repo, branch, prompt?, base, `lock`, `ship`, pr?, recovering | Workspace is the file authority; turns may run          |
-| `pulled`       | repo, branch, base, pr?, pull, machine, importing?           | A laptop holds the session; the cloud is read-only (I6) |
-| `deleted`      | purged                                                       | Terminal; the purge job removes the rest                |
+| Phase          | Fields                                                                             | Meaning                                                 |
+| -------------- | ---------------------------------------------------------------------------------- | ------------------------------------------------------- |
+| `new`          | —                                                                                  | DO exists, nothing bound                                |
+| `cloning`      | repo, branch, prompt?, attempt ≥ 1                                                 | Workspace clone through `GithubProxy` in progress       |
+| `clone_failed` | repo, branch, prompt?, attempt, reason, retryable                                  | Clone ended without a tree                              |
+| `ready`        | repo, branch, prompt?, defaultBranch, base, turns, `lock`, `ship`, pr?, recovering | Workspace is the file authority; turns may run          |
+| `pulled`       | repo, branch, defaultBranch, base, pr?, pull, machine, importing?                  | A laptop holds the session; the cloud is read-only (I6) |
+| `deleted`      | purged                                                                             | Terminal; the purge job removes the rest                |
 
 - `prompt{text, operationId}`: the first message, sent with `create`. It waits through the clone and through a failed clone; `drained` clears it once pi accepts it. Delete drops it.
 - `base`: the last head the cloud knows is on the remote branch (clone head, a shipped head, a pull's head, a pushed head).
+- `defaultBranch`: the branch the clone checked out before branching, recorded in `cloned`; ship opens its PR against it.
+- `turns`: `operationId`s of turns accepted but not yet ended: added by `drained` and `submitted`, removed by `turn_ended`.
 - `lock`: `free` · `exec{exec, command}` (a container command, push → pull-back) · `commit{ship, machine?}` (ship's git commit; `machine` marks a pull). Both holders are exclusive.
 - `ship`: `idle` · `pushing{ship, head, machine?}` · `failed{ship, reason}`. "Committing" exists only as `lock.commit`.
 - `recovering`: set by `woke` when the DO restarts with a run, a lock or a push live, cleared by `recovered`.
@@ -56,14 +58,16 @@ Raiden stores only facts no library records. Turn state belongs to pi-durable an
 | Deleted                   | `deleted`                                                                     |
 | Resuming after a redeploy | `ready` ∧ recovering                                                          |
 | Running a command         | `ready` ∧ lock `exec`; shows `command`                                        |
-| Running a turn            | `ready` ∧ (busy ∨ prompt waiting)                                             |
+| Running a turn            | `ready` ∧ (busy ∨ prompt waiting ∨ turns non-empty)                           |
 | Shipping                  | `ready` ∧ (lock `commit` ∨ ship `pushing`), for a ship or a pull              |
 | Error (run)               | `ready` ∧ failure: `sign_in` ("Provider is not configured"), `blocked` (HTML) |
 |                           | → "ChatGPT blocked this request", else `run`; Sign in again or Retry turn     |
-| Error (ship)              | `ready` ∧ ship `failed`; Ship again                                           |
-| PR open                   | `ready` ∧ pr ∧ ¬changes ∧ ¬ahead; shows the PR number                         |
+| Error (ship)              | `ready` ∧ ship `failed`; Ship again when changes ∨ ahead                      |
+| PR open                   | `ready` ∧ pr ∧ ¬changes ∧ ¬ahead; shows the PR number, no Ship button         |
 | Settled                   | `ready` ∧ answered                                                            |
 | Ready                     | `ready` otherwise                                                             |
+
+Ready, Settled and Error carry `ship` exactly when `decide(ship)` would append: `ship` ("Ship") with no PR, `update` ("Push update") with one; a clean tree carries none and the button is hidden. Error (clone) never carries it.
 
 The sandbox chip (container off, starting, on) is container status, not session phase, and is not modeled here; its Stop and Restart go through `decide` as `sandbox`.
 
@@ -71,36 +75,38 @@ The sandbox chip (container off, starting, on) is container status, not session 
 
 Every event is appended to the log by the host, then folded. An event whose guard fails folds to the same state; `fold.test.ts` checks 37 such cases.
 
-| Event            | Trigger (writer)                          | Guard                                                                                        | Effect                                    | Protects    |
-| ---------------- | ----------------------------------------- | -------------------------------------------------------------------------------------------- | ----------------------------------------- | ----------- |
-| `created`        | `create` command                          | `new`                                                                                        | `cloning`, attempt 1, prompt kept         | one binding |
-| `cloned`         | clone job                                 | `cloning`                                                                                    | `ready`, base = head, prompt kept         | I1          |
-| `clone_failed`   | clone job                                 | `cloning`                                                                                    | `clone_failed`, prompt kept               | —           |
-| `clone_retried`  | `retry_clone` command                     | `clone_failed` ∧ retryable                                                                   | `cloning`, attempt + 1                    | —           |
-| `drained`        | drain job, after pi accepts the prompt    | `ready` ∧ prompt with the same `operationId`                                                 | prompt cleared                            | I1, I3      |
-| `exec_started`   | container tool, before push to container  | `ready` ∧ lock free                                                                          | lock `exec{exec, command}`                | I2          |
-| `exec_ended`     | container tool, deadline job or reconcile | lock `exec` with same id                                                                     | lock free                                 | I2          |
-| `ship_started`   | `ship` or `pull` command                  | `ready` ∧ lock free ∧ not pushing                                                            | lock `commit{ship, machine?}`             | I2          |
-| `ship_committed` | commit job                                | lock `commit` with same key                                                                  | lock free, ship `pushing` (keeps machine) | I2, I5      |
-| `ship_opened`    | push job, after push + PR                 | ship `pushing` with same key ∧ no machine                                                    | ship idle, pr set, base = pushed head     | I5          |
-| `ship_failed`    | commit or push job, or reconcile          | lock `commit` or `pushing` with same key                                                     | lock free, ship `failed`                  | I2, I5      |
-| `pulled`         | push job of a pull                        | ship `pushing` with same key ∧ machine ∧ lock free ∧ ¬recovering ∧ no prompt                 | `pulled{base = head, machine}`            | I6          |
-| `reclaimed`      | `reclaim` (Take back on the web)          | `pulled` ∧ ¬importing                                                                        | `ready` at base                           | I6          |
-| `push_started`   | `push` from the CLI                       | `pulled` with the same pull ∧ ¬importing                                                     | importing `{key, hash}`                   | I6          |
-| `pushed`         | import job, done                          | importing with the same key                                                                  | `ready` at the pushed head                | I6          |
-| `woke`           | DO constructor                            | `cloning` → `clone_failed{interrupted}`; `ready` ∧ (busy ∨ lock held ∨ pushing) → recovering |                                           | I1, I2      |
-| `recovered`      | reconcile job, done                       | `ready` ∧ recovering ∧ lock free                                                             | recovering false                          | I2          |
-| `deleted`        | `delete` command                          | not `deleted`                                                                                | `deleted{purged: false}`                  | terminal    |
-| `purged`         | purge job, done                           | `deleted` ∧ ¬purged                                                                          | purged                                    | —           |
+| Event            | Trigger (writer)                          | Guard                                                                                        | Effect                                           | Protects    |
+| ---------------- | ----------------------------------------- | -------------------------------------------------------------------------------------------- | ------------------------------------------------ | ----------- |
+| `created`        | `create` command                          | `new`                                                                                        | `cloning`, attempt 1, prompt kept                | one binding |
+| `cloned`         | clone job                                 | `cloning`                                                                                    | `ready`, base = head, defaultBranch, prompt kept | I1          |
+| `clone_failed`   | clone job                                 | `cloning`                                                                                    | `clone_failed`, prompt kept                      | —           |
+| `clone_retried`  | `retry_clone` command                     | `clone_failed` ∧ retryable                                                                   | `cloning`, attempt + 1                           | —           |
+| `drained`        | drain job, after pi accepts the prompt    | `ready` ∧ prompt with the same `operationId`                                                 | prompt cleared, id added to turns                | I1, I3      |
+| `submitted`      | `submit` command, before pi is called     | `ready` ∧ not shipping ∧ id not in turns                                                     | id added to turns                                | ship busy   |
+| `turn_ended`     | pi `wait(operationId)` settles; bad body  | id in turns                                                                                  | id removed from turns                            | ship busy   |
+| `exec_started`   | container tool, before push to container  | `ready` ∧ lock free                                                                          | lock `exec{exec, command}`                       | I2          |
+| `exec_ended`     | container tool, deadline job or reconcile | lock `exec` with same id                                                                     | lock free                                        | I2          |
+| `ship_started`   | `ship` or `pull` command                  | `ready` ∧ lock free ∧ not pushing                                                            | lock `commit{ship, machine?}`                    | I2          |
+| `ship_committed` | commit job                                | lock `commit` with same key                                                                  | lock free, ship `pushing` (keeps machine)        | I2, I5      |
+| `ship_opened`    | push job, after push + PR                 | ship `pushing` with same key ∧ no machine                                                    | ship idle, pr set, base = pushed head            | I5          |
+| `ship_failed`    | commit or push job, or reconcile          | lock `commit` or `pushing` with same key                                                     | lock free, ship `failed`                         | I2, I5      |
+| `pulled`         | push job of a pull                        | ship `pushing` with same key ∧ machine ∧ lock free ∧ ¬recovering ∧ no prompt                 | `pulled{base = head, machine}`                   | I6          |
+| `reclaimed`      | `reclaim` (Take back on the web)          | `pulled` ∧ ¬importing                                                                        | `ready` at base                                  | I6          |
+| `push_started`   | `push` from the CLI                       | `pulled` with the same pull ∧ ¬importing                                                     | importing `{key, hash}`                          | I6          |
+| `pushed`         | import job, done                          | importing with the same key                                                                  | `ready` at the pushed head                       | I6          |
+| `woke`           | `onStart`, after pi's watch opens         | `cloning` → `clone_failed{interrupted}`; `ready` ∧ (busy ∨ lock held ∨ pushing) → recovering |                                                  | I1, I2      |
+| `recovered`      | reconcile job, done                       | `ready` ∧ recovering ∧ lock free                                                             | recovering false                                 | I2          |
+| `deleted`        | `delete` command                          | not `deleted`                                                                                | `deleted{purged: false}`                         | terminal    |
+| `purged`         | purge job, done                           | `deleted` ∧ ¬purged                                                                          | purged                                           | —           |
 
 `decide(state, observed, command)` answers each command with `go` (hand to pi or the Workspace), `append` (events to log), `duplicate`, `wait`, or `refuse{reason}`. In `deleted`, `delete` is `duplicate` and every other command is `refuse:deleted`. Elsewhere:
 
-- `submit` (also continue and steer): `ready` and not shipping → `go`; pi dedupes by `operationId` and queues when busy. While shipping → `refuse:locked`, and the composer is disabled. `pulled` → `refuse:pulled`; otherwise `refuse:not_ready`.
+- `submit` (also continue and steer): `ready` and not shipping → `append submitted`, or `go` when the id is already in turns; pi dedupes by `operationId` and queues when busy. While shipping → `refuse:locked`, and the composer is disabled. `pulled` → `refuse:pulled`; otherwise `refuse:not_ready`.
 - `stop`: `ready` → `go` (pi `abort`, `dist/harness/pi/index.d.ts:411-415`). `set_model`: `pulled` → `refuse:pulled`, else `go` (`setModel`, `:422`).
 - `write` (file tools, worker-shell exec): lock free → `go`; held → `wait`.
 - `exec`: lock free → `append exec_started`; held → `wait`.
 - `serve`, `preview`: lock `exec` → `wait`, else `go`. `sandbox{stop|restart}`: lock `exec` → `refuse:locked`, else `go`.
-- `ship` and `pull`: key seen → `duplicate`; busy or a prompt waiting → `refuse:busy`; lock held, pushing or recovering → `refuse:locked`. Both append `ship_started`; a pull carries `machine`. A second pull key while pulled → `refuse:already_pulled`.
+- `ship` and `pull`: key seen → `duplicate`; busy, a prompt waiting or a turn in `turns` → `refuse:busy`; lock held, pushing or recovering → `refuse:locked`. A ship with ¬changes ∧ ¬ahead → `refuse:no_changes`; a pull carries the session down even when clean. Both append `ship_started`; a pull carries `machine`. A second pull key while pulled → `refuse:already_pulled`.
 - `create`: same repo and branch → `duplicate`, another → `refuse:conflict`. `retry_clone`, `reclaim`, `push`: key seen → `duplicate`.
 - `reclaim`: not pulled → `refuse:not_pulled`; importing → `refuse:locked`.
 - `push`: while `ready`, or with a pull key that is not the current pull → `refuse:stale` (Take back fences the laptop). While importing, the same hash → `duplicate`, another → `refuse:locked`.
@@ -119,7 +125,7 @@ Raiden writes no alarm code. `owed(state)` lists the work a state still needs: `
 S1 measured that pull-back overwrites a Workspace write made during a container command (`dist/index.js:5198`). Raiden therefore makes the Workspace the only writer while a container holds a copy:
 
 1. One lock per Session. Exclusive holders: a container command, held from the push to the container until pull-back returns, and ship's git commit (for a ship or a pull). Shared holders: file-writing tools and worker-shell exec. Read-only tools take nothing.
-2. Direction: **writers wait for the command, never the reverse.** A shared writer waits while an exclusive holder holds the lock; an exclusive holder waits for in-flight shared writes to drain. In memory this is one Effect `Semaphore` of N permits (writer 1, exclusive N).
+2. Direction: **writers wait for the command, never the reverse.** A shared writer waits while an exclusive holder holds the lock; an exclusive holder waits for in-flight shared writes to drain. Without containers the only exclusive holder is ship's commit, which `decide` refuses while a turn runs, so the lock is the folded `ready.lock`: a writer tool asks `decide(write)` and gets an error result while it is held. The waiting form (one Semaphore of N permits) returns with the container tool.
 3. The exclusive hold is durable: `exec_started` / `ship_started` are logged before the container push or commit, so a restarted DO still sees the lock.
 4. The container tool is `replay: "unsafe"` and `executionMode: "sequential"`, so pi never reruns it and never runs a write beside it in the same round. It is registered only when the stage has containers (`docs/shape.md` §parity row 2).
 
@@ -127,8 +133,8 @@ S1 measured that pull-back overwrites a Workspace write made during a container 
 
 **DO restarts mid-lock.** pi resumes its own run through `Lifecycle.install(this).use(harness)` with no raiden code (S2 Q2). Raiden reconciles only its own records; `reconcile(state, outcome)` is the pure list of events it must append:
 
-1. The constructor logs `woke{busy}`; `recovering` turns on if a run, a lock or a push is live.
-2. Lock `exec`: the finalizer, then `restart()` the container (`backends/container/index.js:720-726`), which also kills any `serve` process. Lock `commit`: `ship_failed{interrupted}`. Ship `pushing`: no event; the `push` job re-drives the push and PR lookup, both idempotent.
+1. `onStart` logs `woke{busy}` once pi's watch is open, then follows each id in `turns` until pi settles it; `recovering` turns on if a run, a lock or a push is live.
+2. Lock `exec`: the finalizer, then `restart()` the container (`backends/container/index.js:720-726`), which also kills any `serve` process. Lock `commit`: `owed` lists `commit` ahead of `reconcile`, so the commit job reruns first (it checks the remote ref, so a commit that landed is not made twice) and the ship goes on to `push`; reconcile's `ship_failed{interrupted}` applies only if the lock is still held when it runs. Ship `pushing`: no event; the `push` job re-drives the push and PR lookup, both idempotent.
 3. Log `recovered`. Writes from pi's resumed run wait on the durable lock until then, so no write lands under a container copy. The test checks that for every reachable state and both outcomes, `woke(true)` plus `reconcile` ends with recovering off and the lock free.
 4. The container tool call that was cut returns "interrupted and may have partially run" to the model, and the op settles `done` (S2 Q2). That is I1's step in flight.
 
@@ -179,7 +185,7 @@ A user message with images is stored as one pi-durable record in a `TEXT` column
 | 10  | Redeploy mid-turn †                              | running_turn → resuming → running_turn → settled                  | I1, I3             | pure + DO (S2 Q2 measured locally); deploy for real eviction   |
 | 11  | Redeploy mid-container-command                   | running_command → resuming (writes wait) → running_turn           | I2                 | pure + deploy                                                  |
 | 12  | ChatGPT token lost mid-turn, sign in, continue † | running_turn → error{sign_in} → running_turn → settled            | I4                 | pure + DO (S2 Q3: `model_error`, "Provider is not configured") |
-| 13  | Ship opens a PR                                  | shipping → pr_open → settled when changes or ahead                | I2, I5             | pure + deploy (proxy)                                          |
+| 13  | Ship opens a PR                                  | shipping → pr_open → settled{ship: update} when changes or ahead  | I2, I5             | pure + deploy (proxy)                                          |
 | 14  | Push rejected by the proxy                       | shipping → error{ship} → shipping on a new key                    | I5                 | pure + proxy contract test                                     |
 | 15  | Ship while a turn runs                           | refuse:busy                                                       | settled tree       | pure                                                           |
 | 16  | Submit while ship pushes                         | shipping, submit `refuse:locked`; a resumed run's writes `go`     | composer disabled  | pure                                                           |
@@ -189,7 +195,7 @@ A user message with images is stored as one pi-durable record in a `TEXT` column
 | 20  | Push matching the pull                           | pulled (importing) → ready; same hash duplicate, other locked     | I6                 | pure + CLI e2e (S3)                                            |
 | 21  | Second tab reconnects †                          | `watch()` snapshot then ops; no transition                        | view is a function | pure + DO                                                      |
 | 22  | Exec while ship commits                          | exec `wait` until `ship_committed`                                | I2                 | pure                                                           |
-| 23  | Redeploy during the ship commit                  | shipping → resuming → error{ship}                                 | I2                 | pure + deploy                                                  |
+| 23  | Redeploy during the ship commit                  | shipping → resuming → shipping → pr_open (commit reruns)          | I2                 | pure + deploy                                                  |
 | 24  | Redeploy during the clone                        | cloning → error{clone, interrupted} → cloning                     | I1                 | pure + deploy                                                  |
 | 25  | Pull while ship pushes                           | refuse:locked                                                     | I6                 | pure                                                           |
 | 26  | First prompt survives the clone                  | cloning → running_turn → settled                                  | I1, I3             | pure + DO                                                      |
@@ -200,10 +206,12 @@ A user message with images is stored as one pi-durable record in a `TEXT` column
 | 31  | Pull's push fails                                | shipping → error{ship}; same key duplicate, new key ships         | I6                 | pure                                                           |
 | 32  | Redeploy while ship pushes                       | shipping → resuming → shipping → pr_open                          | push owed          | pure + deploy                                                  |
 | 33  | Stop, then delete                                | running_turn → running_command → deleted; all `refuse:deleted`    | terminal           | pure + DO                                                      |
+| 34  | Ship right behind a submit, before pi is busy    | submit `append submitted`, ship `refuse:busy`                     | settled tree       | pure + DO (both requests in flight together)                   |
+| 35  | Ship with nothing to ship                        | ready, no Ship button; ship `refuse:no_changes`                   | no empty PR        | pure + DO                                                      |
 
-A property test replays 30 to 80 random steps from 59 commands, host events and observations (padded with observations at both ends, since the integer generator favors its ends), 1000 runs from `new`, `ready` and a pulled session. After every step it checks the invariants, that `owed` is empty exactly when an independent `settled` oracle says so, that reconcile is total, and the guards in the decide list; a final test asserts it reached every phase, lock and ship state (live and recovering), a waiting prompt, a pull's commit and push, an import and both delete states. A second property publishes random UI sequences and delivers the rows reordered and repeated: `rev` never decreases, rises exactly when the UI changes, and Home ends on the last row.
+A property test replays 30 to 80 random steps from 63 commands, host events and observations (padded with observations at both ends, since the integer generator favors its ends), 1000 runs from `new`, `ready` and a pulled session. After every step it checks the invariants, that `owed` is empty exactly when an independent `settled` oracle says so, that reconcile is total, that a turn in `turns` refuses ship and pull, that the view offers Ship exactly when `decide(ship)` appends, that a clean tree never appends a ship, and the guards in the decide list; a final test asserts it reached every phase, lock and ship state (live and recovering), a waiting prompt, a pull's commit and push, an import and both delete states. A second property publishes random UI sequences and delivers the rows reordered and repeated: `rev` never decreases, rises exactly when the UI changes, and Home ends on the last row.
 
-Planted breaks, each seen failing and then reverted (17): `owed` without `drain`; `woke` ignoring a live push; `reconcile` without the commit branch; `pulled` or `ship_opened` without the machine check; reclaim while importing, in `decide` and in `fold`; any push while importing as `duplicate`; `keep` taking the incoming row; `publish` bumping `rev` every call; submit, `serve` or `sandbox` going under their locks; `deleted` not refusing; `cloned` dropping the prompt; `drained` ignoring the `operationId`; ship and pull ignoring a waiting prompt.
+Planted breaks, each seen failing and then reverted (21): `owed` without `drain`; `woke` ignoring a live push; `reconcile` without the commit branch; `pulled` or `ship_opened` without the machine check; reclaim while importing, in `decide` and in `fold`; any push while importing as `duplicate`; `keep` taking the incoming row; `publish` bumping `rev` every call; submit, `serve` or `sandbox` going under their locks; `deleted` not refusing; `cloned` dropping the prompt; `drained` ignoring the `operationId`; ship and pull ignoring a waiting prompt; `working` ignoring `turns`; ship ignoring a clean tree; the offer labelling an open PR "Ship"; `owed` putting `reconcile` before `commit`. In the DO tests, a submit that does not log `submitted` lets a Ship behind it through.
 
 ## Home statecharts
 

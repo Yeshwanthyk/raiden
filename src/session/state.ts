@@ -49,7 +49,9 @@ export const Phase = Schema.TaggedUnion({
   ready: {
     ...Bound,
     ...Waiting,
+    defaultBranch: Schema.String,
     base: Schema.String,
+    turns: Schema.Array(Key),
     lock: Lock,
     ship: Ship,
     pr: Schema.optional(Pr),
@@ -57,6 +59,7 @@ export const Phase = Schema.TaggedUnion({
   },
   pulled: {
     ...Bound,
+    defaultBranch: Schema.String,
     base: Schema.String,
     pr: Schema.optional(Pr),
     pull: Key,
@@ -81,10 +84,12 @@ export const ExecOutcome = Schema.Literals(["pulled", "lost"]);
 
 export const Event = Schema.TaggedUnion({
   created: { ...Bound, ...Waiting, key: Key },
-  cloned: { head: Schema.String },
+  cloned: { head: Schema.String, defaultBranch: Schema.String },
   clone_failed: { reason: Schema.String, retryable: Schema.Boolean },
   clone_retried: { key: Key },
   drained: { operationId: Key },
+  submitted: { operationId: Key },
+  turn_ended: { operationId: Key },
   exec_started: { exec: Schema.String, command: Schema.String },
   exec_ended: { exec: Schema.String, outcome: ExecOutcome },
   ship_started: { key: Key, machine: Schema.optional(Schema.String) },
@@ -140,6 +145,7 @@ export const Refusal = Schema.Literals([
   "pulled",
   "busy",
   "locked",
+  "no_changes",
   "conflict",
   "not_failed",
   "not_pulled",
@@ -169,13 +175,17 @@ export const Job = Schema.Literals([
   "purge",
 ]);
 
+export const ShipAction = Schema.Literals(["ship", "update"]);
+
+const Shippable = { ship: Schema.optional(ShipAction) };
+
 export const Ui = Schema.TaggedUnion({
   new: {},
   cloning: {},
-  ready: {},
+  ready: { ...Shippable },
   running_turn: {},
   running_command: { command: Schema.String },
-  settled: {},
+  settled: { ...Shippable },
   shipping: {},
   pr_open: { number: Schema.Number },
   pulled: { machine: Schema.String },
@@ -183,6 +193,7 @@ export const Ui = Schema.TaggedUnion({
   error: {
     cause: Schema.Literals(["clone", "sign_in", "blocked", "run", "ship"]),
     detail: Schema.String,
+    ...Shippable,
   },
   deleted: {},
 });

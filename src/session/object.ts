@@ -7,18 +7,23 @@ import { Lifecycle } from "agents/lifecycle";
 import type { LifecycleJob, LifecycleJobContext } from "agents/lifecycle";
 import { createAI } from "agents/models/pi-ai";
 import { Data, Option, Schema } from "effect";
+import { branchOf } from "../github/proxy.ts";
+import { OWNER } from "../home/object.ts";
 import { transcript } from "../protocol/conversation.ts";
 import type { Transcript } from "../protocol/conversation.ts";
-import { OWNER } from "../home/object.ts";
 import { IdempotencyKey, SubmitBody } from "../protocol/session.ts";
-import type { FrameOps } from "../protocol/session.ts";
-import { publish, view } from "./fold.ts";
-import { Lock, Phase, Ship, Ui } from "./state.ts";
-import type { Observed, Published, State } from "./state.ts";
+import type { Changes, FrameOps } from "../protocol/session.ts";
+import { decide, fold, owed, publish, reconcile, view } from "./fold.ts";
+import { clone, commit, diff, inspect, push } from "./git.ts";
+import { openLog } from "./log.ts";
+import { Command, Decision, Event, Lock, Phase, Ship, Ui } from "./state.ts";
+import type { Observed, Published } from "./state.ts";
+import { createWorkspaceTools, openWorkspace } from "./workspace.ts";
 
 const MODEL = "@cf/deepseek-ai/deepseek-v4.1-flash-1017";
 
-const PREAMBLE = "You are raiden, a coding assistant. Answer plainly and briefly.";
+const PREAMBLE =
+  "You are raiden, a coding assistant. The user's repository is checked out at /workspace. Use the tools to read and change its files, then answer plainly and briefly. The user ships your changes as a pull request.";
 
 const TITLE_PROMPT =
   "You name things for a list. Reply with a title of two to six words for the text the user sends: what it is about, in sentence case, with no quotes and no final period. Reply with the title alone.";
@@ -29,24 +34,14 @@ const INPUT_CHARS = 6000;
 
 const PUBLISH = "publish";
 
+const WORK = "work";
+
 const RETRY_FIRST = 1000;
 
 const RETRY_MOST = 60_000;
 
 export const retryAt = (job: LifecycleJob, now: number) =>
   now + Math.min(RETRY_MOST, Math.max(RETRY_FIRST, now - job.createdAt * 1000));
-
-export const UNCLONED_READY: State = {
-  keys: [],
-  phase: Phase.cases.ready.make({
-    repo: "",
-    branch: "",
-    base: "",
-    lock: Lock.cases.free.make({}),
-    ship: Ship.cases.idle.make({}),
-    recovering: false,
-  }),
-};
 
 const IDLE = { busy: false, answered: false, changes: false, ahead: false } satisfies Observed;
 
@@ -62,6 +57,9 @@ export const observe = (model: Transcript) => {
     : ({ ...seen, failure: model.failure } satisfies Observed);
 };
 
+const clip = (text: string) =>
+  text.length > TITLE_CHARS ? `${text.slice(0, TITLE_CHARS - 1)}…` : text;
+
 const cleanTitle = (reply: string) => {
   const line =
     reply
@@ -70,13 +68,13 @@ const cleanTitle = (reply: string) => {
       .find((part) => part.trim() !== "")
       ?.trim() ?? "";
 
-  const bare = line
-    .replace(/^title\s*:\s*/iu, "")
-    .replaceAll(/^[#*_`>\s-]+|[*_`\s]+$/gu, "")
-    .replace(/^["'“‘](.*)["'”’]$/u, "$1")
-    .trim();
-
-  return bare.length > TITLE_CHARS ? `${bare.slice(0, TITLE_CHARS - 1)}…` : bare;
+  return clip(
+    line
+      .replace(/^title\s*:\s*/iu, "")
+      .replaceAll(/^[#*_`>\s-]+|[*_`\s]+$/gu, "")
+      .replace(/^["'“‘](.*)["'”’]$/u, "$1")
+      .trim(),
+  );
 };
 
 const publishedOf = Schema.decodeUnknownOption(
@@ -100,6 +98,14 @@ const Frame = Data.taggedEnum<Outgoing>();
 
 const refuse = (message: string, status: number) => Response.json({ error: message }, { status });
 
+const receipt = (key: string, decision: Decision) =>
+  Decision.guards.refuse(decision)
+    ? refuse(decision.reason, 409)
+    : Response.json(
+        { operationId: key, accepted: Decision.guards.append(decision) },
+        { status: 202 },
+      );
+
 type Live = { readonly watch: ConversationWatch; rev: number };
 
 export class Session extends DurableObject<Env> {
@@ -111,9 +117,21 @@ export class Session extends DurableObject<Env> {
 
   #mirror: ConversationWatch | undefined;
 
+  #model: Transcript | undefined;
+
+  #git = { changes: false, ahead: false };
+
   #pushes = Promise.resolve();
 
   #titling = false;
+
+  #following = new Set<string>();
+
+  #log = openLog(this.ctx.storage.sql);
+
+  #workspace = openWorkspace(this.ctx.storage, async (input, init) =>
+    this.ctx.exports.GithubProxy({ props: { session: this.ctx.id.name ?? "" } }).fetch(input, init),
+  );
 
   #harness = new PiHarness({
     harness: ({ storage, context, onWake }) => {
@@ -137,7 +155,9 @@ export class Session extends DurableObject<Env> {
     this.#registry.install({
       name: "raiden",
       sections: [{ key: "preamble", render: () => PREAMBLE, tag: false }],
-      tools: [],
+      tools: createWorkspaceTools(this.#workspace, () =>
+        Decision.guards.go(this.#decide(Command.cases.write.make({}))),
+      ),
     });
     this.#lifecycle.use(this.#harness);
   }
@@ -149,25 +169,261 @@ export class Session extends DurableObject<Env> {
       }
     }
 
-    if (this.#mirror === undefined) {
-      const mirror = await this.#harness.session().watch();
+    if (this.#mirror !== undefined) {
+      return;
+    }
 
-      this.#mirror = mirror;
-      this.#observe(mirror.value);
-      mirror.start(async (call) => {
-        if (call.kind === "value") {
-          this.#observe(call.value);
-        }
-      });
+    const mirror = await this.#harness.session().watch();
+
+    this.#mirror = mirror;
+    this.#model = Option.getOrUndefined(transcript(mirror.value));
+
+    const woke = Event.cases.woke.make({ busy: this.#model?.busy ?? false });
+
+    if (fold(this.#log.state(), woke) !== this.#log.state()) {
+      this.#log.append([woke], "session");
+    }
+
+    await this.#adopt();
+    await this.#inspect();
+    this.#publish();
+
+    const phase = this.#log.state().phase;
+
+    for (const turn of Phase.guards.ready(phase) ? phase.turns : []) {
+      this.#follow(turn);
+    }
+
+    mirror.start(async (call) => {
+      if (call.kind === "value") {
+        this.#seen(call.value);
+      }
+    });
+    await this.#kick();
+  }
+
+  async #adopt() {
+    const id = this.ctx.id.name;
+
+    if (
+      id === undefined ||
+      !Phase.guards.new(this.#log.state().phase) ||
+      this.#model === undefined ||
+      this.#model.lines.length === 0
+    ) {
+      return;
+    }
+
+    const repo = await this.env.Home.getByName(OWNER).repo(id);
+
+    if (repo !== null) {
+      this.#log.append(
+        [Event.cases.created.make({ repo, branch: branchOf(id), key: `adopt:${id}` })],
+        "adopt",
+      );
     }
   }
 
-  async begin(text: string, key: string) {
+  #observed() {
+    const seen = this.#model === undefined ? IDLE : observe(this.#model);
+
+    return { ...seen, ...this.#git } satisfies Observed;
+  }
+
+  #decide(command: Command) {
+    return decide(this.#log.state(), this.#observed(), command);
+  }
+
+  async #apply(command: Command, op: string) {
+    const decision = this.#decide(command);
+
+    if (Decision.guards.append(decision)) {
+      this.#log.append(decision.events, "user", op);
+      this.#publish();
+      await this.#kick();
+    }
+
+    return decision;
+  }
+
+  async begin(repo: string, text: string, key: string) {
     await this.#lifecycle.start();
 
-    const receipt = await this.#harness.session().submit(text, { operationId: key });
+    const id = this.ctx.id.name ?? "";
 
-    return { operationId: receipt.operationId, accepted: receipt.accepted };
+    const decision = await this.#apply(
+      Command.cases.create.make({
+        repo,
+        branch: branchOf(id),
+        prompt: { text, operationId: key },
+        key,
+      }),
+      key,
+    );
+
+    return { operationId: key, accepted: Decision.guards.append(decision) };
+  }
+
+  async #kick() {
+    if (owed(this.#log.state()).length > 0 && this.#lifecycle.jobs.get(WORK) === undefined) {
+      await this.#lifecycle.jobs.push({ id: WORK, fn: WORK, time: Date.now(), singleflight: true });
+    }
+  }
+
+  #follow(operationId: string) {
+    if (this.#following.has(operationId)) {
+      return;
+    }
+
+    this.#following.add(operationId);
+    void this.#harness
+      .session()
+      .wait(operationId)
+      .catch(() => undefined)
+      .then(async () => this.#inspect())
+      .then(() => this.#endTurn(operationId))
+      .finally(() => this.#following.delete(operationId));
+  }
+
+  #endTurn(operationId: string) {
+    const ended = Event.cases.turn_ended.make({ operationId });
+
+    if (fold(this.#log.state(), ended) !== this.#log.state()) {
+      this.#log.append([ended], "turn", operationId);
+    }
+
+    this.#publish();
+  }
+
+  async #inspect() {
+    const phase = this.#log.state().phase;
+
+    this.#git = Phase.guards.ready(phase)
+      ? await inspect(this.#workspace, phase.base)
+      : { changes: false, ahead: false };
+  }
+
+  #seen(value: ConversationWatch["value"]) {
+    const was = this.#model?.busy ?? false;
+
+    this.#model = Option.getOrUndefined(transcript(value));
+
+    if (was && this.#model?.busy === false) {
+      void this.#inspect().then(() => this.#publish());
+
+      return;
+    }
+
+    this.#publish();
+  }
+
+  #title(text: string) {
+    const first = this.#model?.lines.find((line) => line.role === "user")?.text;
+
+    return clip(first?.split("\n")[0]?.trim() || text);
+  }
+
+  async #step(id: string) {
+    const state = this.#log.state();
+
+    const phase = state.phase;
+
+    const [job] = owed(state);
+
+    if (job === "clone" && Phase.guards.cloning(phase)) {
+      const cloned = await clone(this.#workspace, phase.repo, phase.branch);
+
+      this.#log.append(
+        [
+          cloned.ok
+            ? Event.cases.cloned.make({ head: cloned.head, defaultBranch: cloned.defaultBranch })
+            : Event.cases.clone_failed.make({ reason: cloned.reason, retryable: true }),
+        ],
+        "clone",
+      );
+      await this.#inspect();
+    } else if (job === "drain" && Phase.guards.ready(phase) && phase.prompt !== undefined) {
+      const { operationId, text } = phase.prompt;
+
+      await this.#harness.session().submit(text, { operationId });
+      this.#log.append([Event.cases.drained.make({ operationId })], "drain");
+      this.#follow(operationId);
+    } else if (job === "commit" && Phase.guards.ready(phase) && Lock.guards.commit(phase.lock)) {
+      const key = phase.lock.ship;
+
+      const made = await commit(this.#workspace, phase.base, this.#title(`raiden ${id}`));
+
+      this.#log.append(
+        [
+          made.ok
+            ? Event.cases.ship_committed.make({ key, head: made.head })
+            : Event.cases.ship_failed.make({ key, reason: made.reason }),
+        ],
+        "commit",
+      );
+      await this.#inspect();
+    } else if (job === "push" && Phase.guards.ready(phase) && Ship.guards.pushing(phase.ship)) {
+      const { ship: key, head } = phase.ship;
+
+      const pushed = await push(this.#workspace, phase.repo, phase.branch);
+
+      const pull = pushed.ok
+        ? await this.ctx.exports.GithubProxy({ props: { session: id } }).openPull({
+            title: this.#title(`raiden ${id}`),
+            body: `Opened from raiden session ${id}.`,
+            base: phase.defaultBranch,
+          })
+        : pushed;
+
+      this.#log.append(
+        [
+          pull.ok
+            ? Event.cases.ship_opened.make({
+                key,
+                pr: { number: pull.number, url: pull.url, head },
+              })
+            : Event.cases.ship_failed.make({ key, reason: pull.reason }),
+        ],
+        "push",
+      );
+      await this.#inspect();
+    } else if (job === "reconcile") {
+      this.#log.append(reconcile(state, "lost"), "reconcile");
+    }
+
+    this.#publish();
+  }
+
+  async onJob({ job }: LifecycleJobContext) {
+    const id = this.ctx.id.name;
+
+    if (id === undefined) {
+      return undefined;
+    }
+
+    if (job.id === WORK) {
+      const stepped = await this.#step(id).then(
+        () => true,
+        () => false,
+      );
+
+      if (!stepped) {
+        return { rescheduleAt: retryAt(job, Date.now()) };
+      }
+
+      return owed(this.#log.state()).length > 0 ? "yield" : undefined;
+    }
+
+    if (job.id !== PUBLISH) {
+      return undefined;
+    }
+
+    const pushed = await this.#push(id).then(
+      () => true,
+      () => false,
+    );
+
+    return pushed ? undefined : { rescheduleAt: retryAt(job, Date.now()) };
   }
 
   #published() {
@@ -179,18 +435,16 @@ export class Session extends DurableObject<Env> {
     return row;
   }
 
-  #observe(value: ConversationWatch["value"]) {
+  #publish() {
     const id = this.ctx.id.name;
 
-    const model = transcript(value);
-
-    if (id === undefined || Option.isNone(model)) {
+    if (id === undefined) {
       return;
     }
 
     const last = this.#published();
 
-    const next = publish(last, view(UNCLONED_READY, observe(model.value)));
+    const next = publish(last, view(this.#log.state(), this.#observed()));
 
     if (next !== last) {
       this.ctx.storage.sql.exec(
@@ -212,21 +466,6 @@ export class Session extends DurableObject<Env> {
     }
   }
 
-  async onJob({ job }: LifecycleJobContext) {
-    const id = this.ctx.id.name;
-
-    if (job.id !== PUBLISH || id === undefined) {
-      return undefined;
-    }
-
-    const pushed = await this.#push(id).then(
-      () => true,
-      () => false,
-    );
-
-    return pushed ? undefined : { rescheduleAt: retryAt(job, Date.now()) };
-  }
-
   async #push(id: string) {
     const row = this.#published();
 
@@ -241,16 +480,12 @@ export class Session extends DurableObject<Env> {
     this.ctx.storage.sql.exec("UPDATE published SET acked = 1 WHERE rev = ?", row.rev);
 
     if (ack.known && !ack.titled && Ui.guards.settled(row.ui)) {
-      this.ctx.waitUntil(this.#title(id).catch(() => undefined));
+      this.ctx.waitUntil(this.#name(id).catch(() => undefined));
     }
   }
 
-  async #title(id: string) {
-    const model = this.#mirror === undefined ? Option.none() : transcript(this.#mirror.value);
-
-    const first = Option.isSome(model)
-      ? model.value.lines.find((line) => line.role === "user")?.text
-      : undefined;
+  async #name(id: string) {
+    const first = this.#model?.lines.find((line) => line.role === "user")?.text;
 
     if (first === undefined || this.#titling) {
       return;
@@ -340,20 +575,56 @@ export class Session extends DurableObject<Env> {
       return refuse("Idempotency-Key must be non-blank and at most 256 characters.", 400);
     }
 
+    const decision = this.#decide(Command.cases.submit.make({ key: key.value }));
+
+    if (Decision.guards.refuse(decision)) {
+      return refuse(decision.reason, 409);
+    }
+
+    if (Decision.guards.append(decision)) {
+      this.#log.append(decision.events, "user", key.value);
+      this.#publish();
+    }
+
     const body = bodyOf(await request.text());
 
     if (Option.isNone(body)) {
+      if (Decision.guards.append(decision)) {
+        this.#endTurn(key.value);
+      }
+
       return refuse('The body must be {"text": <non-empty string>}.', 400);
     }
 
-    const receipt = await this.#harness
+    const submitted = await this.#harness
       .session()
-      .submit(body.value.text, { operationId: key.value });
+      .submit(body.value.text, { operationId: key.value })
+      .finally(() => this.#follow(key.value));
 
     return Response.json(
-      { operationId: receipt.operationId, accepted: receipt.accepted },
+      { operationId: submitted.operationId, accepted: submitted.accepted },
       { status: 202 },
     );
+  }
+
+  async #command(request: Request, make: (key: string) => Command) {
+    const key = keyOf(request.headers.get("Idempotency-Key"));
+
+    if (Option.isNone(key)) {
+      return refuse("Idempotency-Key must be non-blank and at most 256 characters.", 400);
+    }
+
+    return receipt(key.value, await this.#apply(make(key.value), key.value));
+  }
+
+  async #changes() {
+    const phase = this.#log.state().phase;
+
+    const changes = {
+      diff: Phase.guards.ready(phase) ? await diff(this.#workspace, phase.base) : "",
+    } satisfies Changes;
+
+    return Response.json(changes);
   }
 
   async #live(request: Request) {
@@ -372,17 +643,33 @@ export class Session extends DurableObject<Env> {
   }
 
   override async fetch(request: Request) {
+    await this.#lifecycle.start();
+
     const url = new URL(request.url);
+
+    const post = request.method === "POST";
 
     if (url.pathname.endsWith("/live")) {
       return this.#live(request);
     }
 
-    if (url.pathname.endsWith("/messages") && request.method === "POST") {
+    if (url.pathname.endsWith("/messages") && post) {
       return this.#submit(request);
     }
 
-    if (url.pathname.endsWith("/ping") && request.method === "POST") {
+    if (url.pathname.endsWith("/ship") && post) {
+      return this.#command(request, (key) => Command.cases.ship.make({ key }));
+    }
+
+    if (url.pathname.endsWith("/retry") && post) {
+      return this.#command(request, (key) => Command.cases.retry_clone.make({ key }));
+    }
+
+    if (url.pathname.endsWith("/changes") && request.method === "GET") {
+      return this.#changes();
+    }
+
+    if (url.pathname.endsWith("/ping") && post) {
       return Response.json(this.#pong());
     }
 
