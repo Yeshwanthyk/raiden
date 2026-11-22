@@ -6,7 +6,43 @@ out="$root/work/formal"
 mkdir -p "$out"
 cd "$here"
 python3 tla_chart.py run Sync.tla --config SyncBefore.cfg --fix Sync.cfg --chart tool --viz chart.viz -o "$out/chart.checked.viz"
+for before in SyncChain SyncAbort; do
+  code=0
+  python3 tla_chart.py run Sync.tla --config "$before.cfg" > "$out/$before.txt" || code=$?
+  if [ "$code" -ne 1 ]; then
+    cat "$out/$before.txt"
+    echo "$before.cfg: expected a broken rule (exit 1), got exit $code"
+    exit 1
+  fi
+  sed -n '1,2p' "$out/$before.txt"
+done
 python3 tla_chart.py types Sync.tla | python3 -c 'import sys; print("\n".join(l if not l.startswith("export type") else "\n" + l for l in sys.stdin.read().splitlines() if not l.startswith(("//", "/**"))))' > "$out/sync.types.ts"
 diff -u "$root/src/session/sync.types.ts" "$out/sync.types.ts"
 node --experimental-strip-types --no-warnings conform.ts > "$out/sync.jsonl"
 python3 tla_chart.py conform "$out/sync.jsonl" Sync.tla
+mutant() {
+  local name="$1" from="$2" to="$3" count="$4"
+  local dir="$out/mutant-$name"
+  rm -rf "$dir"
+  mkdir -p "$dir/formal" "$dir/src"
+  cp -R "$root/src/session" "$dir/src/"
+  cp conform.ts "$dir/formal/"
+  python3 - "$dir/src/session/exec.ts" "$from" "$to" "$count" <<'PY'
+import sys
+path, old, new, count = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4])
+text = open(path).read()
+assert text.count(old) == count, f"{old!r} found {text.count(old)} times, expected {count}; update the mutant"
+open(path, "w").write(text.replace(old, new))
+PY
+  node --experimental-strip-types --no-warnings "$dir/formal/conform.ts" > "$dir/trace.jsonl"
+  local code=0
+  python3 tla_chart.py conform "$dir/trace.jsonl" Sync.tla > "$dir/conform.txt" || code=$?
+  if [ "$code" -ne 20 ]; then
+    cat "$dir/conform.txt"
+    echo "conform without $name: expected a rejected trace (exit 20), got exit $code"
+    exit 1
+  fi
+  echo "conform without $name: rejected (exit 20), as it must be"
+}
+mutant finalize 'await finalize(exec)' 'Option.some("pulled" as const)' 2
+mutant chain 'const chain = serial();' 'const chain = async <A>(work: () => Promise<A>) => work();' 1

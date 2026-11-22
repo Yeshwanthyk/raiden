@@ -125,6 +125,18 @@ const checks = Effect.gen(function* () {
             detail: "worker-shell only: init found no Containers on this account or token",
             fix: 'add "Containers: Edit" to the token, then raiden init again',
           },
+      config.zone === undefined
+        ? {
+            name: "Previews",
+            status: "skip",
+            detail: "off: workers.dev only, and previews need a zone",
+            fix: `raiden init --name ${config.name} --zone <your zone>`,
+          }
+        : {
+            name: "Previews",
+            status: "ok",
+            detail: `on: *-${config.name}-preview.${config.zone}`,
+          },
     );
   }
 

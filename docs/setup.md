@@ -16,19 +16,20 @@ It clones raiden to `~/.raiden` (or installs the checkout it runs from), runs
 ## 2. Deploy: `raiden init`
 
 ```sh
-raiden init --name raiden-me [--email you@example.com] [--account <id>] [--dry-run] [--force]
+raiden init --name raiden-me [--zone example.com] [--email you@example.com] [--account <id>] [--dry-run] [--force]
 ```
 
 | Step    | What it does                                                                                                      |
 | ------- | ----------------------------------------------------------------------------------------------------------------- |
 | Check   | Validates `--name` and the email, then lists accounts, scripts, buckets and Access apps to prove each permission  |
 | Owner   | Refuses an Access app `<name>` that guards anything else; asks before deploying over a non-raiden Worker `<name>` |
-| Build   | `vite build`, then a deploy config with your name, your bucket, and `workers_dev` on                              |
+| Build   | `vite build`, then a deploy config with your name and your bucket                                                 |
 | Bucket  | Creates the R2 bucket `<name>-files` unless it exists                                                             |
-| Worker  | `wrangler deploy` to `https://<name>.<subdomain>.workers.dev`                                                     |
+| Worker  | `wrangler deploy` to `https://<name>.<subdomain>.workers.dev`, or with `--zone` to `https://<name>.<zone>`        |
 | Access  | Creates or updates the self-hosted Access app whose destination is this Worker, admitting only your email         |
-| Secrets | Waits until Access answers in front of the Worker, then sets `ACCESS_TEAM_DOMAIN`, `ACCESS_AUD`, `ACCESS_EMAILS`  |
-| Config  | Writes `~/.config/raiden/config.json` (`name`, `accountId`, `url`) for the other commands                         |
+| Preview | With `--zone` only: the preview route, a wildcard DNS record if the zone has none, and the bypass app (below)     |
+| Secrets | Waits until Access answers, then sets `ACCESS_TEAM_DOMAIN`, `ACCESS_AUD`, `ACCESS_EMAILS` (and `PREVIEW_SECRET`)  |
+| Config  | Writes `~/.config/raiden/config.json` (`name`, `accountId`, `url`, `sandbox`, `zone`) for the other commands      |
 
 The token is `CLOUDFLARE_API_TOKEN` only: `wrangler login`'s OAuth scopes include no Access scope,
 so it cannot create the Access app. The account is the one the token reaches, or
@@ -46,9 +47,31 @@ it stops, names it, and prints a token page link with all four filled in:
 - Workers R2 Storage: Edit
 - Access: Apps and Policies: Edit
 - Containers: Edit (optional; for the container sandbox, see below)
+- Zone: Read, Workers Routes: Edit, DNS: Edit (only with `--zone`; see "Previews" below)
 
-The account needs a `workers.dev` subdomain. A new account gets one the first time you open
-Workers & Pages in the dashboard; `init` says so if it is missing.
+Without `--zone` the account needs a `workers.dev` subdomain. A new account gets one the first
+time you open Workers & Pages in the dashboard; `init` says so if it is missing.
+
+### Previews: `--zone`
+
+The Preview pane serves a session's dev server from its own host,
+`<label>-<port>-<name>-preview.<zone>`. Those hosts need a zone, so on `workers.dev` alone
+previews are off: the plan shows `skip preview off`, and `raiden doctor` says the same. With
+`--zone <a zone on the account>`, `init` puts raiden at `https://<name>.<zone>` (a custom domain
+and a zone route, `workers_dev` off), because the preview cookie works only when preview hosts are
+same-site with the app, and makes:
+
+1. the zone route `*-<name>-preview.<zone>/*` to the Worker, with the Worker var
+   `PREVIEW_SUFFIX=-<name>-preview.<zone>`;
+2. a proxied wildcard record `*.<zone>` (`AAAA 100::`, comment `raiden <name> preview`), unless
+   the zone already has a wildcard record, which it leaves alone;
+3. the Access app `<name>-preview`: a `public` destination `*-<name>-preview.<zone>` with a bypass
+   policy, since an Access login cannot complete inside the Preview frame;
+4. a fresh `PREVIEW_SECRET` on every run, which ends every preview cookie.
+
+`init` refuses an Access app named `<name>-preview` that covers anything else; it takes over one
+that covers `<name>-preview.<zone>`, the single preview host earlier raiden made. Same-site risk
+applies (see "Preview origins" below).
 
 ## 3. Sign in and connect
 
@@ -73,6 +96,8 @@ opens the page, and waits until you enter it.
 | Sign-in | cloudflared has a token for the address                          | `cloudflared access login <url>` |
 | Worker  | `/api/health` answers with a version id and timestamp            | `raiden init --name <name>`      |
 | Home    | The session list answers                                         | `raiden init --name <name>`      |
+| Sandbox | `init` found Containers (skip: worker-shell only)                | add "Containers: Edit", re-init  |
+| Preview | `init` ran with `--zone` (skip: off, workers.dev only)           | `raiden init --zone <zone>`      |
 | GitHub  | The stored token lists repositories                              | `raiden login github`            |
 | Models  | At least one model is usable (Workers AI always is)              | `raiden login chatgpt`           |
 
@@ -85,8 +110,11 @@ stdout is not a terminal.
 raiden destroy --name raiden-me
 ```
 
-It removes the Access app whose destination is this Worker, the Worker with every Durable Object,
-and the bucket after emptying it, then lists the account again and fails if any of them is left.
+It removes the zone routes and custom domain bound to this Worker, the wildcard record whose
+comment is `raiden <name> preview`, the container application, the Access app whose destination is
+this Worker and the `<name>-preview` bypass for this Worker's preview hosts, the Worker with every
+Durable Object, and the bucket after emptying it, then lists the account and zone again and fails
+if any of them is left. Routes, records and Access apps it did not make are never touched.
 It refuses unless this machine's config names `raiden-me` and the Worker exports raiden's `Home`
 and `Session` classes; `--force` skips both checks. In a terminal it asks you to type the name.
 An Access app that guards another Worker is never removed.
@@ -119,6 +147,37 @@ taken from the built `env.dev` config, which must be the Worker `raiden-dev`. Th
 `init` reads the team domain from Access's own redirect and refuses to set secrets until that
 redirect's `kid` is this app's aud. `pnpm verify --stage dev` then needs `RAIDEN_URL`,
 `CLOUDFLARE_ACCOUNT_ID` and a `cloudflared access login` for the stage.
+
+### The wildcard route
+
+scotty owns a `*.yeshyendamuri.dev/*` route. A custom domain alone does not beat it: requests
+to `raiden-dev.yeshyendamuri.dev` reached scotty's Worker behind scotty's Access app. The zone
+route `raiden-dev.yeshyendamuri.dev/*` is more specific, so it wins. The preview route
+`*-raiden-dev-preview.yeshyendamuri.dev/*` has a longer fixed part than scotty's, so it wins for
+raiden's preview hosts and matches no other host. `raiden init` stops
+with "behind another Access app" if the `kid` it sees is still someone else's aud after two
+minutes. Never edit scotty's route or DNS to fix this.
+
+### Preview origins
+
+Each (session, port) preview is served from its own host, `<label>-<port>` followed by the
+Worker var `PREVIEW_SUFFIX`; `wrangler.jsonc` `env.dev` sets it to
+`-raiden-dev-preview.yeshyendamuri.dev`. A stage needs three things for it:
+
+1. A proxied DNS record that answers for those hosts. `yeshyendamuri.dev` already has a wildcard
+   record, so dev adds none; a zone without one needs `*` (or `*.<sub>` with a suffix under it).
+2. A zone route `*<PREVIEW_SUFFIX>/*` to this Worker.
+3. An Access bypass for `*<PREVIEW_SUFFIX>`, which `raiden init` makes, since an Access
+   login cannot complete inside the Preview frame. The Worker's signed link and cookie gate it.
+
+Same-site risk: a preview host under the app's registrable domain is same-site to the app. Repo
+JavaScript in a preview can set cookies on the whole domain (cookie tossing), and browsers send
+same-site requests whatever the cookie's `SameSite`. raiden reads only cookies it signed, its
+preview cookie is `__Host-` so no other host can set it, and the app refuses same-site `/api/`
+calls, but other apps on the same domain get no such guard. A self-hoster should give previews a
+registrable domain of their own: point `PREVIEW_SUFFIX`, the route and the bypass at a separate
+zone. The frame is then cross-site to the app, so its cookie would need `SameSite=None;
+Partitioned`, which raiden does not set yet.
 
 ## Containers
 

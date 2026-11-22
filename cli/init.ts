@@ -8,31 +8,41 @@ import {
   containersAllowed,
   ensureAccess,
   ensureBucket,
+  ensurePreview,
   leftovers,
   permissions,
   PERMISSIONS,
+  previewSecret,
   putSecrets,
   remove,
   seen,
   subdomain,
   teamDomain,
   tokenPage,
+  zoneOf,
 } from "../deploy/cloudflare.ts";
-import type { AccessNotReady, Refused } from "../deploy/cloudflare.ts";
+import type { AccessNotReady, Mine, Refused } from "../deploy/cloudflare.ts";
 import {
+  appHost,
   builtOf,
+  bypassZone,
+  builtPreview,
   deployConfig,
   Email,
   names,
   owned,
   plan,
   planLines,
+  previewHosts,
+  previewOf,
   refusal,
   routeHost,
   SANDBOX_IMAGE,
   WorkerName,
   workersUrl,
+  ZoneName,
 } from "../deploy/plan.ts";
+import type { Preview } from "../deploy/plan.ts";
 import { capture, child, failure } from "./client.ts";
 import { ask, bold, dim, green, interactive, output, say } from "./common.ts";
 import { readConfig, removeConfig, writeConfig } from "./config.ts";
@@ -164,6 +174,7 @@ const initFlags = {
   email: Flag.String("email").pipe(Flag.optional),
   account: Flag.String("account").pipe(Flag.optional),
   env: Flag.String("env").pipe(Flag.optional),
+  zone: Flag.String("zone").pipe(Flag.optional),
   dryRun: Flag.Boolean("dry-run").pipe(Flag.withDefault(false)),
   force: Flag.Boolean("force").pipe(Flag.withDefault(false)),
 };
@@ -182,6 +193,24 @@ const runInit = (flags: InitFlags, token: Redacted.Redacted<string>) =>
       return yield* failure("usage", "No owner email", "raiden init --email you@example.com", 2);
     }
 
+    if (Option.isSome(flags.zone) && !Schema.is(ZoneName)(flags.zone.value)) {
+      return yield* failure(
+        "usage",
+        `${flags.zone.value} is not a zone name`,
+        "raiden init --zone example.com",
+        2,
+      );
+    }
+
+    if (Option.isSome(flags.zone) && Option.isSome(flags.env)) {
+      return yield* failure(
+        "usage",
+        "--zone and --env do not mix",
+        "An --env deploy takes its routes from wrangler.jsonc",
+        2,
+      );
+    }
+
     const accountId = yield* pickAccount(flags.account);
 
     yield* permissions(accountId).pipe(Effect.mapError(refused));
@@ -190,9 +219,9 @@ const runInit = (flags: InitFlags, token: Redacted.Redacted<string>) =>
 
     const config = yield* readConfig;
 
-    const current = yield* seen(accountId, name).pipe(Effect.mapError(refused));
+    const first = yield* seen(accountId, name, null).pipe(Effect.mapError(refused));
 
-    const blocked = refusal("init", name, current, {
+    const blocked = refusal("init", name, first, {
       configured: config?.name === name && config.accountId === accountId,
       force: flags.force,
     });
@@ -251,7 +280,32 @@ const runInit = (flags: InitFlags, token: Redacted.Redacted<string>) =>
       );
     }
 
-    const host = Option.isSome(flags.env) ? routeHost(decoded.value) : null;
+    const preview: Preview | null = Option.isSome(flags.env)
+      ? builtPreview(decoded.value)
+      : Option.match(flags.zone, { onNone: () => null, onSome: (zone) => previewOf(name, zone) });
+
+    const zone =
+      preview === null
+        ? null
+        : yield* zoneOf(accountId, preview.zone).pipe(Effect.mapError(refused));
+
+    if (preview !== null && zone === null) {
+      return yield* failure(
+        "cloudflare",
+        `The zone ${preview.zone} is not on this account, or the token cannot read it`,
+        `Add the zone to the account, or give the token "${PERMISSIONS.zone}"`,
+        3,
+      );
+    }
+
+    const current =
+      zone === null ? first : yield* seen(accountId, name, zone).pipe(Effect.mapError(refused));
+
+    const host = Option.isSome(flags.env)
+      ? routeHost(decoded.value)
+      : preview === null
+        ? null
+        : appHost(name, preview);
 
     if (host === null && sub === null) {
       return yield* failure(
@@ -264,7 +318,7 @@ const runInit = (flags: InitFlags, token: Redacted.Redacted<string>) =>
 
     const url = host === null ? workersUrl(name, sub ?? "") : `https://${host}`;
 
-    const steps = plan({ name, url, email, image }, current);
+    const steps = plan({ name, url, email, image, preview }, current);
 
     yield* say(planLines(steps).join("\n"));
 
@@ -281,7 +335,9 @@ const runInit = (flags: InitFlags, token: Redacted.Redacted<string>) =>
 
       yield* fs.writeFileString(
         deployPath,
-        JSON.stringify(Option.isSome(flags.env) ? built.raw : deployConfig(built.raw, name, image)),
+        JSON.stringify(
+          Option.isSome(flags.env) ? built.raw : deployConfig(built.raw, name, image, preview),
+        ),
       );
     }).pipe(
       Effect.provide(NodeServices.layer),
@@ -313,26 +369,39 @@ const runInit = (flags: InitFlags, token: Redacted.Redacted<string>) =>
 
     const aud = yield* ensureAccess(accountId, name, email).pipe(Effect.mapError(refused));
 
+    if (preview !== null && zone !== null) {
+      yield* say(dim("Opening preview hosts…"));
+      yield* ensurePreview(accountId, name, zone, preview).pipe(Effect.mapError(refused));
+    }
+
     const team = yield* teamDomain(url, aud).pipe(Effect.mapError(refused));
 
     yield* putSecrets(accountId, name, [
       ["ACCESS_TEAM_DOMAIN", team],
       ["ACCESS_AUD", aud],
       ["ACCESS_EMAILS", email],
+      ...(preview === null ? [] : [["PREVIEW_SECRET", previewSecret()] as const]),
     ]).pipe(Effect.mapError(refused));
 
     const sandbox = image === null ? "worker-shell" : "container";
 
-    yield* writeConfig({ name, accountId, url, sandbox });
+    const saved = { name, accountId, url, sandbox } as const;
+
+    yield* writeConfig(preview === null ? saved : { ...saved, zone: preview.zone });
 
     return yield* output(
-      { name, url, sandbox },
+      { name, url, sandbox, previews: preview === null ? null : previewHosts(preview) },
       [
         `${green("✓")} ${bold(name)} is up at ${url}, behind Access for ${email}.`,
         dim(
           sandbox === "container"
             ? "Sessions run in a container sandbox."
             : `Sessions run in worker-shell; add "${PERMISSIONS.containers}" to the token for a container.`,
+        ),
+        dim(
+          preview === null
+            ? "Previews are off: workers.dev only. raiden init --zone <your zone> turns them on."
+            : `Previews open at ${previewHosts(preview)}.`,
         ),
         "",
         "Next:",
@@ -377,7 +446,22 @@ export const destroy = Command.make("destroy", destroyFlags, (flags) =>
           ? config.accountId
           : yield* pickAccount(flags.account);
 
-      const current = yield* seen(accountId, name).pipe(Effect.mapError(refused));
+      const first = yield* seen(accountId, name, null).pipe(Effect.mapError(refused));
+
+      const zoneName =
+        (configured ? config.zone : undefined) ??
+        owned(first, name)
+          .bypass.flatMap((app) => bypassZone(name, app) ?? [])
+          .at(0) ??
+        null;
+
+      const zone =
+        zoneName === null
+          ? null
+          : yield* zoneOf(accountId, zoneName).pipe(Effect.mapError(refused));
+
+      const current =
+        zone === null ? first : yield* seen(accountId, name, zone).pipe(Effect.mapError(refused));
 
       const blocked = refusal("destroy", name, current, { configured, force: flags.force });
 
@@ -385,7 +469,13 @@ export const destroy = Command.make("destroy", destroyFlags, (flags) =>
         return yield* failure("refused", blocked.value.message, blocked.value.hint, 2);
       }
 
-      const mine = { apps: owned(current, name).ours, containers: current.containers };
+      const { ours, bypass } = owned(current, name);
+
+      const mine = {
+        apps: [...ours, ...bypass],
+        containers: current.containers,
+        zone: zone === null || current.zone === null ? null : { ...current.zone, zone },
+      } satisfies Mine;
 
       yield* say(
         [
@@ -393,6 +483,9 @@ export const destroy = Command.make("destroy", destroyFlags, (flags) =>
           ...(current.script === null ? [] : [`  Worker ${name}, with every session`]),
           ...(current.bucket ? [`  R2 bucket ${names(name).bucket}, with its files`] : []),
           ...mine.containers.map((id) => `  container application ${id}`),
+          ...(mine.zone?.routes ?? []).map((route) => `  route ${route.pattern}`),
+          ...(mine.zone?.domains ?? []).map((domain) => `  custom domain ${domain.hostname}`),
+          ...(mine.zone?.records ?? []).map(() => `  DNS record *.${zone?.name ?? ""}`),
           ...mine.apps.map((app) => `  Access app ${app.name}`),
         ].join("\n"),
       );
@@ -431,7 +524,7 @@ export const destroy = Command.make("destroy", destroyFlags, (flags) =>
 
       return yield* output(
         { name, removed: true },
-        `${green("✓")} ${name} is gone: Worker, bucket and Access app.`,
+        `${green("✓")} ${name} is gone: everything raiden init made for it.`,
       );
     }),
   ),

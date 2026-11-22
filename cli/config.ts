@@ -2,7 +2,7 @@ import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { NodeServices } from "@effect/platform-node";
 import { Effect, FileSystem, Schema } from "effect";
-import { WorkerName } from "../deploy/plan.ts";
+import { WorkerName, ZoneName } from "../deploy/plan.ts";
 import { failure } from "./client.ts";
 
 export const Config = Schema.Struct({
@@ -10,6 +10,7 @@ export const Config = Schema.Struct({
   accountId: Schema.String.check(Schema.isPattern(/^[a-f0-9]{32}$/u)),
   url: Schema.String.check(Schema.isPattern(/^https:\/\/[a-z0-9.-]+$/u)),
   sandbox: Schema.optional(Schema.Literals(["container", "worker-shell"])),
+  zone: Schema.optional(ZoneName),
 });
 
 export type Config = typeof Config.Type;

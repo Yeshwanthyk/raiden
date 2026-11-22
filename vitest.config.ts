@@ -11,6 +11,7 @@ export default defineConfig({
           name: "unit",
           include: [
             "src/**/fold*.test.ts",
+            "src/session/exec.test.ts",
             "tools/oxlint/raiden/*.test.ts",
             "deploy/*.test.ts",
             "cli/*.test.ts",
@@ -23,14 +24,20 @@ export default defineConfig({
             remoteBindings: false,
             wrangler: { configPath: "./wrangler.jsonc" },
             miniflare: {
-              bindings: { RAIDEN_DEV: "1", RAIDEN_DEV_EMAIL: OWNER, ACCESS_EMAILS: OWNER },
+              bindings: {
+                RAIDEN_DEV: "1",
+                RAIDEN_DEV_EMAIL: OWNER,
+                ACCESS_EMAILS: OWNER,
+                PREVIEW_SUFFIX: ".preview.raiden.test",
+                PREVIEW_SECRET: "raiden-test-preview-secret",
+              },
             },
           }),
         ],
         test: {
           name: "contract",
           include: ["src/**/*.test.ts"],
-          exclude: ["src/**/fold*.test.ts"],
+          exclude: ["src/**/fold*.test.ts", "src/session/exec.test.ts"],
         },
       },
     ],

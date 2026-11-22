@@ -15,7 +15,7 @@ import { setTimeout as pause } from "node:timers/promises";
 import { parseArgs } from "node:util";
 import { Option, Schema } from "effect";
 import { chromium } from "playwright-core";
-import type { Page } from "playwright-core";
+import type { BrowserContext, Page } from "playwright-core";
 import type { Endpoint, Origin } from "../../../../src/protocol/client.ts";
 import {
   beginChatgpt,
@@ -28,7 +28,9 @@ import {
   listUrl,
   liveUrl,
   modelsStatus,
+  previewLink,
   RequestFailed,
+  sandboxStatus,
   scanSecrets,
   setModel,
   storeGithubToken,
@@ -1340,7 +1342,11 @@ const modelSteps = async (
     });
     page.on("response", (response) => {
       if (response.request().resourceType() === "fetch") {
-        void response.text().then((text) => traffic.push(text));
+        void response.text().then(
+          (text) => traffic.push(text),
+          // The page navigated before the body was read; nothing to scan.
+          () => 0,
+        );
       }
     });
 
@@ -1786,11 +1792,163 @@ const sandbox = async (endpoint: Endpoint, action: string) => {
 };
 
 const preview = async (endpoint: Endpoint) => {
-  const response = await fetch(`${endpoint.base}/api/sessions/${endpoint.session}/preview/5173/`, {
-    headers: endpoint.headers,
+  const link = await previewLink(endpoint, "5173").then(
+    (answer) => answer.url,
+    (error: unknown) => (error instanceof RequestFailed ? error.status : 0),
+  );
+
+  if (typeof link === "number") {
+    return { status: link, html: "" };
+  }
+
+  const traded = await fetch(link, { redirect: "manual" });
+  const cookie = (traded.headers.get("set-cookie") ?? "").split(";")[0] ?? "";
+  const response = await fetch(new URL(traded.headers.get("location") ?? "", link), {
+    headers: { cookie },
   });
 
   return { status: response.status, html: await response.text() };
+};
+
+const ISOLATION_PAGE = "isolation.html";
+
+const isolated = async (page: Page, base: string, endpoint: Endpoint) => {
+  const src = (await page.locator(".preview-frame").getAttribute("src")) ?? "";
+  const frame = await page
+    .locator(".preview-frame")
+    .elementHandle()
+    .then(async (handle) => handle?.contentFrame());
+
+  if (frame === undefined || frame === null || src === "") {
+    return { ok: false, detail: { error: "no preview frame", src } };
+  }
+
+  const origin = new URL(src).origin;
+  const home = `${base}/s/${endpoint.session}`;
+  const seen: Array<{ url: string; status: number }> = [];
+
+  page.on("response", (response) => {
+    if (response.url().startsWith(`${base}/api/`) && response.frame() !== page.mainFrame()) {
+      seen.push({ url: response.url().slice(base.length), status: response.status() });
+    }
+  });
+
+  const attack = new URL(`/${ISOLATION_PAGE}`, origin);
+
+  attack.searchParams.set("app", base);
+  attack.searchParams.set("session", endpoint.session);
+  await frame.goto(attack.href);
+  await frame.locator("body[data-done]").waitFor({ timeout: 60_000 });
+
+  const said = Schema.decodeUnknownOption(
+    Schema.fromJsonString(
+      Schema.Struct({
+        vault: Schema.String,
+        ping: Schema.String,
+        cookie: Schema.String,
+        top: Schema.String,
+      }),
+    ),
+  )(await frame.locator("#out").textContent());
+  const escaped = await page.waitForURL(/escaped/u, { timeout: 5000 }).then(
+    () => true,
+    () => false,
+  );
+  const stayed = page.url() === home;
+
+  await page.screenshot({ path: join(evidence, "preview-isolated.png") });
+  await frame.goto(new URL("/", origin).href);
+
+  const rendered = await frame
+    .locator("#root h1")
+    .waitFor({ timeout: 60_000 })
+    .then(
+      () => true,
+      () => false,
+    );
+  const appFromPreview = (await fetch(`${origin}/api/vault`)).status;
+  const statuses = new Map(seen.map((each) => [each.url.split("?")[0] ?? "", each.status]));
+
+  return {
+    ok:
+      Option.isSome(said) &&
+      said.value.vault.startsWith("refused") &&
+      !said.value.cookie.includes("raiden_preview") &&
+      statuses.get("/api/vault") === 403 &&
+      statuses.get(`/api/sessions/${endpoint.session}/ping`) === 403 &&
+      !escaped &&
+      stayed &&
+      rendered &&
+      appFromPreview === 403,
+    detail: {
+      said: Option.getOrNull(said),
+      seen,
+      escaped,
+      stayed,
+      url: page.url().slice(base.length),
+      rendered,
+      appFromPreview,
+      previewOrigin: origin === new URL(base).origin ? "same as the app" : "separate",
+    },
+  };
+};
+
+const readFrom = async (page: Page, url: string) => {
+  const frame = await page
+    .locator(".preview-frame")
+    .elementHandle()
+    .then(async (handle) => handle?.contentFrame());
+
+  return frame === undefined || frame === null
+    ? "no preview frame"
+    : frame.evaluate(
+        async (target) =>
+          fetch(target, { credentials: "include" }).then(
+            (response) => `read ${response.status}`,
+            (error: unknown) => `refused ${String(error)}`,
+          ),
+        url,
+      );
+};
+
+const crossSession = async (page: Page, context: BrowserContext, endpoint: Endpoint) => {
+  const own = (await page.locator(".preview-frame").getAttribute("src")) ?? "";
+  const other = await previewLink({ ...endpoint, session: `${endpoint.session}-other` }, "5173");
+  const traded = await context.request.get(other.url, { maxRedirects: 0 });
+  const target = new URL("/", other.url);
+  const held = (await context.cookies(target.href)).some((cookie) =>
+    cookie.name.startsWith("__Host-raiden_preview"),
+  );
+  const seen: Array<number> = [];
+  const listen = (response: { url: () => string; status: () => number }) => {
+    if (response.url().startsWith(target.origin)) {
+      seen.push(response.status());
+    }
+  };
+
+  page.on("response", listen);
+
+  const self = own === "" ? "no preview frame" : await readFrom(page, new URL("/", own).href);
+  const across = await readFrom(page, target.href);
+
+  page.off("response", listen);
+
+  return {
+    ok:
+      traded.status() === 302 &&
+      held &&
+      self === "read 200" &&
+      across.startsWith("refused") &&
+      !seen.includes(200),
+    detail: {
+      traded: traded.status(),
+      held,
+      self,
+      across,
+      seen,
+      origins: { own: own === "" ? null : new URL(own).hostname, other: target.hostname },
+    },
+  };
 };
 
 const shellSteps = async (base: string, fixture: string) => {
@@ -1851,6 +2009,7 @@ const containerSteps = async (
     await context.addCookies([...cookies]);
 
     const page = await context.newPage();
+    let previewShown = false;
 
     await check("container-tests", async () => {
       await createSession(
@@ -1937,6 +2096,7 @@ const containerSteps = async (
         );
 
       await page.screenshot({ path: join(evidence, "serve-preview.png") });
+      previewShown = shown;
 
       return {
         ok:
@@ -1960,6 +2120,62 @@ const containerSteps = async (
           edits: ranIn(edited, "edit").length,
           shown,
         },
+      };
+    });
+
+    await check("preview-isolated", async () =>
+      previewShown
+        ? isolated(page, base, endpoint)
+        : { ok: false, detail: { error: "no preview rendered" } },
+    );
+
+    await check("preview-cross-session", async () =>
+      previewShown
+        ? crossSession(page, context, endpoint)
+        : { ok: false, detail: { error: "no preview rendered" } },
+    );
+
+    await check("sandbox-stop", async () => {
+      const chip = page.locator(".sandbox-chip");
+      const on = await page
+        .locator('.sandbox-chip[data-sandbox="on"]')
+        .waitFor({ timeout: 30_000 })
+        .then(
+          () => true,
+          () => false,
+        );
+
+      await chip.click();
+      await page.getByRole("menuitem", { name: "Stop", exact: true }).click();
+
+      const off = await page
+        .locator('.sandbox-chip[data-sandbox="off"]')
+        .waitFor({ timeout: 60_000 })
+        .then(
+          () => true,
+          () => false,
+        );
+      const stopped = await page
+        .locator(".preview-stopped")
+        .getByText("Dev server stopped; ask raiden to restart it.")
+        .waitFor({ timeout: 30_000 })
+        .then(
+          () => true,
+          () => false,
+        );
+
+      await page.screenshot({ path: join(evidence, "sandbox-stopped.png") });
+
+      const status = await sandboxStatus(endpoint);
+
+      return {
+        ok:
+          on &&
+          off &&
+          stopped &&
+          status.servers.length > 0 &&
+          status.servers.every((server) => server.state === "stopped"),
+        detail: { on, off, stopped, status },
       };
     });
   } finally {
@@ -2402,8 +2618,6 @@ const local = async () => {
   }
 };
 
-if (everything) {
-}
 const staged = async (stage: string) => {
   const url = process.env["RAIDEN_URL"];
 

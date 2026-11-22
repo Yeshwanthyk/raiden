@@ -3,10 +3,13 @@ import { Option } from "effect";
 import {
   accessLogin,
   builtOf,
+  builtPreview,
+  bypassZone,
   deployConfig,
   owned,
   plan,
   planLines,
+  previewOf,
   refusal,
   routeHost,
 } from "./plan.ts";
@@ -17,11 +20,12 @@ const target = {
   url: "https://raiden-try.someone.workers.dev",
   email: "owner@example.com",
   image: null,
+  preview: null,
 };
 
 const image = `registry.cloudflare.com/raiden/sandbox@sha256:${"ab".repeat(32)}`;
 
-const nothing: Seen = { script: null, bucket: false, apps: [], containers: [] };
+const nothing: Seen = { script: null, bucket: false, apps: [], containers: [], zone: null };
 
 const raiden = { tag: "tag-raiden", classes: ["Home", "Session"] };
 
@@ -30,6 +34,7 @@ const app = (workers: ReadonlyArray<string>) => ({
   name: "raiden-try",
   aud: "aud-1",
   workers,
+  domain: null,
 });
 
 const mine: Seen = {
@@ -37,6 +42,7 @@ const mine: Seen = {
   bucket: true,
   apps: [app(["tag-raiden"])],
   containers: ["container-1"],
+  zone: null,
 };
 
 const trusted = { configured: true, force: false };
@@ -48,6 +54,7 @@ describe("init plan", () => {
       "create worker  raiden-try  https://raiden-try.someone.workers.dev",
       'skip   sandbox worker-shell  no container: the token lacks "Containers: Edit", or the account has no Containers',
       "create access  raiden-try  Access app that admits only owner@example.com",
+      "skip   preview off  workers.dev only: previews need a zone (raiden init --zone <your zone>)",
       "set    secrets ACCESS_TEAM_DOMAIN, ACCESS_AUD, ACCESS_EMAILS  Worker secrets on raiden-try",
     ]);
   });
@@ -58,6 +65,7 @@ describe("init plan", () => {
       "update",
       "update",
       "update",
+      "skip",
       "set",
     ]);
     expect(plan({ ...target, image }, nothing)[2]).toMatchObject({
@@ -75,7 +83,7 @@ describe("init plan", () => {
       r2_buckets: [{ binding: "FILES", bucket_name: "raiden-files" }],
     };
 
-    expect(deployConfig(built, "raiden-try", null)).toMatchObject({
+    expect(deployConfig(built, "raiden-try", null, null)).toMatchObject({
       name: "raiden-try",
       topLevelName: "raiden-try",
       main: "index.js",
@@ -87,7 +95,7 @@ describe("init plan", () => {
   });
 
   it("gives Session the sandbox container only when there is an image", () => {
-    expect(deployConfig({ name: "raiden" }, "raiden-try", image).containers).toStrictEqual([
+    expect(deployConfig({ name: "raiden" }, "raiden-try", image, null).containers).toStrictEqual([
       { class_name: "Session", scheduling_policy: "durable_object", images: { app: { image } } },
     ]);
   });
@@ -106,12 +114,119 @@ describe("init plan", () => {
   });
 });
 
+describe("preview hosts", () => {
+  const preview = previewOf("raiden-try", "example.dev");
+
+  const zoned = { ...target, url: "https://raiden-try.example.dev", preview };
+
+  const empty = { routes: [], domains: [], records: [], wildcard: false };
+
+  const bypass = {
+    id: "app-2",
+    name: "raiden-try-preview",
+    aud: "aud-2",
+    workers: [],
+    domain: "*-raiden-try-preview.example.dev",
+  };
+
+  it("opens a route, a wildcard record and a bypass app on a fresh zone", () => {
+    expect(planLines(plan(zoned, { ...nothing, zone: empty })).slice(4)).toStrictEqual([
+      "create route   *-raiden-try-preview.example.dev/*  zone route for preview hosts",
+      "create dns     *.example.dev  proxied wildcard record so preview hosts resolve",
+      "create access  raiden-try-preview  Access bypass for *-raiden-try-preview.example.dev; raiden's signed links gate previews",
+      "set    secrets ACCESS_TEAM_DOMAIN, ACCESS_AUD, ACCESS_EMAILS, PREVIEW_SECRET  Worker secrets on raiden-try",
+    ]);
+  });
+
+  it("leaves a wildcard record it did not make alone", () => {
+    expect(plan(zoned, { ...nothing, zone: { ...empty, wildcard: true } })[5]).toMatchObject({
+      what: "dns",
+      action: "keep",
+      detail: "the zone's own wildcard record answers preview hosts; raiden leaves it alone",
+    });
+  });
+
+  it("keeps what an earlier init made", () => {
+    const again: Seen = {
+      ...mine,
+      apps: [app(["tag-raiden"]), bypass],
+      zone: {
+        routes: [{ id: "route-1", pattern: "*-raiden-try-preview.example.dev/*" }],
+        domains: [{ id: "domain-1", hostname: "raiden-try.example.dev" }],
+        records: ["record-1"],
+        wildcard: true,
+      },
+    };
+
+    expect(
+      plan(zoned, again)
+        .slice(4)
+        .map((step) => step.action),
+    ).toStrictEqual(["keep", "keep", "update", "set"]);
+    expect(owned(again, "raiden-try")).toMatchObject({ bypass: [bypass], foreign: [] });
+  });
+
+  it("takes over the single preview host an earlier raiden made", () => {
+    const single = { ...bypass, domain: "raiden-try-preview.example.dev" };
+
+    expect(owned({ ...nothing, apps: [single] }, "raiden-try")).toMatchObject({
+      bypass: [single],
+      foreign: [],
+    });
+    expect(bypassZone("raiden-try", single)).toBe("example.dev");
+  });
+
+  it("refuses a same-named bypass app that opens other hosts", () => {
+    const other: Seen = { ...nothing, apps: [{ ...bypass, domain: "*.example.dev" }] };
+
+    expect(owned(other, "raiden-try")).toMatchObject({ bypass: [] });
+    expect(
+      Option.map(refusal("init", "raiden-try", other, trusted), (refused) => refused.message),
+    ).toStrictEqual(
+      Option.some(
+        "An Access app named raiden-try-preview already guards something other than raiden raiden-try",
+      ),
+    );
+  });
+
+  it("moves the app onto the zone and routes preview hosts to it", () => {
+    expect(
+      deployConfig({ name: "raiden", vars: { MODE: "x" } }, "raiden-try", null, preview),
+    ).toMatchObject({
+      workers_dev: false,
+      routes: [
+        { pattern: "raiden-try.example.dev", custom_domain: true },
+        { pattern: "raiden-try.example.dev/*", zone_name: "example.dev" },
+        { pattern: "*-raiden-try-preview.example.dev/*", zone_name: "example.dev" },
+      ],
+      vars: { MODE: "x", PREVIEW_SUFFIX: "-raiden-try-preview.example.dev" },
+    });
+  });
+
+  it("reads an environment's preview suffix and zone", () => {
+    const decoded = builtOf({
+      name: "raiden-dev",
+      routes: [
+        { pattern: "raiden-dev.example.dev", custom_domain: true },
+        { pattern: "*-raiden-dev-preview.example.dev/*", zone_name: "example.dev" },
+      ],
+      vars: { PREVIEW_SUFFIX: "-raiden-dev-preview.example.dev" },
+    });
+
+    expect(Option.map(decoded, builtPreview)).toStrictEqual(
+      Option.some({ zone: "example.dev", suffix: "-raiden-dev-preview.example.dev" }),
+    );
+    expect(builtPreview({ name: "raiden" })).toBeNull();
+  });
+});
+
 describe("ownership", () => {
   const elsewhere: Seen = {
     script: raiden,
     bucket: true,
     apps: [app(["tag-other"])],
     containers: [],
+    zone: null,
   };
 
   it("matches the Access app by the Worker it guards, not by its name", () => {
@@ -131,6 +246,7 @@ describe("ownership", () => {
       bucket: false,
       apps: [],
       containers: [],
+      zone: null,
     };
 
     expect(
@@ -156,6 +272,7 @@ describe("ownership", () => {
       bucket: false,
       apps: [app(["tag-elsewhere"])],
       containers: [],
+      zone: null,
     };
 
     expect(Option.isSome(refusal("destroy", "raiden-try", foreign, trusted))).toBe(true);

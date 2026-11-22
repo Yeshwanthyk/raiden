@@ -1,5 +1,6 @@
 import { listAccounts } from "@distilled.cloud/cloudflare/accounts";
 import { Credentials, formatHeaders, fromApiToken } from "@distilled.cloud/cloudflare/Credentials";
+import { createRecord, deleteRecord, listRecords } from "@distilled.cloud/cloudflare/dns";
 import { listNamespaces } from "@distilled.cloud/cloudflare/durable-objects";
 import {
   createBucket,
@@ -10,11 +11,16 @@ import {
   listObjects,
 } from "@distilled.cloud/cloudflare/r2";
 import {
+  deleteDomain,
+  deleteRoute,
   deleteScript,
   getSubdomain,
+  listDomains,
+  listRoutes,
   listScripts,
   putScriptSecret,
 } from "@distilled.cloud/cloudflare/workers";
+import { listZones } from "@distilled.cloud/cloudflare/zones";
 import {
   createAccessApplicationForAccount,
   deleteAccessApplicationForAccount,
@@ -24,8 +30,8 @@ import {
 import { Data, Effect, Layer, Option, Predicate, Schedule, Schema, Stream } from "effect";
 import type { Redacted } from "effect";
 import { FetchHttpClient, HttpClient, HttpClientResponse } from "effect/http";
-import { accessLogin, names, owned } from "./plan.ts";
-import type { App, Seen } from "./plan.ts";
+import { accessLogin, names, owned, previewHosts, recordComment } from "./plan.ts";
+import type { App, Preview, Seen, Zoned } from "./plan.ts";
 
 export const cloudflareLayer = (token: Redacted.Redacted<string>) =>
   Layer.merge(fromApiToken({ apiToken: token }), FetchHttpClient.layer);
@@ -36,6 +42,9 @@ export const PERMISSIONS = {
   bucket: "Workers R2 Storage: Edit",
   access: "Access: Apps and Policies: Edit",
   containers: "Containers: Edit",
+  zone: "Zone: Read",
+  routes: "Workers Routes: Edit",
+  dns: "DNS: Edit",
 } as const;
 
 export class Refused extends Data.TaggedError("Refused")<{
@@ -58,6 +67,9 @@ export const tokenPage = () => {
     ["workers_scripts", "edit"],
     ["workers_r2", "edit"],
     ["access", "edit"],
+    ["zone", "read"],
+    ["workers_routes", "edit"],
+    ["dns", "edit"],
   ].map(([key, type]) => ({ key, type }));
 
   const url = new URL("https://dash.cloudflare.com/profile/api-tokens");
@@ -163,6 +175,7 @@ const apps = (accountId: string) =>
                 id: app.id,
                 name: app.name ?? "",
                 aud: app.aud ?? null,
+                domain: "domain" in app && Predicate.isString(app.domain) ? app.domain : null,
                 workers:
                   "destinations" in app
                     ? (app.destinations ?? []).flatMap((destination) =>
@@ -186,9 +199,58 @@ const bucketExists = (accountId: string, bucketName: string) =>
     as("bucket"),
   );
 
-export const seen = (accountId: string, name: string) =>
+export type Zone = { readonly id: string; readonly name: string };
+
+export const zoneOf = (accountId: string, zone: string) =>
+  listZones.items({ name: zone, account: { id: accountId } }).pipe(
+    Stream.filter((found) => found.name === zone),
+    Stream.runCollect,
+    Effect.map((all) => {
+      const [found] = [...all];
+
+      return found === undefined ? null : ({ id: found.id, name: found.name } satisfies Zone);
+    }),
+    as("zone"),
+  );
+
+const zoned = (accountId: string, name: string, zone: Zone) =>
   Effect.all(
     {
+      routes: listRoutes.items({ zoneId: zone.id }).pipe(
+        Stream.filter((route) => route.script === names(name).script),
+        Stream.map((route) => ({ id: route.id, pattern: route.pattern })),
+        Stream.runCollect,
+        as("routes"),
+      ),
+      domains: listDomains.items({ accountId, service: names(name).script, zoneId: zone.id }).pipe(
+        Stream.filter((domain) => domain.service === names(name).script),
+        Stream.map((domain) => ({ id: domain.id, hostname: domain.hostname })),
+        Stream.runCollect,
+        as("routes"),
+      ),
+      wildcard: listRecords
+        .items({ zoneId: zone.id, name: { exact: `*.${zone.name}` } })
+        .pipe(Stream.runCollect, as("dns")),
+    },
+    { concurrency: "unbounded" },
+  ).pipe(
+    Effect.map(
+      (found) =>
+        ({
+          routes: [...found.routes],
+          domains: [...found.domains],
+          records: [...found.wildcard].flatMap((record) =>
+            record.comment === recordComment(name) ? [record.id] : [],
+          ),
+          wildcard: found.wildcard.length > 0,
+        }) satisfies Zoned,
+    ),
+  );
+
+export const seen = (accountId: string, name: string, zone: Zone | null) =>
+  Effect.all(
+    {
+      zone: zone === null ? Effect.succeed(null) : zoned(accountId, name, zone),
       tag: script(accountId, names(name).script),
       namespaces: namespaces(accountId, names(name).script),
       bucket: bucketExists(accountId, names(name).bucket),
@@ -214,6 +276,7 @@ export const seen = (accountId: string, name: string) =>
               bucket: found.bucket,
               apps: found.apps,
               containers,
+              zone: found.zone,
             }) satisfies Seen,
         ),
       ),
@@ -229,9 +292,57 @@ export const ensureBucket = (accountId: string, name: string) =>
     ),
   );
 
+export const ensurePreview = (accountId: string, name: string, zone: Zone, preview: Preview) =>
+  Effect.gen(function* () {
+    const before = yield* seen(accountId, name, zone);
+
+    const { bypass, foreign } = owned(before, name);
+
+    if (foreign.some((app) => app.name === names(name).preview)) {
+      return yield* new AccessNotReady({
+        message: `An Access app named ${names(name).preview} guards something other than raiden's previews.`,
+      });
+    }
+
+    if (before.zone?.wildcard === false) {
+      yield* createRecord({
+        zoneId: zone.id,
+        name: `*.${zone.name}`,
+        type: "AAAA",
+        content: "100::",
+        proxied: true,
+        ttl: 1,
+        comment: recordComment(name),
+      }).pipe(as("dns"));
+    }
+
+    const app = {
+      accountId,
+      type: "self_hosted",
+      name: names(name).preview,
+      domain: previewHosts(preview),
+      destinations: [{ type: "public", uri: previewHosts(preview) }],
+      sessionDuration: "24h",
+      policies: [{ decision: "bypass", include: [{ everyone: {} }] }],
+    };
+
+    const [current] = bypass;
+
+    yield* (
+      current === undefined
+        ? createAccessApplicationForAccount(app)
+        : updateAccessApplicationForAccount({ ...app, appId: current.id })
+    ).pipe(as("access"));
+  });
+
+export const previewSecret = () =>
+  Array.from(crypto.getRandomValues(new Uint8Array(32)), (byte) =>
+    byte.toString(16).padStart(2, "0"),
+  ).join("");
+
 export const ensureAccess = (accountId: string, name: string, email: string) =>
   Effect.gen(function* () {
-    const before = yield* seen(accountId, name);
+    const before = yield* seen(accountId, name, null);
 
     if (before.script === null) {
       return yield* new AccessNotReady({ message: `Worker ${name} is not deployed yet.` });
@@ -265,7 +376,7 @@ export const ensureAccess = (accountId: string, name: string, email: string) =>
         : updateAccessApplicationForAccount({ ...app, appId: current.id })
     ).pipe(as("access"));
 
-    const aud = owned(yield* seen(accountId, name), name).ours[0]?.aud;
+    const aud = owned(yield* seen(accountId, name, null), name).ours[0]?.aud;
 
     if (aud === undefined || aud === null) {
       return yield* new AccessNotReady({ message: `Access app ${name} has no audience tag.` });
@@ -313,13 +424,36 @@ const retry = { schedule: Schedule.spaced("3 seconds"), times: 40 } as const;
 
 const tell = (progress: (text: string) => void, text: string) => Effect.sync(() => progress(text));
 
+export type Mine = {
+  readonly apps: ReadonlyArray<App>;
+  readonly containers: ReadonlyArray<string>;
+  readonly zone: (Zoned & { readonly zone: Zone }) | null;
+};
+
 export const remove = (
   accountId: string,
   name: string,
-  owned: Pick<Seen, "apps" | "containers">,
+  owned: Mine,
   progress: (text: string) => void,
 ) =>
   Effect.gen(function* () {
+    const zoneId = owned.zone?.zone.id ?? "";
+
+    for (const route of owned.zone?.routes ?? []) {
+      yield* tell(progress, `Removing the route ${route.pattern}`);
+      yield* deleteRoute({ zoneId, routeId: route.id }).pipe(as("routes"));
+    }
+
+    for (const domain of owned.zone?.domains ?? []) {
+      yield* tell(progress, `Removing the custom domain ${domain.hostname}`);
+      yield* deleteDomain({ accountId, domainId: domain.id }).pipe(as("routes"));
+    }
+
+    for (const record of owned.zone?.records ?? []) {
+      yield* tell(progress, `Removing the DNS record raiden made for preview hosts`);
+      yield* deleteRecord({ zoneId, dnsRecordId: record }).pipe(as("dns"));
+    }
+
     for (const container of owned.containers) {
       yield* tell(progress, `Removing the container application ${container}`);
       yield* containersApi(accountId, `applications/${container}`, "DELETE").pipe(as("containers"));
@@ -369,14 +503,16 @@ const containersLeft = (accountId: string, ids: ReadonlyArray<string>) =>
     ),
   ).pipe(Effect.map((all) => all.flat()));
 
-export const leftovers = (
-  accountId: string,
-  name: string,
-  owned: Pick<Seen, "apps" | "containers">,
-) =>
-  Effect.all([seen(accountId, name), containersLeft(accountId, owned.containers)]).pipe(
+export const leftovers = (accountId: string, name: string, owned: Mine) =>
+  Effect.all([
+    seen(accountId, name, owned.zone?.zone ?? null),
+    containersLeft(accountId, owned.containers),
+  ]).pipe(
     Effect.map(([left, containers]) => [
       ...containers,
+      ...(left.zone?.routes ?? []).map((route) => `route ${route.pattern}`),
+      ...(left.zone?.domains ?? []).map((domain) => `custom domain ${domain.hostname}`),
+      ...(left.zone?.records ?? []).map(() => `DNS record ${recordComment(name)}`),
       ...(left.script === null ? [] : [`Worker ${names(name).script}`]),
       ...(left.bucket ? [`R2 bucket ${names(name).bucket}`] : []),
       ...left.apps
