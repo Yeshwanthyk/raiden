@@ -19,21 +19,21 @@ curl -fsSL https://raw.githubusercontent.com/Yeshwanthyk/raiden/main/install.sh 
 
 raiden init --name raiden-<you>            # deploys; prints your address
 cloudflared access login <address>         # signs this machine in through Access
-gh auth token | raiden login github        # lets raiden clone and open PRs
+raiden login github                        # your gh token, so raiden can clone and open PRs
 raiden login chatgpt                       # optional: ChatGPT models with a device code
 raiden doctor                              # every line should be ✓
 ```
 
 Then open the address in a browser, sign in with your email, pick a repo and start a chat.
 
-`init` needs a Cloudflare token. It uses `CLOUDFLARE_API_TOKEN` when set, else your
-`wrangler login`. A token needs Account Settings Read, Workers Scripts Edit, Workers R2 Storage
+`init` needs a Cloudflare API token in `CLOUDFLARE_API_TOKEN` (`wrangler login` cannot manage
+Access). It needs Account Settings Read, Workers Scripts Edit, Workers R2 Storage
 Edit, and Access: Apps and Policies Edit; when one is missing, `init` names it and links to a
 token page with those permissions filled in. Your email comes from `git config user.email`, or
 pass `--email`.
 
 `raiden init --dry-run` prints what it would create. Running `init` again updates in place.
-`raiden destroy --name raiden-<you>` removes the Worker with every chat, the bucket and the
-Access app.
+`raiden destroy --name raiden-<you>` removes the Worker with every chat, the bucket and its
+Access app; it removes only a raiden this machine set up unless you pass `--force`.
 
 More: [docs/setup.md](docs/setup.md).

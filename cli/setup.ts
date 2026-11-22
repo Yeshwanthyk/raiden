@@ -1,5 +1,6 @@
 import { Effect, Exit, Option, Predicate, Redacted, Schema } from "effect";
-import { Argument, Command } from "effect/cli";
+import { Argument, Command, Flag } from "effect/cli";
+import { accessLogin } from "../deploy/plan.ts";
 import { Login, nameOf, OFFER, unlocked } from "../src/providers/contract.ts";
 import {
   beginChatgpt,
@@ -21,12 +22,11 @@ import {
   readStdin,
   red,
   say,
-  yellow,
 } from "./common.ts";
 
 type Check = {
   readonly name: string;
-  readonly status: "ok" | "warn" | "fail" | "skip";
+  readonly status: "ok" | "fail" | "skip";
   readonly detail: string;
   readonly fix?: string;
 };
@@ -61,9 +61,7 @@ const reason = <A>(exit: Exit.Exit<A, Trouble>) =>
 const guarded = async (url: string) => {
   const response = await fetch(`${url}/api/health`, { redirect: "manual" });
 
-  const location = response.headers.get("location");
-
-  return location !== null && new URL(location).host.endsWith(".cloudflareaccess.com");
+  return Option.isSome(accessLogin(response.headers.get("location")));
 };
 
 const health = async (from: Origin) => {
@@ -72,7 +70,7 @@ const health = async (from: Origin) => {
   return Schema.decodeUnknownSync(Health)(await response.text());
 };
 
-export const checks = Effect.gen(function* () {
+const checks = Effect.gen(function* () {
   const found = yield* Effect.exit(address);
 
   if (Exit.isFailure(found)) {
@@ -158,7 +156,7 @@ export const checks = Effect.gen(function* () {
           name: "GitHub",
           status: "fail",
           detail: github.status === 409 ? "no token" : github.message,
-          fix: "gh auth token | raiden login github",
+          fix: "raiden login github",
         },
   );
 
@@ -167,7 +165,7 @@ export const checks = Effect.gen(function* () {
       name: "Models",
       status: "fail",
       detail: reason(models).message,
-      fix: "raiden doctor",
+      fix: "raiden init --name <name>",
     });
   } else {
     const usable = OFFER.filter((entry) => unlocked(models.value, entry.provider)).map((entry) =>
@@ -193,9 +191,9 @@ export const checks = Effect.gen(function* () {
   return result;
 });
 
-const mark = { ok: green("✓"), warn: yellow("!"), fail: red("✗"), skip: dim("–") };
+const mark = { ok: green("✓"), fail: red("✗"), skip: dim("–") };
 
-export const checkLines = (result: ReadonlyArray<Check>) => {
+const checkLines = (result: ReadonlyArray<Check>) => {
   const width = Math.max(...result.map((check) => check.name.length));
 
   return result.map(
@@ -227,51 +225,56 @@ export const doctor = Command.make("doctor", {}, () =>
   }),
 );
 
-const githubToken = Effect.gen(function* () {
-  const piped = process.stdin.isTTY ? "" : (yield* readStdin).trim();
+const githubToken = (stdin: boolean) =>
+  Effect.gen(function* () {
+    const result = stdin
+      ? { ok: true, stdout: yield* readStdin }
+      : yield* capture(child("gh", ["auth", "token"])).pipe(
+          Effect.mapError(() =>
+            failure(
+              "signin",
+              "gh is not installed",
+              "brew install gh, or pipe a token to --stdin",
+              3,
+            ),
+          ),
+        );
 
-  if (piped !== "") {
-    return Redacted.make(piped);
-  }
+    const token = result.stdout.trim();
 
-  const result = yield* capture(child("gh", ["auth", "token"])).pipe(
-    Effect.mapError(() =>
-      failure("signin", "gh is not installed and nothing was piped", "brew install gh", 3),
-    ),
-  );
+    return result.ok && token !== ""
+      ? Redacted.make(token)
+      : yield* failure(
+          "signin",
+          stdin ? "Nothing was piped to --stdin" : "gh is not signed in",
+          stdin
+            ? "gh auth token | raiden login github --stdin"
+            : "gh auth login, then raiden login github",
+          3,
+        );
+  });
 
-  const token = result.stdout.trim();
+const loginGithub = (stdin: boolean) =>
+  Effect.gen(function* () {
+    const token = yield* githubToken(stdin);
 
-  return result.ok && token !== ""
-    ? Redacted.make(token)
-    : yield* failure(
+    const { origin: from } = yield* connect;
+
+    const stored = yield* served("raiden doctor", async () =>
+      storeGithubToken(from, Redacted.value(token)),
+    );
+
+    if (stored.github !== "active") {
+      return yield* failure(
         "signin",
-        "No GitHub token: gh is not signed in and nothing was piped",
-        "gh auth login, then gh auth token | raiden login github",
+        "GitHub refused the token",
+        "gh auth refresh, then raiden login github",
         3,
       );
-});
+    }
 
-const loginGithub = Effect.gen(function* () {
-  const token = yield* githubToken;
-
-  const { origin: from } = yield* connect;
-
-  const stored = yield* served("raiden doctor", async () =>
-    storeGithubToken(from, Redacted.value(token)),
-  );
-
-  if (stored.github !== "active") {
-    return yield* failure(
-      "signin",
-      "GitHub refused the token",
-      "gh auth refresh, then raiden login github",
-      3,
-    );
-  }
-
-  return yield* output({ github: stored.github }, `${green("✓")} GitHub token saved`);
-});
+    return yield* output({ github: stored.github }, `${green("✓")} GitHub token saved`);
+  });
 
 const loginChatgpt = Effect.gen(function* () {
   const { origin: from } = yield* connect;
@@ -318,6 +321,9 @@ const loginChatgpt = Effect.gen(function* () {
 
 export const login = Command.make(
   "login",
-  { account: Argument.Literals("account", ["github", "chatgpt"]) },
-  ({ account }) => (account === "github" ? loginGithub : loginChatgpt),
+  {
+    account: Argument.Literals("account", ["github", "chatgpt"]),
+    stdin: Flag.Boolean("stdin").pipe(Flag.withDefault(false)),
+  },
+  ({ account, stdin }) => (account === "github" ? loginGithub(stdin) : loginChatgpt),
 );

@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { describe, expect, it } from "@effect/vitest";
 import { Effect, Redacted } from "effect";
 import { capture, child, origin, scrub } from "./client.ts";
@@ -7,27 +8,22 @@ const secret = "cf-token-0123456789abcdef";
 const secrets = { CLOUDFLARE_API_TOKEN: Redacted.make(secret) };
 
 describe("token handling", () => {
-  it("hands a token to a child through its environment, never its arguments", () => {
-    const command = child("wrangler", ["deploy", "--config", "dist/raiden/wrangler.deploy.json"], {
-      secrets,
-      env: { CLOUDFLARE_ACCOUNT_ID: "0123456789abcdef0123456789abcdef" },
-    });
+  it.effect(
+    "a child gets the real token in its environment, and its output comes back without it",
+    () =>
+      Effect.gen(function* () {
+        const script =
+          "const t = process.env.CLOUDFLARE_API_TOKEN ?? ''; process.stdout.write(require('node:crypto').createHash('sha256').update(t).digest('hex') + ' ' + process.argv.length); process.stderr.write('auth ' + t)";
 
-    expect(JSON.stringify(command.args)).not.toContain(secret);
-    expect(command.options.env?.["CLOUDFLARE_API_TOKEN"]).toBe(secrets.CLOUDFLARE_API_TOKEN);
-  });
+        const result = yield* capture(
+          child(process.execPath, ["-e", script], { secrets }),
+          secrets,
+        );
 
-  it.effect("a child sees the token, and its output comes back without it", () =>
-    Effect.gen(function* () {
-      const script =
-        "process.stdout.write(String(process.argv.length)); process.stderr.write('auth ' + process.env.CLOUDFLARE_API_TOKEN)";
-
-      const result = yield* capture(child(process.execPath, ["-e", script], { secrets }), secrets);
-
-      expect(result.ok).toBe(true);
-      expect(result.stdout).not.toContain(secret);
-      expect(result.stderr).toBe("auth <redacted>");
-    }),
+        expect(result.ok).toBe(true);
+        expect(result.stdout).toBe(`${createHash("sha256").update(secret).digest("hex")} 1`);
+        expect(result.stderr).toBe("auth <redacted>");
+      }),
   );
 
   it("prints a redacted token as a placeholder", () => {

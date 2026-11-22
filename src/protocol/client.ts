@@ -214,16 +214,6 @@ export const listRepos = async (origin: Origin, page: number, signal?: AbortSign
   return answered(response, reposOf, "Repos");
 };
 
-export const vaultStatus = async (origin: Origin) => {
-  const response = await fetch(new URL("/api/vault", origin.base), {
-    headers: { ...origin.headers, accept: "application/json" },
-    credentials: "same-origin",
-    cache: "no-store",
-  });
-
-  return answered(response, vaultOf, "Vault");
-};
-
 const call = async (origin: Origin, url: URL, method: string, body?: string) =>
   fetch(url, {
     method,

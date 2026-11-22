@@ -7,7 +7,10 @@ set -eu
 
 repo=${RAIDEN_REPO:-https://github.com/Yeshwanthyk/raiden.git}
 dir=${RAIDEN_INSTALL_DIR:-$HOME/.local/bin}
-here=$(cd "$(dirname "$0")" 2>/dev/null && pwd || echo "")
+case $0 in
+  *install.sh) here=$(cd "$(dirname "$0")" 2>/dev/null && pwd || echo "") ;;
+  *) here="" ;;
+esac
 
 need() {
   command -v "$1" >/dev/null || { echo "raiden needs $1: $2" >&2; exit 1; }
@@ -23,7 +26,7 @@ if [ "$major" -lt 22018 ]; then
   exit 1
 fi
 
-if [ -n "$here" ] && [ -f "$here/cli/main.ts" ]; then
+if [ -n "$here" ] && grep -q '"name": "raiden"' "$here/package.json" 2>/dev/null; then
   home=$here
 else
   home=${RAIDEN_HOME:-$HOME/.raiden}

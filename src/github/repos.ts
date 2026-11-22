@@ -38,6 +38,6 @@ export const listRepos = async (token: string, page: number) => {
   return {
     ok: true,
     repos: catalog.value.map((repo) => repo.full_name),
-    nextPage: /rel="next"/u.test(answer.headers.get("link") ?? "") ? page + 1 : null,
+    nextPage: page < 100 && /rel="next"/u.test(answer.headers.get("link") ?? "") ? page + 1 : null,
   } satisfies Listed;
 };

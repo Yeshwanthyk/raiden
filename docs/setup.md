@@ -16,27 +16,30 @@ It clones raiden to `~/.raiden` (or installs the checkout it runs from), runs
 ## 2. Deploy: `raiden init`
 
 ```sh
-raiden init --name raiden-me [--email you@example.com] [--account <id>] [--dry-run]
+raiden init --name raiden-me [--email you@example.com] [--account <id>] [--dry-run] [--force]
 ```
 
-| Step       | What it does                                                                                                     |
-| ---------- | ---------------------------------------------------------------------------------------------------------------- |
-| Token      | `CLOUDFLARE_API_TOKEN`, else `wrangler auth token` from your `wrangler login`                                    |
-| Account    | The one account the token reaches; with several, `--account <id or name>`                                        |
-| Email      | `--email`, else `git config user.email`; it is stored only as a Worker secret                                    |
-| Build      | `vite build`, then a deploy config with your name, your bucket, and `workers_dev` on                             |
-| Bucket     | Creates the R2 bucket `<name>-files` unless it exists                                                            |
-| Worker     | `wrangler deploy` to `https://<name>.<subdomain>.workers.dev`                                                    |
-| Access     | Creates or updates the self-hosted Access app `<name>` that admits only your email                               |
-| Secrets    | Waits until Access answers in front of the Worker, then sets `ACCESS_TEAM_DOMAIN`, `ACCESS_AUD`, `ACCESS_EMAILS` |
-| Config     | Writes `~/.config/raiden/config.json` (`name`, `accountId`, `url`) for the other commands                        |
-| Containers | Deployed only when the build declares them; the plan line says how many                                          |
+| Step    | What it does                                                                                                      |
+| ------- | ----------------------------------------------------------------------------------------------------------------- |
+| Check   | Validates `--name` and the email, then lists accounts, scripts, buckets and Access apps to prove each permission  |
+| Owner   | Refuses an Access app `<name>` that guards anything else; asks before deploying over a non-raiden Worker `<name>` |
+| Build   | `vite build`, then a deploy config with your name, your bucket, and `workers_dev` on                              |
+| Bucket  | Creates the R2 bucket `<name>-files` unless it exists                                                             |
+| Worker  | `wrangler deploy` to `https://<name>.<subdomain>.workers.dev`                                                     |
+| Access  | Creates or updates the self-hosted Access app whose destination is this Worker, admitting only your email         |
+| Secrets | Waits until Access answers in front of the Worker, then sets `ACCESS_TEAM_DOMAIN`, `ACCESS_AUD`, `ACCESS_EMAILS`  |
+| Config  | Writes `~/.config/raiden/config.json` (`name`, `accountId`, `url`) for the other commands                         |
+
+The token is `CLOUDFLARE_API_TOKEN` only: `wrangler login`'s OAuth scopes include no Access scope,
+so it cannot create the Access app. The account is the one the token reaches, or
+`--account <id or name>`. The email is `--email`, else `git config user.email`; it is stored in the
+Worker secret `ACCESS_EMAILS` and in the Access app's policy.
 
 `--dry-run` prints the plan (create, keep or update per resource) and changes nothing. Running
 `init` again updates every resource in place.
 
-The token needs these permissions; when one is missing, `init` stops, names it, and prints a
-token page link with all four filled in:
+The token needs these permissions; `init` checks them before building, and when one is missing
+it stops, names it, and prints a token page link with all four filled in:
 
 - Account Settings: Read
 - Workers Scripts: Edit
@@ -50,27 +53,27 @@ Workers & Pages in the dashboard; `init` says so if it is missing.
 
 ```sh
 cloudflared access login https://raiden-me.<subdomain>.workers.dev
-gh auth token | raiden login github
+raiden login github
 raiden login chatgpt
 ```
 
 Every CLI command after `init` reaches the Worker through Access with the token cloudflared keeps
-in `~/.cloudflared` (scotty `cli/client.ts:257-300`). `login github` reads the token from stdin,
-else from `gh auth token`, and stores it in the Worker's vault; the token is passed in the child's
-environment and the request body, never in argv or output. `login chatgpt` prints a device code,
+in `~/.cloudflared` (scotty `cli/client.ts:257-300`). `login github` takes the token from
+`gh auth token`'s stdout (or stdin with `--stdin`) and sends it in the request body to the Worker's
+vault, never in argv or output. `login chatgpt` prints a device code,
 opens the page, and waits until you enter it.
 
 ## 4. Check: `raiden doctor`
 
-| Line    | Passes when                                                      | Fix it prints                          |
-| ------- | ---------------------------------------------------------------- | -------------------------------------- |
-| Setup   | A config or `RAIDEN_URL` names the address                       | `raiden init --name <name>`            |
-| Access  | An anonymous `/api/health` redirects to `*.cloudflareaccess.com` | `raiden init --name <name>`            |
-| Sign-in | cloudflared has a token for the address                          | `cloudflared access login <url>`       |
-| Worker  | `/api/health` answers with a version id and timestamp            | `raiden init --name <name>`            |
-| Home    | The session list answers                                         | `raiden init --name <name>`            |
-| GitHub  | The stored token lists repositories                              | `gh auth token \| raiden login github` |
-| Models  | At least one model is usable (Workers AI always is)              | `raiden login chatgpt`                 |
+| Line    | Passes when                                                      | Fix it prints                    |
+| ------- | ---------------------------------------------------------------- | -------------------------------- |
+| Setup   | A config or `RAIDEN_URL` names the address                       | `raiden init --name <name>`      |
+| Access  | An anonymous `/api/health` redirects to `*.cloudflareaccess.com` | `raiden init --name <name>`      |
+| Sign-in | cloudflared has a token for the address                          | `cloudflared access login <url>` |
+| Worker  | `/api/health` answers with a version id and timestamp            | `raiden init --name <name>`      |
+| Home    | The session list answers                                         | `raiden init --name <name>`      |
+| GitHub  | The stored token lists repositories                              | `raiden login github`            |
+| Models  | At least one model is usable (Workers AI always is)              | `raiden login chatgpt`           |
 
 It exits 3 when a line fails. `--json` prints the checks as JSON, which is also the default when
 stdout is not a terminal.
@@ -81,8 +84,11 @@ stdout is not a terminal.
 raiden destroy --name raiden-me
 ```
 
-It removes the Access app, the Worker with every Durable Object, and the bucket after emptying it,
-then lists the account again and fails if anything named `raiden-me` is left.
+It removes the Access app whose destination is this Worker, the Worker with every Durable Object,
+and the bucket after emptying it, then lists the account again and fails if any of them is left.
+It refuses unless this machine's config names `raiden-me` and the Worker exports raiden's `Home`
+and `Session` classes; `--force` skips both checks. In a terminal it asks you to type the name.
+An Access app that guards another Worker is never removed.
 
 ## 6. Local development
 
@@ -107,8 +113,8 @@ would otherwise capture the host. Deploy it with that environment as written:
 CLOUDFLARE_API_TOKEN=$(security find-generic-password -s scotty-cloudflare -w) pnpm deploy:dev
 ```
 
-`pnpm deploy:dev` is `raiden init --env dev`: the same steps, with the name and address taken
-from the built `env.dev` config. The maintainer's token has no Access Organizations read, so
+`pnpm deploy:dev` is `raiden init --env dev --name raiden-dev`: the same steps, with the address
+taken from the built `env.dev` config, which must be the Worker `raiden-dev`. The maintainer's token has no Access Organizations read, so
 `init` reads the team domain from Access's own redirect and refuses to set secrets until that
 redirect's `kid` is this app's aud. `pnpm verify --stage dev` then needs `RAIDEN_URL`,
 `CLOUDFLARE_ACCOUNT_ID` and a `cloudflared access login` for the stage.

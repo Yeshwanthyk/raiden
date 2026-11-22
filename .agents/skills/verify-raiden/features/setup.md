@@ -34,6 +34,6 @@ token can reach through Home's `GET /api/repos`; the token stays in Home (I4).
    `picker-started.png`.
 
 S1 to S3 need a Cloudflare account, so `pnpm verify` does not run them. The CLI's unit tests
-cover the plan (`deploy/plan.test.ts`) and token handling (`cli/client.test.ts`); a live run is
-`raiden init --name raiden-try`, `gh auth token | raiden login github`, `raiden doctor`, then
+cover the plan and the ownership refusals (`deploy/plan.test.ts`) and token handling (`cli/client.test.ts`); a live run is
+`raiden init --name raiden-try`, `raiden login github`, `raiden doctor`, then
 `raiden destroy --name raiden-try`.

@@ -1,79 +1,72 @@
 import { dirname, join } from "node:path";
 import { NodeServices } from "@effect/platform-node";
-import { Effect, FileSystem, Option, Redacted, Schema } from "effect";
+import { Effect, FileSystem, Option, Predicate, Redacted, Schema } from "effect";
 import { Flag, Command } from "effect/cli";
 import {
   accounts,
   cloudflareLayer,
   ensureAccess,
   ensureBucket,
-  found,
   leftovers,
+  permissions,
   PERMISSIONS,
   putSecrets,
   remove,
+  seen,
   subdomain,
   teamDomain,
   tokenPage,
 } from "../deploy/cloudflare.ts";
+import type { AccessNotReady, Refused } from "../deploy/cloudflare.ts";
 import {
   builtOf,
-  containersIn,
   deployConfig,
+  Email,
+  names,
+  owned,
   plan,
   planLines,
+  refusal,
   routeHost,
   WorkerName,
   workersUrl,
 } from "../deploy/plan.ts";
 import { capture, child, failure } from "./client.ts";
-import { bold, dim, green, output, say } from "./common.ts";
+import { ask, bold, dim, green, interactive, output, say } from "./common.ts";
 import { readConfig, removeConfig, writeConfig } from "./config.ts";
 
 const root = join(import.meta.dirname, "..");
 
 const bin = (name: string) => join(root, "node_modules", ".bin", name);
 
-const Email = Schema.String.check(Schema.isPattern(/^[^@\s]+@[^@\s]+\.[^@\s]+$/u));
-
 const Redirect = Schema.fromJsonString(Schema.Struct({ configPath: Schema.String }));
 
-const WranglerToken = Schema.fromJsonString(Schema.Struct({ token: Schema.String }));
-
-const refused = (step: keyof typeof PERMISSIONS) => (error: { readonly _tag: string }) =>
-  failure(
-    "cloudflare",
-    `Cloudflare refused: ${step} (${error._tag})`,
-    `The token needs "${PERMISSIONS[step]}". Make one at ${tokenPage()}`,
-    3,
-  );
+const refused = (error: Refused | AccessNotReady) =>
+  Predicate.isTagged(error, "Refused")
+    ? failure(
+        "cloudflare",
+        `Cloudflare refused: ${error.step} (${error.cause})`,
+        `The token needs "${PERMISSIONS[error.step]}". Make one at ${tokenPage()}`,
+        3,
+      )
+    : failure("access", error.message, "raiden init again in a minute", 3);
 
 const cloudflareToken = Effect.gen(function* () {
   const env = process.env["CLOUDFLARE_API_TOKEN"];
 
-  if (env !== undefined && env !== "") {
-    return Redacted.make(env);
-  }
-
-  const result = yield* capture(child(bin("wrangler"), ["auth", "token", "--json"], { cwd: root }));
-
-  const token = Schema.decodeUnknownOption(WranglerToken)(result.stdout);
-
-  if (!result.ok || Option.isNone(token)) {
-    return yield* failure(
-      "cloudflare",
-      "No Cloudflare token: CLOUDFLARE_API_TOKEN is unset and wrangler is not logged in",
-      `pnpm exec wrangler login, or make a token at ${tokenPage()}`,
-      3,
-    );
-  }
-
-  return Redacted.make(token.value.token);
-}).pipe(Effect.mapError((error) => failure("cloudflare", error.message, tokenPage(), 3)));
+  return env !== undefined && env !== ""
+    ? Redacted.make(env)
+    : yield* failure(
+        "cloudflare",
+        "CLOUDFLARE_API_TOKEN is not set",
+        `Make a token at ${tokenPage()}, then CLOUDFLARE_API_TOKEN=<token> raiden <command>`,
+        3,
+      );
+});
 
 const pickAccount = (wanted: Option.Option<string>) =>
   Effect.gen(function* () {
-    const all = yield* accounts.pipe(Effect.mapError(refused("accounts")));
+    const all = yield* accounts.pipe(Effect.mapError(refused));
 
     const matches = all.filter((account) =>
       Option.match(wanted, {
@@ -102,6 +95,16 @@ const gitEmail = capture(child("git", ["config", "user.email"])).pipe(
   Effect.map((result) => result.stdout.trim()),
   Effect.orElseSucceed(() => ""),
 );
+
+const validName = (name: string, command: string) =>
+  Option.isSome(Schema.decodeUnknownOption(WorkerName)(name))
+    ? Effect.void
+    : failure(
+        "usage",
+        `${name} is not a Worker name: use lowercase letters, digits and hyphens`,
+        `raiden ${command} --name raiden-me`,
+        2,
+      );
 
 const run = (
   what: string,
@@ -146,17 +149,22 @@ const readBuilt = Effect.gen(function* () {
 );
 
 const initFlags = {
-  name: Flag.String("name").pipe(Flag.optional),
+  name: Flag.String("name"),
   email: Flag.String("email").pipe(Flag.optional),
   account: Flag.String("account").pipe(Flag.optional),
   env: Flag.String("env").pipe(Flag.optional),
   dryRun: Flag.Boolean("dry-run").pipe(Flag.withDefault(false)),
+  force: Flag.Boolean("force").pipe(Flag.withDefault(false)),
 };
 
 type InitFlags = Command.Command.Config.Infer<typeof initFlags>;
 
 const runInit = (flags: InitFlags, token: Redacted.Redacted<string>) =>
   Effect.gen(function* () {
+    const name = flags.name;
+
+    yield* validName(name, "init");
+
     const email = Option.getOrElse(flags.email, () => "") || (yield* gitEmail);
 
     if (Option.isNone(Schema.decodeUnknownOption(Email)(email))) {
@@ -164,6 +172,32 @@ const runInit = (flags: InitFlags, token: Redacted.Redacted<string>) =>
     }
 
     const accountId = yield* pickAccount(flags.account);
+
+    yield* permissions(accountId).pipe(Effect.mapError(refused));
+
+    const config = yield* readConfig;
+
+    const current = yield* seen(accountId, name).pipe(Effect.mapError(refused));
+
+    const blocked = refusal("init", name, current, {
+      configured: config?.name === name && config.accountId === accountId,
+      force: flags.force,
+    });
+
+    if (Option.isSome(blocked)) {
+      const go =
+        blocked.value.confirm &&
+        interactive &&
+        /^y(?:es)?$/iu.test(
+          (yield* ask(`${blocked.value.message}. Deploy over it? [y/N] `)).trim(),
+        );
+
+      if (!go) {
+        return yield* failure("refused", blocked.value.message, blocked.value.hint, 2);
+      }
+    }
+
+    const sub = yield* subdomain(accountId).pipe(Effect.mapError(refused));
 
     yield* say(dim("Building raiden…"));
     yield* run("vite build", bin("vite"), ["build"], {
@@ -178,24 +212,16 @@ const runInit = (flags: InitFlags, token: Redacted.Redacted<string>) =>
 
     const decoded = builtOf(built.raw);
 
-    const name = Option.isSome(flags.env)
-      ? Option.map(decoded, (config) => config.name)
-      : Option.filter(flags.name, (candidate) =>
-          Option.isSome(Schema.decodeUnknownOption(WorkerName)(candidate)),
-        );
-
-    if (Option.isNone(name) || Option.isNone(decoded)) {
+    if (Option.isNone(decoded) || (Option.isSome(flags.env) && decoded.value.name !== name)) {
       return yield* failure(
-        "usage",
-        "A name is lowercase letters, digits and hyphens",
-        "raiden init --name raiden-me",
+        "build",
+        `The build is not the Worker ${name}`,
+        "raiden init --env <env> --name <that env's Worker name>",
         2,
       );
     }
 
-    const host = routeHost(decoded.value);
-
-    const sub = yield* subdomain(accountId).pipe(Effect.mapError(refused("worker")));
+    const host = Option.isSome(flags.env) ? routeHost(decoded.value) : null;
 
     if (host === null && sub === null) {
       return yield* failure(
@@ -206,14 +232,9 @@ const runInit = (flags: InitFlags, token: Redacted.Redacted<string>) =>
       );
     }
 
-    const url = host === null ? workersUrl(name.value, sub ?? "") : `https://${host}`;
+    const url = host === null ? workersUrl(name, sub ?? "") : `https://${host}`;
 
-    const existing = yield* found(accountId, name.value).pipe(Effect.mapError(refused("worker")));
-
-    const steps = plan(
-      { name: name.value, account: accountId, url, email, containers: containersIn(built.raw) },
-      existing,
-    );
+    const steps = plan({ name, url, email }, current);
 
     yield* say(planLines(steps).join("\n"));
 
@@ -221,7 +242,7 @@ const runInit = (flags: InitFlags, token: Redacted.Redacted<string>) =>
       return yield* output({ dryRun: true, url, steps }, `${dim("Dry run: nothing changed.")}`);
     }
 
-    yield* ensureBucket(accountId, name.value).pipe(Effect.mapError(refused("bucket")));
+    yield* ensureBucket(accountId, name).pipe(Effect.mapError(refused));
 
     const deployPath = join(dirname(built.path), "wrangler.deploy.json");
 
@@ -230,14 +251,14 @@ const runInit = (flags: InitFlags, token: Redacted.Redacted<string>) =>
 
       yield* fs.writeFileString(
         deployPath,
-        JSON.stringify(Option.isSome(flags.env) ? built.raw : deployConfig(built.raw, name.value)),
+        JSON.stringify(Option.isSome(flags.env) ? built.raw : deployConfig(built.raw, name)),
       );
     }).pipe(
       Effect.provide(NodeServices.layer),
       Effect.mapError(() => failure("build", `Could not write ${deployPath}`, "pnpm build")),
     );
 
-    yield* say(dim(`Deploying ${name.value}…`));
+    yield* say(dim(`Deploying ${name}…`));
     yield* run("wrangler deploy", bin("wrangler"), ["deploy", "--config", deployPath], {
       cwd: root,
       secrets: { CLOUDFLARE_API_TOKEN: token },
@@ -246,32 +267,26 @@ const runInit = (flags: InitFlags, token: Redacted.Redacted<string>) =>
 
     yield* say(dim("Putting Access in front…"));
 
-    const aud = yield* ensureAccess(accountId, name.value, email).pipe(
-      Effect.mapError(refused("access")),
-    );
+    const aud = yield* ensureAccess(accountId, name, email).pipe(Effect.mapError(refused));
 
-    const team = yield* teamDomain(url, aud).pipe(
-      Effect.mapError((error) =>
-        failure("access", error.message, "raiden init again in a minute", 3),
-      ),
-    );
+    const team = yield* teamDomain(url, aud).pipe(Effect.mapError(refused));
 
-    yield* putSecrets(accountId, name.value, [
+    yield* putSecrets(accountId, name, [
       ["ACCESS_TEAM_DOMAIN", team],
       ["ACCESS_AUD", aud],
       ["ACCESS_EMAILS", email],
-    ]).pipe(Effect.mapError(refused("worker")));
+    ]).pipe(Effect.mapError(refused));
 
-    yield* writeConfig({ name: name.value, accountId, url });
+    yield* writeConfig({ name, accountId, url });
 
     return yield* output(
-      { name: name.value, url },
+      { name, url },
       [
-        `${green("✓")} ${bold(name.value)} is up at ${url}, behind Access for ${email}.`,
+        `${green("✓")} ${bold(name)} is up at ${url}, behind Access for ${email}.`,
         "",
         "Next:",
         `  cloudflared access login ${url}`,
-        "  gh auth token | raiden login github",
+        "  raiden login github",
         "  raiden login chatgpt",
         "  raiden doctor",
       ].join("\n"),
@@ -292,49 +307,79 @@ export const init = Command.make("init", initFlags, (flags) =>
 const destroyFlags = {
   name: Flag.String("name"),
   account: Flag.String("account").pipe(Flag.optional),
+  force: Flag.Boolean("force").pipe(Flag.withDefault(false)),
 };
 
 export const destroy = Command.make("destroy", destroyFlags, (flags) =>
   withCloudflare(() =>
     Effect.gen(function* () {
-      if (Option.isNone(Schema.decodeUnknownOption(WorkerName)(flags.name))) {
-        return yield* failure(
-          "usage",
-          "A name is lowercase letters, digits and hyphens",
-          "raiden destroy --name raiden-me",
-          2,
-        );
-      }
+      const name = flags.name;
+
+      yield* validName(name, "destroy");
 
       const config = yield* readConfig;
 
+      const configured = config?.name === name;
+
       const accountId =
-        config?.name === flags.name && Option.isNone(flags.account)
+        configured && Option.isNone(flags.account)
           ? config.accountId
           : yield* pickAccount(flags.account);
 
-      yield* remove(accountId, flags.name, (text) => process.stderr.write(`${dim(text)}\n`)).pipe(
-        Effect.mapError(refused("worker")),
+      const current = yield* seen(accountId, name).pipe(Effect.mapError(refused));
+
+      const blocked = refusal("destroy", name, current, { configured, force: flags.force });
+
+      if (Option.isSome(blocked)) {
+        return yield* failure("refused", blocked.value.message, blocked.value.hint, 2);
+      }
+
+      const guards = owned(current, name).ours;
+
+      yield* say(
+        [
+          `${bold(`Remove ${name}`)}:`,
+          ...(current.script === null ? [] : [`  Worker ${name}, with every session`]),
+          ...(current.bucket ? [`  R2 bucket ${names(name).bucket}, with its files`] : []),
+          ...guards.map((app) => `  Access app ${app.name}`),
+        ].join("\n"),
       );
 
-      const left = yield* leftovers(accountId, flags.name).pipe(Effect.mapError(refused("worker")));
+      if (interactive && !flags.force) {
+        const typed = yield* ask(`Type ${name} to remove it: `);
+
+        if (typed.trim() !== name) {
+          return yield* failure(
+            "cancelled",
+            `That is not ${name}; nothing was removed`,
+            `raiden destroy --name ${name}`,
+            2,
+          );
+        }
+      }
+
+      yield* remove(accountId, name, guards, (text) => process.stderr.write(`${dim(text)}\n`)).pipe(
+        Effect.mapError(refused),
+      );
+
+      const left = yield* leftovers(accountId, name, guards).pipe(Effect.mapError(refused));
 
       if (left.length > 0) {
         return yield* failure(
           "cloudflare",
           `Still there: ${left.join(", ")}`,
-          `raiden destroy --name ${flags.name}`,
+          `raiden destroy --name ${name}`,
           1,
         );
       }
 
-      if (config?.name === flags.name) {
+      if (configured) {
         yield* removeConfig;
       }
 
       return yield* output(
-        { name: flags.name, removed: true },
-        `${green("✓")} ${flags.name} is gone: Worker, bucket and Access app.`,
+        { name, removed: true },
+        `${green("✓")} ${name} is gone: Worker, bucket and Access app.`,
       );
     }),
   ),

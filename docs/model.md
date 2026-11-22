@@ -259,7 +259,7 @@ The provider's `apiKey.resolve` runs on every model request (S2 Q3, `docs/spikes
 | `no_token`   | 409                                    | link to Settings                                  |
 | `failed`     | any other refusal                      | message, typing `owner/repo` or a URL still works |
 
-**Deployment** (on the user's Cloudflare account, not in any DO): `raiden init` takes a name from nothing to `deployed` (bucket, Worker, Access app, secrets, local config); rerunning it updates each resource in place. `raiden destroy` takes it back to nothing and fails while a resource remains. The plan `deploy/plan.ts` prints is `create`, `keep`, `update`, `set` or `skip` per resource.
+**Deployment** (on the user's Cloudflare account, not in any DO): `raiden init` takes a name from nothing to `deployed` (bucket, Worker, Access app, secrets, local config); rerunning it updates each resource in place. `raiden destroy` takes it back to nothing and fails while a resource remains. The plan `deploy/plan.ts` prints is `create`, `keep`, `update` or `set` per resource. `init` and `destroy` refuse a name whose Worker or Access app raiden does not own (`refusal`, `deploy/plan.ts`).
 
 ## Measured in S2
 

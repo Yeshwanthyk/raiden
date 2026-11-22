@@ -11,28 +11,30 @@ import { doctor, login } from "./setup.ts";
 const overview = `${bold("raiden")} — your own coding agent on your Cloudflare account
 
   init --name <name>        Deploy raiden: Worker, R2 bucket, Access app for your email
-                            (--email, --account, --dry-run; --env <wrangler env>)
-  login github              Save a GitHub token: gh auth token | raiden login github
+                            (--email, --account, --dry-run, --force; --env <wrangler env>)
+  login github              Save your gh token in raiden (--stdin reads a piped token)
   login chatgpt             Sign in to ChatGPT with a device code
   doctor                    Check Access, the Worker, Home, GitHub and models
-  destroy --name <name>     Remove exactly what init made
+  destroy --name <name>     Remove what init made (--force: not made from this machine)
 
   --json                    JSON output (the default when piped)`;
 
 const help = new Map([
   [
     "init",
-    `Usage: raiden init --name <name> [--email you@example.com] [--account <id>] [--dry-run]
+    `Usage: raiden init --name <name> [--email you@example.com] [--account <id>] [--dry-run] [--force]
 Builds raiden, then creates or updates the R2 bucket <name>-files, the Worker <name> on
 workers.dev, and an Access app <name> that admits only your email (default: git config user.email).
-The Cloudflare token comes from CLOUDFLARE_API_TOKEN, else from wrangler login.
+The Cloudflare token comes from CLOUDFLARE_API_TOKEN (wrangler login cannot manage Access).
 --dry-run prints what it would create and changes nothing. Running it again updates in place.
---env <name> deploys a wrangler.jsonc environment as written (the maintainer's path).`,
+It refuses an Access app <name> that guards anything else, and asks before deploying over a
+Worker <name> that is not raiden; --force deploys over it without asking.
+--env <env> --name <its Worker> deploys a wrangler.jsonc environment as written.`,
   ],
   [
     "login",
-    `Usage: raiden login github|chatgpt
-github    Saves the token piped on stdin, else the one from \`gh auth token\`.
+    `Usage: raiden login github [--stdin] | raiden login chatgpt
+github    Saves the token from \`gh auth token\`; with --stdin, the token piped in.
 chatgpt   Prints a device code, opens the page, and waits until you enter it.`,
   ],
   [
@@ -42,8 +44,10 @@ Checks each part of the setup and prints the fix for each problem. Exits 3 when 
   ],
   [
     "destroy",
-    `Usage: raiden destroy --name <name> [--account <id>]
-Removes the Access app, the Worker with every session, and the bucket with its files.`,
+    `Usage: raiden destroy --name <name> [--account <id>] [--force]
+Removes the Access app guarding the Worker, the Worker with every session, and the bucket with
+its files. In a terminal it asks you to type the name. It removes only a raiden this machine set
+up; --force removes one set up elsewhere, or a same-named Worker that is not raiden.`,
   ],
 ]);
 
@@ -52,17 +56,17 @@ const root = Command.make("raiden").pipe(Command.withSubcommands([init, login, d
 const report = (error: CliFailure) =>
   Effect.sync(() => {
     process.exitCode = error.exit;
-  }).pipe(
-    Effect.andThen(
-      json
-        ? Console.log(
-            JSON.stringify({
-              error: { code: error.code, message: error.message, hint: error.hint },
-            }),
-          )
-        : Console.error(`${red("✗")} ${error.message}\n  ${dim(`→ ${error.hint}`)}`),
-    ),
-  );
+
+    if (json) {
+      process.stdout.write(
+        `${JSON.stringify({ error: { code: error.code, message: error.message, hint: error.hint } })}\n`,
+      );
+    } else {
+      process.stderr.write(`${red("✗")} ${error.message}\n  ${dim(`→ ${error.hint}`)}\n`);
+    }
+  });
+
+const quiet = { ...console, log: () => undefined };
 
 const args = process.argv.slice(2).filter((arg) => arg !== "--json");
 
@@ -74,6 +78,7 @@ const program =
     : name === undefined || !help.has(name)
       ? report(failure("usage", `Unknown command: ${name ?? args.join(" ")}`, "raiden --help", 2))
       : Command.runWith(root, { version: "0.0.0", renderErrors: false })(args).pipe(
+          Effect.provideService(Console.Console, quiet),
           Effect.mapError((error) =>
             Predicate.isTagged(error, "CliFailure")
               ? error
@@ -89,6 +94,15 @@ const program =
                 : failure("failed", "Command failed", "raiden doctor"),
           ),
           Effect.catchTag("CliFailure", report),
+          Effect.catchDefect((defect) =>
+            report(
+              failure(
+                "failed",
+                defect instanceof Error ? defect.message : "Command failed",
+                "raiden doctor",
+              ),
+            ),
+          ),
         );
 
 NodeRuntime.runMain(program.pipe(Effect.provide(NodeServices.layer)), {

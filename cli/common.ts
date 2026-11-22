@@ -1,10 +1,13 @@
+import { createInterface } from "node:readline/promises";
 import { NodeServices } from "@effect/platform-node";
-import { Console, Effect, Stdio, Stream } from "effect";
+import { Effect, Stdio, Stream } from "effect";
 import type { Schema } from "effect";
 import { access, capture, child, failure, origin } from "./client.ts";
 import { readConfig } from "./config.ts";
 
 export const json = process.argv.includes("--json") || !process.stdout.isTTY;
+
+export const interactive = !json && process.stdin.isTTY && process.stderr.isTTY;
 
 const colour = !json && process.env["NO_COLOR"] === undefined;
 
@@ -15,22 +18,38 @@ export const green = paint(32);
 
 export const red = paint(31);
 
-export const yellow = paint(33);
-
 export const dim = paint(2);
 
 export const bold = paint(1);
 
 export const output = (value: Schema.Json, text: string) =>
-  Console.log(json ? JSON.stringify(value) : text);
+  Effect.sync(() => {
+    process.stdout.write(`${json ? JSON.stringify(value) : text}\n`);
+  });
 
-export const say = (text: string) => Console.error(text);
+export const say = (text: string) =>
+  Effect.sync(() => {
+    process.stderr.write(`${text}\n`);
+  });
+
+export const ask = (question: string) =>
+  Effect.acquireUseRelease(
+    Effect.sync(() => createInterface({ input: process.stdin, output: process.stderr })),
+    (prompt) =>
+      Effect.tryPromise({
+        try: async () => prompt.question(question),
+        catch: () => failure("cancelled", "No answer", "Run it again in a terminal", 2),
+      }),
+    (prompt) => Effect.sync(() => prompt.close()),
+  );
 
 export const address = Effect.gen(function* () {
   const env = process.env["RAIDEN_URL"];
 
   if (env !== undefined && env !== "") {
-    return new URL(env).origin;
+    return URL.canParse(env)
+      ? new URL(env).origin
+      : yield* failure("setup", `RAIDEN_URL is not a URL: ${env}`, "unset RAIDEN_URL", 2);
   }
 
   const config = yield* readConfig;

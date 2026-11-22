@@ -7,7 +7,7 @@
     "dev": "vite dev",
     "build": "vite build",
     "raiden": "node --experimental-strip-types --no-warnings cli/main.ts",
-    "deploy:dev": "pnpm -s raiden init --env dev",
+    "deploy:dev": "pnpm -s raiden init --env dev --name raiden-dev",
     "deploy:prod": "CLOUDFLARE_ENV=prod vite build && wrangler deploy",
     "types": "wrangler types env.d.ts --include-runtime false --env-file /dev/null > /dev/null",
     "fmt": "oxfmt --disable-nested-config --write .",

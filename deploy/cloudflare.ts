@@ -1,10 +1,12 @@
 import { listAccounts } from "@distilled.cloud/cloudflare/accounts";
 import { fromApiToken } from "@distilled.cloud/cloudflare/Credentials";
+import { listNamespaces } from "@distilled.cloud/cloudflare/durable-objects";
 import {
   createBucket,
   deleteBucket,
   deleteObjects,
   getBucket,
+  listBuckets,
   listObjects,
 } from "@distilled.cloud/cloudflare/r2";
 import {
@@ -19,11 +21,11 @@ import {
   listAccessApplicationsForAccount,
   updateAccessApplicationForAccount,
 } from "@distilled.cloud/cloudflare/zero-trust";
-import { Data, Effect, Layer, Predicate, Schedule, Stream } from "effect";
+import { Data, Effect, Layer, Option, Predicate, Schedule, Stream } from "effect";
 import type { Redacted } from "effect";
 import { FetchHttpClient } from "effect/http";
-import { names } from "./plan.ts";
-import type { Found } from "./plan.ts";
+import { accessLogin, names, owned } from "./plan.ts";
+import type { App, Seen } from "./plan.ts";
 
 export const cloudflareLayer = (token: Redacted.Redacted<string>) =>
   Layer.merge(fromApiToken({ apiToken: token }), FetchHttpClient.layer);
@@ -34,6 +36,20 @@ export const PERMISSIONS = {
   bucket: "Workers R2 Storage: Edit",
   access: "Access: Apps and Policies: Edit",
 } as const;
+
+export class Refused extends Data.TaggedError("Refused")<{
+  readonly step: keyof typeof PERMISSIONS;
+  readonly cause: string;
+}> {}
+
+export class AccessNotReady extends Data.TaggedError("AccessNotReady")<{
+  readonly message: string;
+}> {}
+
+const as =
+  (step: keyof typeof PERMISSIONS) =>
+  <A, E extends { readonly _tag: string }, R>(effect: Effect.Effect<A, E, R>) =>
+    effect.pipe(Effect.mapError((error) => new Refused({ step, cause: error._tag })));
 
 export const tokenPage = () => {
   const permissions = [
@@ -57,61 +73,121 @@ export const accounts = listAccounts.items({}).pipe(
   Stream.map((account) => ({ id: account.id, name: account.name })),
   Stream.runCollect,
   Effect.map((all) => [...all]),
+  as("accounts"),
 );
 
 export const subdomain = (accountId: string) =>
   getSubdomain({ accountId }).pipe(
     Effect.map((found) => found.subdomain),
     Effect.catchTag("SubdomainNotFound", () => Effect.succeed(null)),
+    as("worker"),
+  );
+
+export const permissions = (accountId: string) =>
+  Effect.all(
+    [
+      listScripts({ accountId }).pipe(as("worker")),
+      listBuckets({ accountId }).pipe(as("bucket")),
+      listAccessApplicationsForAccount({ accountId }).pipe(as("access")),
+    ],
+    { concurrency: "unbounded", discard: true },
   );
 
 const script = (accountId: string, name: string) =>
   listScripts.items({ accountId }).pipe(
     Stream.filter((candidate) => candidate.id === name),
     Stream.runCollect,
-    Effect.map((all) => [...all][0]),
+    Effect.map((all) => [...all][0]?.tag ?? null),
+    as("worker"),
   );
 
-const accessApps = (accountId: string, name: string) =>
-  listAccessApplicationsForAccount.items({ accountId }).pipe(
-    Stream.filter((app) => app.name === name),
+const classes = (accountId: string, name: string) =>
+  listNamespaces.items({ accountId }).pipe(
+    Stream.filter((namespace) => namespace.script === name),
     Stream.runCollect,
-    Effect.map((all) => [...all]),
+    Effect.map((all) => [...all].flatMap((namespace) => namespace.class ?? [])),
+    as("worker"),
+  );
+
+const apps = (accountId: string) =>
+  listAccessApplicationsForAccount.items({ accountId }).pipe(
+    Stream.runCollect,
+    Effect.map((all) =>
+      [...all].flatMap((app) =>
+        app.id === undefined || app.id === null
+          ? []
+          : [
+              {
+                id: app.id,
+                name: app.name ?? "",
+                aud: app.aud ?? null,
+                workers:
+                  "destinations" in app
+                    ? (app.destinations ?? []).flatMap((destination) =>
+                        Predicate.hasProperty(destination, "workerId") &&
+                        Predicate.isString(destination.workerId)
+                          ? [destination.workerId]
+                          : [],
+                      )
+                    : [],
+              } satisfies App,
+            ],
+      ),
+    ),
+    as("access"),
   );
 
 const bucketExists = (accountId: string, bucketName: string) =>
   getBucket({ accountId, bucketName }).pipe(
     Effect.as(true),
     Effect.catchTag("NoSuchBucket", () => Effect.succeed(false)),
+    as("bucket"),
   );
 
-export const found = (accountId: string, name: string) =>
-  Effect.all({
-    script: script(accountId, names(name).script).pipe(Effect.map((it) => it !== undefined)),
-    bucket: bucketExists(accountId, names(name).bucket),
-    access: accessApps(accountId, names(name).access).pipe(Effect.map((it) => it.length > 0)),
-  }).pipe(Effect.map((all) => all satisfies Found));
+export const seen = (accountId: string, name: string) =>
+  Effect.all(
+    {
+      tag: script(accountId, names(name).script),
+      classes: classes(accountId, names(name).script),
+      bucket: bucketExists(accountId, names(name).bucket),
+      apps: apps(accountId),
+    },
+    { concurrency: "unbounded" },
+  ).pipe(
+    Effect.map(
+      (found) =>
+        ({
+          script: found.tag === null ? null : { tag: found.tag, classes: found.classes },
+          bucket: found.bucket,
+          apps: found.apps,
+        }) satisfies Seen,
+    ),
+  );
 
 export const ensureBucket = (accountId: string, name: string) =>
   bucketExists(accountId, names(name).bucket).pipe(
     Effect.flatMap((exists) =>
-      exists ? Effect.void : createBucket({ accountId, name: names(name).bucket }),
+      exists
+        ? Effect.void
+        : createBucket({ accountId, name: names(name).bucket }).pipe(as("bucket")),
     ),
   );
 
-export class AccessNotReady extends Data.TaggedError("AccessNotReady")<{
-  readonly message: string;
-}> {}
-
 export const ensureAccess = (accountId: string, name: string, email: string) =>
   Effect.gen(function* () {
-    const workerId = (yield* script(accountId, names(name).script))?.tag;
+    const before = yield* seen(accountId, name);
 
-    if (workerId === undefined || workerId === null) {
+    if (before.script === null) {
       return yield* new AccessNotReady({ message: `Worker ${name} is not deployed yet.` });
     }
 
-    const existing = (yield* accessApps(accountId, names(name).access))[0]?.id;
+    const { ours, foreign } = owned(before, name);
+
+    if (ours.length === 0 && foreign.length > 0) {
+      return yield* new AccessNotReady({
+        message: `An Access app named ${name} guards something other than this Worker.`,
+      });
+    }
 
     const app = {
       accountId,
@@ -119,19 +195,21 @@ export const ensureAccess = (accountId: string, name: string, email: string) =>
       name: names(name).access,
       sessionDuration: "720h",
       destinations: [
-        { type: "worker", workerId },
-        { type: "preview_worker", workerId },
+        { type: "worker", workerId: before.script.tag },
+        { type: "preview_worker", workerId: before.script.tag },
       ],
       policies: [{ decision: "allow", include: [{ email: { email } }] }],
     };
 
-    if (existing === undefined || existing === null) {
-      yield* createAccessApplicationForAccount(app);
-    } else {
-      yield* updateAccessApplicationForAccount({ ...app, appId: existing });
-    }
+    const [current] = ours;
 
-    const aud = (yield* accessApps(accountId, names(name).access))[0]?.aud;
+    yield* (
+      current === undefined
+        ? createAccessApplicationForAccount(app)
+        : updateAccessApplicationForAccount({ ...app, appId: current.id })
+    ).pipe(as("access"));
+
+    const aud = owned(yield* seen(accountId, name), name).ours[0]?.aud;
 
     if (aud === undefined || aud === null) {
       return yield* new AccessNotReady({ message: `Access app ${name} has no audience tag.` });
@@ -145,18 +223,18 @@ export const teamDomain = (url: string, aud: string) =>
     try: async () => fetch(`${url}/api/health`, { redirect: "manual" }),
     catch: () => new AccessNotReady({ message: `${url} does not answer yet.` }),
   }).pipe(
-    Effect.flatMap((response) => {
-      const location = response.headers.get("location");
-
-      const login = location === null ? undefined : new URL(location);
-
-      return login?.host.endsWith(".cloudflareaccess.com") === true &&
-        login.searchParams.get("kid") === aud
-        ? Effect.succeed(login.host)
-        : Effect.fail(
-            new AccessNotReady({ message: `Access is not answering in front of ${url} yet.` }),
-          );
-    }),
+    Effect.flatMap((response) =>
+      Option.match(
+        Option.filter(accessLogin(response.headers.get("location")), (login) => login.kid === aud),
+        {
+          onNone: () =>
+            Effect.fail(
+              new AccessNotReady({ message: `Access is not answering in front of ${url} yet.` }),
+            ),
+          onSome: (login) => Effect.succeed(login.host),
+        },
+      ),
+    ),
     Effect.retry({ schedule: Schedule.spaced("2 seconds"), times: 60 }),
   );
 
@@ -173,25 +251,28 @@ export const putSecrets = (
       text,
       type: "secret_text",
     }),
-  );
+  ).pipe(as("worker"));
 
 const retry = { schedule: Schedule.spaced("3 seconds"), times: 40 } as const;
 
 const tell = (progress: (text: string) => void, text: string) => Effect.sync(() => progress(text));
 
-export const remove = (accountId: string, name: string, progress: (text: string) => void) =>
+export const remove = (
+  accountId: string,
+  name: string,
+  guards: ReadonlyArray<App>,
+  progress: (text: string) => void,
+) =>
   Effect.gen(function* () {
-    yield* tell(progress, `Removing the Access app ${names(name).access}`);
-
-    for (const app of yield* accessApps(accountId, names(name).access)) {
-      if (app.id !== undefined && app.id !== null) {
-        yield* deleteAccessApplicationForAccount({ accountId, appId: app.id });
-      }
+    for (const app of guards) {
+      yield* tell(progress, `Removing the Access app ${app.name}`);
+      yield* deleteAccessApplicationForAccount({ accountId, appId: app.id }).pipe(as("access"));
     }
 
     yield* tell(progress, `Removing the Worker ${names(name).script}`);
     yield* deleteScript({ accountId, scriptName: names(name).script, force: true }).pipe(
       Effect.catchTag("WorkerNotFound", () => Effect.void),
+      as("worker"),
     );
 
     yield* tell(progress, `Removing the bucket ${names(name).bucket}`);
@@ -215,16 +296,17 @@ export const remove = (accountId: string, name: string, progress: (text: string)
     yield* empty.pipe(
       Effect.retry({ while: (error) => Predicate.isTagged(error, "BucketNotEmpty"), ...retry }),
       Effect.catchTag("NoSuchBucket", () => Effect.void),
+      as("bucket"),
     );
   });
 
-export const leftovers = (accountId: string, name: string) =>
-  Effect.gen(function* () {
-    const left = yield* found(accountId, name);
-
-    return [
-      ...(left.script ? [`Worker ${names(name).script}`] : []),
+export const leftovers = (accountId: string, name: string, guards: ReadonlyArray<App>) =>
+  seen(accountId, name).pipe(
+    Effect.map((left) => [
+      ...(left.script === null ? [] : [`Worker ${names(name).script}`]),
       ...(left.bucket ? [`R2 bucket ${names(name).bucket}`] : []),
-      ...(left.access ? [`Access app ${names(name).access}`] : []),
-    ];
-  });
+      ...left.apps
+        .filter((app) => guards.some((guard) => guard.id === app.id))
+        .map((app) => `Access app ${app.name}`),
+    ]),
+  );
