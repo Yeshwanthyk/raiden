@@ -16,9 +16,12 @@ const target = {
   name: "raiden-try",
   url: "https://raiden-try.someone.workers.dev",
   email: "owner@example.com",
+  image: null,
 };
 
-const nothing: Seen = { script: null, bucket: false, apps: [] };
+const image = `registry.cloudflare.com/raiden/sandbox@sha256:${"ab".repeat(32)}`;
+
+const nothing: Seen = { script: null, bucket: false, apps: [], containers: [] };
 
 const raiden = { tag: "tag-raiden", classes: ["Home", "Session"] };
 
@@ -29,7 +32,12 @@ const app = (workers: ReadonlyArray<string>) => ({
   workers,
 });
 
-const mine: Seen = { script: raiden, bucket: true, apps: [app(["tag-raiden"])] };
+const mine: Seen = {
+  script: raiden,
+  bucket: true,
+  apps: [app(["tag-raiden"])],
+  containers: ["container-1"],
+};
 
 const trusted = { configured: true, force: false };
 
@@ -38,18 +46,25 @@ describe("init plan", () => {
     expect(planLines(plan(target, nothing))).toStrictEqual([
       "create bucket  raiden-try-files  R2 bucket for session files",
       "create worker  raiden-try  https://raiden-try.someone.workers.dev",
+      'skip   sandbox worker-shell  no container: the token lacks "Containers: Edit", or the account has no Containers',
       "create access  raiden-try  Access app that admits only owner@example.com",
       "set    secrets ACCESS_TEAM_DOMAIN, ACCESS_AUD, ACCESS_EMAILS  Worker secrets on raiden-try",
     ]);
   });
 
   it("updates what is already there instead of creating it twice", () => {
-    expect(plan(target, mine).map((step) => step.action)).toStrictEqual([
+    expect(plan({ ...target, image }, mine).map((step) => step.action)).toStrictEqual([
       "keep",
+      "update",
       "update",
       "update",
       "set",
     ]);
+    expect(plan({ ...target, image }, nothing)[2]).toMatchObject({
+      what: "sandbox",
+      name: "Session",
+      action: "create",
+    });
   });
 
   it("points the built Worker at its own name, bucket and workers.dev only", () => {
@@ -60,14 +75,21 @@ describe("init plan", () => {
       r2_buckets: [{ binding: "FILES", bucket_name: "raiden-files" }],
     };
 
-    expect(deployConfig(built, "raiden-try")).toMatchObject({
+    expect(deployConfig(built, "raiden-try", null)).toMatchObject({
       name: "raiden-try",
       topLevelName: "raiden-try",
       main: "index.js",
       workers_dev: true,
       routes: [],
       r2_buckets: [{ binding: "FILES", bucket_name: "raiden-try-files" }],
+      containers: [],
     });
+  });
+
+  it("gives Session the sandbox container only when there is an image", () => {
+    expect(deployConfig({ name: "raiden" }, "raiden-try", image).containers).toStrictEqual([
+      { class_name: "Session", scheduling_policy: "durable_object", images: { app: { image } } },
+    ]);
   });
 
   it("reads an environment's custom domain for the maintainer path", () => {
@@ -85,12 +107,17 @@ describe("init plan", () => {
 });
 
 describe("ownership", () => {
-  const elsewhere: Seen = { script: raiden, bucket: true, apps: [app(["tag-other"])] };
+  const elsewhere: Seen = {
+    script: raiden,
+    bucket: true,
+    apps: [app(["tag-other"])],
+    containers: [],
+  };
 
   it("matches the Access app by the Worker it guards, not by its name", () => {
     expect(owned(elsewhere, "raiden-try")).toMatchObject({ ours: [], raiden: true });
     expect(owned(elsewhere, "raiden-try").foreign).toHaveLength(1);
-    expect(plan(target, elsewhere)[2]?.action).toBe("create");
+    expect(plan(target, elsewhere)[3]?.action).toBe("create");
   });
 
   it("refuses init over a same-named Access app that guards something else", () => {
@@ -99,7 +126,12 @@ describe("ownership", () => {
   });
 
   it("asks before init deploys over a Worker that is not raiden", () => {
-    const foreign: Seen = { script: { tag: "tag-raiden", classes: [] }, bucket: false, apps: [] };
+    const foreign: Seen = {
+      script: { tag: "tag-raiden", classes: [] },
+      bucket: false,
+      apps: [],
+      containers: [],
+    };
 
     expect(
       Option.map(refusal("init", "raiden-try", foreign, trusted), (refused) => refused.confirm),
@@ -123,6 +155,7 @@ describe("ownership", () => {
       script: { tag: "tag-other", classes: ["Counter"] },
       bucket: false,
       apps: [app(["tag-elsewhere"])],
+      containers: [],
     };
 
     expect(Option.isSome(refusal("destroy", "raiden-try", foreign, trusted))).toBe(true);

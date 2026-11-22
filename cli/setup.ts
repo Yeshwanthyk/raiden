@@ -11,6 +11,7 @@ import {
 } from "../src/protocol/client.ts";
 import type { Origin } from "../src/protocol/client.ts";
 import { access, capture, child, failure, origin, served } from "./client.ts";
+import { readConfig } from "./config.ts";
 import {
   address,
   bold,
@@ -111,6 +112,21 @@ const checks = Effect.gen(function* () {
   }
 
   result.push({ name: "Sign-in", status: "ok", detail: "cloudflared holds a token" });
+
+  const config = yield* Effect.orElseSucceed(readConfig, () => undefined);
+
+  if (config?.sandbox !== undefined) {
+    result.push(
+      config.sandbox === "container"
+        ? { name: "Sandbox", status: "ok", detail: "container (exec, serve and preview tools)" }
+        : {
+            name: "Sandbox",
+            status: "skip",
+            detail: "worker-shell only: init found no Containers on this account or token",
+            fix: 'add "Containers: Edit" to the token, then raiden init again',
+          },
+    );
+  }
 
   const from = origin(url, token.value);
 

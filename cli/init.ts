@@ -5,6 +5,7 @@ import { Flag, Command } from "effect/cli";
 import {
   accounts,
   cloudflareLayer,
+  containersAllowed,
   ensureAccess,
   ensureBucket,
   leftovers,
@@ -28,6 +29,7 @@ import {
   planLines,
   refusal,
   routeHost,
+  SANDBOX_IMAGE,
   WorkerName,
   workersUrl,
 } from "../deploy/plan.ts";
@@ -148,6 +150,15 @@ const readBuilt = Effect.gen(function* () {
   Effect.mapError(() => failure("build", "The build left no Worker config", "pnpm build")),
 );
 
+const sandboxImage = Effect.gen(function* () {
+  const fs = yield* FileSystem.FileSystem;
+
+  return (yield* fs.readFileString(join(root, "wrangler.jsonc"))).match(SANDBOX_IMAGE)?.[0] ?? null;
+}).pipe(
+  Effect.provide(NodeServices.layer),
+  Effect.mapError(() => failure("build", "wrangler.jsonc is missing", "git status")),
+);
+
 const initFlags = {
   name: Flag.String("name"),
   email: Flag.String("email").pipe(Flag.optional),
@@ -174,6 +185,8 @@ const runInit = (flags: InitFlags, token: Redacted.Redacted<string>) =>
     const accountId = yield* pickAccount(flags.account);
 
     yield* permissions(accountId).pipe(Effect.mapError(refused));
+
+    const allowed = yield* containersAllowed(accountId);
 
     const config = yield* readConfig;
 
@@ -221,6 +234,23 @@ const runInit = (flags: InitFlags, token: Redacted.Redacted<string>) =>
       );
     }
 
+    const pinned = yield* sandboxImage;
+
+    const image = Option.isSome(flags.env)
+      ? (JSON.stringify(built.raw).match(SANDBOX_IMAGE)?.[0] ?? null)
+      : allowed
+        ? pinned
+        : null;
+
+    if (image !== null && !allowed) {
+      return yield* failure(
+        "cloudflare",
+        `${name} runs a container sandbox, and this token cannot reach Containers`,
+        `The token needs "${PERMISSIONS.containers}". Make one at ${tokenPage()}`,
+        3,
+      );
+    }
+
     const host = Option.isSome(flags.env) ? routeHost(decoded.value) : null;
 
     if (host === null && sub === null) {
@@ -234,7 +264,7 @@ const runInit = (flags: InitFlags, token: Redacted.Redacted<string>) =>
 
     const url = host === null ? workersUrl(name, sub ?? "") : `https://${host}`;
 
-    const steps = plan({ name, url, email }, current);
+    const steps = plan({ name, url, email, image }, current);
 
     yield* say(planLines(steps).join("\n"));
 
@@ -251,12 +281,26 @@ const runInit = (flags: InitFlags, token: Redacted.Redacted<string>) =>
 
       yield* fs.writeFileString(
         deployPath,
-        JSON.stringify(Option.isSome(flags.env) ? built.raw : deployConfig(built.raw, name)),
+        JSON.stringify(Option.isSome(flags.env) ? built.raw : deployConfig(built.raw, name, image)),
       );
     }).pipe(
       Effect.provide(NodeServices.layer),
       Effect.mapError(() => failure("build", `Could not write ${deployPath}`, "pnpm build")),
     );
+
+    if (image !== null) {
+      yield* say(dim("Copying the sandbox image into this account's registry…"));
+      yield* run(
+        "sandbox image",
+        process.execPath,
+        ["--experimental-strip-types", "--no-warnings", join("deploy", "image.ts")],
+        {
+          cwd: root,
+          secrets: { CLOUDFLARE_API_TOKEN: token },
+          env: { CLOUDFLARE_ACCOUNT_ID: accountId },
+        },
+      );
+    }
 
     yield* say(dim(`Deploying ${name}…`));
     yield* run("wrangler deploy", bin("wrangler"), ["deploy", "--config", deployPath], {
@@ -277,12 +321,19 @@ const runInit = (flags: InitFlags, token: Redacted.Redacted<string>) =>
       ["ACCESS_EMAILS", email],
     ]).pipe(Effect.mapError(refused));
 
-    yield* writeConfig({ name, accountId, url });
+    const sandbox = image === null ? "worker-shell" : "container";
+
+    yield* writeConfig({ name, accountId, url, sandbox });
 
     return yield* output(
-      { name, url },
+      { name, url, sandbox },
       [
         `${green("✓")} ${bold(name)} is up at ${url}, behind Access for ${email}.`,
+        dim(
+          sandbox === "container"
+            ? "Sessions run in a container sandbox."
+            : `Sessions run in worker-shell; add "${PERMISSIONS.containers}" to the token for a container.`,
+        ),
         "",
         "Next:",
         `  cloudflared access login ${url}`,
@@ -334,14 +385,15 @@ export const destroy = Command.make("destroy", destroyFlags, (flags) =>
         return yield* failure("refused", blocked.value.message, blocked.value.hint, 2);
       }
 
-      const guards = owned(current, name).ours;
+      const mine = { apps: owned(current, name).ours, containers: current.containers };
 
       yield* say(
         [
           `${bold(`Remove ${name}`)}:`,
           ...(current.script === null ? [] : [`  Worker ${name}, with every session`]),
           ...(current.bucket ? [`  R2 bucket ${names(name).bucket}, with its files`] : []),
-          ...guards.map((app) => `  Access app ${app.name}`),
+          ...mine.containers.map((id) => `  container application ${id}`),
+          ...mine.apps.map((app) => `  Access app ${app.name}`),
         ].join("\n"),
       );
 
@@ -358,11 +410,11 @@ export const destroy = Command.make("destroy", destroyFlags, (flags) =>
         }
       }
 
-      yield* remove(accountId, name, guards, (text) => process.stderr.write(`${dim(text)}\n`)).pipe(
+      yield* remove(accountId, name, mine, (text) => process.stderr.write(`${dim(text)}\n`)).pipe(
         Effect.mapError(refused),
       );
 
-      const left = yield* leftovers(accountId, name, guards).pipe(Effect.mapError(refused));
+      const left = yield* leftovers(accountId, name, mine).pipe(Effect.mapError(refused));
 
       if (left.length > 0) {
         return yield* failure(

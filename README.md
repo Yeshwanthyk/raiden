@@ -29,11 +29,13 @@ Then open the address in a browser, sign in with your email, pick a repo and sta
 `init` needs a Cloudflare API token in `CLOUDFLARE_API_TOKEN` (`wrangler login` cannot manage
 Access). It needs Account Settings Read, Workers Scripts Edit, Workers R2 Storage
 Edit, and Access: Apps and Policies Edit; when one is missing, `init` names it and links to a
-token page with those permissions filled in. Your email comes from `git config user.email`, or
+token page with those permissions filled in. Add Containers Edit if your account has Containers:
+chats then run in a container sandbox (tests, dev servers, previews). Without it they run in
+worker-shell, and `init` and `doctor` say which. Your email comes from `git config user.email`, or
 pass `--email`.
 
 `raiden init --dry-run` prints what it would create. Running `init` again updates in place.
-`raiden destroy --name raiden-<you>` removes the Worker with every chat, the bucket and its
-Access app; it removes only a raiden this machine set up unless you pass `--force`.
+`raiden destroy --name raiden-<you>` removes the Worker with every chat, its container
+application, the bucket and its Access app; it removes only a raiden this machine set up unless you pass `--force`.
 
 More: [docs/setup.md](docs/setup.md).

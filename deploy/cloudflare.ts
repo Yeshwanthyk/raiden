@@ -1,5 +1,5 @@
 import { listAccounts } from "@distilled.cloud/cloudflare/accounts";
-import { fromApiToken } from "@distilled.cloud/cloudflare/Credentials";
+import { Credentials, formatHeaders, fromApiToken } from "@distilled.cloud/cloudflare/Credentials";
 import { listNamespaces } from "@distilled.cloud/cloudflare/durable-objects";
 import {
   createBucket,
@@ -21,9 +21,9 @@ import {
   listAccessApplicationsForAccount,
   updateAccessApplicationForAccount,
 } from "@distilled.cloud/cloudflare/zero-trust";
-import { Data, Effect, Layer, Option, Predicate, Schedule, Stream } from "effect";
+import { Data, Effect, Layer, Option, Predicate, Schedule, Schema, Stream } from "effect";
 import type { Redacted } from "effect";
-import { FetchHttpClient } from "effect/http";
+import { FetchHttpClient, HttpClient, HttpClientResponse } from "effect/http";
 import { accessLogin, names, owned } from "./plan.ts";
 import type { App, Seen } from "./plan.ts";
 
@@ -35,6 +35,7 @@ export const PERMISSIONS = {
   worker: "Workers Scripts: Edit",
   bucket: "Workers R2 Storage: Edit",
   access: "Access: Apps and Policies: Edit",
+  containers: "Containers: Edit",
 } as const;
 
 export class Refused extends Data.TaggedError("Refused")<{
@@ -101,13 +102,54 @@ const script = (accountId: string, name: string) =>
     as("worker"),
   );
 
-const classes = (accountId: string, name: string) =>
+const namespaces = (accountId: string, name: string) =>
   listNamespaces.items({ accountId }).pipe(
     Stream.filter((namespace) => namespace.script === name),
     Stream.runCollect,
-    Effect.map((all) => [...all].flatMap((namespace) => namespace.class ?? [])),
+    Effect.map((all) => [...all]),
     as("worker"),
   );
+
+const Applications = Schema.Struct({
+  result: Schema.Array(
+    Schema.Struct({
+      id: Schema.String,
+      durable_objects: Schema.optional(Schema.Struct({ namespace_id: Schema.String })),
+    }),
+  ),
+});
+
+const containersApi = (accountId: string, path: string, method: "GET" | "DELETE") =>
+  Effect.gen(function* () {
+    const resolved = yield* yield* Credentials;
+    const client = HttpClient.filterStatusOk(yield* HttpClient.HttpClient);
+    const url = `${resolved.apiBaseUrl}/accounts/${accountId}/containers/${path}`;
+    const options = { headers: formatHeaders(resolved) };
+
+    return yield* method === "GET" ? client.get(url, options) : client.del(url, options);
+  });
+
+export const containersAllowed = (accountId: string) =>
+  containersApi(accountId, "me", "GET").pipe(
+    Effect.as(true),
+    Effect.catch(() => Effect.succeed(false)),
+  );
+
+const containerApps = (accountId: string, namespaceIds: ReadonlyArray<string>) =>
+  namespaceIds.length === 0
+    ? Effect.succeed([])
+    : containersApi(accountId, "applications", "GET").pipe(
+        Effect.flatMap(HttpClientResponse.schemaBodyJson(Applications)),
+        Effect.map((found) =>
+          found.result.flatMap((app) =>
+            app.durable_objects !== undefined &&
+            namespaceIds.includes(app.durable_objects.namespace_id)
+              ? [app.id]
+              : [],
+          ),
+        ),
+        Effect.catch(() => Effect.succeed([])),
+      );
 
 const apps = (accountId: string) =>
   listAccessApplicationsForAccount.items({ accountId }).pipe(
@@ -148,19 +190,33 @@ export const seen = (accountId: string, name: string) =>
   Effect.all(
     {
       tag: script(accountId, names(name).script),
-      classes: classes(accountId, names(name).script),
+      namespaces: namespaces(accountId, names(name).script),
       bucket: bucketExists(accountId, names(name).bucket),
       apps: apps(accountId),
     },
     { concurrency: "unbounded" },
   ).pipe(
-    Effect.map(
-      (found) =>
-        ({
-          script: found.tag === null ? null : { tag: found.tag, classes: found.classes },
-          bucket: found.bucket,
-          apps: found.apps,
-        }) satisfies Seen,
+    Effect.flatMap((found) =>
+      containerApps(
+        accountId,
+        found.namespaces.map((namespace) => namespace.id ?? ""),
+      ).pipe(
+        Effect.map(
+          (containers) =>
+            ({
+              script:
+                found.tag === null
+                  ? null
+                  : {
+                      tag: found.tag,
+                      classes: found.namespaces.flatMap((namespace) => namespace.class ?? []),
+                    },
+              bucket: found.bucket,
+              apps: found.apps,
+              containers,
+            }) satisfies Seen,
+        ),
+      ),
     ),
   );
 
@@ -260,11 +316,16 @@ const tell = (progress: (text: string) => void, text: string) => Effect.sync(() 
 export const remove = (
   accountId: string,
   name: string,
-  guards: ReadonlyArray<App>,
+  owned: Pick<Seen, "apps" | "containers">,
   progress: (text: string) => void,
 ) =>
   Effect.gen(function* () {
-    for (const app of guards) {
+    for (const container of owned.containers) {
+      yield* tell(progress, `Removing the container application ${container}`);
+      yield* containersApi(accountId, `applications/${container}`, "DELETE").pipe(as("containers"));
+    }
+
+    for (const app of owned.apps) {
       yield* tell(progress, `Removing the Access app ${app.name}`);
       yield* deleteAccessApplicationForAccount({ accountId, appId: app.id }).pipe(as("access"));
     }
@@ -300,13 +361,26 @@ export const remove = (
     );
   });
 
-export const leftovers = (accountId: string, name: string, guards: ReadonlyArray<App>) =>
-  seen(accountId, name).pipe(
-    Effect.map((left) => [
+const containersLeft = (accountId: string, ids: ReadonlyArray<string>) =>
+  Effect.forEach(ids, (id) =>
+    containersApi(accountId, `applications/${id}`, "GET").pipe(
+      Effect.as([`container application ${id}`]),
+      Effect.catch(() => Effect.succeed([])),
+    ),
+  ).pipe(Effect.map((all) => all.flat()));
+
+export const leftovers = (
+  accountId: string,
+  name: string,
+  owned: Pick<Seen, "apps" | "containers">,
+) =>
+  Effect.all([seen(accountId, name), containersLeft(accountId, owned.containers)]).pipe(
+    Effect.map(([left, containers]) => [
+      ...containers,
       ...(left.script === null ? [] : [`Worker ${names(name).script}`]),
       ...(left.bucket ? [`R2 bucket ${names(name).bucket}`] : []),
       ...left.apps
-        .filter((app) => guards.some((guard) => guard.id === app.id))
+        .filter((app) => owned.apps.some((guard) => guard.id === app.id))
         .map((app) => `Access app ${app.name}`),
     ]),
   );

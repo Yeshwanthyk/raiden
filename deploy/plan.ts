@@ -10,6 +10,8 @@ const SECRETS = ["ACCESS_TEAM_DOMAIN", "ACCESS_AUD", "ACCESS_EMAILS"] as const;
 
 export const RAIDEN_CLASSES = ["Home", "Session"] as const;
 
+export const SANDBOX_IMAGE = /registry\.cloudflare\.com\/raiden\/sandbox@sha256:[0-9a-f]{64}/u;
+
 export const names = (name: string) => ({ script: name, bucket: `${name}-files`, access: name });
 
 export const workersUrl = (name: string, subdomain: string) =>
@@ -26,6 +28,7 @@ export type Seen = {
   readonly script: { readonly tag: string; readonly classes: ReadonlyArray<string> } | null;
   readonly bucket: boolean;
   readonly apps: ReadonlyArray<App>;
+  readonly containers: ReadonlyArray<string>;
 };
 
 export const owned = (seen: Seen, name: string) => {
@@ -81,12 +84,13 @@ export type Target = {
   readonly name: string;
   readonly url: string;
   readonly email: string;
+  readonly image: string | null;
 };
 
 export type Step = {
-  readonly what: "bucket" | "worker" | "access" | "secrets";
+  readonly what: "bucket" | "worker" | "sandbox" | "access" | "secrets";
   readonly name: string;
-  readonly action: "create" | "update" | "keep" | "set";
+  readonly action: "create" | "update" | "keep" | "set" | "skip";
   readonly detail: string;
 };
 
@@ -105,6 +109,15 @@ export const plan = (target: Target, seen: Seen) => {
       name: name.script,
       action: seen.script === null ? "create" : "update",
       detail: target.url,
+    },
+    {
+      what: "sandbox",
+      name: target.image === null ? "worker-shell" : "Session",
+      action: target.image === null ? "skip" : seen.containers.length > 0 ? "update" : "create",
+      detail:
+        target.image === null
+          ? 'no container: the token lacks "Containers: Edit", or the account has no Containers'
+          : `container image ${target.image.slice(-71, -57)}…`,
     },
     {
       what: "access",
@@ -136,7 +149,11 @@ export const accessLogin = (location: string | null) => {
     : Option.none();
 };
 
-export const deployConfig = (built: Readonly<Record<string, Schema.Json>>, name: string) => ({
+export const deployConfig = (
+  built: Readonly<Record<string, Schema.Json>>,
+  name: string,
+  image: string | null,
+) => ({
   ...built,
   name,
   topLevelName: name,
@@ -144,6 +161,16 @@ export const deployConfig = (built: Readonly<Record<string, Schema.Json>>, name:
   preview_urls: false,
   routes: [],
   r2_buckets: [{ binding: "FILES", bucket_name: names(name).bucket }],
+  containers:
+    image === null
+      ? []
+      : [
+          {
+            class_name: "Session",
+            scheduling_policy: "durable_object",
+            images: { app: { image } },
+          },
+        ],
 });
 
 const Built = Schema.Struct({

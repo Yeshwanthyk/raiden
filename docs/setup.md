@@ -45,6 +45,7 @@ it stops, names it, and prints a token page link with all four filled in:
 - Workers Scripts: Edit
 - Workers R2 Storage: Edit
 - Access: Apps and Policies: Edit
+- Containers: Edit (optional; for the container sandbox, see below)
 
 The account needs a `workers.dev` subdomain. A new account gets one the first time you open
 Workers & Pages in the dashboard; `init` says so if it is missing.
@@ -121,7 +122,16 @@ redirect's `kid` is this app's aud. `pnpm verify --stage dev` then needs `RAIDEN
 
 ## Containers
 
-Only `env.dev` has containers. `pnpm deploy:dev` first runs `deploy/image.ts`, which builds the
+`init` asks Cloudflare whether the token reaches Containers (`/containers/me`). If it does, the
+plan has a `sandbox Session container` step: `init` gives the `Session` class the container block
+`env.dev` has, pinned to the same image, and runs `deploy/image.ts` before `wrangler deploy`. If
+not, the step is `skip sandbox worker-shell`, the Worker deploys without containers, and chats get
+only the worker-shell tool. `raiden doctor` reports which, from what `init` recorded. `destroy`
+removes the container application bound to the Worker's `Session` namespace before the Worker.
+With `--env dev`, the environment's own containers block decides, and `init` stops if the token
+cannot reach Containers.
+
+In `wrangler.jsonc`, only `env.dev` has containers. `init` first runs `deploy/image.ts`, which builds the
 sandbox image with no Docker: it copies the pinned `node:22.23.5-trixie` and computerd layers by
 digest, the way scotty's `deploy/image.ts` copies images, adds a layer with Debian's
 `fuse3`/`libfuse3-4` 3.17.2 (computerd needs libfuse 3.17+), and pushes the result to
