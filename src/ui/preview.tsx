@@ -1,15 +1,25 @@
 import { useEffect, useState } from "react";
 import type { Endpoint } from "../protocol/client.ts";
 import { previewLink } from "../protocol/client.ts";
+import type { Server as ServerSchema } from "../protocol/session.ts";
+
+type Server = typeof ServerSchema.Type;
 
 type Link =
   | { readonly state: "loading" }
   | { readonly state: "failed"; readonly detail: string }
-  | { readonly state: "ready"; readonly url: string };
+  | { readonly state: "ready"; readonly url: string; readonly server: Server | undefined };
 
 const SANDBOX = "allow-scripts allow-same-origin allow-forms allow-modals allow-popups";
 
-export const Preview = ({ endpoint }: { endpoint: Endpoint }) => {
+const Stopped = ({ server }: { server: Server | undefined }) => (
+  <div className="preview-stopped" data-state="stopped">
+    <div className="notice">Dev server stopped; ask raiden to restart it.</div>
+    {server === undefined || server.tail.length === 0 ? null : <pre>{server.tail.join("\n")}</pre>}
+  </div>
+);
+
+export const Preview = ({ endpoint, moment }: { endpoint: Endpoint; moment: string }) => {
   const [port, setPort] = useState("5173");
   const [asked, setAsked] = useState({ port: "5173", reload: 0 });
   const [link, setLink] = useState<Link>({ state: "loading" });
@@ -22,7 +32,7 @@ export const Preview = ({ endpoint }: { endpoint: Endpoint }) => {
         const answer = await previewLink(endpoint, asked.port);
 
         if (current) {
-          setLink({ state: "ready", url: answer.url });
+          setLink({ state: "ready", url: answer.url, server: answer.server });
         }
       } catch (error) {
         if (current) {
@@ -37,7 +47,7 @@ export const Preview = ({ endpoint }: { endpoint: Endpoint }) => {
     return () => {
       current = false;
     };
-  }, [endpoint, asked]);
+  }, [endpoint, asked, moment]);
 
   return (
     <div className="changes preview" data-state={link.state}>
@@ -79,7 +89,10 @@ export const Preview = ({ endpoint }: { endpoint: Endpoint }) => {
           {link.detail}
         </div>
       ) : null}
-      {link.state === "ready" ? (
+      {link.state === "ready" && link.server?.state !== "serving" ? (
+        <Stopped server={link.server} />
+      ) : null}
+      {link.state === "ready" && link.server?.state === "serving" ? (
         <iframe
           key={link.url}
           className="preview-frame"

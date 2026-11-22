@@ -209,17 +209,14 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
     }),
   );
 
-  #execs = createExecTools(
-    this.#lock.host,
-    {
-      shell: { description: this.#shell.description, exec: runnerOf(this.#workspace, SHELL) },
-      container: Option.zipWith(this.#container, this.#box, (backend, box) => ({
-        description: backend.description,
-        box,
-        settle: SETTLE,
-      })),
-    },
-  );
+  #execs = createExecTools(this.#lock.host, {
+    shell: { description: this.#shell.description, exec: runnerOf(this.#workspace, SHELL) },
+    container: Option.zipWith(this.#container, this.#box, (backend, box) => ({
+      description: backend.description,
+      box,
+      settle: SETTLE,
+    })),
+  });
 
   #harness = new PiHarness({
     harness: ({ storage, context, onWake }) => {

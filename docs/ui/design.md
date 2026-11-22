@@ -117,7 +117,7 @@ Three rules sit behind the table.
 3. Send. The row slides into its project group and the app routes to the session.
 4. Boot steps run in the thread: Creating session, Cloning `owner/repo`, Checking out `raiden/<id>`, Waiting for the first response. Then the turn streams. The title replaces the prompt line after the first turn.
 
-**Sandbox.** The sandbox is the session's container. The agent starts it when a command needs it, so nobody has to. The composer's sandbox chip shows its state (outline when off, spinner when starting, dot when on) and opens a menu with Start, Restart and Stop. While a container command runs, Restart and Stop are disabled with "A command is running", since either would cut it.
+**Sandbox.** The sandbox is the session's container. The agent starts it when a command needs it, so nobody has to. The composer's sandbox chip shows its state (outline when off, spinner while its action runs, dot when on) and opens a menu with Restart and Stop; there is no Start, because the agent starts it. While a container command runs, Restart and Stop are disabled with "A command is running", since either would cut it. When a restart or Stop has killed a dev server, the Preview tab says "Dev server stopped; ask raiden to restart it." over the server's last output.
 
 **Ship.** Ship is a header button, primary when the session has changes and the turn is settled. It opens a small popover: the branch, a PR title and body drafted from the session (editable), then Ship. The thread shows the three steps; the result is the PR pill and the `#12` slot in the sidebar.
 

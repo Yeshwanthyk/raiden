@@ -207,7 +207,13 @@ describe("container tool", () => {
 
     expect(result.isError).toBe(false);
     expect(at.output.join("")).toBe("ok\n[exit 0]");
-    expect(at.steps).toEqual(["exec_started", "exec:npm test", "kill:e1", "pull", "release:pulled"]);
+    expect(at.steps).toEqual([
+      "exec_started",
+      "exec:npm test",
+      "kill:e1",
+      "pull",
+      "release:pulled",
+    ]);
     expect(at.lock.host.writable()).toBe(true);
   });
 
@@ -260,7 +266,13 @@ describe("container tool", () => {
 
     expect(result.isError).toBe(true);
     expect(at.output.join("")).toContain("spawn failed");
-    expect(at.steps).toEqual(["exec_started", "exec:npm test", "kill:e1", "pull", "release:pulled"]);
+    expect(at.steps).toEqual([
+      "exec_started",
+      "exec:npm test",
+      "kill:e1",
+      "pull",
+      "release:pulled",
+    ]);
   });
 
   it("settles and releases when the stream breaks", async () => {

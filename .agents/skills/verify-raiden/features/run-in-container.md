@@ -52,7 +52,8 @@ server the user sees in the Preview tab.
 (serve runs, titles before and after, `shown`: the fixture's heading rendered in the Preview frame), and `container-running.png`,
 `container-tests.png`, `serve-preview.png`, and `preview-isolated.json` (what the page
 recorded, the app's statuses for its calls, whether the tab escaped, `rendered`) with
-`preview-isolated.png`. Locally `shell-runs.json` and
+`preview-isolated.png`, and `sandbox-stop.json` (chip on then off, the stopped notice, the
+sandbox status) with `sandbox-stopped.png`. Locally `shell-runs.json` and
 `no-container-here.json`.
 
 ## Gotchas

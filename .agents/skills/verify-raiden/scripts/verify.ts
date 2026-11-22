@@ -30,6 +30,7 @@ import {
   modelsStatus,
   previewLink,
   RequestFailed,
+  sandboxStatus,
   scanSecrets,
   setModel,
   storeGithubToken,
@@ -1991,6 +1992,50 @@ const containerSteps = async (
         ? isolated(page, base, endpoint)
         : { ok: false, detail: { error: "no preview rendered" } },
     );
+
+    await check("sandbox-stop", async () => {
+      const chip = page.locator(".sandbox-chip");
+      const on = await page
+        .locator('.sandbox-chip[data-sandbox="on"]')
+        .waitFor({ timeout: 30_000 })
+        .then(
+          () => true,
+          () => false,
+        );
+
+      await chip.click();
+      await page.getByRole("menuitem", { name: "Stop", exact: true }).click();
+
+      const off = await page
+        .locator('.sandbox-chip[data-sandbox="off"]')
+        .waitFor({ timeout: 60_000 })
+        .then(
+          () => true,
+          () => false,
+        );
+      const stopped = await page
+        .locator(".preview-stopped")
+        .getByText("Dev server stopped; ask raiden to restart it.")
+        .waitFor({ timeout: 30_000 })
+        .then(
+          () => true,
+          () => false,
+        );
+
+      await page.screenshot({ path: join(evidence, "sandbox-stopped.png") });
+
+      const status = await sandboxStatus(endpoint);
+
+      return {
+        ok:
+          on &&
+          off &&
+          stopped &&
+          status.servers.length > 0 &&
+          status.servers.every((server) => server.state === "stopped"),
+        detail: { on, off, stopped, status },
+      };
+    });
   } finally {
     view.close();
     await browser.close();
@@ -2431,8 +2476,6 @@ const local = async () => {
   }
 };
 
-if (everything) {
-}
 const staged = async (stage: string) => {
   const url = process.env["RAIDEN_URL"];
 

@@ -6,10 +6,10 @@
 \* container's copy.
 \*
 \* One Session DO. Actors: the file tools (workspace.ts createWorkspaceTools and
-\* exec.ts shellTool), the container tool (exec.ts containerTool), the serve
-\* tool and preview route (exec.ts serveTool, object.ts #preview), ship's commit
+\* the exec.ts shell tool), the container tool (exec.ts run), the serve
+\* tool and preview route (exec.ts serve, lockHost preview), ship's commit
 \* (fold.ts ship_started / ship_committed), the exec_deadline job (object.ts
-\* #step -> exec.ts deadline), and a DO restart.
+\* #step -> exec.ts deadline, expire), and a DO restart.
 \*
 \* `tool` is the chart variable: where the container tool call stands.
 \*
@@ -35,7 +35,7 @@
 \* Each constant is one fix; a config that turns one off is the code before it.
 \*   Finalize  every container command ends in settle; lost -> destroy.
 \*   Chain     a push checks the lock and lands inside one chain that
-\*             #take also waits on (object.ts #serial).
+\*             take also waits on (exec.ts lockHost, serial).
 \*   Abort     settle stops a late pull and awaits it before release.
 \*   Expire    exec_deadline settles a killed command whose stream never ends.
 EXTENDS Naturals
@@ -70,13 +70,13 @@ Init == /\ lock = "free"
         /\ under = FALSE
 
 \* fold.ts decide(write): go only while the lock is free. workspace.ts and
-\* shellTool call it as `writable()` before each write.
+\* the exec.ts shell tool call it as lockHost `writable()` before each write.
 Write == /\ lock = "free"
          /\ stale' = (box = "dirty" \/ pull = "dirty")
          /\ UNCHANGED <<lock, tool, box, proc, lost, push, pull, stuck, under>>
 
-\* exec.ts containerTool: host.take -> object.ts #take -> decide(exec)
-\* -> exec_started. With Chain, #take runs in the push chain, so it waits for
+\* exec.ts run: host.take (lockHost) -> decide(exec) -> exec_started.
+\* With Chain, take runs in the push chain, so it waits for
 \* a push that passed its check.
 Take == /\ tool = "idle"
         /\ lock = "free"
@@ -203,7 +203,7 @@ Reconcile == /\ tool = "cut"
              /\ tool' = "settling"
              /\ UNCHANGED <<lock, box, stale, lost, push, stuck, under>>
 
-\* exec.ts serveTool and object.ts #preview: decide(serve | preview) goes
+\* exec.ts serve and lockHost preview: decide(serve | preview) goes
 \* unless a container command holds the lock.
 Check == /\ push = "none"
          /\ lock # "exec"
