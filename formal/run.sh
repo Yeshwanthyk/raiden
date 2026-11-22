@@ -20,25 +20,29 @@ python3 tla_chart.py types Sync.tla | python3 -c 'import sys; print("\n".join(l 
 diff -u "$root/src/session/sync.types.ts" "$out/sync.types.ts"
 node --experimental-strip-types --no-warnings conform.ts > "$out/sync.jsonl"
 python3 tla_chart.py conform "$out/sync.jsonl" Sync.tla
-mutant="$out/mutant"
-rm -rf "$mutant"
-mkdir -p "$mutant/formal" "$mutant/src"
-cp -R "$root/src/session" "$mutant/src/"
-cp conform.ts "$mutant/formal/"
-python3 - "$mutant/src/session/exec.ts" <<'PY'
+mutant() {
+  local name="$1" from="$2" to="$3" count="$4"
+  local dir="$out/mutant-$name"
+  rm -rf "$dir"
+  mkdir -p "$dir/formal" "$dir/src"
+  cp -R "$root/src/session" "$dir/src/"
+  cp conform.ts "$dir/formal/"
+  python3 - "$dir/src/session/exec.ts" "$from" "$to" "$count" <<'PY'
 import sys
-path = sys.argv[1]
+path, old, new, count = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4])
 text = open(path).read()
-cut = text.replace("await finalize(exec)", 'Option.some("pulled" as const)')
-assert cut.count('Option.some("pulled" as const)') == 2, "finalize calls moved; update the mutant"
-open(path, "w").write(cut)
+assert text.count(old) == count, f"{old!r} found {text.count(old)} times, expected {count}; update the mutant"
+open(path, "w").write(text.replace(old, new))
 PY
-node --experimental-strip-types --no-warnings "$mutant/formal/conform.ts" > "$out/mutant.jsonl"
-code=0
-python3 tla_chart.py conform "$out/mutant.jsonl" Sync.tla > "$out/mutant.txt" || code=$?
-if [ "$code" -ne 20 ]; then
-  cat "$out/mutant.txt"
-  echo "conform without finalize: expected a rejected trace (exit 20), got exit $code"
-  exit 1
-fi
-echo "conform without finalize: rejected (exit 20), as it must be"
+  node --experimental-strip-types --no-warnings "$dir/formal/conform.ts" > "$dir/trace.jsonl"
+  local code=0
+  python3 tla_chart.py conform "$dir/trace.jsonl" Sync.tla > "$dir/conform.txt" || code=$?
+  if [ "$code" -ne 20 ]; then
+    cat "$dir/conform.txt"
+    echo "conform without $name: expected a rejected trace (exit 20), got exit $code"
+    exit 1
+  fi
+  echo "conform without $name: rejected (exit 20), as it must be"
+}
+mutant finalize 'await finalize(exec)' 'Option.some("pulled" as const)' 2
+mutant chain 'const chain = serial();' 'const chain = async <A>(work: () => Promise<A>) => work();' 1

@@ -7,7 +7,9 @@ import type {
 import type { ToolRegistration } from "@earendil-works/pi-durable";
 import { Option, Schema } from "effect";
 import { portOf, previewBase } from "./preview.ts";
-import type { ExecOutcome } from "./state.ts";
+import { fold } from "./fold.ts";
+import { Command, Decision, Event } from "./state.ts";
+import type { ExecOutcome, State } from "./state.ts";
 import { ROOT } from "./root.ts";
 
 export const SHELL = "worker-shell";
@@ -254,6 +256,60 @@ export const serial = () => {
 
     return run;
   };
+};
+
+export const lockHost = (
+  session: string,
+  log: {
+    readonly state: () => State;
+    readonly decide: (command: Command) => Decision;
+    readonly append: (events: ReadonlyArray<Event>, exec: string) => void;
+  },
+) => {
+  const chain = serial();
+
+  const host: ExecHost = {
+    session,
+    writable: () => Decision.guards.go(log.decide(Command.cases.write.make({}))),
+    take: async (exec, command) =>
+      chain(async () => {
+        const decision = log.decide(Command.cases.exec.make({ exec, command }));
+
+        if (!Decision.guards.append(decision)) {
+          return false;
+        }
+
+        log.append(decision.events, exec);
+
+        return true;
+      }),
+    release: (exec, outcome) => {
+      const ended = Event.cases.exec_ended.make({ exec, outcome });
+
+      if (fold(log.state(), ended) !== log.state()) {
+        log.append([ended], exec);
+      }
+    },
+    serve: async (start) =>
+      chain(async () =>
+        Decision.guards.go(log.decide(Command.cases.serve.make({ command: "" })))
+          ? Option.some(await start())
+          : Option.none(),
+      ),
+  };
+
+  const preview = async (push: () => Promise<number>) =>
+    chain(async () => {
+      if (!Decision.guards.go(log.decide(Command.cases.preview.make({})))) {
+        return false;
+      }
+
+      await push();
+
+      return true;
+    });
+
+  return { host, preview };
 };
 
 const tailOf = (lines: ReadonlyArray<string>, text: string) =>

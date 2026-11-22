@@ -22,7 +22,7 @@ import { providers } from "../providers/catalog.ts";
 import { DEFAULT_MODEL, ModelChoice, nameOf, offered, unlocked } from "../providers/contract.ts";
 import type { Changes, FrameOps, SandboxStatus } from "../protocol/session.ts";
 import { decide, fold, owed, publish, reconcile, view } from "./fold.ts";
-import { CONTAINER, SETTLE, SHELL, boxOf, createExecTools, runnerOf, serial } from "./exec.ts";
+import { CONTAINER, SETTLE, SHELL, boxOf, createExecTools, lockHost, runnerOf } from "./exec.ts";
 import { clone, commit, diff, inspect, push } from "./git.ts";
 import { openLog } from "./log.ts";
 import { Command, Decision, Event, Lock, Phase, SandboxAction, Ship, Ui } from "./state.ts";
@@ -194,7 +194,11 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
     [this.#shell, ...Option.toArray(this.#container)],
   );
 
-  #serial = serial();
+  #lock = lockHost(this.ctx.id.name ?? "", {
+    state: () => this.#log.state(),
+    decide: (command) => this.#decide(command),
+    append: (events, exec) => this.#locked(events, exec),
+  });
 
   #waiting = Option.none<number>();
 
@@ -206,18 +210,7 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
   );
 
   #execs = createExecTools(
-    {
-      session: this.ctx.id.name ?? "",
-      writable: () => Decision.guards.go(this.#decide(Command.cases.write.make({}))),
-      take: async (exec, command) => this.#serial(async () => this.#take(exec, command)),
-      release: (exec, outcome) => this.#release(exec, outcome),
-      serve: async (start) =>
-        this.#serial(async () =>
-          Decision.guards.go(this.#decide(Command.cases.serve.make({ command: "" })))
-            ? Option.some(await start())
-            : Option.none(),
-        ),
-    },
+    this.#lock.host,
     {
       shell: { description: this.#shell.description, exec: runnerOf(this.#workspace, SHELL) },
       container: Option.zipWith(this.#container, this.#box, (backend, box) => ({
@@ -383,30 +376,15 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
     return this.#workspace.stub();
   }
 
-  #take(exec: string, command: string) {
-    const decision = this.#decide(Command.cases.exec.make({ exec, command }));
-
-    if (!Decision.guards.append(decision)) {
-      return false;
-    }
-
-    this.#log.append(decision.events, "exec", exec);
+  #locked(events: ReadonlyArray<Event>, exec: string) {
+    this.#log.append(events, "exec", exec);
     this.#publish();
-    void this.#kick();
 
-    return true;
-  }
-
-  #release(exec: string, outcome: typeof ExecOutcome.Type) {
-    const ended = Event.cases.exec_ended.make({ exec, outcome });
-
-    if (fold(this.#log.state(), ended) === this.#log.state()) {
-      return;
+    if (events.some((event) => Event.guards.exec_ended(event))) {
+      void this.#inspect().then(() => this.#publish());
+    } else {
+      void this.#kick();
     }
-
-    this.#log.append([ended], "exec", exec);
-    this.#publish();
-    void this.#inspect().then(() => this.#publish());
   }
 
   async #kick() {
@@ -990,17 +968,7 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
     const dest = request.headers.get("Sec-Fetch-Dest");
 
     if (dest === null || NAVIGATION.has(dest)) {
-      const box = this.#box.value;
-
-      const pushed = await this.#serial(async () => {
-        if (!Decision.guards.go(this.#decide(Command.cases.preview.make({})))) {
-          return false;
-        }
-
-        await box.push();
-
-        return true;
-      });
+      const pushed = await this.#lock.preview(this.#box.value.push);
 
       if (!pushed) {
         return refuse("A command holds the workspace; the preview opens when it ends.", 409);

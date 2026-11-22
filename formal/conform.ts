@@ -1,6 +1,6 @@
 import { Option } from "effect";
-import type { Box, ExecHost, Runner, RunEvent } from "../src/session/exec.ts";
-import { DEADLINE, GRACE, createExecTools, serial } from "../src/session/exec.ts";
+import type { Box, Runner, RunEvent } from "../src/session/exec.ts";
+import { DEADLINE, GRACE, createExecTools, lockHost } from "../src/session/exec.ts";
 import { decide, fold, held, reconcile } from "../src/session/fold.ts";
 import type { ExecOutcome, Observed, State } from "../src/session/state.ts";
 import { Command, Decision, Event, initial } from "../src/session/state.ts";
@@ -181,40 +181,24 @@ const shell: Runner = async () => {
   return { id: "shell", events: done.events, kill: async () => undefined };
 };
 
-const chain = serial();
+const { host } = lockHost("conform", {
+  state: () => session,
+  decide: asks,
+  append: (events) => {
+    apply(events);
 
-const host: ExecHost = {
-  session: "conform",
-  writable: () => Decision.guards.go(asks(Command.cases.write.make({}))),
-  take: async (exec, command) =>
-    chain(async () => {
-      const decision = asks(Command.cases.exec.make({ exec, command }));
-
-      if (!Decision.guards.append(decision)) {
-        return false;
+    for (const event of events) {
+      if (Event.guards.exec_started(event)) {
+        world = { ...world, tool: "taken" };
+        log("Take");
       }
 
-      apply(decision.events);
-      world = { ...world, tool: "taken" };
-      log("Take");
-
-      return true;
-    }),
-  release: (exec, outcome) => {
-    const next = fold(session, Event.cases.exec_ended.make({ exec, outcome }));
-
-    if (next !== session) {
-      session = next;
-      ended(outcome);
+      if (Event.guards.exec_ended(event)) {
+        ended(event.outcome);
+      }
     }
   },
-  serve: async (start) =>
-    chain(async () =>
-      Decision.guards.go(asks(Command.cases.serve.make({ command: "" })))
-        ? Option.some(await start())
-        : Option.none(),
-    ),
-};
+});
 
 const make = () => {
   const made = createExecTools(host, {
