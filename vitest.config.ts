@@ -9,7 +9,7 @@ export default defineConfig({
       {
         test: {
           name: "unit",
-          include: ["src/**/fold*.test.ts", "tools/oxlint/raiden/*.test.ts"],
+          include: ["src/**/fold*.test.ts", "src/session/exec.test.ts", "tools/oxlint/raiden/*.test.ts"],
         },
       },
       {
@@ -30,7 +30,7 @@ export default defineConfig({
         test: {
           name: "contract",
           include: ["src/**/*.test.ts"],
-          exclude: ["src/**/fold*.test.ts"],
+          exclude: ["src/**/fold*.test.ts", "src/session/exec.test.ts"],
         },
       },
     ],

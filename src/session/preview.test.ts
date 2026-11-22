@@ -1,7 +1,7 @@
 import { SELF } from "cloudflare:test";
 import { Option, Schema } from "effect";
 import { describe, expect, it } from "vitest";
-import { PreviewLink } from "../protocol/session.ts";
+import { PreviewLink, SandboxStatus } from "../protocol/session.ts";
 import { portOf, PREVIEW_PARAM, tokensOf, withoutToken } from "./preview.ts";
 
 const APP = "https://raiden.test";
@@ -17,6 +17,8 @@ const mint = async (session: string, port = 5173) => {
 
   return { status: response.status, link: linkOf(await response.text()) };
 };
+
+const statusOf = Schema.decodeUnknownOption(Schema.fromJsonString(SandboxStatus));
 
 const visit = async (url: string, cookie?: string) => {
   const response = await SELF.fetch(url, {
@@ -57,6 +59,14 @@ describe("preview origin", () => {
     expect(tokensOf(header)).toStrictEqual(["t1", "t2"]);
     expect(withoutToken(header)).toBe("a=1; b=2");
     expect(tokensOf(null)).toStrictEqual([]);
+  });
+
+  it("reports the sandbox with no dev server before one is served", async () => {
+    const response = await SELF.fetch(`${APP}/api/sessions/pv-status/sandbox`);
+
+    expect(response.status).toBe(200);
+    expect(Option.getOrThrow(statusOf(await response.text())).servers).toStrictEqual([]);
+    expect(Option.getOrThrow((await mint("pv-status")).link).server).toBeUndefined();
   });
 
   it("mints a link on the preview host and refuses the control port", async () => {
