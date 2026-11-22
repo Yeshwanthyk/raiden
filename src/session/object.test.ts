@@ -207,6 +207,18 @@ describe("Session", () => {
     expect((await ship("epsilon", "epsilon-ship")).status).toBe(202);
   });
 
+  it("refuses a submit naming a file this session doesn't hold", async () => {
+    await ready("kappa");
+
+    const response = await post(
+      "kappa",
+      { "content-type": "application/json", "idempotency-key": "files-1" },
+      JSON.stringify({ text: "look", files: ["0".repeat(32)] }),
+    );
+
+    expect(response.status).toBe(400);
+  });
+
   it("refuses a live request that isn't a WebSocket upgrade", async () => {
     const response = await SELF.fetch(`${ORIGIN}/api/sessions/delta/live`);
 

@@ -18,6 +18,8 @@
   },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Session", "Home"] }],
   "ai": { "binding": "AI", "remote": true },
+  "browser": { "binding": "BROWSER", "remote": true },
+  "r2_buckets": [{ "binding": "FILES", "bucket_name": "raiden-files" }],
   "observability": { "enabled": true },
   "env": {
     "dev": {
@@ -30,6 +32,8 @@
       "preview_urls": false,
       "version_metadata": { "binding": "CF_VERSION_METADATA" },
       "ai": { "binding": "AI", "remote": true },
+      "browser": { "binding": "BROWSER", "remote": true },
+      "r2_buckets": [{ "binding": "FILES", "bucket_name": "raiden-dev-files" }],
       "durable_objects": {
         "bindings": [
           { "name": "Session", "class_name": "Session" },
@@ -41,6 +45,8 @@
       "name": "raiden",
       "version_metadata": { "binding": "CF_VERSION_METADATA" },
       "ai": { "binding": "AI", "remote": true },
+      "browser": { "binding": "BROWSER", "remote": true },
+      "r2_buckets": [{ "binding": "FILES", "bucket_name": "raiden-files" }],
       "durable_objects": {
         "bindings": [
           { "name": "Session", "class_name": "Session" },

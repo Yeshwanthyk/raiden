@@ -20,6 +20,7 @@ Raiden stores only facts no library records. Turn state belongs to pi-durable an
 | Owed host work                                  | agents `Lifecycle`                 | one fixed-id row in `cf_agents_jobs` (`dist/lifecycle-CB5Dmtrt.js:444`)                                                     | derived: `owed(state)`          |
 | Session list row                                | Home                               | `sessions(id, repo, prompt, title, rev, ui, updated)`; `prompt` is the first line of the first message, at most 120 chars   | projection pushed by Session    |
 | Project, logins, keys                           | Home                               | `projects`, `vault_logins`, `vault_secrets`, `vault_keys`                                                                   | Home RPC                        |
+| Uploaded and captured files                     | R2 `FILES`                         | `sessions/<session>/<file>`: bytes, content type, `name` metadata; the transcript holds only `<raiden-file>` tags           | tiles via `readFiles`           |
 
 `Observed` is passed into `decide` and `view`, so a guard always reads pi's live value and the Workspace's live git status. pi reports `busy` only after it starts the run, so `busy` alone lags a submit. A submit therefore logs `submitted{operationId}` in the same synchronous block as its `decide`, before it reads the request body or calls pi; `ready.turns` holds that id until `turn_ended`, which the Session appends when pi's `wait(operationId)` settles (or at once if the body is bad). A Ship decided after the submit sees the turn and answers `refuse:busy`. No separate mutex is held.
 
@@ -166,6 +167,13 @@ Session publishes `Published{rev, ui}` to Home. `publish(last, ui)` bumps `rev` 
 ## Images
 
 A user message with images is stored as one pi-durable record in a `TEXT` column (pi-durable `migrations.js:26-31`), and a DO row holds at most 8 MB (Cloudflare Durable Objects limits page). pi-durable fits each image to 2000 px and 4.5 MiB (`tools/image-processor.d.ts:3-10`), so several images can still exceed the row. Raiden fits the message's images to one total under the row limit after base64, and keeps originals in R2. pi-durable's comment at `storage/sqlite/statements.js:67` says 2 MB; the measured platform limit is the 8 MB row.
+
+- Budget (`src/files/media.ts`): at most 4 images and 4 files a message, text at most 200,000 chars, and the images share 6 MiB of base64 (`limitsFor(n)` gives each `min(4.5 MiB, 6 MiB / n)`). `src/files/fit.test.ts` is the property: random noise PNGs up to 2600x2000, four at a time beside the longest text, always fit, and the stored JSON row stays under 8,000,000 bytes.
+- Flow: the composer uploads each file to `POST /api/sessions/:id/files` first (raw body, streamed to R2 with its Content-Length; images up to 20 MiB, video up to 95 MiB), then submits `{ text, files: [id] }`. The Session reads the originals back from R2, fits the images, and submits text plus `ImageContent` to pi. A file id the session doesn't have refuses the submit with 400 and ends the turn it opened.
+- The message text carries one `<raiden-files>` block: a `<raiden-file kind file type name/>` tag per file plus the fit notes. The transcript strips the block and turns the tags into tiles; the files are served from `GET /api/sessions/:id/files/:file` with byte ranges.
+- Video never reaches the model: the block says so in a note. A recorded clip is a video file like any other.
+- The `screenshot` tool (`src/browse/screenshot.ts`) shoots through Browser Run `quickAction("screenshot")`, saves the PNG to R2, and returns a tag plus the fitted image, so a screenshot is a tile under the turn. Its `Target` seam maps the URL before the shot; it is the identity for public URLs, and the serve mode above supplies the preview URL.
+- No new Session states or transitions: uploads are not in the log, and a submit with files is the same `submit` decision. I1 to I6 are unchanged; files are not covered by I6 pull/push.
 
 ## Scenarios
 

@@ -1,0 +1,208 @@
+import { Effect, Layer, Schema } from "effect";
+import { openEdge } from "../core/edge.ts";
+import type { Refusable } from "../core/edge.ts";
+import type { Original } from "./fit.ts";
+import { baseType, kindOf, MAX_FILE_BYTES } from "./media.ts";
+import type { Tile } from "./media.ts";
+
+export const MAX_IMAGE_BYTES = 20 * 1024 * 1024;
+
+const NAME_CHARS = 120;
+
+export class NotMedia extends Schema.TaggedError<NotMedia>()("NotMedia", {}) implements Refusable {
+  get refusal() {
+    return {
+      status: 415,
+      message: "Attach a JPEG, PNG, WebP or GIF image, or an MP4, WebM or QuickTime video.",
+    } as const;
+  }
+}
+
+export class BadSize extends Schema.TaggedError<BadSize>()("BadSize", {}) implements Refusable {
+  get refusal() {
+    return {
+      status: 413,
+      message: "Send the file with its Content-Length: images up to 20 MiB, videos up to 95 MiB.",
+    } as const;
+  }
+}
+
+export class StoreFailed
+  extends Schema.TaggedError<StoreFailed>()("StoreFailed", { cause: Schema.Defect() })
+  implements Refusable
+{
+  get refusal() {
+    return { status: 503, message: "raiden couldn't store the file; try again." } as const;
+  }
+}
+
+export const keyOf = (session: string, file: string) => `sessions/${session}/${file}`;
+
+const fileId = () =>
+  Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) =>
+    byte.toString(16).padStart(2, "0"),
+  ).join("");
+
+const nameOf = (header: string | null, fallback: string) =>
+  Effect.try(() => decodeURIComponent(header ?? "")).pipe(
+    Effect.map((name) => name.trim().slice(0, NAME_CHARS) || fallback),
+    Effect.orElseSucceed(() => fallback),
+  );
+
+const upload = (request: Request, bucket: R2Bucket, session: string) =>
+  Effect.gen(function* () {
+    const type = baseType(request.headers.get("content-type") ?? "");
+
+    const kind = kindOf(type);
+
+    if (kind === undefined) {
+      return yield* new NotMedia();
+    }
+
+    const bytes = Number(request.headers.get("content-length"));
+
+    const most = kind === "image" ? MAX_IMAGE_BYTES : MAX_FILE_BYTES;
+
+    const body = request.body;
+
+    if (!Number.isInteger(bytes) || bytes < 1 || bytes > most || body === null) {
+      return yield* new BadSize();
+    }
+
+    const name = yield* nameOf(request.headers.get("x-file-name"), kind);
+
+    const file = fileId();
+
+    yield* Effect.tryPromise({
+      try: () =>
+        bucket.put(keyOf(session, file), body.pipeThrough(new FixedLengthStream(bytes)), {
+          httpMetadata: { contentType: type },
+          customMetadata: { name },
+        }),
+      catch: (cause) => new StoreFailed({ cause }),
+    });
+
+    const tile = { kind, file, type, name } satisfies Tile;
+
+    return { ...tile, bytes };
+  });
+
+const accept = async (request: Request, bucket: R2Bucket, session: string) => {
+  const edge = openEdge(Layer.empty);
+
+  try {
+    return await edge.runPromise(
+      upload(request, bucket, session).pipe(
+        Effect.match({
+          onSuccess: (stored) => Response.json(stored, { status: 201 }),
+          onFailure: (refused) =>
+            Response.json({ error: refused.refusal.message }, { status: refused.refusal.status }),
+        }),
+      ),
+    );
+  } finally {
+    await edge.dispose();
+  }
+};
+
+const rangeOf = (start: string, end: string) => {
+  const offset = Number(start);
+
+  return end === "" ? { offset } : { offset, length: Number(end) - offset + 1 };
+};
+
+const download = async (request: Request, bucket: R2Bucket, session: string, file: string) => {
+  const range = /^bytes=(\d+)-(\d*)$/u.exec(request.headers.get("Range") ?? "");
+
+  const object = await bucket.get(
+    keyOf(session, file),
+    range === null ? {} : { range: rangeOf(range[1] ?? "", range[2] ?? "") },
+  );
+
+  if (object === null) {
+    return Response.json({ error: "Not found." }, { status: 404 });
+  }
+
+  const headers = new Headers({
+    "Content-Type": object.httpMetadata?.contentType ?? "application/octet-stream",
+    "Accept-Ranges": "bytes",
+    "X-Content-Type-Options": "nosniff",
+    "Cache-Control": "private, max-age=31536000, immutable",
+  });
+
+  const part = object.range;
+
+  if (range === null || part === undefined || !("offset" in part)) {
+    headers.set("Content-Length", String(object.size));
+
+    return new Response(object.body, { headers });
+  }
+
+  const start = part.offset ?? 0;
+
+  const length = part.length ?? object.size - start;
+
+  headers.set("Content-Range", `bytes ${start}-${start + length - 1}/${object.size}`);
+  headers.set("Content-Length", String(length));
+
+  return new Response(object.body, { status: 206, headers });
+};
+
+export const files = async (
+  request: Request,
+  bucket: R2Bucket,
+  session: string,
+  file: string | undefined,
+) =>
+  file === undefined && request.method === "POST"
+    ? accept(request, bucket, session)
+    : file !== undefined && (request.method === "GET" || request.method === "HEAD")
+      ? download(request, bucket, session, file)
+      : Response.json({ error: "Not found." }, { status: 404 });
+
+const originalOf = async (bucket: R2Bucket, session: string, file: string) => {
+  const head = await bucket.head(keyOf(session, file));
+
+  const type = head?.httpMetadata?.contentType ?? "";
+
+  const kind = kindOf(type);
+
+  if (head === null || kind === undefined) {
+    return undefined;
+  }
+
+  const tile = { kind, file, type, name: head.customMetadata?.name ?? kind } satisfies Tile;
+
+  if (kind === "video") {
+    return { tile, bytes: new Uint8Array() } satisfies Original;
+  }
+
+  const object = await bucket.get(keyOf(session, file));
+
+  return object === null
+    ? undefined
+    : ({ tile, bytes: new Uint8Array(await object.arrayBuffer()) } satisfies Original);
+};
+
+export const originals = async (
+  bucket: R2Bucket,
+  session: string,
+  files: ReadonlyArray<string>,
+) => {
+  const found = await Promise.all(files.map(async (file) => originalOf(bucket, session, file)));
+
+  const kept = found.flatMap((each) => (each === undefined ? [] : [each]));
+
+  return kept.length === files.length ? kept : undefined;
+};
+
+export const saveScreenshot = async (bucket: R2Bucket, session: string, png: Uint8Array) => {
+  const file = fileId();
+
+  await bucket.put(keyOf(session, file), png, {
+    httpMetadata: { contentType: "image/png" },
+    customMetadata: { name: "screenshot.png" },
+  });
+
+  return file;
+};
