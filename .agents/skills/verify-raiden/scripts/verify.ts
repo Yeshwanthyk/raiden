@@ -1527,6 +1527,82 @@ const modelSteps = async (
   }
 };
 
+const pickerSteps = async (
+  base: string,
+  headers: Record<string, string>,
+  cookies: ReadonlyArray<Cookie>,
+  fixture: string,
+  token: string | undefined,
+) => {
+  const browser = await chromium.launch();
+
+  try {
+    const context = await browser.newContext({
+      extraHTTPHeaders: headers,
+      viewport: { width: 1280, height: 800 },
+    });
+
+    await context.addCookies([...cookies]);
+
+    const page = await context.newPage();
+    const bodies: Array<string> = [];
+
+    page.on("response", (response) => {
+      if (new URL(response.url()).pathname === "/api/repos") {
+        void response.text().then((text) => bodies.push(text));
+      }
+    });
+
+    const picker = page.getByRole("combobox", { name: "Repo" });
+    const option = page.getByRole("option", { name: fixture, exact: true });
+
+    await check("picker-lists-repos", async () => {
+      await page.goto(`${base}/new`);
+      await picker.click();
+      await page
+        .getByRole("status")
+        .filter({ hasText: "Your projects and GitHub repositories" })
+        .waitFor({ timeout: 60_000 });
+
+      const listed = await page.getByRole("option").count();
+
+      await picker.fill(fixture.split("/").at(-1) ?? fixture);
+      await option.waitFor({ timeout: 30_000 });
+      await page.screenshot({ path: join(evidence, "picker.png") });
+
+      const leaked = token !== undefined && bodies.some((body) => body.includes(token));
+
+      return {
+        ok: listed > 0 && bodies.length > 0 && !leaked,
+        detail: { listed, pages: bodies.length, tokenInBody: leaked, screenshot: "picker.png" },
+      };
+    });
+
+    await check("picker-starts-session", async () => {
+      await option.click();
+
+      const picked = await picker.inputValue();
+
+      await page.getByLabel("First message").fill(PROMPTS.alpha);
+      await page.getByLabel("First message").press("Enter");
+      await page.waitForURL(/\/s\/[^/]+$/u, { timeout: 30_000 });
+
+      const id = decodeURIComponent(new URL(page.url()).pathname.split("/").at(-1) ?? "");
+      const listing = await listSessions({ base, headers });
+      const started = listing.sessions.find((each) => each.id === id);
+
+      await page.screenshot({ path: join(evidence, "picker-started.png") });
+
+      return {
+        ok: picked === fixture && started?.repo === fixture,
+        detail: { picked, id, repo: started?.repo ?? null, screenshot: "picker-started.png" },
+      };
+    });
+  } finally {
+    await browser.close();
+  }
+};
+
 const drive = async (
   base: string,
   headers: Record<string, string>,
@@ -1609,6 +1685,7 @@ const drive = async (
     return { ok: status.github === "active", detail: { status } };
   });
 
+  await pickerSteps(base, headers, cookies, fixture, token);
   await chatSteps(base, headers, cookies, fixture);
 
   await check("submit-idempotent", async () => {

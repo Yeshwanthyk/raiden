@@ -4,12 +4,13 @@ import { openEdge } from "../core/edge.ts";
 import {
   CreateSession,
   ListFrame,
+  PageQuery,
   Row,
   ScanBody,
   SECRETS_SCAN,
   VaultBody,
 } from "../protocol/home.ts";
-import type { Listing, ScanAnswer } from "../protocol/home.ts";
+import type { Listing, RepoPage, ScanAnswer } from "../protocol/home.ts";
 import { firstLine } from "../protocol/list.ts";
 import { IdempotencyKey } from "../protocol/session.ts";
 import { keep } from "../session/fold.ts";
@@ -30,6 +31,7 @@ import type { ChatGptLogin, Fetch } from "../providers/chatgpt.ts";
 import { KeyBody, Login, Vendor, VERIFICATION_URL } from "../providers/contract.ts";
 import type { ModelsStatus } from "../providers/contract.ts";
 import { checkToken, openVault } from "./vault.ts";
+import { listRepos } from "../github/repos.ts";
 
 export const OWNER = "owner";
 
@@ -71,6 +73,8 @@ const KEY_PATH = /^\/api\/models\/keys\/([a-z-]+)$/u;
 const EXPIRED = "The code expired before it was entered. Start again.";
 
 const scanOf = Schema.decodeUnknownOption(Schema.fromJsonString(ScanBody));
+
+const pageOf = Schema.decodeUnknownOption(PageQuery);
 
 const network: Fetch = async (input, init) => fetch(input, init);
 
@@ -257,6 +261,37 @@ export class Home extends DurableObject<Env> {
     this.#vault.store(body.value.token);
 
     return Response.json({ github: this.#vault.status() });
+  }
+
+  async #repos(url: URL) {
+    const page = pageOf(url.searchParams.get("page") ?? "1");
+
+    if (Option.isNone(page)) {
+      return Response.json(
+        { error: "page must be a whole number from 1 to 100." },
+        { status: 400 },
+      );
+    }
+
+    const token = this.#vault.token();
+
+    if (token === null) {
+      return Response.json({ error: "Add a GitHub token in Settings." }, { status: 409 });
+    }
+
+    const listed = await listRepos(token, page.value);
+
+    if (listed.ok) {
+      return Response.json({ repos: listed.repos, nextPage: listed.nextPage } satisfies RepoPage);
+    }
+
+    if (listed.status === 401) {
+      this.#vault.refuse(token);
+
+      return Response.json({ error: "GitHub refused the stored token." }, { status: 422 });
+    }
+
+    return Response.json({ error: `GitHub answered ${listed.status}.` }, { status: 502 });
   }
 
   models() {
@@ -459,6 +494,10 @@ export class Home extends DurableObject<Env> {
 
     if (pathname === "/api/vault/github" && request.method === "PUT") {
       return this.#store(request);
+    }
+
+    if (pathname === "/api/repos" && request.method === "GET") {
+      return this.#repos(new URL(request.url));
     }
 
     if (pathname === "/api/models" && request.method === "GET") {

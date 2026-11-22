@@ -249,6 +249,18 @@ The provider's `apiKey.resolve` runs on every model request (S2 Q3, `docs/spikes
 
 **GitHub token** (`vault_secrets`): `missing` | `active` | `refused`. Used only inside `GithubProxy` (I4, I5).
 
+**Repo catalog** (`GET /api/repos?page=n`, read by the new-chat picker). Home reads the stored GitHub token and asks `api.github.com/user/repos` for one page of 100; the client gets only `owner/repo` names and `nextPage` (I4). Answers: 200 `{repos, nextPage}`; 400 for a page outside 1–100; 409 with no token; 422 when GitHub answers 401, which also marks the token `refused`; 502 for any other GitHub failure. Nothing is stored.
+
+| Picker state | Entered by                             | UI                                                |
+| ------------ | -------------------------------------- | ------------------------------------------------- |
+| `idle`       | page load                              | known projects only                               |
+| `loading`    | first focus or click on the Repo field | "Loading GitHub repositories…", pages appended    |
+| `loaded`     | the last page has `nextPage: null`     | filtered list                                     |
+| `no_token`   | 409                                    | link to Settings                                  |
+| `failed`     | any other refusal                      | message, typing `owner/repo` or a URL still works |
+
+**Deployment** (on the user's Cloudflare account, not in any DO): `raiden init` takes a name from nothing to `deployed` (bucket, Worker, Access app, secrets, local config); rerunning it updates each resource in place. `raiden destroy` takes it back to nothing and fails while a resource remains. The plan `deploy/plan.ts` prints is `create`, `keep`, `update`, `set` or `skip` per resource.
+
 ## Measured in S2
 
 These were assumptions before S2 and are now facts from `docs/spikes/s2-harness.md`:

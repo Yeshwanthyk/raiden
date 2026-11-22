@@ -9,7 +9,12 @@ export default defineConfig({
       {
         test: {
           name: "unit",
-          include: ["src/**/fold*.test.ts", "tools/oxlint/raiden/*.test.ts"],
+          include: [
+            "src/**/fold*.test.ts",
+            "tools/oxlint/raiden/*.test.ts",
+            "deploy/*.test.ts",
+            "cli/*.test.ts",
+          ],
         },
       },
       {

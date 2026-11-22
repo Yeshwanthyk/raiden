@@ -443,4 +443,18 @@ describe("Home", () => {
 
     expect(malformed.status).toBe(400);
   });
+
+  it("lists repos only through a stored token and checks the page", async () => {
+    await runInDurableObject(home(), (_, state) => {
+      state.storage.sql.exec("DELETE FROM vault_secrets WHERE kind = 'github'");
+    });
+
+    const signedOut = await SELF.fetch(`${ORIGIN}/api/repos`);
+
+    expect(signedOut.status).toBe(409);
+
+    const badPage = await SELF.fetch(`${ORIGIN}/api/repos?page=0`);
+
+    expect(badPage.status).toBe(400);
+  });
 });

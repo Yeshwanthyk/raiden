@@ -6,6 +6,7 @@ import {
   ListFrame,
   Listing,
   Refused,
+  RepoPage,
   ScanAnswer,
   SECRETS_SCAN,
   VaultStatus,
@@ -51,6 +52,8 @@ const refusedOf = Schema.decodeUnknownOption(Schema.fromJsonString(Refused));
 const saidOf = Schema.decodeUnknownOption(
   Schema.fromJsonString(Schema.Struct({ error: Schema.String })),
 );
+
+const reposOf = Schema.decodeUnknownOption(Schema.fromJsonString(RepoPage));
 
 const modelsOf = Schema.decodeUnknownOption(Schema.fromJsonString(ModelsStatus));
 
@@ -193,6 +196,27 @@ export const storeGithubToken = async (origin: Origin, token: string) => {
     method: "PUT",
     headers: { ...origin.headers, accept: "application/json", "content-type": "application/json" },
     body: JSON.stringify({ token }),
+    credentials: "same-origin",
+    cache: "no-store",
+  });
+
+  return answered(response, vaultOf, "Vault");
+};
+
+export const listRepos = async (origin: Origin, page: number, signal?: AbortSignal) => {
+  const response = await fetch(new URL(`/api/repos?page=${page}`, origin.base), {
+    headers: { ...origin.headers, accept: "application/json" },
+    credentials: "same-origin",
+    cache: "no-store",
+    signal: signal ?? null,
+  });
+
+  return answered(response, reposOf, "Repos");
+};
+
+export const vaultStatus = async (origin: Origin) => {
+  const response = await fetch(new URL("/api/vault", origin.base), {
+    headers: { ...origin.headers, accept: "application/json" },
     credentials: "same-origin",
     cache: "no-store",
   });

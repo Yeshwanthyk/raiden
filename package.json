@@ -6,7 +6,8 @@
   "scripts": {
     "dev": "vite dev",
     "build": "vite build",
-    "deploy:dev": "CLOUDFLARE_ENV=dev vite build && wrangler deploy && node --experimental-strip-types --no-warnings deploy/access.ts",
+    "raiden": "node --experimental-strip-types --no-warnings cli/main.ts",
+    "deploy:dev": "pnpm -s raiden init --env dev",
     "deploy:prod": "CLOUDFLARE_ENV=prod vite build && wrangler deploy",
     "types": "wrangler types env.d.ts --include-runtime false --env-file /dev/null > /dev/null",
     "fmt": "oxfmt --disable-nested-config --write .",
@@ -20,10 +21,12 @@
   },
   "dependencies": {
     "@cloudflare/computer": "0.11.4",
+    "@distilled.cloud/cloudflare": "1.0.0-rc.20",
     "@earendil-works/chord": "1.6.0",
     "@earendil-works/pi-ai": "1.6.0",
     "@earendil-works/pi-durable": "1.6.0",
     "@earendil-works/pi-schema": "1.6.0",
+    "@effect/platform-node": "4.1.5",
     "@pierre/diffs": "1.6.4",
     "@platformatic/vfs": "0.5.0",
     "@tanstack/react-router": "1.170.46",
