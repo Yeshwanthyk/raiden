@@ -1,8 +1,16 @@
-import type { SyncProgress, Workspace, WorkspaceRuntimeExecHandle } from "@cloudflare/computer";
-import type { ToolExecutionApi, ToolRegistration } from "@earendil-works/pi-durable";
+import type {
+  RuntimeExecOptions,
+  SyncProgress,
+  Workspace,
+  WorkspaceRuntimeExecHandle,
+} from "@cloudflare/computer";
+import type { ToolRegistration } from "@earendil-works/pi-durable";
 import { Option, Schema } from "effect";
-import type { ExecOutcome } from "./state.ts";
-import { ROOT } from "./workspace.ts";
+import { PREVIEW_BASE, portOf } from "./preview.ts";
+import { fold } from "./fold.ts";
+import { Command, Decision, Event } from "./state.ts";
+import type { ExecOutcome, State } from "./state.ts";
+import { ROOT } from "./root.ts";
 
 export const SHELL = "worker-shell";
 
@@ -10,7 +18,15 @@ export const CONTAINER = "container";
 
 export const DEADLINE = 600_000;
 
-const SETTLE = 20_000;
+export const GRACE = 15_000;
+
+export const CHECK = 5000;
+
+export const SETTLE = 20_000;
+
+const TAIL = 40;
+
+const LINE = 400;
 
 export const PREVIEW_PORT = 5173;
 
@@ -21,6 +37,8 @@ const Args = Schema.Struct({
 });
 
 const argsOf = Schema.decodeUnknownOption(Args);
+
+export type Call = typeof Args.Type;
 
 const COMMAND = {
   command: { type: "string", description: "The shell command to run." },
@@ -48,16 +66,61 @@ const SERVE_PARAMETERS = {
 const KEPT =
   "Files the server writes stay in the container until the next container command pulls its changes back; to keep a file now, write it with a file tool.";
 
-export type ExecHost = {
-  readonly session: string;
-  readonly writable: () => boolean;
-  readonly take: (exec: string, command: string) => boolean;
-  readonly release: (exec: string, outcome: typeof ExecOutcome.Type) => void;
-  readonly serving: () => boolean;
-  readonly restart: () => Promise<void>;
+export type RunEvent =
+  | { readonly name: "stdout" | "stderr"; readonly value: string }
+  | { readonly name: "exit"; readonly code: number };
+
+export type Run = {
+  readonly id: string;
+  readonly events: () => AsyncIterable<RunEvent>;
+  readonly kill: () => Promise<void>;
 };
 
-type Output = Pick<ToolExecutionApi, "output">;
+export type RunOptions = {
+  readonly id?: string;
+  readonly cwd: string;
+  readonly base?: string;
+  readonly timeoutMs?: number;
+};
+
+export type Runner = (command: string, options: RunOptions) => Promise<Run>;
+
+export type Box = {
+  readonly exec: Runner;
+  readonly kill: (exec: string) => Promise<void>;
+  readonly installed: (cwd: string) => Promise<boolean>;
+  readonly push: () => Promise<number>;
+  readonly pull: (signal: AbortSignal) => Promise<number>;
+  readonly destroy: () => Promise<void>;
+  readonly fetchPort: (port: number, request: Request) => Promise<Response>;
+};
+
+export type ExecHost = {
+  readonly writable: () => boolean;
+  readonly take: (exec: string, command: string) => Promise<boolean>;
+  readonly release: (exec: string, outcome: typeof ExecOutcome.Type) => void;
+  readonly serve: <A>(start: () => Promise<A>) => Promise<Option.Option<A>>;
+};
+
+export type Server = {
+  readonly port: number;
+  readonly command: string;
+  readonly state: "serving" | "stopped";
+  readonly tail: ReadonlyArray<string>;
+};
+
+type Start =
+  | { readonly kind: "lost" }
+  | { readonly kind: "bare" }
+  | { readonly kind: "started"; readonly run: Run };
+
+type Live = {
+  readonly started: number;
+  readonly killed: Option.Option<number>;
+  readonly claimed: boolean;
+};
+
+export type Output = { readonly output: (chunk: string) => void };
 
 const say = (text: string) => [{ type: "text" as const, text }];
 
@@ -66,20 +129,59 @@ const refusal = (text: string) => ({ output: say(text), isError: true });
 const directory = (cwd: string | undefined) =>
   cwd === undefined ? ROOT : cwd.startsWith("/") ? cwd : `${ROOT}/${cwd}`;
 
-export const synced = async (progress: AsyncIterable<SyncProgress>) => {
+export const synced = async (progress: AsyncIterable<SyncProgress>, signal?: AbortSignal) => {
   let steps = 0;
 
   for await (const _ of progress) {
     steps += 1;
+
+    if (signal?.aborted === true) {
+      break;
+    }
   }
 
   return steps;
 };
 
-const drain = async (handle: WorkspaceRuntimeExecHandle<"utf8">, api: Output) => {
+export const runOf = (handle: WorkspaceRuntimeExecHandle<"utf8">) =>
+  ({
+    id: handle.id,
+    events: () => handle.values(),
+    kill: async () => handle.kill(),
+  }) satisfies Run;
+
+export const runnerOf = (workspace: Workspace, backend: string) => {
+  const runner: Runner = async (command, options) => {
+    const exec: RuntimeExecOptions & { encoding: "utf8" } = {
+      backend,
+      cwd: options.cwd,
+      encoding: "utf8",
+    };
+
+    if (options.id !== undefined) {
+      exec.id = options.id;
+    }
+
+    if (options.timeoutMs !== undefined) {
+      exec.timeoutMs = options.timeoutMs;
+    }
+
+    if (options.base !== undefined) {
+      exec.env = { PREVIEW_BASE: options.base };
+    }
+
+    return runOf(await workspace.runtime.exec(command, exec));
+  };
+
+  return runner;
+};
+
+const INSTALLED = "test ! -f package.json || test -d node_modules";
+
+const drain = async (run: Run, api: Output) => {
   const codes: Array<number> = [];
 
-  for await (const event of handle.values()) {
+  for await (const event of run.events()) {
     if (event.name === "exit") {
       codes.push(event.code);
     } else {
@@ -90,14 +192,37 @@ const drain = async (handle: WorkspaceRuntimeExecHandle<"utf8">, api: Output) =>
   return codes.at(-1) ?? -1;
 };
 
+const SILENT: Output = { output: () => undefined };
+
+export const boxOf = (workspace: Workspace, container: Pick<Box, "destroy" | "fetchPort">) =>
+  ({
+    exec: runnerOf(workspace, CONTAINER),
+    kill: async (exec) => workspace.runtime.killExec(exec, { backend: CONTAINER }),
+    installed: async (cwd) =>
+      (await drain(
+        await runnerOf(workspace, CONTAINER)(INSTALLED, { cwd, timeoutMs: CHECK }),
+        SILENT,
+      )) === 0,
+    push: async () => synced(workspace.push(CONTAINER)),
+    pull: async (signal) => synced(workspace.pull(CONTAINER), signal),
+    destroy: container.destroy,
+    fetchPort: container.fetchPort,
+  }) satisfies Box;
+
 const finish = (api: Output, code: number, backend: string) => {
   api.output(`\n[exit ${code}]`);
 
   return { isError: code !== 0, details: { exit: code, backend } };
 };
 
-const watch = (handle: WorkspaceRuntimeExecHandle<"utf8">, signal: AbortSignal | undefined) =>
-  signal?.addEventListener("abort", () => void handle.kill().catch(() => undefined), {
+const failure = (api: Output, text: string, code: Option.Option<number>) => {
+  api.output(`\n${text}`);
+
+  return { isError: true, details: { exit: Option.getOrNull(code), backend: CONTAINER } };
+};
+
+const watch = (run: Run, signal: AbortSignal | undefined) =>
+  signal?.addEventListener("abort", () => void run.kill().catch(() => undefined), {
     once: true,
   });
 
@@ -109,204 +234,460 @@ const within = async <A>(work: Promise<A>, ms: number) =>
     }),
   ]);
 
-export const settle = async (workspace: Workspace, exec: string) => {
-  await workspace.runtime.killExec(exec, { backend: CONTAINER }).catch(() => undefined);
+export const settle = async (box: Box, exec: string, ms: number) => {
+  await box.kill(exec).catch(() => undefined);
 
-  const outcome: typeof ExecOutcome.Type = await within(
-    synced(workspace.pull(CONTAINER)),
-    SETTLE,
-  ).then(
-    () => "pulled",
-    () => "lost",
+  const stop = new AbortController();
+
+  const pull = box.pull(stop.signal).then(
+    () => true,
+    () => false,
   );
 
-  return outcome;
-};
+  if (await within(pull, ms).catch(() => false)) {
+    const outcome: typeof ExecOutcome.Type = "pulled";
 
-const finalize = async (workspace: Workspace, host: ExecHost, exec: string) => {
-  const outcome = await settle(workspace, exec);
-
-  if (outcome === "lost") {
-    await host.restart();
+    return outcome;
   }
 
-  host.release(exec, outcome);
+  stop.abort();
+  await box.destroy();
+  await within(pull, ms).catch(() => false);
+
+  const outcome: typeof ExecOutcome.Type = "lost";
 
   return outcome;
 };
 
-const shellTool = (workspace: Workspace, description: string, host: ExecHost) => {
-  const registration: ToolRegistration = {
-    name: "shell",
-    description: `${description} It runs on ${ROOT} itself, so its changes land at once.`,
-    parameters: PARAMETERS,
-    replay: "unsafe",
-    outputLimits: { retain: "tail" },
-    execute: async (args, api, context) => {
-      const call = argsOf(args);
+export type Pushed = "pushed" | "busy" | "lost";
 
-      if (Option.isNone(call)) {
-        return refusal("Pass a command.");
-      }
+export const pushed = async (box: Pick<Box, "push" | "destroy">, ms: number) => {
+  const landed = box.push().then(
+    () => true,
+    () => false,
+  );
 
-      if (!host.writable()) {
-        return refusal("The workspace is locked; run this when the current command or ship ends.");
-      }
+  if (await within(landed, ms).catch(() => false)) {
+    const outcome: Pushed = "pushed";
 
-      const handle = await workspace.runtime.exec(call.value.command, {
-        backend: SHELL,
-        cwd: directory(call.value.cwd),
-        encoding: "utf8",
-        timeoutMs: DEADLINE,
-      });
+    return outcome;
+  }
 
-      watch(handle, context.abortSignal);
+  await box.destroy();
 
-      return finish(api, await drain(handle, api), SHELL);
-    },
-  };
+  const outcome: Pushed = "lost";
 
-  return registration;
+  return outcome;
 };
 
-const containerTool = (
-  workspace: Workspace,
-  description: string,
-  host: ExecHost,
-  running: Map<string, number>,
-) => {
-  const registration: ToolRegistration = {
-    name: "container",
-    description: `${description} It works on a copy of ${ROOT}: the copy is pushed before the command and its changes come back when it ends, and file tools wait while it runs. Use it for npm, node, tests and builds.`,
-    parameters: PARAMETERS,
-    replay: "unsafe",
-    executionMode: "sequential",
-    outputLimits: { retain: "tail" },
-    execute: async (args, api, context) => {
-      const call = argsOf(args);
+export const serial = () => {
+  let chain = Promise.resolve();
 
-      if (Option.isNone(call)) {
-        return refusal("Pass a command.");
-      }
+  return async <A>(work: () => Promise<A>) => {
+    const run = chain.then(work, work);
 
-      const exec = api.callId;
+    chain = run.then(
+      () => undefined,
+      () => undefined,
+    );
 
-      if (!host.take(exec, call.value.command)) {
-        return refusal("Another command or a ship holds the workspace; try again when it ends.");
-      }
-
-      running.set(exec, Date.now());
-
-      try {
-        const handle = await workspace.runtime.exec(call.value.command, {
-          id: exec,
-          backend: CONTAINER,
-          cwd: directory(call.value.cwd),
-          encoding: "utf8",
-          timeoutMs: DEADLINE,
-        });
-
-        watch(handle, context.abortSignal);
-
-        const code = await drain(handle, api);
-
-        return (await finalize(workspace, host, exec)) === "pulled"
-          ? finish(api, code, CONTAINER)
-          : refusal(
-              `The command exited ${code}, but its changes could not all be pulled back; the container restarted, so files it changed may be missing from the Workspace.`,
-            );
-      } catch (error) {
-        const outcome = await finalize(workspace, host, exec);
-
-        return refusal(
-          outcome === "pulled"
-            ? `The command stopped early (${String(error)}); the files it changed came back. It may have partly run.`
-            : `The command stopped early (${String(error)}) and its changes could not all be pulled back; the container restarted, so files it changed may be missing. It may have partly run.`,
-        );
-      } finally {
-        running.delete(exec);
-      }
-    },
+    return run;
   };
-
-  return registration;
 };
 
-const serveTool = (
-  workspace: Workspace,
-  host: ExecHost,
-  fetchPort: (port: number, request: Request) => Promise<Response>,
-) => {
-  const registration: ToolRegistration = {
-    name: "serve",
-    description: `Start a long-running dev server in the container, after npm install has run there with the container tool. It returns once started and never reports output; run any command that finishes, such as curl, with the container tool. The preview path is in $PREVIEW_BASE, so pass it as the base, for Vite: npx vite --host 0.0.0.0 --port ${PREVIEW_PORT} --strictPort --base $PREVIEW_BASE. ${KEPT}`,
-    parameters: SERVE_PARAMETERS,
-    replay: "unsafe",
-    executionMode: "sequential",
-    execute: async (args) => {
-      const call = argsOf(args);
+export const lockHost = (log: {
+  readonly state: () => State;
+  readonly decide: (command: Command) => Decision;
+  readonly append: (events: ReadonlyArray<Event>, exec: string) => void;
+}) => {
+  const chain = serial();
 
-      if (Option.isNone(call)) {
-        return refusal("Pass a command.");
+  const host: ExecHost = {
+    writable: () => Decision.guards.go(log.decide(Command.cases.write.make({}))),
+    take: async (exec, command) =>
+      chain(async () => {
+        const decision = log.decide(Command.cases.exec.make({ exec, command }));
+
+        if (!Decision.guards.append(decision)) {
+          return false;
+        }
+
+        log.append(decision.events, exec);
+
+        return true;
+      }),
+    release: (exec, outcome) => {
+      const ended = Event.cases.exec_ended.make({ exec, outcome });
+
+      if (fold(log.state(), ended) !== log.state()) {
+        log.append([ended], exec);
       }
-
-      if (!host.serving()) {
-        return refusal("A command holds the workspace; start the server when it ends.");
-      }
-
-      const port = call.value.port ?? PREVIEW_PORT;
-
-      const base = `/api/sessions/${host.session}/preview/${port}/`;
-
-      await synced(workspace.push(CONTAINER));
-
-      const handle = await workspace.runtime.exec(call.value.command, {
-        backend: CONTAINER,
-        cwd: directory(call.value.cwd),
-        encoding: "utf8",
-        env: { PREVIEW_BASE: base },
-      });
-
-      const answer = await within(fetchPort(port, new Request(`http://localhost${base}`)), SETTLE)
-        .then((response) => `answers ${response.status}`)
-        .catch(() => "does not answer yet");
-
-      return {
-        output: say(
-          `Started ${call.value.command} as ${handle.id}; port ${port} ${answer}. The user sees it in the Preview tab at ${base}. ${KEPT}`,
-        ),
-      };
     },
+    serve: async (start) =>
+      chain(async () =>
+        Decision.guards.go(log.decide(Command.cases.serve.make({ command: "" })))
+          ? Option.some(await start())
+          : Option.none(),
+      ),
   };
 
-  return registration;
+  const preview = async (box: Pick<Box, "push" | "destroy">, ms: number) =>
+    chain(async () => {
+      if (!Decision.guards.go(log.decide(Command.cases.preview.make({})))) {
+        const busy: Pushed = "busy";
+
+        return busy;
+      }
+
+      return pushed(box, ms);
+    });
+
+  return { host, preview };
 };
 
-type Backend = { readonly description: string };
+export const tailOf = (lines: ReadonlyArray<string>, text: string) =>
+  [
+    ...lines,
+    ...text
+      .split("\n")
+      .filter((line) => line !== "")
+      .map((line) => (line.length > LINE ? `${line.slice(0, LINE)}…` : line)),
+  ].slice(-TAIL);
+
+const LOST =
+  "its changes could not all be pulled back; the container restarted, so files it changed may be missing from the Workspace";
+
+const EXPIRED =
+  "it ran past its deadline and its output never closed, so raiden stopped it, settled its changes and freed the workspace";
 
 export const createExecTools = (
-  workspace: Workspace,
   host: ExecHost,
   backends: {
-    readonly shell: Backend;
+    readonly shell: { readonly description: string; readonly exec: Runner };
     readonly container: Option.Option<{
-      readonly backend: Backend;
-      readonly fetchPort: (port: number, request: Request) => Promise<Response>;
+      readonly description: string;
+      readonly box: Box;
+      readonly settle: number;
     }>;
   },
 ) => {
-  const running = new Map<string, number>();
+  const live = new Map<string, Live>();
 
-  const shell = shellTool(workspace, backends.shell.description, host);
+  const served = new Map<number, Server & { readonly run: Run }>();
 
-  const tools = Option.match(backends.container, {
-    onNone: () => [shell],
-    onSome: (container) => [
-      shell,
-      containerTool(workspace, container.backend.description, host, running),
-      serveTool(workspace, host, container.fetchPort),
-    ],
+  const stopped = (port: number, run: Run) => {
+    const server = served.get(port);
+
+    if (server?.run === run) {
+      served.set(port, { ...server, state: "stopped" });
+    }
+  };
+
+  const keep = async (port: number, server: Run) => {
+    const codes: Array<number> = [];
+
+    for await (const event of server.events()) {
+      const known = served.get(port);
+
+      if (known?.run !== server) {
+        return codes.at(-1) ?? -1;
+      }
+
+      if (event.name === "exit") {
+        codes.push(event.code);
+      } else {
+        served.set(port, { ...known, tail: tailOf(known.tail, event.value) });
+      }
+    }
+
+    stopped(port, server);
+
+    return codes.at(-1) ?? -1;
+  };
+
+  const shell = async (call: Call, api: Output, signal: AbortSignal | undefined) => {
+    if (!host.writable()) {
+      return refusal("The workspace is locked; run this when the current command or ship ends.");
+    }
+
+    const run = await backends.shell.exec(call.command, {
+      cwd: directory(call.cwd),
+      timeoutMs: DEADLINE,
+    });
+
+    watch(run, signal);
+
+    return finish(api, await drain(run, api), SHELL);
+  };
+
+  const sandbox = (box: Box, ms: number) => {
+    const destroy = async () => {
+      for (const [port, server] of served) {
+        stopped(port, server.run);
+      }
+
+      await box.destroy();
+    };
+
+    const settled = { ...box, destroy };
+
+    const finalize = async (exec: string) => {
+      const entry = live.get(exec);
+
+      if (entry === undefined || entry.claimed) {
+        return Option.none();
+      }
+
+      live.set(exec, { ...entry, claimed: true });
+
+      const outcome = await settle(settled, exec, ms);
+
+      host.release(exec, outcome);
+
+      return Option.some(outcome);
+    };
+
+    const run = async (call: Call, exec: string, api: Output, signal: AbortSignal | undefined) => {
+      live.set(exec, { started: Date.now(), killed: Option.none(), claimed: false });
+
+      if (!(await host.take(exec, call.command))) {
+        live.delete(exec);
+
+        return refusal("Another command or a ship holds the workspace; try again when it ends.");
+      }
+
+      try {
+        const started = await box.exec(call.command, {
+          id: exec,
+          cwd: directory(call.cwd),
+          timeoutMs: DEADLINE,
+        });
+
+        watch(started, signal);
+
+        const code = await drain(started, api);
+
+        return Option.match(await finalize(exec), {
+          onNone: () =>
+            failure(api, `The command exited ${code}, but ${EXPIRED}.`, Option.some(code)),
+          onSome: (outcome) =>
+            outcome === "pulled"
+              ? finish(api, code, CONTAINER)
+              : failure(api, `The command exited ${code}, but ${LOST}.`, Option.some(code)),
+        });
+      } catch (error) {
+        const said = `The command stopped early (${String(error)})`;
+
+        return Option.match(await finalize(exec), {
+          onNone: () => failure(api, `${said}; ${EXPIRED}.`, Option.none()),
+          onSome: (outcome) =>
+            failure(
+              api,
+              outcome === "pulled"
+                ? `${said}; the files it changed came back. It may have partly run.`
+                : `${said} and ${LOST}. It may have partly run.`,
+              Option.none(),
+            ),
+        });
+      } finally {
+        live.delete(exec);
+      }
+    };
+
+    const serve = async (call: Call) => {
+      const open = portOf(String(call.port ?? PREVIEW_PORT));
+
+      if (Option.isNone(open)) {
+        return refusal("Pick a port from 1024 to 65535 other than 8080.");
+      }
+
+      const port = open.value;
+
+      const base = PREVIEW_BASE;
+
+      const cwd = directory(call.cwd);
+
+      const before = served.get(port);
+
+      const started = await host.serve(async () => {
+        if (before !== undefined) {
+          served.delete(port);
+          await before.run.kill().catch(() => undefined);
+        }
+
+        if ((await pushed(settled, ms)) === "lost") {
+          const start: Start = { kind: "lost" };
+
+          return start;
+        }
+
+        if (!(await box.installed(cwd).catch(() => true))) {
+          const start: Start = { kind: "bare" };
+
+          return start;
+        }
+
+        const start: Start = { kind: "started", run: await box.exec(call.command, { cwd, base }) };
+
+        return start;
+      });
+
+      if (Option.isNone(started)) {
+        return refusal("A command holds the workspace; start the server when it ends.");
+      }
+
+      if (started.value.kind === "lost") {
+        return refusal(
+          `The files did not reach the container in ${ms / 1000}s, so raiden restarted it. Serve again.`,
+        );
+      }
+
+      if (started.value.kind === "bare") {
+        return refusal(
+          `${cwd} has a package.json but no node_modules. Packages installed in the container are lost when it restarts, and it has restarted since the last install. Run npm install there with the container tool, then serve again.`,
+        );
+      }
+
+      const server = started.value.run;
+
+      served.set(port, { port, command: call.command, state: "serving", tail: [], run: server });
+
+      const ended = keep(port, server).catch(() => {
+        stopped(port, server);
+
+        return -1;
+      });
+
+      const answer = await within(
+        Promise.race([
+          box.fetchPort(port, new Request(`http://localhost${base}`)).then(
+            (response) => `answers ${response.status}`,
+            async () => Promise.withResolvers<string>().promise,
+          ),
+          ended.then((code) => `never answered: the server exited ${code}`),
+        ]),
+        ms,
+      ).catch(() => "does not answer yet");
+
+      const tail = served.get(port)?.tail ?? [];
+
+      const last =
+        !answer.startsWith("answers") && tail.length > 0
+          ? `\nLast output:\n${tail.join("\n")}`
+          : "";
+
+      return {
+        output: say(
+          `${before === undefined ? "Started" : "Restarted"} ${call.command} as ${server.id}; port ${port} ${answer}. The user sees it in the Preview tab, on its own origin, served from ${base}. ${KEPT}${last}`,
+        ),
+      };
+    };
+
+    const deadline = async (exec: string, now: number) => {
+      const entry = live.get(exec);
+
+      if (entry === undefined) {
+        return Option.none();
+      }
+
+      if (entry.claimed) {
+        return Option.some(now + CHECK);
+      }
+
+      if (now < entry.started + DEADLINE) {
+        return Option.some(entry.started + DEADLINE);
+      }
+
+      if (Option.isNone(entry.killed)) {
+        await box.kill(exec).catch(() => undefined);
+        live.set(exec, { ...entry, killed: Option.some(now) });
+
+        return Option.some(now + GRACE);
+      }
+
+      if (now < entry.killed.value + GRACE) {
+        return Option.some(entry.killed.value + GRACE);
+      }
+
+      live.set(exec, { ...entry, claimed: true });
+
+      return Option.none();
+    };
+
+    const expire = async (exec: string) => {
+      const outcome = await settle(settled, exec, ms);
+
+      await destroy();
+
+      return outcome;
+    };
+
+    return { run, serve, deadline, expire, destroy, push: box.push };
+  };
+
+  const container = Option.map(backends.container, (each) => ({
+    description: each.description,
+    ...sandbox(each.box, each.settle),
+  }));
+
+  const shellRegistration: ToolRegistration = {
+    name: "shell",
+    description: `${backends.shell.description} It runs on ${ROOT} itself, so its changes land at once.`,
+    parameters: PARAMETERS,
+    replay: "unsafe",
+    outputLimits: { retain: "tail" },
+    execute: async (args, api, context) =>
+      Option.match(argsOf(args), {
+        onNone: async () => refusal("Pass a command."),
+        onSome: async (call) => shell(call, api, context.abortSignal),
+      }),
+  };
+
+  const containerRegistrations = Option.match(container, {
+    onNone: () => [],
+    onSome: (each) => {
+      const registrations: ReadonlyArray<ToolRegistration> = [
+        {
+          name: "container",
+          description: `${each.description} It works on a copy of ${ROOT}: the copy is pushed before the command and its changes come back when it ends, and file tools wait while it runs. Use it for npm, node, tests and builds.`,
+          parameters: PARAMETERS,
+          replay: "unsafe",
+          executionMode: "sequential",
+          outputLimits: { retain: "tail" },
+          execute: async (args, api, context) =>
+            Option.match(argsOf(args), {
+              onNone: async () => refusal("Pass a command."),
+              onSome: async (call) => each.run(call, api.callId, api, context.abortSignal),
+            }),
+        },
+        {
+          name: "serve",
+          description: `Start a long-running dev server in the container, after npm install has run there with the container tool. It returns once started and reports its last output lines when the port does not answer; run any command that finishes, such as curl, with the container tool. Serving again on a port stops the server already there. Each preview has its own origin and serves from the root, which is in $PREVIEW_BASE, for Vite: npx vite --host 0.0.0.0 --port ${PREVIEW_PORT} --strictPort --base $PREVIEW_BASE. ${KEPT}`,
+          parameters: SERVE_PARAMETERS,
+          replay: "unsafe",
+          executionMode: "sequential",
+          execute: async (args) =>
+            Option.match(argsOf(args), {
+              onNone: async () => refusal("Pass a command."),
+              onSome: async (call) => each.serve(call),
+            }),
+        },
+      ];
+
+      return registrations;
+    },
   });
 
-  return { tools, running };
+  return {
+    tools: [shellRegistration, ...containerRegistrations],
+    shell,
+    container,
+    servers: () =>
+      Array.from(served.values(), ({ port, command, state, tail }) => ({
+        port,
+        command,
+        state,
+        tail,
+      })) satisfies ReadonlyArray<Server>,
+  };
 };

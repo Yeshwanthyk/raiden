@@ -222,22 +222,24 @@ describe("Session", () => {
   it("ends the turn when the message can't be read", async () => {
     await ready("lambda");
 
-    const body = new ReadableStream<Uint8Array>({
-      start(controller) {
-        controller.enqueue(new TextEncoder().encode('{"text":"hel'));
-        controller.error(new Error("The client went away."));
-      },
-    });
+    const status = await runInDurableObject(env.Session.getByName("lambda"), async (session) => {
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode('{"text":"hel'));
+          controller.error(new Error("The client went away."));
+        },
+      });
 
-    const response = await runInDurableObject(env.Session.getByName("lambda"), async (session) =>
-      session.fetch(
+      const response = await session.fetch(
         new Request(`${ORIGIN}/api/sessions/lambda/messages`, {
           method: "POST",
           headers: { "content-type": "application/json", "idempotency-key": "broken-1" },
           body,
         }),
-      ),
-    );
+      );
+
+      return response.status;
+    });
 
     const kinds = await runInDurableObject(env.Session.getByName("lambda"), (_, state) =>
       state.storage.sql
@@ -246,7 +248,7 @@ describe("Session", () => {
         .map((row) => row.kind),
     );
 
-    expect(response.status).toBe(503);
+    expect(status).toBe(503);
     expect(kinds).toStrictEqual(["submitted", "turn_ended"]);
   });
 

@@ -108,6 +108,38 @@ describe("Access", () => {
     });
   });
 
+  it("refuses any API request a page on another origin or site sends", async () => {
+    const tries = [
+      { method: "GET", path: "/api/vault", headers: { "Sec-Fetch-Site": "same-site" } },
+      { method: "GET", path: "/api/vault", headers: { "Sec-Fetch-Site": "cross-site" } },
+      { method: "GET", path: "/api/vault", headers: { Origin: "https://preview.raiden.test" } },
+      { method: "POST", path: "/api/sessions/a/ship", headers: { "Sec-Fetch-Site": "same-site" } },
+      {
+        method: "GET",
+        path: "/api/sessions/a/changes",
+        headers: { "Sec-Fetch-Site": "same-site" },
+      },
+    ];
+
+    for (const { method, path, headers } of tries) {
+      const response = await SELF.fetch(`${ORIGIN}${path}`, { method, headers });
+
+      expect(response.status, `${method} ${path} ${JSON.stringify(headers)}`).toBe(403);
+    }
+  });
+
+  it("admits the app's own requests and typed navigation", async () => {
+    for (const headers of [
+      { "Sec-Fetch-Site": "same-origin", Origin: ORIGIN },
+      { "Sec-Fetch-Site": "none" },
+      {},
+    ]) {
+      const response = await SELF.fetch(`${ORIGIN}/api/health`, { headers });
+
+      expect(response.status, JSON.stringify(headers)).toBe(200);
+    }
+  });
+
   it("refuses a cross-site write to the API", async () => {
     const response = await SELF.fetch(`${ORIGIN}/api/sessions/a/ping`, {
       method: "POST",

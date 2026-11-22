@@ -20,13 +20,24 @@ import type { Transcript } from "../protocol/conversation.ts";
 import { IdempotencyKey, SubmitBody } from "../protocol/session.ts";
 import { providers } from "../providers/catalog.ts";
 import { DEFAULT_MODEL, ModelChoice, nameOf, offered, unlocked } from "../providers/contract.ts";
-import type { Changes, FrameOps } from "../protocol/session.ts";
+import type { Changes, FrameOps, SandboxStatus } from "../protocol/session.ts";
 import { decide, fold, owed, publish, reconcile, view } from "./fold.ts";
-import { CONTAINER, SHELL, createExecTools, DEADLINE, settle, synced } from "./exec.ts";
+import { CONTAINER, SETTLE, SHELL, boxOf, createExecTools, lockHost, runnerOf } from "./exec.ts";
 import { clone, commit, diff, inspect, push } from "./git.ts";
 import { openLog } from "./log.ts";
 import { Command, Decision, Event, Lock, Phase, SandboxAction, Ship, Ui } from "./state.ts";
 import type { ExecOutcome, Observed, Published } from "./state.ts";
+import type { Origin } from "./preview.ts";
+import {
+  admit,
+  onPreview,
+  PREVIEW_PARAM,
+  portOf,
+  previewCookie,
+  previewLink,
+  previewOrigin,
+  withoutToken,
+} from "./preview.ts";
 import { createWorkspaceTools, openWorkspace } from "./workspace.ts";
 
 const MODEL = DEFAULT_MODEL.id;
@@ -100,11 +111,9 @@ const sandboxOf = Schema.decodeUnknownOption(
   Schema.fromJsonString(Schema.Struct({ action: SandboxAction })),
 );
 
-const PREVIEW = /\/preview\/(\d{2,5})(?:\/|$)/u;
+const PREVIEW_LINK = /\/preview-link\/(\d{1,5})$/u;
 
 const NAVIGATION = new Set(["document", "iframe"]);
-
-const DEADLINE_CHECK = 5000;
 
 const choiceOf = Schema.decodeUnknownOption(Schema.fromJsonString(ModelChoice));
 
@@ -184,27 +193,29 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
     [this.#shell, ...Option.toArray(this.#container)],
   );
 
-  #previews = Promise.resolve(0);
+  #lock = lockHost({
+    state: () => this.#log.state(),
+    decide: (command) => this.#decide(command),
+    append: (events, exec) => this.#locked(events, exec),
+  });
 
-  #execs = createExecTools(
-    this.#workspace,
-    {
-      session: this.ctx.id.name ?? "",
-      writable: () => Decision.guards.go(this.#decide(Command.cases.write.make({}))),
-      take: (exec, command) => this.#take(exec, command),
-      release: (exec, outcome) => this.#release(exec, outcome),
-      serving: () => Decision.guards.go(this.#decide(Command.cases.serve.make({ command: "" }))),
-      restart: async () => this.ctx.container?.destroy().catch(() => undefined),
-    },
-    {
-      shell: this.#shell,
-      container: Option.map(this.#container, (backend) => ({
-        backend,
-        fetchPort: async (port: number, request: Request) =>
-          this.getWorkspaceContainer().fetchPort(port, request),
-      })),
-    },
+  #waiting = Option.none<number>();
+
+  #box = Option.map(this.#container, () =>
+    boxOf(this.#workspace, {
+      destroy: async () => this.ctx.container?.destroy().catch(() => undefined),
+      fetchPort: async (port, request) => this.getWorkspaceContainer().fetchPort(port, request),
+    }),
   );
+
+  #execs = createExecTools(this.#lock.host, {
+    shell: { description: this.#shell.description, exec: runnerOf(this.#workspace, SHELL) },
+    container: Option.zipWith(this.#container, this.#box, (backend, box) => ({
+      description: backend.description,
+      box,
+      settle: SETTLE,
+    })),
+  });
 
   #harness = new PiHarness({
     harness: ({ storage, context, onWake }) => {
@@ -226,6 +237,10 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS pings (at INTEGER NOT NULL)");
+    ctx.storage.sql.exec("DROP TABLE IF EXISTS preview_tokens");
+    ctx.storage.sql.exec(
+      "CREATE TABLE IF NOT EXISTS preview_spent (nonce TEXT PRIMARY KEY, expires INTEGER NOT NULL)",
+    );
     ctx.storage.sql.exec(
       "CREATE TABLE IF NOT EXISTS published (slot INTEGER PRIMARY KEY CHECK (slot = 0), rev INTEGER NOT NULL, ui TEXT NOT NULL, acked INTEGER NOT NULL)",
     );
@@ -358,36 +373,24 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
     return this.#workspace.stub();
   }
 
-  #take(exec: string, command: string) {
-    const decision = this.#decide(Command.cases.exec.make({ exec, command }));
-
-    if (!Decision.guards.append(decision)) {
-      return false;
-    }
-
-    this.#log.append(decision.events, "exec", exec);
+  #locked(events: ReadonlyArray<Event>, exec: string) {
+    this.#log.append(events, "exec", exec);
     this.#publish();
-    void this.#kick();
 
-    return true;
-  }
-
-  #release(exec: string, outcome: typeof ExecOutcome.Type) {
-    const ended = Event.cases.exec_ended.make({ exec, outcome });
-
-    if (fold(this.#log.state(), ended) === this.#log.state()) {
-      return;
+    if (events.some((event) => Event.guards.exec_ended(event))) {
+      void this.#inspect().then(() => this.#publish());
+    } else {
+      void this.#kick();
     }
-
-    this.#log.append([ended], "exec", exec);
-    this.#publish();
-    void this.#inspect().then(() => this.#publish());
   }
 
   async #kick() {
     const job = this.#lifecycle.jobs.get(WORK);
 
-    if (owed(this.#log.state()).length > 0 && (job === undefined || job.time > Date.now())) {
+    if (
+      owed(this.#log.state()).length > 0 &&
+      (job === undefined || (job.time > Date.now() && Option.contains(this.#waiting, job.time)))
+    ) {
       await this.#lifecycle.jobs.push({ id: WORK, fn: WORK, time: Date.now(), singleflight: true });
     }
   }
@@ -516,21 +519,20 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
     ) {
       const exec = phase.lock.exec;
 
-      const started = this.#execs.running.get(exec);
+      const container = this.#execs.container;
 
-      if (started !== undefined) {
-        if (Date.now() < started + DEADLINE) {
-          return started + DEADLINE;
-        }
+      const due = Option.isSome(container)
+        ? await container.value.deadline(exec, Date.now())
+        : Option.none();
 
-        await this.#workspace.runtime.killExec(exec, { backend: CONTAINER });
-
-        return Date.now() + DEADLINE_CHECK;
+      if (Option.isSome(due)) {
+        return due.value;
       }
 
-      const outcome = await settle(this.#workspace, exec);
+      const lost: typeof ExecOutcome.Type = "lost";
 
-      await this.ctx.container?.destroy().catch(() => undefined);
+      const outcome = Option.isSome(container) ? await container.value.expire(exec) : lost;
+
       this.#log.append(
         phase.recovering
           ? reconcile(state, outcome)
@@ -561,8 +563,12 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
       );
 
       if (Option.isNone(stepped)) {
+        this.#waiting = Option.none();
+
         return { rescheduleAt: retryAt(job, Date.now()) };
       }
+
+      this.#waiting = Option.fromUndefinedOr(stepped.value);
 
       if (stepped.value !== undefined) {
         return { rescheduleAt: stepped.value };
@@ -876,8 +882,90 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
     return new Response(null, { status: 101, webSocket: pair[0] });
   }
 
-  async #preview(request: Request, url: URL, port: number) {
-    if (Option.isNone(this.#container)) {
+  #spend(nonce: string, expires: number) {
+    const now = Date.now();
+
+    this.ctx.storage.sql.exec("DELETE FROM preview_spent WHERE expires <= ?", now);
+
+    return (
+      this.ctx.storage.sql.exec(
+        "INSERT OR IGNORE INTO preview_spent (nonce, expires) VALUES (?, ?)",
+        nonce,
+        expires,
+      ).rowsWritten > 0
+    );
+  }
+
+  async #previewLink(port: string) {
+    const origin = previewOrigin(this.env);
+
+    const open = portOf(port);
+
+    if (Option.isNone(origin)) {
+      return refuse("This stage has no preview host.", 404);
+    }
+
+    if (Option.isNone(open)) {
+      return refuse("Pick a port from 1024 to 65535 other than 8080.", 400);
+    }
+
+    return Response.json({
+      url: await previewLink(origin.value, this.ctx.id.name ?? "", open.value, Date.now()),
+      ...Option.match(
+        Option.fromUndefinedOr(this.#execs.servers().find((server) => server.port === open.value)),
+        { onNone: () => ({}), onSome: (server) => ({ server }) },
+      ),
+    });
+  }
+
+  async #preview(request: Request, url: URL, origin: Origin) {
+    const now = Date.now();
+
+    const admission = await admit(origin, request, now);
+
+    if (admission.kind === "refused") {
+      return refuse(admission.message, admission.status);
+    }
+
+    if (admission.session !== this.ctx.id.name) {
+      return refuse("Open the preview from raiden.", 403);
+    }
+
+    if (url.searchParams.has(PREVIEW_PARAM)) {
+      const fresh =
+        Option.isSome(admission.link) &&
+        this.#spend(admission.link.value.nonce, admission.link.value.expires);
+
+      if (!fresh && !admission.held) {
+        return refuse(
+          "This preview link was already used; open the preview from raiden again.",
+          403,
+        );
+      }
+
+      url.searchParams.delete(PREVIEW_PARAM);
+
+      const headers = new Headers({
+        Location: `${url.pathname}${url.search}`,
+        "Cache-Control": "no-store",
+        "Referrer-Policy": "no-referrer",
+      });
+
+      if (fresh) {
+        headers.set(
+          "Set-Cookie",
+          await previewCookie(origin, admission.session, admission.port, now),
+        );
+      }
+
+      return new Response(null, { status: 302, headers });
+    }
+
+    await this.#lifecycle.start();
+
+    const container = this.#execs.container;
+
+    if (Option.isNone(container)) {
       return refuse("This stage has no containers.", 404);
     }
 
@@ -888,16 +976,29 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
     const dest = request.headers.get("Sec-Fetch-Dest");
 
     if (dest === null || NAVIGATION.has(dest)) {
-      this.#previews = this.#previews.then(
-        async () => synced(this.#workspace.push(CONTAINER)),
-        async () => synced(this.#workspace.push(CONTAINER)),
-      );
-      await this.#previews;
+      const pushed = await this.#lock.preview(container.value, SETTLE);
+
+      if (pushed === "busy") {
+        return refuse("A command holds the workspace; the preview opens when it ends.", 409);
+      }
+
+      if (pushed === "lost") {
+        return refuse(
+          "The latest files did not reach the container in time, so raiden restarted it; reload the preview.",
+          503,
+        );
+      }
     }
 
+    const headers = new Headers(request.headers);
+
+    headers.set("Cookie", withoutToken(request.headers.get("Cookie")));
+
     return this.getWorkspaceContainer().fetchPort(
-      port,
-      new Request(`http://localhost${url.pathname}${url.search}`, request),
+      admission.port,
+      new Request(new Request(`http://localhost${url.pathname}${url.search}`, request), {
+        headers,
+      }),
     );
   }
 
@@ -914,13 +1015,22 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
       return refuse(decision.reason, 409);
     }
 
-    if (this.ctx.container === undefined) {
+    const container = this.#execs.container;
+
+    if (Option.isNone(container)) {
       return refuse("This stage has no containers.", 404);
     }
 
-    await this.ctx.container.destroy().catch(() => undefined);
+    await container.value.destroy();
 
-    return Response.json({ action: body.value.action, running: this.ctx.container.running });
+    return Response.json({ action: body.value.action, ...this.#sandboxStatus() });
+  }
+
+  #sandboxStatus() {
+    return {
+      running: this.ctx.container?.running ?? false,
+      servers: this.#execs.servers(),
+    } satisfies SandboxStatus;
   }
 
   override async fetch(request: Request) {
@@ -930,18 +1040,28 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
       return this.#container.value.handleFetch(request);
     }
 
+    const origin = previewOrigin(this.env);
+
+    if (Option.isSome(origin) && onPreview(origin.value, url.hostname)) {
+      return this.#preview(request, url, origin.value);
+    }
+
     await this.#lifecycle.start();
 
     const post = request.method === "POST";
 
-    const preview = PREVIEW.exec(url.pathname);
+    const link = PREVIEW_LINK.exec(url.pathname);
 
-    if (preview !== null) {
-      return this.#preview(request, url, Number(preview[1]));
+    if (link !== null && post) {
+      return this.#previewLink(link[1] ?? "");
     }
 
     if (url.pathname.endsWith("/sandbox") && post) {
       return this.#sandbox(request);
+    }
+
+    if (url.pathname.endsWith("/sandbox") && request.method === "GET") {
+      return Response.json(this.#sandboxStatus());
     }
 
     if (url.pathname.endsWith("/live")) {

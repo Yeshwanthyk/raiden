@@ -4,6 +4,8 @@ import { Access } from "./access/wiring.ts";
 import { files } from "./files/store.ts";
 import { OWNER } from "./home/object.ts";
 import { SECRETS_SCAN } from "./protocol/home.ts";
+import type { Origin } from "./session/preview.ts";
+import { admit, onPreview, previewOrigin } from "./session/preview.ts";
 
 export { Home } from "./home/object.ts";
 
@@ -14,7 +16,7 @@ export { GithubProxy } from "./github/proxy.ts";
 export { WorkspaceProxy, WorkspaceServiceProxy } from "@cloudflare/computer";
 
 const SESSION_PATH =
-  /^\/api\/sessions\/([A-Za-z0-9_-]{1,64})\/(?:ping|live|messages|changes|ship|retry|model|sandbox|preview\/\d{2,5}(?:\/.*)?)$/u;
+  /^\/api\/sessions\/([A-Za-z0-9_-]{1,64})\/(?:ping|live|messages|changes|ship|retry|model|sandbox|preview-link\/\d{1,5})$/u;
 
 const FILES_PATH = /^\/api\/sessions\/([A-Za-z0-9_-]{1,64})\/files(?:\/([0-9a-f]{32}))?$/u;
 
@@ -29,16 +31,24 @@ const HOME_PATHS = new Set([
   "/api/models/keys/opencode-go",
 ]);
 
+const CROSS = new Set(["same-site", "cross-site"]);
+
 const foreign = (request: Request, url: URL) => {
   const origin = request.headers.get("Origin");
 
   return (
-    origin !== null &&
-    origin !== url.origin &&
     url.pathname.startsWith("/api/") &&
-    ((request.method !== "GET" && request.method !== "HEAD") ||
-      request.headers.get("Upgrade") === "websocket")
+    (CROSS.has(request.headers.get("Sec-Fetch-Site") ?? "") ||
+      (origin !== null && origin !== url.origin))
   );
+};
+
+const previewRoute = async (request: Request, env: Env, origin: Origin) => {
+  const admission = await admit(origin, request, Date.now());
+
+  return admission.kind === "refused"
+    ? Response.json({ error: admission.message }, { status: admission.status })
+    : env.Session.getByName(admission.session).fetch(request);
 };
 
 const route = (request: Request, env: Env, url: URL) => {
@@ -78,6 +88,12 @@ export const worker = (access: Access) =>
       const url = new URL(request.url);
 
       try {
+        const origin = previewOrigin(env);
+
+        if (Option.isSome(origin) && onPreview(origin.value, url.hostname)) {
+          return await previewRoute(request, env, origin.value);
+        }
+
         const refused = await access.refuse(request, env);
 
         if (refused) {

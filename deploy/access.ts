@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import { join } from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
 import { Schema } from "effect";
+import { unstable_readConfig } from "wrangler";
 
 const NAME = "raiden-dev";
 
@@ -98,6 +99,37 @@ const saved = Schema.decodeUnknownSync(App)(
 
 process.stdout.write(`Access app ${NAME} ${found === undefined ? "created" : "updated"}\n`);
 
+const PreviewVars = Schema.Struct({ PREVIEW_SUFFIX: Schema.String });
+
+const previewOrigin = async () => {
+  const config = unstable_readConfig({ config: join(root, "wrangler.jsonc"), env: "dev" });
+
+  const host = `*${Schema.decodeUnknownSync(PreviewVars)(config.vars).PREVIEW_SUFFIX}`;
+
+  const name = `${NAME}-preview`;
+
+  const existing = apps.result.find((each) => each.name === name)?.id;
+
+  const bypass = JSON.stringify({
+    type: "self_hosted",
+    name,
+    domain: host,
+    destinations: [{ type: "public", uri: host }],
+    session_duration: "24h",
+    policies: [{ decision: "bypass", include: [{ everyone: {} }] }],
+  });
+
+  await (existing === undefined
+    ? call("POST", "/access/apps", bypass)
+    : call("PUT", `/access/apps/${existing}`, bypass));
+
+  process.stdout.write(
+    `Access app ${name} ${existing === undefined ? "created" : "updated"}: ${host} bypasses Access; the Worker's signed preview link and cookie gate it\n`,
+  );
+};
+
+await previewOrigin();
+
 const teamOf = async () => {
   let foreign = false;
 
@@ -133,6 +165,9 @@ execFileSync(
       ACCESS_TEAM_DOMAIN: team,
       ACCESS_AUD: saved.result.aud,
       ACCESS_EMAILS: email,
+      PREVIEW_SECRET: Array.from(crypto.getRandomValues(new Uint8Array(32)), (byte) =>
+        byte.toString(16).padStart(2, "0"),
+      ).join(""),
     }),
     stdio: ["pipe", "inherit", "inherit"],
   },

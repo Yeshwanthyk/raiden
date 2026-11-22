@@ -3,8 +3,9 @@ import type { WorkspaceRegisteredBackend } from "@cloudflare/computer";
 import { createGitClient } from "@cloudflare/computer/git";
 import { createPiTools } from "@cloudflare/computer/tools/pi-ai";
 import type { ToolRegistration } from "@earendil-works/pi-durable";
+import { ROOT } from "./root.ts";
 
-export const ROOT = "/workspace";
+export { ROOT } from "./root.ts";
 
 export const REPLAY_SAFE = new Set(["read", "ls", "find", "grep", "write", "delete"]);
 

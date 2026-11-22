@@ -9,6 +9,7 @@ import { Ui } from "../session/state.ts";
 import type { ShipAction } from "../session/state.ts";
 import { Changes } from "./changes.tsx";
 import { Preview } from "./preview.tsx";
+import { SandboxChip, useSandbox } from "./sandbox.tsx";
 import { ToolRow } from "./tools.tsx";
 import { useLive } from "./live.ts";
 import { LostLogin, ModelPicker } from "./model-picker.tsx";
@@ -280,9 +281,20 @@ export const Chat = ({ session }: { session: string }) => {
 
   const model = view === undefined ? Option.none() : transcript(view);
 
-  const serving = Option.exists(model, (value) =>
-    value.lines.some((line) => line.tool?.name === "serve" && !line.tool.failed),
-  );
+  const settled = Option.match(model, {
+    onNone: () => 0,
+    onSome: (value) => value.lines.filter((line) => line.tool?.running === false).length,
+  });
+
+  const moment = `${settled}:${row?.ui._tag ?? ""}:${row?.rev ?? ""}`;
+
+  const sandbox = useSandbox(endpoint, moment);
+
+  const serving =
+    (sandbox.status?.servers.length ?? 0) > 0 ||
+    Option.exists(model, (value) =>
+      value.lines.some((line) => line.tool?.name === "serve" && !line.tool.failed),
+    );
 
   useEffect(() => {
     thread.current?.scrollTo({ top: thread.current.scrollHeight });
@@ -386,7 +398,9 @@ export const Chat = ({ session }: { session: string }) => {
           })}
         </div>
         {panel === "changes" ? <Changes endpoint={endpoint} rev={row?.rev} /> : null}
-        {panel === "preview" ? <Preview endpoint={endpoint} /> : null}
+        {panel === "preview" ? (
+          <Preview endpoint={endpoint} servers={sandbox.status?.servers} />
+        ) : null}
       </div>
       <div className="composer-wrap">
         {(note ?? attachments.failure) === undefined ? null : (
@@ -412,6 +426,13 @@ export const Chat = ({ session }: { session: string }) => {
           />
           <div className="composer-bar">
             <ModelPicker endpoint={endpoint} view={view} onError={setNote} />
+            <SandboxChip
+              endpoint={endpoint}
+              status={sandbox.status}
+              running={row?.ui._tag === "running_command"}
+              onStatus={sandbox.setStatus}
+              onError={setNote}
+            />
             <label className="composer-tool" aria-label="Attach">
               +
               <input
