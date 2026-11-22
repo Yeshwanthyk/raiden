@@ -1,0 +1,35 @@
+title A container command and the Workspace lock
+sub I2: file edits wait for the command; its changes come back once and never over a newer edit
+
+== graph A container command
+view: states
+tone free: Files editable
+tone held: Files wait
+tone harm: Edit lost
+[*] -> idle
+group cmd: One container command
+idle: Ready: file tools write {free}
+taken: Lock taken, exec_started logged {held}
+running: Running in the container, copy pushed {held}
+ended: Command ended, pulling changes back {held}
+failed: Command failed, settling {held}
+cut: Session restarted under the command {held}
+group end
+overwritten: A file edit is overwritten by the container's older copy {harm}
+  fails: NoLostWrite
+idle -> taken: container tool takes the lock
+taken -> running: push, then spawn
+running -> ended: exit, post-command pull
+ended -> idle: finalizer, exec_ended
+taken -> failed: push or spawn throws
+running -> failed: stream throws
+failed -> idle: settle, exec_ended
+taken -> cut: DO restarts
+running -> cut: DO restarts
+ended -> cut: DO restarts
+failed -> cut: DO restarts
+cut -> idle: exec_deadline reconcile
+tests: idle > taken > running > ended => idle | run the tests | The tests run in the container, their changes come back, and file tools write again.
+broken: idle > taken > failed => idle | push fails | The command never starts; the lock frees and nothing comes back.
+dropped: idle > taken > running > failed => idle | connection drops | The stream breaks; settle pulls what the command changed, then frees the lock.
+restart: idle > taken > running > cut => idle | deploy mid-command | The session restarts; reconcile kills the command, pulls, restarts the container, and frees the lock.

@@ -18,6 +18,7 @@
   },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Session", "Home"] }],
   "ai": { "binding": "AI", "remote": true },
+  "worker_loaders": [{ "binding": "LOADER" }],
   "browser": { "binding": "BROWSER", "remote": true },
   "r2_buckets": [{ "binding": "FILES", "bucket_name": "raiden-files" }],
   "observability": { "enabled": true },
@@ -41,6 +42,18 @@
           { "name": "Home", "class_name": "Home" },
         ],
       },
+      "worker_loaders": [{ "binding": "LOADER" }],
+      "containers": [
+        {
+          "class_name": "Session",
+          "scheduling_policy": "durable_object",
+          "images": {
+            "app": {
+              "image": "registry.cloudflare.com/raiden/sandbox@sha256:1d4ccde091d3e279f59db3da9f06b5cd9b70104d4cb3270949d4a19f76244fff",
+            },
+          },
+        },
+      ],
     },
     "prod": {
       "name": "raiden",
@@ -54,6 +67,7 @@
           { "name": "Home", "class_name": "Home" },
         ],
       },
+      "worker_loaders": [{ "binding": "LOADER" }],
     },
   },
 }

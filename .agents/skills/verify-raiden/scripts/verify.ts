@@ -64,7 +64,11 @@ const evidence = join(root, "work", "verify", `${stamp}-${process.pid}`);
 
 const session = `verify-${stamp.toLowerCase()}-${process.pid}`;
 
-const { values } = parseArgs({ options: { stage: { type: "string" } } });
+const { values } = parseArgs({
+  options: { stage: { type: "string" }, only: { type: "string" } },
+});
+
+const everything = values.only !== "exec";
 
 const Health = Schema.Struct({
   name: Schema.Literal("raiden"),
@@ -113,6 +117,18 @@ const PROMPTS = {
 } as const;
 
 const STAGE = "raiden-dev";
+
+const EXEC_TURN = 600_000;
+
+const MARKER = `Raiden preview ${process.pid}`;
+
+const EXEC_PROMPTS = {
+  shell: "Use the shell tool to run ls in /workspace, then tell me what it printed.",
+  tests: "Run the tests.",
+  after: "Use the container tool to run exactly this: stat -c %Y /proc/1 && cat package.json",
+  serve: "Start the dev server.",
+  edit: `With the edit tool, change the title in index.html to "${MARKER}". Leave the dev server running.`,
+} as const;
 
 const Built = Schema.fromJsonString(Schema.Struct({ name: Schema.String }));
 
@@ -1210,6 +1226,22 @@ const repoSteps = async (
   }
 };
 
+const vaultWrite = async (base: string, headers: Record<string, string>) => {
+  const token = await githubToken();
+
+  await check("vault-write", async () => {
+    if (token === undefined) {
+      return { ok: false, detail: { error: "gh auth token printed nothing" } };
+    }
+
+    const status = await storeGithubToken({ base, headers }, token);
+
+    return { ok: status.github === "active", detail: { status } };
+  });
+
+  return token;
+};
+
 const keychain = (service: string) =>
   new Promise<string | undefined>((resolve) => {
     execFile(
@@ -1673,17 +1705,7 @@ const drive = async (
     return { ok: response.status === 403, detail: { status: response.status } };
   });
 
-  const token = await githubToken();
-
-  await check("vault-write", async () => {
-    if (token === undefined) {
-      return { ok: false, detail: { error: "gh auth token printed nothing" } };
-    }
-
-    const status = await storeGithubToken({ base, headers }, token);
-
-    return { ok: status.github === "active", detail: { status } };
-  });
+  const token = await vaultWrite(base, headers);
 
   await pickerSteps(base, headers, cookies, fixture, token);
   await chatSteps(base, headers, cookies, fixture);
@@ -1727,6 +1749,223 @@ const drive = async (
   await repoSteps(base, headers, cookies, fixture, token);
   await mediaSteps({ base, headers, cookies, fixture, evidence, check, turn: TURN });
   await modelSteps(base, headers, cookies, fixture, token);
+};
+
+const ranIn = (model: Transcript, name: string) =>
+  model.lines.flatMap((line) =>
+    line.tool?.name === name
+      ? [
+          {
+            command: line.text,
+            exit: line.tool.exit ?? null,
+            failed: line.tool.failed,
+            output: line.tool.output.slice(-600),
+          },
+        ]
+      : [],
+  );
+
+const turnOf = async (view: ReturnType<typeof watchView>, endpoint: Endpoint, text: string) => {
+  await submit(endpoint, text, `verify-exec-${process.pid}-${text.length}-${Date.now()}`);
+
+  return view.until(
+    `"${text}" to settle`,
+    (model) => usersSaying(model, text) > 0 && settled(model),
+    EXEC_TURN,
+  );
+};
+
+const sandbox = async (endpoint: Endpoint, action: string) => {
+  const response = await fetch(`${endpoint.base}/api/sessions/${endpoint.session}/sandbox`, {
+    method: "POST",
+    headers: { ...endpoint.headers, "content-type": "application/json" },
+    body: JSON.stringify({ action }),
+  });
+
+  return { status: response.status, body: (await response.text()).slice(0, 200) };
+};
+
+const preview = async (endpoint: Endpoint) => {
+  const response = await fetch(`${endpoint.base}/api/sessions/${endpoint.session}/preview/5173/`, {
+    headers: endpoint.headers,
+  });
+
+  return { status: response.status, html: await response.text() };
+};
+
+const shellSteps = async (base: string, fixture: string) => {
+  const endpoint = { base, session: `${session}-shell`, headers: {} };
+  const view = watchView(endpoint);
+
+  try {
+    await check("shell-runs", async () => {
+      await createSession(
+        { base, headers: {} },
+        { id: endpoint.session, repo: fixture, text: EXEC_PROMPTS.shell },
+        `verify-shell-${process.pid}`,
+      );
+
+      const model = await view.until(
+        "the shell turn to settle",
+        (each) => usersSaying(each, EXEC_PROMPTS.shell) > 0 && settled(each),
+        EXEC_TURN,
+      );
+      const runs = ranIn(model, "shell");
+
+      return {
+        ok: runs.some((each) => each.exit === 0 && each.output.includes("package.json")),
+        detail: { runs, container: ranIn(model, "container").length },
+      };
+    });
+
+    await check("no-container-here", async () => {
+      const stop = await sandbox(endpoint, "stop");
+      const shown = await preview(endpoint);
+
+      return {
+        ok: stop.status === 404 && shown.status === 404,
+        detail: { stop, preview: { status: shown.status, body: shown.html.slice(0, 200) } },
+      };
+    });
+  } finally {
+    view.close();
+  }
+};
+
+const containerSteps = async (
+  base: string,
+  headers: Record<string, string>,
+  cookies: ReadonlyArray<Cookie>,
+  fixture: string,
+) => {
+  const endpoint = { base, session: `${session}-exec`, headers };
+  const view = watchView(endpoint);
+  const browser = await chromium.launch();
+
+  try {
+    const context = await browser.newContext({
+      extraHTTPHeaders: headers,
+      viewport: { width: 1280, height: 800 },
+    });
+
+    await context.addCookies([...cookies]);
+
+    const page = await context.newPage();
+
+    await check("container-tests", async () => {
+      await createSession(
+        { base, headers },
+        { id: endpoint.session, repo: fixture, text: EXEC_PROMPTS.tests },
+        `verify-exec-${process.pid}`,
+      );
+      await page.goto(`${base}/s/${endpoint.session}`);
+
+      const pill = await page
+        .locator('.session-state[data-state="running_command"]')
+        .waitFor({ timeout: EXEC_TURN })
+        .then(
+          () => true,
+          () => false,
+        );
+
+      const live = await page
+        .locator('.tool[data-tool="container"][data-running] .tool-output')
+        .first()
+        .waitFor({ timeout: EXEC_TURN })
+        .then(
+          () => true,
+          () => false,
+        );
+
+      if (pill) {
+        await page.screenshot({ path: join(evidence, "container-running.png") });
+      }
+
+      const model = await view.until(
+        "the tests to finish",
+        (each) => usersSaying(each, EXEC_PROMPTS.tests) > 0 && settled(each),
+        EXEC_TURN,
+      );
+      const runs = ranIn(model, "container");
+
+      await page.screenshot({ path: join(evidence, "container-tests.png") });
+
+      return {
+        ok:
+          pill &&
+          live &&
+          runs.some((each) => each.exit === 0 && /\btest\b|vitest/u.test(each.command)),
+        detail: { pill, live, runs, answer: answerAfter(model, EXEC_PROMPTS.tests) },
+      };
+    });
+
+    await check("container-restart", async () => {
+      const stoppedAt = Math.floor(Date.now() / 1000);
+      const stop = await sandbox(endpoint, "stop");
+      const model = await turnOf(view, endpoint, EXEC_PROMPTS.after);
+      const runs = ranIn(model, "container");
+      const last = runs.at(-1);
+      const started = Number(last?.output.match(/^\s*(\d{9,})/u)?.[1] ?? 0);
+
+      return {
+        ok:
+          stop.status === 200 &&
+          last?.exit === 0 &&
+          started >= stoppedAt &&
+          last.output.includes('"name": "raiden-fixture"'),
+        detail: { stop, stoppedAt, started, last: last ?? null },
+      };
+    });
+
+    await check("serve-preview", async () => {
+      const served = await turnOf(view, endpoint, EXEC_PROMPTS.serve);
+      const serves = ranIn(served, "serve");
+      const before = await preview(endpoint);
+      const edited = await turnOf(view, endpoint, EXEC_PROMPTS.edit);
+      const after = await preview(endpoint);
+
+      await page.reload();
+      await page.getByRole("button", { name: "Preview", exact: true }).click();
+
+      const frame = page.frameLocator(".preview-frame");
+      const shown = await frame
+        .locator("#root h1")
+        .waitFor({ timeout: 90_000 })
+        .then(
+          () => true,
+          () => false,
+        );
+
+      await page.screenshot({ path: join(evidence, "serve-preview.png") });
+
+      return {
+        ok:
+          serves.some((each) => !each.failed) &&
+          before.status === 200 &&
+          !before.html.includes(MARKER) &&
+          after.status === 200 &&
+          after.html.includes(`<title>${MARKER}</title>`) &&
+          shown,
+        detail: {
+          serves,
+          containers: ranIn(served, "container"),
+          before: {
+            status: before.status,
+            title: before.html.match(/<title>[^<]*<\/title>/u)?.[0] ?? null,
+          },
+          after: {
+            status: after.status,
+            title: after.html.match(/<title>[^<]*<\/title>/u)?.[0] ?? null,
+          },
+          edits: ranIn(edited, "edit").length,
+          shown,
+        },
+      };
+    });
+  } finally {
+    view.close();
+    await browser.close();
+  }
 };
 
 const restartMidTurn = (base: string, fixture: string, restart: () => Promise<void>) =>
@@ -2135,9 +2374,18 @@ const local = async () => {
     if (await ready(base, current)) {
       const fixture = await fixtureRepo();
 
-      await drive(base, {}, [], fixture);
-      await restartMidTurn(base, fixture, restart);
-      skip("redeploy-mid-turn", "only a stage is redeployed");
+      if (everything) {
+        await drive(base, {}, [], fixture);
+      } else {
+        await vaultWrite(base, {});
+      }
+
+      await shellSteps(base, fixture);
+
+      if (everything) {
+        await restartMidTurn(base, fixture, restart);
+        skip("redeploy-mid-turn", "only a stage is redeployed");
+      }
     } else {
       record("launch", false, { error: "pnpm dev never answered /api/health; see dev.log" });
     }
@@ -2154,6 +2402,8 @@ const local = async () => {
   }
 };
 
+if (everything) {
+}
 const staged = async (stage: string) => {
   const url = process.env["RAIDEN_URL"];
 
@@ -2200,14 +2450,25 @@ const staged = async (stage: string) => {
 
   const fixture = await fixtureRepo();
 
-  await drive(
+  if (everything) {
+    await drive(
+      base,
+      { "cf-access-token": token },
+      [{ name: "CF_Authorization", value: token, url: base }],
+      fixture,
+    );
+  }
+
+  await containerSteps(
     base,
     { "cf-access-token": token },
     [{ name: "CF_Authorization", value: token, url: base }],
     fixture,
   );
-  skip("restart-mid-turn", "a stage cannot be killed from here; redeploy-mid-turn covers it");
-  await redeployMidTurn(base, { "cf-access-token": token }, fixture);
+  if (everything) {
+    skip("restart-mid-turn", "a stage cannot be killed from here; redeploy-mid-turn covers it");
+    await redeployMidTurn(base, { "cf-access-token": token }, fixture);
+  }
 };
 
 if (values.stage === undefined) {

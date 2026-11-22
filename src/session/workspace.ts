@@ -1,4 +1,5 @@
 import { Workspace } from "@cloudflare/computer";
+import type { WorkspaceRegisteredBackend } from "@cloudflare/computer";
 import { createGitClient } from "@cloudflare/computer/git";
 import { createPiTools } from "@cloudflare/computer/tools/pi-ai";
 import type { ToolRegistration } from "@earendil-works/pi-durable";
@@ -11,8 +12,13 @@ const WRITERS = new Set(["write", "edit", "delete"]);
 
 const LOCKED = [{ type: "text", text: "The workspace is locked while a ship commits." }] as const;
 
-export const openWorkspace = (storage: DurableObjectStorage, fetcher: typeof fetch) =>
+export const openWorkspace = (
+  storage: DurableObjectStorage,
+  fetcher: typeof fetch,
+  backends: ReadonlyArray<WorkspaceRegisteredBackend> = [],
+) =>
   new Workspace({
+    backends: [...backends],
     storage: {
       sql: { exec: (query, ...bindings) => storage.sql.exec(query, ...bindings) },
       transactionSync: (closure) => storage.transactionSync(closure),

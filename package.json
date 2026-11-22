@@ -14,7 +14,7 @@
     "fmt:check": "oxfmt --disable-nested-config --check .",
     "lint": "pnpm -s types && oxlint --disable-nested-config && pnpm -s vendor:check",
     "vendor:check": "node --experimental-strip-types --no-warnings scripts/check-vendor.ts",
-    "typecheck": "pnpm -s types && tsc -p tsconfig.json && tsc -p .agents/skills/verify-raiden/scripts && tsc -p deploy",
+    "typecheck": "pnpm -s types && tsc -p tsconfig.json && tsc -p .agents/skills/verify-raiden/scripts && tsc -p deploy && tsc -p cli && tsc -p formal",
     "verify": "node --experimental-strip-types --no-warnings .agents/skills/verify-raiden/scripts/verify.ts",
     "test": "vitest run",
     "check": "pnpm -s fmt:check && pnpm -s lint && pnpm -s typecheck && pnpm -s test"
@@ -32,6 +32,7 @@
     "@tanstack/react-router": "1.170.46",
     "agents": "0.34.0",
     "effect": "4.1.5",
+    "just-bash": "^3.6.1",
     "react": "19.3.1",
     "react-dom": "19.3.1"
   },
