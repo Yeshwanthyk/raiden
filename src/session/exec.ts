@@ -26,6 +26,8 @@ export const SETTLE = 20_000;
 
 const TAIL = 40;
 
+const LINE = 400;
+
 export const PREVIEW_PORT = 5173;
 
 const Args = Schema.Struct({
@@ -86,6 +88,7 @@ export type Runner = (command: string, options: RunOptions) => Promise<Run>;
 export type Box = {
   readonly exec: Runner;
   readonly kill: (exec: string) => Promise<void>;
+  readonly installed: (cwd: string) => Promise<boolean>;
   readonly push: () => Promise<number>;
   readonly pull: (signal: AbortSignal) => Promise<number>;
   readonly destroy: () => Promise<void>;
@@ -106,6 +109,11 @@ export type Server = {
   readonly state: "serving" | "stopped";
   readonly tail: ReadonlyArray<string>;
 };
+
+type Start =
+  | { readonly kind: "lost" }
+  | { readonly kind: "bare" }
+  | { readonly kind: "started"; readonly run: Run };
 
 type Live = {
   readonly started: number;
@@ -169,15 +177,7 @@ export const runnerOf = (workspace: Workspace, backend: string) => {
   return runner;
 };
 
-export const boxOf = (workspace: Workspace, container: Pick<Box, "destroy" | "fetchPort">) =>
-  ({
-    exec: runnerOf(workspace, CONTAINER),
-    kill: async (exec) => workspace.runtime.killExec(exec, { backend: CONTAINER }),
-    push: async () => synced(workspace.push(CONTAINER)),
-    pull: async (signal) => synced(workspace.pull(CONTAINER), signal),
-    destroy: container.destroy,
-    fetchPort: container.fetchPort,
-  }) satisfies Box;
+const INSTALLED = "test ! -f package.json || test -d node_modules";
 
 const drain = async (run: Run, api: Output) => {
   const codes: Array<number> = [];
@@ -192,6 +192,23 @@ const drain = async (run: Run, api: Output) => {
 
   return codes.at(-1) ?? -1;
 };
+
+const SILENT: Output = { output: () => undefined };
+
+export const boxOf = (workspace: Workspace, container: Pick<Box, "destroy" | "fetchPort">) =>
+  ({
+    exec: runnerOf(workspace, CONTAINER),
+    kill: async (exec) => workspace.runtime.killExec(exec, { backend: CONTAINER }),
+    installed: async (cwd) =>
+      (await drain(
+        await runnerOf(workspace, CONTAINER)(INSTALLED, { cwd, timeoutMs: CHECK }),
+        SILENT,
+      )) === 0,
+    push: async () => synced(workspace.push(CONTAINER)),
+    pull: async (signal) => synced(workspace.pull(CONTAINER), signal),
+    destroy: container.destroy,
+    fetchPort: container.fetchPort,
+  }) satisfies Box;
 
 const finish = (api: Output, code: number, backend: string) => {
   api.output(`\n[exit ${code}]`);
@@ -236,9 +253,30 @@ export const settle = async (box: Box, exec: string, ms: number) => {
 
   stop.abort();
   await box.destroy();
-  await pull;
+  await within(pull, ms).catch(() => false);
 
   const outcome: typeof ExecOutcome.Type = "lost";
+
+  return outcome;
+};
+
+export type Pushed = "pushed" | "busy" | "lost";
+
+export const pushed = async (box: Pick<Box, "push" | "destroy">, ms: number) => {
+  const landed = box.push().then(
+    () => true,
+    () => false,
+  );
+
+  if (await within(landed, ms).catch(() => false)) {
+    const outcome: Pushed = "pushed";
+
+    return outcome;
+  }
+
+  await box.destroy();
+
+  const outcome: Pushed = "lost";
 
   return outcome;
 };
@@ -298,22 +336,28 @@ export const lockHost = (
       ),
   };
 
-  const preview = async (push: () => Promise<number>) =>
+  const preview = async (box: Pick<Box, "push" | "destroy">, ms: number) =>
     chain(async () => {
       if (!Decision.guards.go(log.decide(Command.cases.preview.make({})))) {
-        return false;
+        const busy: Pushed = "busy";
+
+        return busy;
       }
 
-      await push();
-
-      return true;
+      return pushed(box, ms);
     });
 
   return { host, preview };
 };
 
-const tailOf = (lines: ReadonlyArray<string>, text: string) =>
-  [...lines, ...text.split("\n").filter((line) => line !== "")].slice(-TAIL);
+export const tailOf = (lines: ReadonlyArray<string>, text: string) =>
+  [
+    ...lines,
+    ...text
+      .split("\n")
+      .filter((line) => line !== "")
+      .map((line) => (line.length > LINE ? `${line.slice(0, LINE)}…` : line)),
+  ].slice(-TAIL);
 
 const LOST =
   "its changes could not all be pulled back; the container restarted, so files it changed may be missing from the Workspace";
@@ -345,19 +389,25 @@ export const createExecTools = (
   };
 
   const keep = async (port: number, server: Run) => {
+    const codes: Array<number> = [];
+
     for await (const event of server.events()) {
       const known = served.get(port);
 
       if (known?.run !== server) {
-        return;
+        return codes.at(-1) ?? -1;
       }
 
-      if (event.name !== "exit") {
+      if (event.name === "exit") {
+        codes.push(event.code);
+      } else {
         served.set(port, { ...known, tail: tailOf(known.tail, event.value) });
       }
     }
 
     stopped(port, server);
+
+    return codes.at(-1) ?? -1;
   };
 
   const shell = async (call: Call, api: Output, signal: AbortSignal | undefined) => {
@@ -460,6 +510,8 @@ export const createExecTools = (
 
       const base = previewBase(host.session, port);
 
+      const cwd = directory(call.cwd);
+
       const before = served.get(port);
 
       const started = await host.serve(async () => {
@@ -468,28 +520,64 @@ export const createExecTools = (
           await before.run.kill().catch(() => undefined);
         }
 
-        await box.push();
+        if ((await pushed(settled, ms)) === "lost") {
+          const start: Start = { kind: "lost" };
 
-        return box.exec(call.command, { cwd: directory(call.cwd), base });
+          return start;
+        }
+
+        if (!(await box.installed(cwd).catch(() => true))) {
+          const start: Start = { kind: "bare" };
+
+          return start;
+        }
+
+        const start: Start = { kind: "started", run: await box.exec(call.command, { cwd, base }) };
+
+        return start;
       });
 
       if (Option.isNone(started)) {
         return refusal("A command holds the workspace; start the server when it ends.");
       }
 
-      const server = started.value;
+      if (started.value.kind === "lost") {
+        return refusal(
+          `The files did not reach the container in ${ms / 1000}s, so raiden restarted it. Serve again.`,
+        );
+      }
+
+      if (started.value.kind === "bare") {
+        return refusal(
+          `${cwd} has a package.json but no node_modules. Packages installed in the container are lost when it restarts, and it has restarted since the last install. Run npm install there with the container tool, then serve again.`,
+        );
+      }
+
+      const server = started.value.run;
 
       served.set(port, { port, command: call.command, state: "serving", tail: [], run: server });
-      void keep(port, server).catch(() => stopped(port, server));
 
-      const answer = await within(box.fetchPort(port, new Request(`http://localhost${base}`)), ms)
-        .then((response) => `answers ${response.status}`)
-        .catch(() => "does not answer yet");
+      const ended = keep(port, server).catch(() => {
+        stopped(port, server);
+
+        return -1;
+      });
+
+      const answer = await within(
+        Promise.race([
+          box.fetchPort(port, new Request(`http://localhost${base}`)).then(
+            (response) => `answers ${response.status}`,
+            async () => Promise.withResolvers<string>().promise,
+          ),
+          ended.then((code) => `never answered: the server exited ${code}`),
+        ]),
+        ms,
+      ).catch(() => "does not answer yet");
 
       const tail = served.get(port)?.tail ?? [];
 
       const last =
-        answer === "does not answer yet" && tail.length > 0
+        !answer.startsWith("answers") && tail.length > 0
           ? `\nLast output:\n${tail.join("\n")}`
           : "";
 
@@ -539,7 +627,7 @@ export const createExecTools = (
       return outcome;
     };
 
-    return { run, serve, deadline, expire, destroy };
+    return { run, serve, deadline, expire, destroy, push: box.push };
   };
 
   const container = Option.map(backends.container, (each) => ({

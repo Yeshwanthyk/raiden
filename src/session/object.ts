@@ -954,7 +954,9 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
       return refuse("Open the preview from raiden.", 403);
     }
 
-    if (Option.isNone(this.#box)) {
+    const container = this.#execs.container;
+
+    if (Option.isNone(container)) {
       return refuse("This stage has no containers.", 404);
     }
 
@@ -965,10 +967,17 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
     const dest = request.headers.get("Sec-Fetch-Dest");
 
     if (dest === null || NAVIGATION.has(dest)) {
-      const pushed = await this.#lock.preview(this.#box.value.push);
+      const pushed = await this.#lock.preview(container.value, SETTLE);
 
-      if (!pushed) {
+      if (pushed === "busy") {
         return refuse("A command holds the workspace; the preview opens when it ends.", 409);
+      }
+
+      if (pushed === "lost") {
+        return refuse(
+          "The latest files did not reach the container in time, so raiden restarted it; reload the preview.",
+          503,
+        );
       }
     }
 

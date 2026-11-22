@@ -1,7 +1,7 @@
 import { describe, expect, it } from "@effect/vitest";
 import { Option } from "effect";
 import type { Box, Run, RunEvent, RunOptions } from "./exec.ts";
-import { DEADLINE, GRACE, createExecTools, lockHost } from "./exec.ts";
+import { DEADLINE, GRACE, createExecTools, lockHost, tailOf } from "./exec.ts";
 import { decide, fold } from "./fold.ts";
 import type { Observed, State } from "./state.ts";
 import { Command, Decision, Event, initial } from "./state.ts";
@@ -78,9 +78,17 @@ const stream = (id: string) => {
   };
 };
 
-type Pull = "lands" | "fails" | "hangs";
+type Pull = "lands" | "fails" | "hangs" | "stuck";
 
-const world = (options: { readonly pull?: Pull; readonly exec?: "throws" } = {}) => {
+const world = (
+  options: {
+    readonly pull?: Pull;
+    readonly push?: "hangs";
+    readonly exec?: "throws";
+    readonly modules?: "missing";
+    readonly port?: "silent";
+  } = {},
+) => {
   let state: State = ready;
 
   const steps: Array<string> = [];
@@ -121,8 +129,17 @@ const world = (options: { readonly pull?: Pull; readonly exec?: "throws" } = {})
     kill: async (exec) => {
       steps.push(`kill:${exec}`);
     },
+    installed: async (cwd) => {
+      steps.push(`installed:${cwd}`);
+
+      return options.modules !== "missing";
+    },
     push: async () => {
       steps.push("push");
+
+      if (options.push === "hangs") {
+        await Promise.withResolvers<never>().promise;
+      }
 
       return 1;
     },
@@ -131,6 +148,10 @@ const world = (options: { readonly pull?: Pull; readonly exec?: "throws" } = {})
 
       if (options.pull === "fails") {
         throw new Error("ESYNC");
+      }
+
+      if (options.pull === "stuck") {
+        await Promise.withResolvers<never>().promise;
       }
 
       if (options.pull === "hangs") {
@@ -146,7 +167,8 @@ const world = (options: { readonly pull?: Pull; readonly exec?: "throws" } = {})
     destroy: async () => {
       steps.push("destroy");
     },
-    fetchPort: async () => new Response("ok"),
+    fetchPort: async () =>
+      options.port === "silent" ? Promise.withResolvers<Response>().promise : new Response("ok"),
   };
 
   const tools = createExecTools(lock.host, {
@@ -259,6 +281,21 @@ describe("container tool", () => {
     ]);
   });
 
+  it("releases as lost when an aborted pull still never ends", async () => {
+    const at = world({ pull: "stuck" });
+
+    const running = at.sandbox.run({ command: "npm test" }, "e1", at.api, undefined);
+
+    await drained();
+    at.runs[0]?.exit(0);
+
+    const result = await running;
+
+    expect(result.isError).toBe(true);
+    expect(at.steps.slice(2)).toEqual(["kill:e1", "pull", "destroy", "release:lost"]);
+    expect(at.lock.host.writable()).toBe(true);
+  });
+
   it("settles and releases when the command throws", async () => {
     const at = world({ exec: "throws" });
 
@@ -327,7 +364,9 @@ describe("lock while a container command runs", () => {
     expect(shell.isError).toBe(true);
     expect(at.steps.some((step) => step.startsWith("shell:"))).toBe(false);
     expect(Decision.guards.append(at.asks(Command.cases.ship.make({ key: "ship" })))).toBe(false);
-    expect(await at.lock.preview(async () => 1)).toBe(false);
+    expect(await at.lock.preview({ push: async () => 1, destroy: async () => undefined }, 20)).toBe(
+      "busy",
+    );
     expect(text(await at.sandbox.serve({ command: "npx vite" }))).toContain("holds the workspace");
 
     at.runs[0]?.exit(0);
@@ -342,15 +381,21 @@ describe("lock while a container command runs", () => {
 
     const push = Promise.withResolvers<number>();
 
-    const previewing = at.lock.preview(async () => {
-      at.steps.push("push-start");
+    const previewing = at.lock.preview(
+      {
+        push: async () => {
+          at.steps.push("push-start");
 
-      const pushed = await push.promise;
+          const pushed = await push.promise;
 
-      at.steps.push("push-landed");
+          at.steps.push("push-landed");
 
-      return pushed;
-    });
+          return pushed;
+        },
+        destroy: async () => undefined,
+      },
+      1000,
+    );
 
     const running = at.sandbox.run({ command: "npm test" }, "e1", at.api, undefined);
 
@@ -360,7 +405,7 @@ describe("lock while a container command runs", () => {
 
     push.resolve(1);
 
-    expect(await previewing).toBe(true);
+    expect(await previewing).toBe("pushed");
 
     await drained();
 
@@ -368,6 +413,26 @@ describe("lock while a container command runs", () => {
 
     at.runs[0]?.exit(0);
     await running;
+  });
+
+  it("destroys the container and frees the lock when a preview push never lands", async () => {
+    const at = world();
+
+    const steps: Array<string> = [];
+
+    const pushed = await at.lock.preview(
+      {
+        push: async () => Promise.withResolvers<number>().promise,
+        destroy: async () => {
+          steps.push("destroy");
+        },
+      },
+      20,
+    );
+
+    expect(pushed).toBe("lost");
+    expect(steps).toEqual(["destroy"]);
+    expect(await at.lock.host.take("e1", "npm test")).toBe(true);
   });
 
   it("logs exec_ended once when two settlers release the same command", async () => {
@@ -437,12 +502,56 @@ describe("serve", () => {
 
     const result = await at.sandbox.serve({ command: "npx vite" });
 
-    expect(at.steps).toEqual(["push", "serve:npx vite"]);
+    expect(at.steps).toEqual(["push", "installed:/workspace", "serve:npx vite"]);
     expect(text(result)).toContain("/api/sessions/s1/preview/5173/");
     expect(text(result)).toContain("answers 200");
     expect(at.tools.servers()).toEqual([
       { port: 5173, command: "npx vite", state: "serving", tail: [] },
     ]);
+  });
+
+  it("refuses to start a server whose packages the container lost", async () => {
+    const at = world({ modules: "missing" });
+
+    const result = await at.sandbox.serve({ command: "npx vite", cwd: "app" });
+
+    expect(at.steps).toEqual(["push", "installed:/workspace/app"]);
+    expect(text(result)).toContain("/workspace/app has a package.json but no node_modules");
+    expect(text(result)).toContain("Run npm install");
+    expect(at.tools.servers()).toEqual([]);
+  });
+
+  it("reports a server that exits before it answers, with its last output", async () => {
+    const at = world({ port: "silent" });
+
+    const serving = at.sandbox.serve({ command: "npx vite" });
+
+    await drained();
+    at.runs[0]?.say("Could not resolve '@vitejs/plugin-react'\n");
+    at.runs[0]?.exit(1);
+
+    const result = await serving;
+
+    expect(text(result)).toContain("never answered: the server exited 1");
+    expect(text(result)).toContain("Could not resolve '@vitejs/plugin-react'");
+    expect(at.tools.servers().map(({ state }) => state)).toEqual(["stopped"]);
+  });
+
+  it("destroys the container and starts nothing when the push never lands", async () => {
+    const at = world({ push: "hangs" });
+
+    const result = await at.sandbox.serve({ command: "npx vite" });
+
+    expect(at.steps).toEqual(["push", "destroy"]);
+    expect(text(result)).toContain("did not reach the container");
+    expect(at.lock.host.writable()).toBe(true);
+  });
+
+  it("caps each tail line", () => {
+    const [line] = tailOf([], `${"x".repeat(5000)}\n`);
+
+    expect(line).toHaveLength(401);
+    expect(line?.endsWith("…")).toBe(true);
   });
 
   it("keeps a bounded tail of the server's output", async () => {
