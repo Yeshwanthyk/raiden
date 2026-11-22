@@ -53,3 +53,10 @@ Deferred from the chunk 5 review:
 - Home's refresh backoff and sign-out rule are tested as pure functions only, not end to end.
 - `turn-chatgpt`, `turn-opencode-go`, `turn-anthropic` wait on the owner's logins on raiden-dev; `secrets-absent` on raiden-dev needs the redeploy.
 - Size: about 2,400 changed lines against the ~1,200 aim.
+
+Wave 3 (owner go, 2026-11-21): self-host for anyone (each person deploys to their own Cloudflare account), GitHub via `gh auth token` like scotty; end to end first, then Codex-desktop-level ease.
+
+- L. Launch: `raiden` CLI (init, login github, login chatgpt, doctor, destroy), install script, README, repo picker. Opus 5.5 high, branch `unit/L-launch`. Proof creates then destroys `raiden-try` on the owner's account (approved).
+- D. Ease-of-use design (Needs-you inbox, sidebar status, ⌘K, composer chips, run view) from the owner's reference. Fable 5.1 high, `docs/ui/` only, branch `unit/D-design`; a GPT-6 Astra challenge follows.
+- E. End-to-end dogfood on raiden-dev after chunk 4 merges and the owner's sign-ins; output is a ranked gap list.
+- Then chunk 7 (pull down) and building D's design, on a separate go.
