@@ -7,8 +7,10 @@ export { Session } from "./session/object.ts";
 
 export { GithubProxy } from "./github/proxy.ts";
 
+export { WorkspaceProxy, WorkspaceServiceProxy } from "@cloudflare/computer";
+
 const SESSION_PATH =
-  /^\/api\/sessions\/([A-Za-z0-9_-]{1,64})\/(?:ping|live|messages|changes|ship|retry)$/u;
+  /^\/api\/sessions\/([A-Za-z0-9_-]{1,64})\/(?:ping|live|messages|changes|ship|retry|sandbox|preview\/\d{2,5}(?:\/.*)?)$/u;
 
 const HOME_PATHS = new Set(["/api/live", "/api/sessions", "/api/vault", "/api/vault/github"]);
 

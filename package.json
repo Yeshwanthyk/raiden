@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "vite dev",
     "build": "vite build",
-    "deploy:dev": "CLOUDFLARE_ENV=dev vite build && wrangler deploy && node --experimental-strip-types --no-warnings deploy/access.ts",
+    "deploy:dev": "node --experimental-strip-types --no-warnings deploy/image.ts && CLOUDFLARE_ENV=dev vite build && wrangler deploy && node --experimental-strip-types --no-warnings deploy/access.ts",
     "deploy:prod": "CLOUDFLARE_ENV=prod vite build && wrangler deploy",
     "types": "wrangler types env.d.ts --include-runtime false --env-file /dev/null > /dev/null",
     "fmt": "oxfmt --disable-nested-config --write .",
@@ -29,6 +29,7 @@
     "@tanstack/react-router": "1.170.46",
     "agents": "0.34.0",
     "effect": "4.1.5",
+    "just-bash": "^3.6.1",
     "react": "19.3.1",
     "react-dom": "19.3.1"
   },

@@ -1,4 +1,6 @@
 import { DurableObject } from "cloudflare:workers";
+import { ContainerBackend, withWorkspaceContainer } from "@cloudflare/computer/backends/container";
+import { WorkerShellBackend } from "@cloudflare/computer/backends/worker-shell";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { createRegistry, Harness } from "@earendil-works/pi-durable";
 import type { ConversationWatch } from "@earendil-works/pi-durable";
@@ -14,10 +16,11 @@ import type { Transcript } from "../protocol/conversation.ts";
 import { IdempotencyKey, SubmitBody } from "../protocol/session.ts";
 import type { Changes, FrameOps } from "../protocol/session.ts";
 import { decide, fold, owed, publish, reconcile, view } from "./fold.ts";
+import { CONTAINER, SHELL, createExecTools, DEADLINE, settle, synced } from "./exec.ts";
 import { clone, commit, diff, inspect, push } from "./git.ts";
 import { openLog } from "./log.ts";
-import { Command, Decision, Event, Lock, Phase, Ship, Ui } from "./state.ts";
-import type { Observed, Published } from "./state.ts";
+import { Command, Decision, Event, Lock, Phase, SandboxAction, Ship, Ui } from "./state.ts";
+import type { ExecOutcome, Observed, Published } from "./state.ts";
 import { createWorkspaceTools, openWorkspace } from "./workspace.ts";
 
 const MODEL = "@cf/deepseek-ai/deepseek-v4.1-flash-1017";
@@ -87,6 +90,16 @@ const keyOf = Schema.decodeUnknownOption(IdempotencyKey);
 
 const bodyOf = Schema.decodeUnknownOption(Schema.fromJsonString(SubmitBody));
 
+const sandboxOf = Schema.decodeUnknownOption(
+  Schema.fromJsonString(Schema.Struct({ action: SandboxAction })),
+);
+
+const PREVIEW = /\/preview\/(\d{2,5})(?:\/|$)/u;
+
+const NAVIGATION = new Set(["document", "iframe"]);
+
+const DEADLINE_CHECK = 5000;
+
 export const READ_ONLY = "The live socket is read-only.";
 
 type Outgoing = Data.TaggedEnum<{
@@ -108,7 +121,7 @@ const receipt = (key: string, decision: Decision) =>
 
 type Live = { readonly watch: ConversationWatch; rev: number };
 
-export class Session extends DurableObject<Env> {
+export class Session extends withWorkspaceContainer(class extends DurableObject<Env> {}) {
   #ai = createAI({ binding: this.env.AI });
 
   #registry = createRegistry();
@@ -129,8 +142,57 @@ export class Session extends DurableObject<Env> {
 
   #log = openLog(this.ctx.storage.sql);
 
-  #workspace = openWorkspace(this.ctx.storage, async (input, init) =>
-    this.ctx.exports.GithubProxy({ props: { session: this.ctx.id.name ?? "" } }).fetch(input, init),
+  #binding = { binding: "Session", id: this.ctx.id.toString() };
+
+  #shell = new WorkerShellBackend({
+    id: SHELL,
+    loader: this.env.LOADER,
+    workspace: this.#binding,
+    ctx: this.ctx,
+  });
+
+  #container = Option.map(
+    Option.fromUndefinedOr(this.ctx.container),
+    () =>
+      new ContainerBackend({
+        id: CONTAINER,
+        container: () => this,
+        workspace: this.#binding,
+        egress: { mode: "direct" },
+        name: "app",
+        instance: "standard-2",
+        ignore: ["**/node_modules"],
+      }),
+  );
+
+  #workspace = openWorkspace(
+    this.ctx.storage,
+    async (input, init) =>
+      this.ctx.exports
+        .GithubProxy({ props: { session: this.ctx.id.name ?? "" } })
+        .fetch(input, init),
+    [this.#shell, ...Option.toArray(this.#container)],
+  );
+
+  #previews = Promise.resolve(0);
+
+  #execs = createExecTools(
+    this.#workspace,
+    {
+      session: this.ctx.id.name ?? "",
+      writable: () => Decision.guards.go(this.#decide(Command.cases.write.make({}))),
+      take: (exec, command) => this.#take(exec, command),
+      release: (exec, outcome) => this.#release(exec, outcome),
+      serving: () => Decision.guards.go(this.#decide(Command.cases.serve.make({ command: "" }))),
+    },
+    {
+      shell: this.#shell,
+      container: Option.map(this.#container, (backend) => ({
+        backend,
+        fetchPort: async (port: number, request: Request) =>
+          this.getWorkspaceContainer().fetchPort(port, request),
+      })),
+    },
   );
 
   #harness = new PiHarness({
@@ -155,9 +217,12 @@ export class Session extends DurableObject<Env> {
     this.#registry.install({
       name: "raiden",
       sections: [{ key: "preamble", render: () => PREAMBLE, tag: false }],
-      tools: createWorkspaceTools(this.#workspace, () =>
-        Decision.guards.go(this.#decide(Command.cases.write.make({}))),
-      ),
+      tools: [
+        ...createWorkspaceTools(this.#workspace, () =>
+          Decision.guards.go(this.#decide(Command.cases.write.make({}))),
+        ),
+        ...this.#execs.tools,
+      ],
     });
     this.#lifecycle.use(this.#harness);
   }
@@ -264,8 +329,42 @@ export class Session extends DurableObject<Env> {
     return { operationId: key, accepted: Decision.guards.append(decision) };
   }
 
+  async __getWorkspaceStub() {
+    await this.#workspace.ready();
+
+    return this.#workspace.stub();
+  }
+
+  #take(exec: string, command: string) {
+    const decision = this.#decide(Command.cases.exec.make({ exec, command }));
+
+    if (!Decision.guards.append(decision)) {
+      return false;
+    }
+
+    this.#log.append(decision.events, "exec", exec);
+    this.#publish();
+    void this.#kick();
+
+    return true;
+  }
+
+  #release(exec: string, outcome: typeof ExecOutcome.Type) {
+    const ended = Event.cases.exec_ended.make({ exec, outcome });
+
+    if (fold(this.#log.state(), ended) === this.#log.state()) {
+      return;
+    }
+
+    this.#log.append([ended], "exec", exec);
+    this.#publish();
+    void this.#inspect().then(() => this.#publish());
+  }
+
   async #kick() {
-    if (owed(this.#log.state()).length > 0 && this.#lifecycle.jobs.get(WORK) === undefined) {
+    const job = this.#lifecycle.jobs.get(WORK);
+
+    if (owed(this.#log.state()).length > 0 && (job === undefined || job.time > Date.now())) {
       await this.#lifecycle.jobs.push({ id: WORK, fn: WORK, time: Date.now(), singleflight: true });
     }
   }
@@ -387,11 +486,42 @@ export class Session extends DurableObject<Env> {
         "push",
       );
       await this.#inspect();
+    } else if (
+      job === "exec_deadline" &&
+      Phase.guards.ready(phase) &&
+      Lock.guards.exec(phase.lock)
+    ) {
+      const exec = phase.lock.exec;
+
+      const started = this.#execs.running.get(exec);
+
+      if (started !== undefined) {
+        if (Date.now() < started + DEADLINE) {
+          return started + DEADLINE;
+        }
+
+        await this.#workspace.runtime.killExec(exec, { backend: CONTAINER });
+
+        return Date.now() + DEADLINE_CHECK;
+      }
+
+      const outcome = await settle(this.#workspace, exec);
+
+      await this.ctx.container?.destroy().catch(() => undefined);
+      this.#log.append(
+        phase.recovering
+          ? reconcile(state, outcome)
+          : [Event.cases.exec_ended.make({ exec, outcome })],
+        "exec_deadline",
+      );
+      await this.#inspect();
     } else if (job === "reconcile") {
       this.#log.append(reconcile(state, "lost"), "reconcile");
     }
 
     this.#publish();
+
+    return undefined;
   }
 
   async onJob({ job }: LifecycleJobContext) {
@@ -403,12 +533,16 @@ export class Session extends DurableObject<Env> {
 
     if (job.id === WORK) {
       const stepped = await this.#step(id).then(
-        () => true,
-        () => false,
+        (at) => Option.some(at),
+        () => Option.none(),
       );
 
-      if (!stepped) {
+      if (Option.isNone(stepped)) {
         return { rescheduleAt: retryAt(job, Date.now()) };
+      }
+
+      if (stepped.value !== undefined) {
+        return { rescheduleAt: stepped.value };
       }
 
       return owed(this.#log.state()).length > 0 ? "yield" : undefined;
@@ -642,12 +776,73 @@ export class Session extends DurableObject<Env> {
     return new Response(null, { status: 101, webSocket: pair[0] });
   }
 
-  override async fetch(request: Request) {
-    await this.#lifecycle.start();
+  async #preview(request: Request, url: URL, port: number) {
+    if (Option.isNone(this.#container)) {
+      return refuse("This stage has no containers.", 404);
+    }
 
+    if (!Decision.guards.go(this.#decide(Command.cases.preview.make({})))) {
+      return refuse("A command holds the workspace; the preview opens when it ends.", 409);
+    }
+
+    const dest = request.headers.get("Sec-Fetch-Dest");
+
+    if (dest === null || NAVIGATION.has(dest)) {
+      this.#previews = this.#previews.then(
+        async () => synced(this.#workspace.push(CONTAINER)),
+        async () => synced(this.#workspace.push(CONTAINER)),
+      );
+      await this.#previews;
+    }
+
+    return this.getWorkspaceContainer().fetchPort(
+      port,
+      new Request(`http://container${url.pathname}${url.search}`, request),
+    );
+  }
+
+  async #sandbox(request: Request) {
+    const body = sandboxOf(await request.text());
+
+    if (Option.isNone(body)) {
+      return refuse('The body must be {"action": "stop" | "restart"}.', 400);
+    }
+
+    const decision = this.#decide(Command.cases.sandbox.make({ action: body.value.action }));
+
+    if (Decision.guards.refuse(decision)) {
+      return refuse(decision.reason, 409);
+    }
+
+    if (this.ctx.container === undefined) {
+      return refuse("This stage has no containers.", 404);
+    }
+
+    await this.ctx.container.destroy().catch(() => undefined);
+
+    return Response.json({ action: body.value.action, running: this.ctx.container.running });
+  }
+
+  override async fetch(request: Request) {
     const url = new URL(request.url);
 
+    if (url.pathname === "/api" && Option.isSome(this.#container)) {
+      return this.#container.value.handleFetch(request);
+    }
+
+    await this.#lifecycle.start();
+
     const post = request.method === "POST";
+
+    const preview = PREVIEW.exec(url.pathname);
+
+    if (preview !== null) {
+      return this.#preview(request, url, Number(preview[1]));
+    }
+
+    if (url.pathname.endsWith("/sandbox") && post) {
+      return this.#sandbox(request);
+    }
 
     if (url.pathname.endsWith("/live")) {
       return this.#live(request);
