@@ -56,7 +56,7 @@ Deferred from the chunk 5 review:
 
 Wave 3 (owner go, 2026-11-21): self-host for anyone (each person deploys to their own Cloudflare account), GitHub via `gh auth token` like scotty; end to end first, then Codex-desktop-level ease.
 
-- L. Launch: `raiden` CLI (init, login github, login chatgpt, doctor, destroy), install script, README, repo picker. Opus 5.5 high, branch `unit/L-launch`. Proof creates then destroys `raiden-try` on the owner's account (approved).
-- D. Ease-of-use design (Needs-you inbox, sidebar status, ⌘K, composer chips, run view) from the owner's reference. Fable 5.1 high, `docs/ui/` only, branch `unit/D-design`; a GPT-6 Astra challenge follows.
+- L. Launch: `raiden` CLI (init, login github, login chatgpt, doctor, destroy), install script, README, repo picker. Opus 5.5 high, branch `unit/L-launch`. Proof creates then destroys `raiden-try` on the owner's account (approved). Code at `7a6858a`; review: merge after fixes (destroy and init must only touch what raiden made; install.sh under curl; permissions; --json noise; size ~2,350 lines). Fixes queued after its live proof.
+- D. Ease-of-use design (Needs-you inbox, sidebar status, ⌘K, composer chips, run view) from the owner's reference. Fable 5.1 high, `docs/ui/` only, branch `unit/D-design`; a GPT-6 Astra challenge follows. Done: merged with the Astra fixes (`40cb902`); build order is create/send/stop → tool output + Ship → preview → ask/answer → Needs you → ⌘K. Its new states (question park, preview record, published summary) go into `docs/model.md` when built.
 - E. End-to-end dogfood on raiden-dev after chunk 4 merges and the owner's sign-ins; output is a ranked gap list.
 - Then chunk 7 (pull down) and building D's design, on a separate go.
