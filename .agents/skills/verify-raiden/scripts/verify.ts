@@ -114,6 +114,8 @@ const PROMPTS = {
   alpha: "In one sentence, explain what a lighthouse does.",
   beta: "Name two prime numbers greater than ten.",
   again: "Now say it again in five words.",
+  diagram:
+    "Reply with a one-line intro, then a Mermaid flowchart in a ```mermaid code block with three boxes: Idea --> Build --> Ship.",
   redeploy:
     "Do these one at a time, each with its own tool call: write the numbers from one to two hundred in words, one per line, to a.txt; then two hundred one to four hundred to b.txt; then four hundred one to six hundred to c.txt; then six hundred one to eight hundred to d.txt; then eight hundred one to one thousand to e.txt; then one thousand one to twelve hundred to f.txt. Then reply with the six file names.",
 } as const;
@@ -530,6 +532,36 @@ const chatSteps = async (
       return {
         ok: buttons === 0 && diff === "",
         detail: { session: name, buttons, diff, screenshot: "ship-hidden-clean.png" },
+      };
+    });
+
+    await check("chat-draws-diagram", async () => {
+      await page.goto(`${base}/`);
+
+      const drawn = await startSession(page, fixture, PROMPTS.diagram);
+
+      await settledIn(page, 1);
+
+      const answer = answers(page).last();
+      const shapes = await answer.locator(".diagram svg").count();
+      const failed = await answer.locator(".diagram[data-failed]").count();
+      const labels = (await answer.locator(".diagram svg").textContent()) ?? "";
+
+      await page.screenshot({ path: join(evidence, "chat-diagram.png") });
+
+      return {
+        ok:
+          shapes === 1 &&
+          failed === 0 &&
+          ["Idea", "Build", "Ship"].every((label) => labels.includes(label)),
+        detail: {
+          session: drawn,
+          shapes,
+          failed,
+          labels,
+          answer: await answer.innerHTML(),
+          screenshot: "chat-diagram.png",
+        },
       };
     });
   } finally {

@@ -8,6 +8,7 @@ import type { Row } from "../protocol/home.ts";
 import { Ui } from "../session/state.ts";
 import type { ShipAction } from "../session/state.ts";
 import { Changes } from "./changes.tsx";
+import { Markdown } from "./markdown.tsx";
 import { Preview } from "./preview.tsx";
 import { SandboxChip, useSandbox } from "./sandbox.tsx";
 import { ToolRow } from "./tools.tsx";
@@ -66,7 +67,7 @@ const Said = ({
   ) : (
     <div className="answer" data-role="assistant">
       {tiles}
-      {line.text}
+      <Markdown text={line.text} />
     </div>
   );
 };
@@ -101,7 +102,7 @@ const Thread = ({
     )}
     {model.busy && model.streaming !== "" ? (
       <div className="answer" data-streaming="true">
-        {model.streaming}
+        <Markdown text={model.streaming} streaming />
       </div>
     ) : null}
     {model.busy ? (

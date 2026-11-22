@@ -12,6 +12,7 @@ export default defineConfig({
           include: [
             "src/**/fold*.test.ts",
             "src/session/exec.test.ts",
+            "src/ui/*.test.tsx",
             "tools/oxlint/raiden/*.test.ts",
             "deploy/*.test.ts",
             "cli/*.test.ts",

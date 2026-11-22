@@ -14,6 +14,9 @@ a turn that the Worker died in the middle of.
 - C3: `POST /api/sessions/<name>/messages` with the same `Idempotency-Key` answers
   `accepted: true` once and `accepted: false` on every retry, during and after the turn; the
   transcript holds one user entry and one answer.
+- C5: a settled answer renders as Markdown, and a ```mermaid block in it is drawn by pele as an
+  SVG inside `.diagram`, not shown as source. Raw HTML in a reply is never rendered (contract
+  test `src/ui/markdown.test.tsx`).
 - C4: when the dev server is killed with SIGKILL while text is streaming and started again on
   the same port and `.wrangler` state, the turn is still running when the live view reopens and
   then finishes with no submit or retry from any client. One user entry, a non-empty answer, no
@@ -33,11 +36,14 @@ a turn that the Worker died in the middle of.
    `Working` row to go away, leaving an answer that starts with the streamed text.
 2. `09 chat-reload`: reload the page. Expect one user message equal to the prompt and a last
    answer equal to the one before the reload. Writes `chat.png`.
-3. `10 submit-idempotent`: create `<run>-once` on the fixture repo and wait for its first turn
+3. `chat-draws-diagram` (after `ship-hidden-clean`): start a session asking for a one-line
+   intro and a three-box ```mermaid flowchart. Expect one `.diagram svg` holding Idea, Build
+   and Ship, and no `.diagram[data-failed]`. Writes `chat-diagram.png`.
+4. `10 submit-idempotent`: create `<run>-once` on the fixture repo and wait for its first turn
    to settle (a submit before the clone answers 409). Then submit twice with one key, wait for
    the turn to settle on the live view, submit a third time. Expect `true, false, false`, one user entry,
    one answer.
-4. `25 restart-mid-turn`, local only: create `<run>-restart` on the fixture repo with the prompt
+5. `25 restart-mid-turn`, local only: create `<run>-restart` on the fixture repo with the prompt
    as its first message and watch the live view until
    streamed text is non-empty; SIGKILL the dev server's process group; wait for the port to
    close; start `pnpm dev` again on the same port; open a new read-only live socket. Expect

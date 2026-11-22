@@ -500,8 +500,137 @@ a {
 .answer {
   font-size: 15px;
   line-height: 1.6;
-  white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+
+.answer > :first-child {
+  margin-top: 0;
+}
+
+.answer > :last-child {
+  margin-bottom: 0;
+}
+
+.answer :is(p, ul, ol, pre, table, blockquote, figure) {
+  margin: 0 0 0.8em;
+}
+
+.answer :is(h1, h2, h3, h4) {
+  margin: 1.2em 0 0.4em;
+  font-size: 15px;
+  font-weight: 650;
+  line-height: 1.4;
+}
+
+.answer h1 {
+  font-size: 18px;
+}
+
+.answer h2 {
+  font-size: 16.5px;
+}
+
+.answer :is(ul, ol) {
+  padding-left: 1.4em;
+}
+
+.answer li + li {
+  margin-top: 0.2em;
+}
+
+.answer a {
+  color: var(--working);
+  text-underline-offset: 2px;
+}
+
+.answer code {
+  padding: 0.1em 0.35em;
+  border-radius: var(--radius-sm);
+  background: var(--raised);
+  font-family: var(--font-mono);
+  font-size: 0.88em;
+}
+
+.answer pre {
+  overflow-x: auto;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--raised);
+  line-height: 1.5;
+}
+
+.answer pre code {
+  padding: 0;
+  background: none;
+  font-size: 13px;
+  white-space: pre;
+}
+
+.answer blockquote {
+  padding-left: 12px;
+  border-left: 2px solid var(--line-strong);
+  color: var(--muted);
+}
+
+.answer table {
+  display: block;
+  overflow-x: auto;
+  border-collapse: collapse;
+  font-size: 14px;
+}
+
+.answer :is(th, td) {
+  padding: 5px 10px;
+  border: 1px solid var(--line-strong);
+  text-align: left;
+}
+
+.answer th {
+  background: var(--raised);
+  font-weight: 600;
+}
+
+.answer hr {
+  margin: 1.2em 0;
+  border: 0;
+  border-top: 1px solid var(--line-strong);
+}
+
+/* Pele draws ```mermaid blocks; its colours come from raiden's tokens. */
+.diagram {
+  --pele-bg: transparent;
+  --pele-fg: var(--ink);
+  --pele-muted: var(--muted);
+  --pele-line: var(--muted);
+  --pele-surface: var(--surface);
+  --pele-surface-alt: var(--raised);
+  --pele-border: var(--line-strong);
+  --pele-accent: var(--working);
+  --pele-font: var(--font-sans);
+  --pele-radius: var(--radius-sm);
+  overflow-x: auto;
+  padding: 14px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+}
+
+.diagram svg {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  margin: 0 auto;
+}
+
+.diagram figcaption {
+  margin-bottom: 8px;
+  color: var(--muted);
+  font-size: 12.5px;
+}
+
+.diagram[data-failed] pre {
+  margin: 0;
 }
 
 .live {
