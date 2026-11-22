@@ -36,6 +36,7 @@ import type { Rows } from "../../../../src/protocol/list.ts";
 import { advance } from "../../../../src/protocol/live.ts";
 import { Ui } from "../../../../src/session/state.ts";
 import type { Held } from "../../../../src/protocol/live.ts";
+import { mediaSteps } from "./media.ts";
 
 const root = join(import.meta.dirname, "..", "..", "..", "..");
 
@@ -1315,6 +1316,7 @@ const drive = async (
 
   await sidebarSteps(base, headers, cookies, fixture);
   await repoSteps(base, headers, cookies, fixture, token);
+  await mediaSteps({ base, headers, cookies, fixture, evidence, check, turn: TURN });
 };
 
 const restartMidTurn = (base: string, fixture: string, restart: () => Promise<void>) =>

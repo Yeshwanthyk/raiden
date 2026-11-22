@@ -1,5 +1,7 @@
 import { Option, Predicate, Schema } from "effect";
 import type { ConversationWatch } from "@earendil-works/pi-durable";
+import { readFiles } from "../files/media.ts";
+import type { Tile } from "../files/media.ts";
 import type { View } from "./session.ts";
 
 const Part = Schema.Struct({ type: Schema.String, text: Schema.optional(Schema.String) });
@@ -31,12 +33,17 @@ const Conversation = Schema.Struct({
 
 const conversationOf = Schema.decodeUnknownOption(Conversation);
 
-const ROLES = { "pi.user": "user", "pi.assistant": "assistant" } as const;
+const ROLES = {
+  "pi.user": "user",
+  "pi.assistant": "assistant",
+  "pi.tool-result": "assistant",
+} as const;
 
 export type Line = {
   readonly id: number;
   readonly role: "user" | "assistant";
   readonly text: string;
+  readonly files: ReadonlyArray<Tile>;
 };
 
 const textOf = (content: typeof Content.Type) =>
@@ -48,14 +55,22 @@ const textOf = (content: typeof Content.Type) =>
 
 const lineOf = (entry: typeof Entry.Type) => {
   const role =
-    entry.kind === "pi.user" || entry.kind === "pi.assistant" ? ROLES[entry.kind] : undefined;
+    entry.kind === "pi.user" || entry.kind === "pi.assistant" || entry.kind === "pi.tool-result"
+      ? ROLES[entry.kind]
+      : undefined;
 
-  const text = (entry.model ?? [])
-    .map((message) => textOf(message.content))
-    .join("")
-    .trim();
+  const read = readFiles(
+    (entry.model ?? [])
+      .map((message) => textOf(message.content))
+      .join("")
+      .trim(),
+  );
 
-  return role === undefined || text === "" ? [] : [{ id: entry.id, role, text } satisfies Line];
+  const text = entry.kind === "pi.tool-result" ? "" : read.text;
+
+  return role === undefined || (text === "" && read.tiles.length === 0)
+    ? []
+    : [{ id: entry.id, role, text, files: read.tiles } satisfies Line];
 };
 
 export const transcript = (view: View | ConversationWatch["value"]) =>

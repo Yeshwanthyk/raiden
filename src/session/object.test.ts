@@ -207,6 +207,49 @@ describe("Session", () => {
     expect((await ship("epsilon", "epsilon-ship")).status).toBe(202);
   });
 
+  it("refuses a submit naming a file this session doesn't hold", async () => {
+    await ready("kappa");
+
+    const response = await post(
+      "kappa",
+      { "content-type": "application/json", "idempotency-key": "files-1" },
+      JSON.stringify({ text: "look", files: ["0".repeat(32)] }),
+    );
+
+    expect(response.status).toBe(400);
+  });
+
+  it("ends the turn when the message can't be read", async () => {
+    await ready("lambda");
+
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode('{"text":"hel'));
+        controller.error(new Error("The client went away."));
+      },
+    });
+
+    const response = await runInDurableObject(env.Session.getByName("lambda"), async (session) =>
+      session.fetch(
+        new Request(`${ORIGIN}/api/sessions/lambda/messages`, {
+          method: "POST",
+          headers: { "content-type": "application/json", "idempotency-key": "broken-1" },
+          body,
+        }),
+      ),
+    );
+
+    const kinds = await runInDurableObject(env.Session.getByName("lambda"), (_, state) =>
+      state.storage.sql
+        .exec<{ kind: string }>("SELECT kind FROM events WHERE op = ? ORDER BY rowid", "broken-1")
+        .toArray()
+        .map((row) => row.kind),
+    );
+
+    expect(response.status).toBe(503);
+    expect(kinds).toStrictEqual(["submitted", "turn_ended"]);
+  });
+
   it("refuses a live request that isn't a WebSocket upgrade", async () => {
     const response = await SELF.fetch(`${ORIGIN}/api/sessions/delta/live`);
 

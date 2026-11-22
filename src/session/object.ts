@@ -1,12 +1,16 @@
 import { DurableObject } from "cloudflare:workers";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { createRegistry, Harness } from "@earendil-works/pi-durable";
+import { createCloudflarePhotonImages } from "@earendil-works/pi-durable/images/cloudflare";
 import type { ConversationWatch } from "@earendil-works/pi-durable";
 import { PiHarness } from "agents/harness/pi";
 import { Lifecycle } from "agents/lifecycle";
 import type { LifecycleJob, LifecycleJobContext } from "agents/lifecycle";
 import { createAI } from "agents/models/pi-ai";
 import { Data, Option, Schema } from "effect";
+import { createScreenshotTool, publicTarget } from "../browse/screenshot.ts";
+import { userInput } from "../files/fit.ts";
+import { originals, readFile, saveScreenshot, screenshotFile } from "../files/store.ts";
 import { branchOf } from "../github/proxy.ts";
 import { OWNER } from "../home/object.ts";
 import { transcript } from "../protocol/conversation.ts";
@@ -113,6 +117,8 @@ export class Session extends DurableObject<Env> {
 
   #registry = createRegistry();
 
+  #images = createCloudflarePhotonImages();
+
   #views = new Map<WebSocket, Live>();
 
   #mirror: ConversationWatch | undefined;
@@ -155,9 +161,19 @@ export class Session extends DurableObject<Env> {
     this.#registry.install({
       name: "raiden",
       sections: [{ key: "preamble", render: () => PREAMBLE, tag: false }],
-      tools: createWorkspaceTools(this.#workspace, () =>
-        Decision.guards.go(this.#decide(Command.cases.write.make({}))),
-      ),
+      tools: [
+        ...createWorkspaceTools(this.#workspace, () =>
+          Decision.guards.go(this.#decide(Command.cases.write.make({}))),
+        ),
+        createScreenshotTool({
+          browser: env.BROWSER,
+          target: publicTarget,
+          fileFor: async (callId) => screenshotFile(ctx.id.name ?? "", callId),
+          load: async (file) => readFile(env.FILES, ctx.id.name ?? "", file),
+          save: async (file, png) => saveScreenshot(env.FILES, ctx.id.name ?? "", file, png),
+          processor: this.#images,
+        }),
+      ],
     });
     this.#lifecycle.use(this.#harness);
   }
@@ -487,7 +503,7 @@ export class Session extends DurableObject<Env> {
   async #name(id: string) {
     const first = this.#model?.lines.find((line) => line.role === "user")?.text;
 
-    if (first === undefined || this.#titling) {
+    if (first === undefined || first === "" || this.#titling) {
       return;
     }
 
@@ -586,25 +602,70 @@ export class Session extends DurableObject<Env> {
       this.#publish();
     }
 
-    const body = bodyOf(await request.text());
+    if (Decision.guards.go(decision) && (await this.#pending(key.value))) {
+      return Response.json({ operationId: key.value, accepted: false }, { status: 202 });
+    }
 
-    if (Option.isNone(body)) {
+    const input = await this.#input(request).catch(
+      () =>
+        ({
+          ok: false,
+          status: 503,
+          reason: "raiden couldn't read the message; send it again.",
+        }) as const,
+    );
+
+    if (!input.ok) {
       if (Decision.guards.append(decision)) {
         this.#endTurn(key.value);
       }
 
-      return refuse('The body must be {"text": <non-empty string>}.', 400);
+      return refuse(input.reason, input.status);
     }
 
     const submitted = await this.#harness
       .session()
-      .submit(body.value.text, { operationId: key.value })
+      .submit(input.input, { operationId: key.value })
       .finally(() => this.#follow(key.value));
 
     return Response.json(
       { operationId: submitted.operationId, accepted: submitted.accepted },
       { status: 202 },
     );
+  }
+
+  async #pending(operationId: string) {
+    const pending = await this.#harness.pending();
+
+    return pending.some((each) => each.operationId === operationId);
+  }
+
+  async #input(request: Request) {
+    const body = bodyOf(await request.text());
+
+    const files = Option.isSome(body) ? (body.value.files ?? []) : [];
+
+    if (Option.isNone(body) || (body.value.text.trim() === "" && files.length === 0)) {
+      return {
+        ok: false,
+        status: 400,
+        reason: 'The body must be {"text": <string>, "files"?: [<file id>]} with text or files.',
+      } as const;
+    }
+
+    if (files.length === 0) {
+      return { ok: true, input: body.value.text } as const;
+    }
+
+    const found = await originals(this.env.FILES, this.ctx.id.name ?? "", files);
+
+    return found === undefined
+      ? ({
+          ok: false,
+          status: 400,
+          reason: "A file isn't in this session; upload it again.",
+        } as const)
+      : ({ ok: true, input: await userInput(body.value.text, found, this.#images) } as const);
   }
 
   async #command(request: Request, make: (key: string) => Command) {

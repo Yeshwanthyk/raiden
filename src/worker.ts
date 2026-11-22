@@ -1,4 +1,5 @@
 import { Access } from "./access/wiring.ts";
+import { files } from "./files/store.ts";
 import { OWNER } from "./home/object.ts";
 
 export { Home } from "./home/object.ts";
@@ -9,6 +10,8 @@ export { GithubProxy } from "./github/proxy.ts";
 
 const SESSION_PATH =
   /^\/api\/sessions\/([A-Za-z0-9_-]{1,64})\/(?:ping|live|messages|changes|ship|retry)$/u;
+
+const FILES_PATH = /^\/api\/sessions\/([A-Za-z0-9_-]{1,64})\/files(?:\/([0-9a-f]{32}))?$/u;
 
 const HOME_PATHS = new Set(["/api/live", "/api/sessions", "/api/vault", "/api/vault/github"]);
 
@@ -31,6 +34,12 @@ const route = (request: Request, env: Env, url: URL) => {
 
   if (HOME_PATHS.has(url.pathname)) {
     return env.Home.getByName(OWNER).fetch(request);
+  }
+
+  const file = FILES_PATH.exec(url.pathname);
+
+  if (file !== null) {
+    return files(request, env.FILES, file[1] ?? "", file[2]);
   }
 
   const session = SESSION_PATH.exec(url.pathname)?.[1];

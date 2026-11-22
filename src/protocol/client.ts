@@ -1,7 +1,7 @@
 import { Option, Schema } from "effect";
 import { Created, ListFrame, Listing, Refused, VaultStatus } from "./home.ts";
 import type { CreateSession } from "./home.ts";
-import { Changes, LiveFrame, Receipt } from "./session.ts";
+import { Changes, LiveFrame, Receipt, Uploaded } from "./session.ts";
 
 export type Origin = {
   readonly base: string;
@@ -26,6 +26,8 @@ export class RequestFailed extends Error {
 
 const receiptOf = Schema.decodeUnknownOption(Schema.fromJsonString(Receipt));
 
+const uploadedOf = Schema.decodeUnknownOption(Schema.fromJsonString(Uploaded));
+
 const changesOf = Schema.decodeUnknownOption(Schema.fromJsonString(Changes));
 
 const vaultOf = Schema.decodeUnknownOption(Schema.fromJsonString(VaultStatus));
@@ -35,6 +37,10 @@ const createdOf = Schema.decodeUnknownOption(Schema.fromJsonString(Created));
 const listingOf = Schema.decodeUnknownOption(Schema.fromJsonString(Listing));
 
 const refusedOf = Schema.decodeUnknownOption(Schema.fromJsonString(Refused));
+
+const saidOf = Schema.decodeUnknownOption(
+  Schema.fromJsonString(Schema.Struct({ error: Schema.String })),
+);
 
 export const decodeFrame = Schema.decodeUnknownOption(Schema.fromJsonString(LiveFrame));
 
@@ -68,12 +74,16 @@ const answered = async <A>(
 
   const refused = refusedOf(body);
 
+  const said = saidOf(body);
+
   throw Option.isSome(refused)
     ? new RequestFailed(refused.value.error.message, response.status, refused.value.error._tag)
-    : new RequestFailed(
-        `${action} failed (${response.status}): ${body.slice(0, 200)}`,
-        response.status,
-      );
+    : Option.isSome(said)
+      ? new RequestFailed(said.value.error, response.status)
+      : new RequestFailed(
+          `${action} failed (${response.status}): ${body.slice(0, 200)}`,
+          response.status,
+        );
 };
 
 const command = async <A>(
@@ -99,8 +109,39 @@ const command = async <A>(
   return answered(response, decode, url.pathname);
 };
 
-export const submit = (endpoint: Endpoint, text: string, key: string) =>
-  command(endpoint, sessionUrl(endpoint, "messages"), key, JSON.stringify({ text }), receiptOf);
+export const submit = (
+  endpoint: Endpoint,
+  text: string,
+  key: string,
+  files: ReadonlyArray<string> = [],
+) =>
+  command(
+    endpoint,
+    sessionUrl(endpoint, "messages"),
+    key,
+    JSON.stringify(files.length === 0 ? { text } : { text, files }),
+    receiptOf,
+  );
+
+export const fileUrl = (endpoint: Endpoint, file: string) =>
+  sessionUrl(endpoint, `files/${file}`).pathname;
+
+export const upload = async (endpoint: Endpoint, blob: Blob, name: string) => {
+  const response = await fetch(sessionUrl(endpoint, "files"), {
+    method: "POST",
+    headers: {
+      ...endpoint.headers,
+      accept: "application/json",
+      "content-type": blob.type,
+      "x-file-name": encodeURIComponent(name),
+    },
+    body: blob,
+    credentials: "same-origin",
+    cache: "no-store",
+  });
+
+  return answered(response, uploadedOf, "Upload");
+};
 
 export const ship = (endpoint: Endpoint, key: string) =>
   command(endpoint, sessionUrl(endpoint, "ship"), key, "{}", receiptOf);
