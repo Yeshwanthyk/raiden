@@ -10,7 +10,7 @@ import { createAI } from "agents/models/pi-ai";
 import { Data, Option, Schema } from "effect";
 import { createScreenshotTool, publicTarget } from "../browse/screenshot.ts";
 import { userInput } from "../files/fit.ts";
-import { originals, saveScreenshot } from "../files/store.ts";
+import { originals, readFile, saveScreenshot, screenshotFile } from "../files/store.ts";
 import { branchOf } from "../github/proxy.ts";
 import { OWNER } from "../home/object.ts";
 import { transcript } from "../protocol/conversation.ts";
@@ -168,7 +168,9 @@ export class Session extends DurableObject<Env> {
         createScreenshotTool({
           browser: env.BROWSER,
           target: publicTarget,
-          save: async (png) => saveScreenshot(env.FILES, ctx.id.name ?? "", png),
+          fileFor: async (callId) => screenshotFile(ctx.id.name ?? "", callId),
+          load: async (file) => readFile(env.FILES, ctx.id.name ?? "", file),
+          save: async (file, png) => saveScreenshot(env.FILES, ctx.id.name ?? "", file, png),
           processor: this.#images,
         }),
       ],
@@ -600,14 +602,25 @@ export class Session extends DurableObject<Env> {
       this.#publish();
     }
 
-    const input = await this.#input(await request.text());
+    if (Decision.guards.go(decision) && (await this.#pending(key.value))) {
+      return Response.json({ operationId: key.value, accepted: false }, { status: 202 });
+    }
+
+    const input = await this.#input(request).catch(
+      () =>
+        ({
+          ok: false,
+          status: 503,
+          reason: "raiden couldn't read the message; send it again.",
+        }) as const,
+    );
 
     if (!input.ok) {
       if (Decision.guards.append(decision)) {
         this.#endTurn(key.value);
       }
 
-      return refuse(input.reason, 400);
+      return refuse(input.reason, input.status);
     }
 
     const submitted = await this.#harness
@@ -621,14 +634,21 @@ export class Session extends DurableObject<Env> {
     );
   }
 
-  async #input(raw: string) {
-    const body = bodyOf(raw);
+  async #pending(operationId: string) {
+    const pending = await this.#harness.pending();
+
+    return pending.some((each) => each.operationId === operationId);
+  }
+
+  async #input(request: Request) {
+    const body = bodyOf(await request.text());
 
     const files = Option.isSome(body) ? (body.value.files ?? []) : [];
 
     if (Option.isNone(body) || (body.value.text.trim() === "" && files.length === 0)) {
       return {
         ok: false,
+        status: 400,
         reason: 'The body must be {"text": <string>, "files"?: [<file id>]} with text or files.',
       } as const;
     }
@@ -640,7 +660,11 @@ export class Session extends DurableObject<Env> {
     const found = await originals(this.env.FILES, this.ctx.id.name ?? "", files);
 
     return found === undefined
-      ? ({ ok: false, reason: "A file isn't in this session; upload it again." } as const)
+      ? ({
+          ok: false,
+          status: 400,
+          reason: "A file isn't in this session; upload it again.",
+        } as const)
       : ({ ok: true, input: await userInput(body.value.text, found, this.#images) } as const);
   }
 

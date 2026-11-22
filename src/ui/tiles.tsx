@@ -113,7 +113,7 @@ export const useAttachments = (endpoint: Endpoint) => {
         try {
           settle(each.id, { file: (await upload(endpoint, blob, each.name)).file });
         } catch (error) {
-          settle(each.id, { failed: String(error) });
+          settle(each.id, { failed: error instanceof Error ? error.message : String(error) });
         }
       })();
     }
@@ -131,6 +131,7 @@ export const useAttachments = (endpoint: Endpoint) => {
     remove,
     clear: () => setHeld([]),
     files,
+    failure: held.find((each) => each.failed !== undefined)?.failed,
     ready: held.every((each) => each.file !== undefined),
   };
 };

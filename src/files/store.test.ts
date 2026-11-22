@@ -12,7 +12,19 @@ const Stored = Schema.Struct({
   bytes: Schema.Number,
 });
 
-const PNG = new Uint8Array(new ArrayBuffer(300)).map((_, index) => index % 256);
+const pngOf = (width: number, height: number) => {
+  const bytes = new Uint8Array(new ArrayBuffer(300)).map((_, index) => index % 256);
+
+  const view = new DataView(bytes.buffer);
+
+  bytes.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52]);
+  view.setUint32(16, width);
+  view.setUint32(20, height);
+
+  return bytes;
+};
+
+const PNG = pngOf(640, 480);
 
 const upload = (session: string, body: Uint8Array<ArrayBuffer>, headers: Record<string, string>) =>
   SELF.fetch(`${ORIGIN}/api/sessions/${session}/files`, { method: "POST", headers, body });
@@ -57,6 +69,52 @@ describe("session files", () => {
 
     expect(elsewhere.status).toBe(404);
     await elsewhere.body?.cancel();
+  });
+
+  it("refuses an image too large to decode before storing it", async () => {
+    const huge = pngOf(5000, 4000);
+
+    const refused = await upload("files-e", huge, {
+      "content-type": "image/png",
+      "content-length": String(huge.length),
+    });
+
+    expect(refused.status).toBe(422);
+    expect(await refused.json()).toStrictEqual({
+      error:
+        "This image is 5000×4000; raiden takes images up to 16 megapixels. Resize it and attach it again.",
+    });
+
+    const unreadable = await upload("files-e", PNG.slice(24), {
+      "content-type": "image/png",
+      "content-length": String(PNG.length - 24),
+    });
+
+    expect(unreadable.status).toBe(415);
+    await unreadable.body?.cancel();
+  });
+
+  it("answers 416 for a range the file can't satisfy", async () => {
+    const file = await stored("files-f");
+
+    const url = `${ORIGIN}/api/sessions/files-f/files/${file.file}`;
+
+    const statuses = await Promise.all(
+      ["bytes=300-", "bytes=20-10", "bytes=abc", "bytes=-"].map(async (range) => {
+        const response = await SELF.fetch(url, { headers: { Range: range } });
+
+        expect(response.headers.get("content-range")).toBe(`bytes */${PNG.length}`);
+        await response.body?.cancel();
+
+        return response.status;
+      }),
+    );
+
+    const tail = await SELF.fetch(url, { headers: { Range: "bytes=-10" } });
+
+    expect(statuses).toStrictEqual([416, 416, 416, 416]);
+    expect(tail.status).toBe(206);
+    expect(new Uint8Array(await tail.arrayBuffer())).toStrictEqual(PNG.slice(-10));
   });
 
   it("refuses files that aren't media or lack a usable length", async () => {

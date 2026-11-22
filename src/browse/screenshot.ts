@@ -4,6 +4,7 @@ import { fitImage } from "@earendil-works/pi-durable/images/fit";
 import { DEFAULT_IMAGE_LIMITS } from "@earendil-works/pi-durable/tools";
 import type { ImageProcessor } from "@earendil-works/pi-durable/tools";
 import { Effect, Layer, Schema } from "effect";
+import type { Option } from "effect";
 import { openEdge } from "../core/edge.ts";
 import { fileTag } from "../files/media.ts";
 
@@ -53,16 +54,18 @@ const Args = Schema.Struct({
   url: Schema.String.check(Schema.isPattern(/^https?:\/\/\S+$/u), Schema.isMaxLength(2048)),
 });
 
-const decodeArgs = Schema.decodeUnknownEffect(Args);
+const decodeArgs = Schema.decodeUnknownOption(Args);
 
 export type Shooter = {
   readonly browser: BrowserRun;
   readonly target: Target;
-  readonly save: (png: Uint8Array) => Promise<string>;
+  readonly fileFor: (callId: string) => Promise<string>;
+  readonly load: (file: string) => Promise<Uint8Array | undefined>;
+  readonly save: (file: string, png: Uint8Array) => Promise<void>;
   readonly processor: ImageProcessor;
 };
 
-const shoot = (shooter: Shooter, asked: typeof Args.Type) =>
+const capture = (shooter: Shooter, asked: typeof Args.Type, file: string) =>
   Effect.gen(function* () {
     const url = yield* shooter.target(asked.url);
 
@@ -86,7 +89,22 @@ const shoot = (shooter: Shooter, asked: typeof Args.Type) =>
       });
     }
 
-    const file = yield* within(OPERATION_MS, "Saving the screenshot", () => shooter.save(bytes));
+    yield* within(OPERATION_MS, "Saving the screenshot", () => shooter.save(file, bytes));
+
+    return bytes;
+  });
+
+const shoot = (shooter: Shooter, asked: typeof Args.Type, callId: string) =>
+  Effect.gen(function* () {
+    const file = yield* within(OPERATION_MS, "Naming the screenshot", () =>
+      shooter.fileFor(callId),
+    );
+
+    const kept = yield* within(OPERATION_MS, "Reading the saved screenshot", () =>
+      shooter.load(file),
+    );
+
+    const bytes = kept ?? (yield* capture(shooter, asked, file));
 
     const fitted = yield* within(OPERATION_MS, "Preparing the screenshot", () =>
       fitImage(bytes, "image/png", DEFAULT_IMAGE_LIMITS, shooter.processor),
@@ -105,6 +123,31 @@ const shoot = (shooter: Shooter, asked: typeof Args.Type) =>
     return output;
   });
 
+export const screenshot = async (
+  shooter: Shooter,
+  asked: Option.Option<typeof Args.Type>,
+  callId: string,
+) => {
+  const edge = openEdge(Layer.empty);
+
+  try {
+    return await edge.runPromise(
+      Effect.fromOption(asked, () => new NotWebUrl()).pipe(
+        Effect.flatMap((each) => shoot(shooter, each, callId)),
+        Effect.match({
+          onSuccess: (output) => ({ output, isError: false }),
+          onFailure: (error) => ({
+            output: [{ type: "text", text: error.reason } as const],
+            isError: true,
+          }),
+        }),
+      ),
+    );
+  } finally {
+    await edge.dispose();
+  }
+};
+
 export const createScreenshotTool = (shooter: Shooter) => {
   const registration: ToolRegistration = {
     name: "screenshot",
@@ -116,27 +159,7 @@ export const createScreenshotTool = (shooter: Shooter) => {
       required: ["url"],
       additionalProperties: false,
     },
-    execute: async (args) => {
-      const edge = openEdge(Layer.empty);
-
-      try {
-        return await edge.runPromise(
-          decodeArgs(args).pipe(
-            Effect.mapError(() => new NotWebUrl()),
-            Effect.flatMap((asked) => shoot(shooter, asked)),
-            Effect.match({
-              onSuccess: (output) => ({ output, isError: false }),
-              onFailure: (error) => ({
-                output: [{ type: "text", text: error.reason } as const],
-                isError: true,
-              }),
-            }),
-          ),
-        );
-      } finally {
-        await edge.dispose();
-      }
-    },
+    execute: async (args, api) => screenshot(shooter, decodeArgs(args), api.callId),
   };
 
   return registration;

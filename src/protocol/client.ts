@@ -38,6 +38,10 @@ const listingOf = Schema.decodeUnknownOption(Schema.fromJsonString(Listing));
 
 const refusedOf = Schema.decodeUnknownOption(Schema.fromJsonString(Refused));
 
+const saidOf = Schema.decodeUnknownOption(
+  Schema.fromJsonString(Schema.Struct({ error: Schema.String })),
+);
+
 export const decodeFrame = Schema.decodeUnknownOption(Schema.fromJsonString(LiveFrame));
 
 export const decodeListFrame = Schema.decodeUnknownOption(Schema.fromJsonString(ListFrame));
@@ -70,12 +74,16 @@ const answered = async <A>(
 
   const refused = refusedOf(body);
 
+  const said = saidOf(body);
+
   throw Option.isSome(refused)
     ? new RequestFailed(refused.value.error.message, response.status, refused.value.error._tag)
-    : new RequestFailed(
-        `${action} failed (${response.status}): ${body.slice(0, 200)}`,
-        response.status,
-      );
+    : Option.isSome(said)
+      ? new RequestFailed(said.value.error, response.status)
+      : new RequestFailed(
+          `${action} failed (${response.status}): ${body.slice(0, 200)}`,
+          response.status,
+        );
 };
 
 const command = async <A>(

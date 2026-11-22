@@ -314,7 +314,9 @@ export const Chat = ({ session }: { session: string }) => {
         {panel ? <Changes endpoint={endpoint} rev={row?.rev} /> : null}
       </div>
       <div className="composer-wrap">
-        {note === undefined ? null : <div className="composer-note">{note}</div>}
+        {(note ?? attachments.failure) === undefined ? null : (
+          <div className="composer-note">{note ?? attachments.failure}</div>
+        )}
         <Strip held={attachments.held} onRemove={attachments.remove} />
         <form
           className="composer"
