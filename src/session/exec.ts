@@ -46,7 +46,7 @@ const SERVE_PARAMETERS = {
 } as const;
 
 const KEPT =
-  "Files the server writes stay in the container and never come back; to keep a file, write it with a file tool or run the command with the container tool.";
+  "Files the server writes stay in the container until the next container command pulls its changes back; to keep a file now, write it with a file tool.";
 
 export type ExecHost = {
   readonly session: string;
@@ -54,6 +54,7 @@ export type ExecHost = {
   readonly take: (exec: string, command: string) => boolean;
   readonly release: (exec: string, outcome: typeof ExecOutcome.Type) => void;
   readonly serving: () => boolean;
+  readonly restart: () => Promise<void>;
 };
 
 type Output = Pick<ToolExecutionApi, "output">;
@@ -118,6 +119,18 @@ export const settle = async (workspace: Workspace, exec: string) => {
     () => "pulled",
     () => "lost",
   );
+
+  return outcome;
+};
+
+const finalize = async (workspace: Workspace, host: ExecHost, exec: string) => {
+  const outcome = await settle(workspace, exec);
+
+  if (outcome === "lost") {
+    await host.restart();
+  }
+
+  host.release(exec, outcome);
 
   return outcome;
 };
@@ -197,22 +210,21 @@ const containerTool = (
 
         const code = await drain(handle, api);
 
-        host.release(exec, "pulled");
-
-        return finish(api, code, CONTAINER);
+        return (await finalize(workspace, host, exec)) === "pulled"
+          ? finish(api, code, CONTAINER)
+          : refusal(
+              `The command exited ${code}, but its changes could not all be pulled back; the container restarted, so files it changed may be missing from the Workspace.`,
+            );
       } catch (error) {
-        const outcome = await settle(workspace, exec);
-
-        host.release(exec, outcome);
+        const outcome = await finalize(workspace, host, exec);
 
         return refusal(
           outcome === "pulled"
             ? `The command stopped early (${String(error)}); the files it changed came back. It may have partly run.`
-            : `The command stopped early (${String(error)}) and its changes were lost. It may have partly run; the Workspace is as it was before.`,
+            : `The command stopped early (${String(error)}) and its changes could not all be pulled back; the container restarted, so files it changed may be missing. It may have partly run.`,
         );
       } finally {
         running.delete(exec);
-        host.release(exec, "lost");
       }
     },
   };
@@ -227,7 +239,7 @@ const serveTool = (
 ) => {
   const registration: ToolRegistration = {
     name: "serve",
-    description: `Start a long-running dev server in the container, after npm install has run there with the container tool. It returns once started; it never ends the turn. The preview path is in $PREVIEW_BASE, so pass it as the base, for Vite: npx vite --host 0.0.0.0 --port ${PREVIEW_PORT} --strictPort --base $PREVIEW_BASE. ${KEPT}`,
+    description: `Start a long-running dev server in the container, after npm install has run there with the container tool. It returns once started and never reports output; run any command that finishes, such as curl, with the container tool. The preview path is in $PREVIEW_BASE, so pass it as the base, for Vite: npx vite --host 0.0.0.0 --port ${PREVIEW_PORT} --strictPort --base $PREVIEW_BASE. ${KEPT}`,
     parameters: SERVE_PARAMETERS,
     replay: "unsafe",
     executionMode: "sequential",
@@ -255,7 +267,7 @@ const serveTool = (
         env: { PREVIEW_BASE: base },
       });
 
-      const answer = await within(fetchPort(port, new Request(`http://container${base}`)), SETTLE)
+      const answer = await within(fetchPort(port, new Request(`http://localhost${base}`)), SETTLE)
         .then((response) => `answers ${response.status}`)
         .catch(() => "does not answer yet");
 

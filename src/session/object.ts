@@ -26,7 +26,7 @@ import { createWorkspaceTools, openWorkspace } from "./workspace.ts";
 const MODEL = "@cf/deepseek-ai/deepseek-v4.1-flash-1017";
 
 const PREAMBLE =
-  "You are raiden, a coding assistant. The user's repository is checked out at /workspace. Use the tools to read and change its files, then answer plainly and briefly. The user ships your changes as a pull request.";
+  "You are raiden, a coding assistant. The user's repository is checked out at /workspace. Use the tools to read and change its files and to run commands there, then answer plainly and briefly. Each tool's description says what it can run: npm, node, tests and builds need the container tool, and a dev server needs serve; when neither is offered, say this session cannot run them. The user ships your changes as a pull request.";
 
 const TITLE_PROMPT =
   "You name things for a list. Reply with a title of two to six words for the text the user sends: what it is about, in sentence case, with no quotes and no final period. Reply with the title alone.";
@@ -184,6 +184,7 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
       take: (exec, command) => this.#take(exec, command),
       release: (exec, outcome) => this.#release(exec, outcome),
       serving: () => Decision.guards.go(this.#decide(Command.cases.serve.make({ command: "" }))),
+      restart: async () => this.ctx.container?.destroy().catch(() => undefined),
     },
     {
       shell: this.#shell,
@@ -797,7 +798,7 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
 
     return this.getWorkspaceContainer().fetchPort(
       port,
-      new Request(`http://container${url.pathname}${url.search}`, request),
+      new Request(`http://localhost${url.pathname}${url.search}`, request),
     );
   }
 

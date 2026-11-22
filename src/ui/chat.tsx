@@ -8,24 +8,59 @@ import type { Row } from "../protocol/home.ts";
 import { Ui } from "../session/state.ts";
 import type { ShipAction } from "../session/state.ts";
 import { Changes } from "./changes.tsx";
+import { Preview } from "./preview.tsx";
+import { ToolRow } from "./tools.tsx";
 import { useLive } from "./live.ts";
 import { markSeen, useSessions } from "./sessions.tsx";
-import type { Transcript } from "../protocol/conversation.ts";
+import type { Line, Transcript } from "../protocol/conversation.ts";
 import { transcript } from "../protocol/conversation.ts";
 import { firstLine } from "../protocol/list.ts";
 
 type Pending = { readonly text: string; readonly key: string };
 
+type Block =
+  | { readonly kind: "line"; readonly line: Line }
+  | { readonly kind: "work"; readonly lines: ReadonlyArray<Line> };
+
+const blocksOf = (lines: ReadonlyArray<Line>) => {
+  const blocks: Array<Block> = [];
+
+  for (const line of lines) {
+    const last = blocks.at(-1);
+
+    if (line.role !== "tool") {
+      blocks.push({ kind: "line", line });
+    } else if (last?.kind === "work") {
+      blocks[blocks.length - 1] = { kind: "work", lines: [...last.lines, line] };
+    } else {
+      blocks.push({ kind: "work", lines: [line] });
+    }
+  }
+
+  return blocks;
+};
+
+const Said = ({ line }: { line: Line }) =>
+  line.role === "user" ? (
+    <div className="user-message">{line.text}</div>
+  ) : (
+    <div className="answer" data-role="assistant">
+      {line.text}
+    </div>
+  );
+
 const Thread = ({ model }: { model: Transcript }) => (
   <div className="thread-inner">
-    {model.lines.map((line) =>
-      line.role === "user" ? (
-        <div className="user-message" key={line.id}>
-          {line.text}
-        </div>
+    {blocksOf(model.lines).map((block, index) =>
+      block.kind === "line" ? (
+        <Said key={`${block.line.id}-${index}`} line={block.line} />
       ) : (
-        <div className="answer" data-role="assistant" key={line.id}>
-          {line.text}
+        <div className="worklog" key={`work-${block.lines[0]?.tool?.call ?? index}`}>
+          {block.lines.map((line) =>
+            line.tool === undefined ? null : (
+              <ToolRow key={line.tool.call} line={line} tool={line.tool} />
+            ),
+          )}
         </div>
       ),
     )}
@@ -105,7 +140,14 @@ const State = ({ row, act }: { row: Row; act: Act }) =>
     cloning: () => <div className="session-state">Cloning {row.repo}…</div>,
     ready: () => null,
     running_turn: () => null,
-    running_command: () => null,
+    running_command: (running) => (
+      <div className="session-state" data-state="running_command">
+        <span className="spinner" />
+        <span>
+          Running <code>{running.command}</code>
+        </span>
+      </div>
+    ),
     settled: () => null,
     shipping: () => (
       <div className="session-state" data-state="shipping">
@@ -154,7 +196,7 @@ export const Chat = ({ session }: { session: string }) => {
 
   const [note, setNote] = useState<string>();
 
-  const [panel, setPanel] = useState(false);
+  const [panel, setPanel] = useState<"changes" | "preview">();
 
   const keys = useRef(new Map<string, string>());
 
@@ -182,6 +224,10 @@ export const Chat = ({ session }: { session: string }) => {
   const thread = useRef<HTMLDivElement>(null);
 
   const model = view === undefined ? Option.none() : transcript(view);
+
+  const serving = Option.exists(model, (value) =>
+    value.lines.some((line) => line.tool?.name === "serve" && !line.tool.failed),
+  );
 
   useEffect(() => {
     thread.current?.scrollTo({ top: thread.current.scrollHeight });
@@ -234,11 +280,21 @@ export const Chat = ({ session }: { session: string }) => {
         <span className="connection" data-state={connection}>
           {connection}
         </span>
+        {serving ? (
+          <button
+            type="button"
+            className="header-button"
+            aria-pressed={panel === "preview"}
+            onClick={() => setPanel((open) => (open === "preview" ? undefined : "preview"))}
+          >
+            Preview
+          </button>
+        ) : null}
         <button
           type="button"
           className="header-button"
-          aria-pressed={panel}
-          onClick={() => setPanel((open) => !open)}
+          aria-pressed={panel === "changes"}
+          onClick={() => setPanel((open) => (open === "changes" ? undefined : "changes"))}
         >
           Changes
         </button>
@@ -255,7 +311,7 @@ export const Chat = ({ session }: { session: string }) => {
         )}
       </header>
       {row === undefined ? null : <State row={row} act={act} />}
-      <div className="chat-body" data-panel={panel || undefined}>
+      <div className="chat-body" data-panel={panel}>
         <div className="thread" ref={thread}>
           {Option.match(model, {
             onNone: () => (
@@ -266,7 +322,8 @@ export const Chat = ({ session }: { session: string }) => {
             onSome: (value) => <Thread model={value} />,
           })}
         </div>
-        {panel ? <Changes endpoint={endpoint} rev={row?.rev} /> : null}
+        {panel === "changes" ? <Changes endpoint={endpoint} rev={row?.rev} /> : null}
+        {panel === "preview" ? <Preview endpoint={endpoint} /> : null}
       </div>
       <div className="composer-wrap">
         {note === undefined ? null : <div className="composer-note">{note}</div>}

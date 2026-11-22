@@ -3,7 +3,7 @@
   "name": "raiden",
   "main": "src/worker.ts",
   "compatibility_date": "2026-11-19",
-  "compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public", "experimental"],
+  "compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
   "version_metadata": { "binding": "CF_VERSION_METADATA" },
   "assets": {
     "binding": "ASSETS",
@@ -44,7 +44,7 @@
           "scheduling_policy": "durable_object",
           "images": {
             "app": {
-              "image": "registry.cloudflare.com/raiden/sandbox@sha256:6bfb74ea5ca7e3bb8139ec7aee39747f2fd09b394e0cbb22a4d0f3893747a801",
+              "image": "registry.cloudflare.com/raiden/sandbox@sha256:1d4ccde091d3e279f59db3da9f06b5cd9b70104d4cb3270949d4a19f76244fff",
             },
           },
         },

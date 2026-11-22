@@ -1,6 +1,7 @@
 import { Schema } from "effect";
 import type { ExecOutcome, Job, Observed, Published, Refusal, ShipAction, State } from "./state.ts";
 import { Command, Decision, Event, Lock, Phase, Ship, Ui } from "./state.ts";
+import type { State as Modeled } from "./sync.types.ts";
 
 type Ready = typeof Phase.cases.ready.Type;
 
@@ -505,6 +506,9 @@ export const reconcile: (state: State, outcome: typeof ExecOutcome.Type) => Read
     Event.cases.recovered.make({}),
   ];
 };
+
+export const held: (state: State) => Modeled["lock"] | undefined = (state) =>
+  Phase.guards.ready(state.phase) ? state.phase.lock._tag : undefined;
 
 const sameUi = Schema.toEquivalence(Ui);
 

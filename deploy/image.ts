@@ -11,7 +11,7 @@ const BASE = {
   token:
     "https://auth.docker.io/token?service=registry.docker.io&scope=repository:library/node:pull",
   repo: "library/node",
-  manifest: "sha256:47725aca53d3295ec2d3be8f62726599b3033cc262edc2c7e429909b3ac599fc",
+  manifest: "sha256:8f1d271ca61e791efefc22fadb5c2ce47c4fcfec74c93fcbe99b94fe85536e32",
 };
 
 const COMPUTERD = {
@@ -24,13 +24,13 @@ const COMPUTERD = {
 const DEBS = "https://deb.debian.org/debian/pool/main/f/fuse3";
 
 const FUSE = {
-  name: "fuse3_3.14.0-4_amd64.deb",
-  sha256: "63b97d9b9acf9e8346ba59e87aa36a47205f05050808f8e9087dca603fd07ab8",
+  name: "fuse3_3.17.2-3_amd64.deb",
+  sha256: "4866550a235224b538a66fcaf95c8a796b6968d21c6f231086e142350b302eea",
 };
 
 const LIBFUSE = {
-  name: "libfuse3-3_3.14.0-4_amd64.deb",
-  sha256: "bf535cec5e965823fd03199b4029f9e9f3952111eb12824b5d2b96c8cca1a918",
+  name: "libfuse3-4_3.17.2-3_amd64.deb",
+  sha256: "92e2d521ff872755a13aa69dba7b24025a7dc0f0f5aa708c9a86cd3565f570da",
 };
 
 const OCI_MANIFEST = "application/vnd.oci.image.manifest.v1+json";
@@ -201,14 +201,14 @@ const fuseLayer = async () => {
 
   return tar([
     { path: "etc/fuse.conf", mode: 0o644, body: member(fuse, "./etc/fuse.conf") },
-    { path: "usr/bin/fusermount3", mode: 0o4755, body: member(fuse, "./bin/fusermount3") },
-    { path: "usr/sbin/mount.fuse3", mode: 0o755, body: member(fuse, "./sbin/mount.fuse3") },
+    { path: "usr/bin/fusermount3", mode: 0o4755, body: member(fuse, "./usr/bin/fusermount3") },
+    { path: "usr/sbin/mount.fuse3", mode: 0o755, body: member(fuse, "./usr/sbin/mount.fuse3") },
     {
-      path: `${libdir}libfuse3.so.3.14.0`,
+      path: `${libdir}libfuse3.so.3.17.2`,
       mode: 0o644,
-      body: member(lib, `./${libdir.replace("usr/", "")}libfuse3.so.3.14.0`),
+      body: member(lib, `./${libdir}libfuse3.so.3.17.2`),
     },
-    { path: `${libdir}libfuse3.so.3`, mode: 0o777, link: "libfuse3.so.3.14.0" },
+    { path: `${libdir}libfuse3.so.4`, mode: 0o777, link: "libfuse3.so.3.17.2" },
     { path: "workspace/", mode: 0o755 },
   ]);
 };
