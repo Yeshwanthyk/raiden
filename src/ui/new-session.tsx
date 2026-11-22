@@ -4,6 +4,7 @@ import { useRef, useState } from "react";
 import type { KeyboardEvent } from "react";
 import { createSession } from "../protocol/client.ts";
 import { Repo } from "../protocol/home.ts";
+import { RepoPicker } from "./repo-picker.tsx";
 import { PAGE, useSessions } from "./sessions.tsx";
 
 const repoOf = Schema.decodeUnknownOption(Repo);
@@ -104,19 +105,7 @@ export const NewSession = ({ preset }: { preset: string | undefined }) => {
             onKeyDown={onKeyDown}
           />
           <div className="composer-bar">
-            <input
-              className="repo-field"
-              aria-label="Repo"
-              placeholder="Search or owner/repo"
-              list="raiden-repos"
-              value={repo}
-              onChange={(event) => setRepo(event.target.value)}
-            />
-            <datalist id="raiden-repos">
-              {projects.map((project) => (
-                <option key={project} value={project} />
-              ))}
-            </datalist>
+            <RepoPicker value={repo} known={projects} onChange={setRepo} />
             <button
               className="send-button"
               type="submit"

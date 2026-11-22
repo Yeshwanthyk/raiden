@@ -443,4 +443,36 @@ describe("Home", () => {
 
     expect(malformed.status).toBe(400);
   });
+
+  it("lists repos only through a stored token and checks the page", async () => {
+    await runInDurableObject(home(), (_, state) => {
+      state.storage.sql.exec("DELETE FROM vault_secrets WHERE kind = 'github'");
+    });
+
+    const signedOut = await SELF.fetch(`${ORIGIN}/api/repos`);
+
+    expect(signedOut.status).toBe(409);
+
+    const badPage = await SELF.fetch(`${ORIGIN}/api/repos?page=0`);
+
+    expect(badPage.status).toBe(400);
+  });
+
+  it("marks a stored GitHub token refused when GitHub answers 401", async () => {
+    await runInDurableObject(home(), (_, state) => {
+      state.storage.sql.exec(
+        "INSERT OR REPLACE INTO vault_secrets (kind, value, status, updated) VALUES ('github', 'ghp_not_a_real_token', 'active', 0)",
+      );
+    });
+
+    const refused = await SELF.fetch(`${ORIGIN}/api/repos`);
+
+    expect(refused.status).toBe(422);
+
+    const status = await runInDurableObject(home(), (_, state) =>
+      state.storage.sql.exec("SELECT status FROM vault_secrets WHERE kind = 'github'").one(),
+    );
+
+    expect(status["status"]).toBe("refused");
+  });
 });

@@ -37,6 +37,6 @@ Only the owner reaches raiden: through Cloudflare Access on a stage, through `.d
   browser for the owner's email; the token lands in `~/.cloudflared` and lasts the app's
   session (720h).
 - A 302 whose `kid` is not the `raiden-dev` app's aud means another Worker's route captures the
-  host; `deploy/access.ts` stops on it.
+  host; `raiden init` stops on it.
 - `RAIDEN_DEV=1` on a Worker that has `ACCESS_AUD` refuses every request with 500; if the stage
   doctor shows that message, the dev var leaked into the stage's secrets.

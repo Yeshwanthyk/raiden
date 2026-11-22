@@ -25,6 +25,7 @@ const HOME_PATHS = new Set([
   "/api/sessions",
   "/api/vault",
   "/api/vault/github",
+  "/api/repos",
   "/api/models",
   "/api/models/chatgpt",
   "/api/models/keys/anthropic",

@@ -13,6 +13,8 @@ export default defineConfig({
             "src/**/fold*.test.ts",
             "src/session/exec.test.ts",
             "tools/oxlint/raiden/*.test.ts",
+            "deploy/*.test.ts",
+            "cli/*.test.ts",
           ],
         },
       },

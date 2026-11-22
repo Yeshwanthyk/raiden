@@ -55,6 +55,18 @@ export const GithubStatus = Schema.Literals(["missing", "active", "refused"]);
 
 export const VaultStatus = Schema.Struct({ github: GithubStatus });
 
+export const RepoPage = Schema.Struct({
+  repos: Schema.Array(Repo),
+  nextPage: Schema.NullOr(Schema.Number),
+});
+
+export type RepoPage = typeof RepoPage.Type;
+
+export const PageQuery = Schema.NumberFromString.check(
+  Schema.isInt(),
+  Schema.isBetween({ minimum: 1, maximum: 100 }),
+);
+
 export const SECRETS_SCAN = "/api/dev/secrets-scan";
 
 export const ScanBody = Schema.Struct({ sources: Schema.Record(Schema.String, Schema.String) });
