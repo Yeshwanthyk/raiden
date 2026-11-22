@@ -1,5 +1,8 @@
+import { Option } from "effect";
+import { devOnly, stageOf } from "./access/contract.ts";
 import { Access } from "./access/wiring.ts";
 import { OWNER } from "./home/object.ts";
+import { SECRETS_SCAN } from "./protocol/home.ts";
 
 export { Home } from "./home/object.ts";
 
@@ -38,7 +41,10 @@ const route = (request: Request, env: Env, url: URL) => {
     return Response.json({ name: "raiden", version: env.CF_VERSION_METADATA });
   }
 
-  if (HOME_PATHS.has(url.pathname)) {
+  if (
+    HOME_PATHS.has(url.pathname) ||
+    (url.pathname === SECRETS_SCAN && Option.exists(stageOf(env), devOnly))
+  ) {
     return env.Home.getByName(OWNER).fetch(request);
   }
 

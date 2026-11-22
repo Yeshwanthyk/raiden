@@ -84,6 +84,23 @@ export const openVault = (sql: SqlStorage) => {
     dropKey: (vendor: Vendor) => {
       sql.exec("DELETE FROM vault_keys WHERE vendor = ?", vendor);
     },
+    secrets: () => [
+      ...sql
+        .exec("SELECT value FROM vault_secrets WHERE kind = ?", GITHUB)
+        .toArray()
+        .flatMap((raw) => Option.toArray(keyOf(raw)))
+        .map(({ value }) => value),
+      ...sql
+        .exec("SELECT value FROM vault_keys")
+        .toArray()
+        .flatMap((raw) => Option.toArray(keyOf(raw)))
+        .map(({ value }) => value),
+      ...sql
+        .exec("SELECT value, status FROM vault_secrets WHERE kind = ?", CHATGPT)
+        .toArray()
+        .flatMap((raw) => Option.toArray(loginOf(raw)))
+        .flatMap(({ value }) => [value.accessToken, value.refreshToken, value.idToken]),
+    ],
     login: () =>
       sql
         .exec("SELECT value, status FROM vault_secrets WHERE kind = ?", CHATGPT)
@@ -120,6 +137,14 @@ export const openVault = (sql: SqlStorage) => {
     },
     later: (at: number) => {
       sql.exec("UPDATE vault_logins SET poll_at = ? WHERE kind = ?", at, CHATGPT);
+    },
+    slower: (device: Device, at: number) => {
+      sql.exec(
+        "UPDATE vault_logins SET device = ?, poll_at = ? WHERE kind = ?",
+        JSON.stringify(device),
+        at,
+        CHATGPT,
+      );
     },
     done: () => {
       sql.exec("DELETE FROM vault_logins WHERE kind = ?", CHATGPT);

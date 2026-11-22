@@ -1,8 +1,15 @@
 import { DurableObject } from "cloudflare:workers";
 import { Effect, Layer, Option, Result, Schema } from "effect";
 import { openEdge } from "../core/edge.ts";
-import { CreateSession, ListFrame, Row, VaultBody } from "../protocol/home.ts";
-import type { Listing } from "../protocol/home.ts";
+import {
+  CreateSession,
+  ListFrame,
+  Row,
+  ScanBody,
+  SECRETS_SCAN,
+  VaultBody,
+} from "../protocol/home.ts";
+import type { Listing, ScanAnswer } from "../protocol/home.ts";
 import { firstLine } from "../protocol/list.ts";
 import { IdempotencyKey } from "../protocol/session.ts";
 import { keep } from "../session/fold.ts";
@@ -10,8 +17,16 @@ import { Ui } from "../session/state.ts";
 import type { Published } from "../session/state.ts";
 import { answer, BadBody, Conflict, NoKey } from "./contract.ts";
 import { testCall } from "../providers/catalog.ts";
-import { begin, DEVICE_CODE_TTL_MS, poll, renew, RENEW_BEFORE_MS } from "../providers/chatgpt.ts";
-import type { ChatGptLogin } from "../providers/chatgpt.ts";
+import {
+  afterRenew,
+  begin,
+  DEVICE_CODE_TTL_MS,
+  poll,
+  POLL_BACKOFF_CAP_MS,
+  renew,
+  RENEW_BEFORE_MS,
+} from "../providers/chatgpt.ts";
+import type { ChatGptLogin, Fetch } from "../providers/chatgpt.ts";
 import { KeyBody, Login, Vendor, VERIFICATION_URL } from "../providers/contract.ts";
 import type { ModelsStatus } from "../providers/contract.ts";
 import { checkToken, openVault } from "./vault.ts";
@@ -54,6 +69,10 @@ const vendorOf = Schema.decodeUnknownOption(Vendor);
 const KEY_PATH = /^\/api\/models\/keys\/([a-z-]+)$/u;
 
 const EXPIRED = "The code expired before it was entered. Start again.";
+
+const scanOf = Schema.decodeUnknownOption(Schema.fromJsonString(ScanBody));
+
+const network: Fetch = async (input, init) => fetch(input, init);
 
 export class Home extends DurableObject<Env> {
   #vault = openVault(this.ctx.storage.sql);
@@ -292,29 +311,23 @@ export class Home extends DurableObject<Env> {
   }
 
   async #renew(current: ChatGptLogin) {
-    const renewed = await this.#edge.runPromise(Effect.result(renew(current)));
+    const renewed = await this.#edge.runPromise(Effect.result(renew(network, current)));
 
-    const still = this.#vault.login()?.value.refreshToken === current.refreshToken;
+    const after = afterRenew(current, renewed, this.#vault.login(), Date.now());
 
-    if (Result.isSuccess(renewed) && still) {
-      this.#vault.putLogin(renewed.success);
-
-      return renewed.success.accessToken;
+    if (after.store !== undefined) {
+      this.#vault.putLogin(after.store);
     }
 
-    if (current.expiresAt > Date.now()) {
-      return still ? current.accessToken : null;
-    }
-
-    if (still) {
+    if (after.revoke) {
       this.#vault.needsLogin();
     }
 
-    return null;
+    return after.token;
   }
 
   async #begin() {
-    const started = await this.#edge.runPromise(Effect.result(begin()));
+    const started = await this.#edge.runPromise(Effect.result(begin(network)));
 
     if (Result.isFailure(started)) {
       return Response.json({ error: started.failure.refusal }, { status: 502 });
@@ -339,13 +352,23 @@ export class Home extends DurableObject<Env> {
       return;
     }
 
-    const polled = await this.#edge.runPromise(Effect.result(poll(pending.device)));
+    const polled = await this.#edge.runPromise(Effect.result(poll(network, pending.device)));
 
     if (this.#vault.pending()?.device.deviceAuthId !== pending.device.deviceAuthId) {
       return;
     }
 
-    if (Result.isFailure(polled)) {
+    if (Result.isFailure(polled) && polled.failure.transient) {
+      const slower = {
+        ...pending.device,
+        intervalMs: Math.min(pending.device.intervalMs * 2, POLL_BACKOFF_CAP_MS),
+      };
+
+      const at = Math.min(Date.now() + slower.intervalMs, pending.expires_at);
+
+      this.#vault.slower(slower, at);
+      await this.ctx.storage.setAlarm(at);
+    } else if (Result.isFailure(polled)) {
       this.#vault.ended(polled.failure.refusal);
     } else if (polled.success === "pending") {
       this.#vault.later(Date.now() + pending.device.intervalMs);
@@ -354,6 +377,26 @@ export class Home extends DurableObject<Env> {
       this.#vault.putLogin(polled.success);
       this.#vault.done();
     }
+  }
+
+  async #scan(request: Request) {
+    const body = scanOf(await request.text());
+
+    if (Option.isNone(body)) {
+      return Response.json(
+        { error: 'The body must be {"sources": {"<name>": "<text>"}}.' },
+        { status: 400 },
+      );
+    }
+
+    const secrets = this.#vault.secrets();
+
+    return Response.json({
+      stored: secrets.length,
+      found: Object.entries(body.value.sources)
+        .filter(([, text]) => secrets.some((secret) => text.includes(secret)))
+        .map(([name]) => name),
+    } satisfies ScanAnswer);
   }
 
   async #forget() {
@@ -434,6 +477,10 @@ export class Home extends DurableObject<Env> {
 
     if (Option.isSome(vendor) && (request.method === "PUT" || request.method === "DELETE")) {
       return this.#key(request, vendor.value);
+    }
+
+    if (pathname === SECRETS_SCAN && request.method === "POST") {
+      return this.#scan(request);
     }
 
     if (pathname === "/api/sessions" && request.method === "GET") {

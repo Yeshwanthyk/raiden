@@ -221,15 +221,15 @@ Planted breaks, each seen failing and then reverted (21): `owed` without `drain`
 
 **ChatGPT login** (device flow in `vault_logins`, tokens in `vault_secrets` row `chatgpt`):
 
-| State         | Trigger to leave                                                                                                              | UI                           |
-| ------------- | ----------------------------------------------------------------------------------------------------------------------------- | ---------------------------- |
-| `signed_out`  | `POST /api/models/chatgpt` → `pending`                                                                                        | Sign in (and the last error) |
-| `pending`     | Home's alarm polls every interval: approved → `active`; denied, failed or 15 min → `signed_out{error}`; Cancel → `signed_out` | code, Open ChatGPT, spinner  |
-| `active`      | `modelKey` within 60 min of expiry → `refreshing`; Sign out → `signed_out`                                                    | signed in                    |
-| `refreshing`  | ok → `active` (new tokens); refused before expiry → `active` (old token); refused after → `needs_login`                       | signed in                    |
-| `needs_login` | Sign in again → `pending`                                                                                                     | Sign in again                |
+| State         | Trigger to leave                                                                                                                                                                                   | UI                           |
+| ------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------- |
+| `signed_out`  | `POST /api/models/chatgpt` → `pending`                                                                                                                                                             | Sign in (and the last error) |
+| `pending`     | Home's alarm polls every interval: approved → `active`; denied or 15 min → `signed_out{error}`; unreached, 5xx, 429 or `slow_down` → `pending`, interval doubled up to 60 s; Cancel → `signed_out` | code, Open ChatGPT, spinner  |
+| `active`      | `modelKey` within 60 min of expiry → `refreshing`; Sign out → `signed_out`                                                                                                                         | signed in                    |
+| `refreshing`  | ok → `active` (new tokens); 401, or 400 `invalid_grant`-like → `needs_login`; any other failure → `active` (old token until it expires, then none for that request)                                | signed in                    |
+| `needs_login` | Sign in again → `pending`                                                                                                                                                                          | Sign in again                |
 
-`refreshing` is not stored: it is one in-flight promise in Home, shared by every `modelKey` call that finds the token near expiry (single flight). A refresh result is kept only if the stored refresh token is still the one it used, so a sign-out or a new login during the refresh wins. A poll result is dropped the same way when the device id changed.
+`refreshing` is not stored: it is one in-flight promise in Home, shared by every `modelKey` call that finds the token near expiry (single flight). Every request to auth.openai.com gives up after 15 s, so the shared promise always settles and a hung refresh fails one model request instead of holding every ChatGPT turn. A refresh result is kept only if the stored refresh token is still the one it used, so a sign-out or a new login during the refresh wins, and the callers get the new login's token. A poll result is dropped the same way when the device id changed. `afterRenew` in `src/providers/chatgpt.ts` is the pure rule for what a finished refresh does.
 
 The provider's `apiKey.resolve` runs on every model request (S2 Q3, `docs/spikes/s2-harness.md:131`), and it reads the token from Home over RPC each time; Session never caches or stores it. A token saved mid-session applies to the next request and a lost one fails that request with `model_error`. chatgpt.com answered with the 403 HTML page even from local `wrangler dev` (`:132`), so local proves nothing about ChatGPT. Workers AI is the default model until a ChatGPT route works on `raiden-dev`.
 

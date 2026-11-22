@@ -634,14 +634,22 @@ export class Session extends DurableObject<Env> {
 
     const { provider, model } = choice.value;
 
-    const decision = this.#decide(Command.cases.set_model.make({ model: `${provider}/${model}` }));
+    const command = Command.cases.set_model.make({ model: `${provider}/${model}` });
 
-    if (Decision.guards.refuse(decision)) {
-      return refuse(decision.reason, 409);
+    const early = this.#decide(command);
+
+    if (Decision.guards.refuse(early)) {
+      return refuse(early.reason, 409);
     }
 
     if (!unlocked(await this.env.Home.getByName(OWNER).models(), provider)) {
       return refuse(`${nameOf(provider)} isn't signed in. Add it in Settings first.`, 409);
+    }
+
+    const decision = this.#decide(command);
+
+    if (Decision.guards.refuse(decision)) {
+      return refuse(decision.reason, 409);
     }
 
     await this.#harness.session().setModel({ provider, id: model });

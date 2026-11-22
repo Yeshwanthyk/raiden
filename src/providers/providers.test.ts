@@ -2,12 +2,15 @@ import { runInDurableObject, SELF } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { createAI } from "agents/models/pi-ai";
-import { Effect, Layer, Result } from "effect";
+import { Effect, Fiber, Layer, Result } from "effect";
+import { TestClock } from "effect/testing";
 import { describe, expect, it } from "vitest";
 import { openEdge } from "../core/edge.ts";
 import { OWNER } from "../home/object.ts";
-import { providers, reasonOf, testCall } from "./catalog.ts";
-import { loginOf } from "./chatgpt.ts";
+import { devOnly } from "../access/contract.ts";
+import { providers, reasonOf, refusedKey, testCall } from "./catalog.ts";
+import { afterRenew, ChatGptFailed, loginOf, poll, REACH_TIMEOUT_MS, renew } from "./chatgpt.ts";
+import type { ChatGptLogin, Fetch } from "./chatgpt.ts";
 import { Login, OFFER } from "./contract.ts";
 import type { ModelChoice, ModelsStatus } from "./contract.ts";
 
@@ -34,6 +37,25 @@ const status = async () => {
 
 const putKey = (vendor: string, body: string) =>
   SELF.fetch(`${ORIGIN}/api/models/keys/${vendor}`, { method: "PUT", body });
+
+const LOGIN = {
+  accessToken: "access-1",
+  refreshToken: "refresh-1",
+  idToken: "id-1",
+  accountId: "acct-1",
+  expiresAt: 2_000_000_000_000,
+} satisfies ChatGptLogin;
+
+const DEVICE = { deviceAuthId: "device-1", userCode: "ABCD-1234", intervalMs: 5000 };
+
+const answering = (status: number, body: string) => {
+  const fetch: Fetch = async () => new Response(body, { status });
+
+  return fetch;
+};
+
+const refusal = (status: number, code: string) =>
+  new ChatGptFailed({ step: "refresh", kind: "refused", reason: code, status, code });
 
 const choose = async (choice: { provider: string; model: ModelChoice["model"] }) =>
   SELF.fetch(`${ORIGIN}/api/sessions/model-choice/model`, {
@@ -139,5 +161,120 @@ describe("models", () => {
 
     expect(locked.status).toBe(409);
     expect(await locked.text()).toContain("ChatGPT isn't signed in.");
+  });
+
+  it("gives up on a ChatGPT request that never answers and aborts it", async () => {
+    const aborted: Array<string> = [];
+
+    const hanging: Fetch = async (input, init) =>
+      new Promise<Response>((_, reject) => {
+        init.signal?.addEventListener(
+          "abort",
+          () => {
+            aborted.push(input);
+            reject(new Error("aborted"));
+          },
+          { once: true },
+        );
+      });
+
+    const renewed = await settle(
+      Effect.gen(function* () {
+        const fiber = yield* Effect.forkChild(renew(hanging, LOGIN));
+
+        yield* TestClock.adjust(REACH_TIMEOUT_MS);
+
+        return yield* Fiber.join(fiber);
+      }).pipe(Effect.provide(TestClock.layer())),
+    );
+
+    expect(Result.isFailure(renewed) && renewed.failure).toMatchObject({
+      kind: "unreached",
+      reason: "no answer in 15 seconds",
+    });
+    expect(Result.isFailure(renewed) && renewed.failure.transient).toBe(true);
+    expect(aborted).toEqual(["https://auth.openai.com/oauth/token"]);
+  });
+
+  it("keeps polling a device flow through outages and stops on a definite refusal", async () => {
+    const outcomes = await Promise.all(
+      [
+        answering(403, '{"error":{"code":"deviceauth_authorization_pending"}}'),
+        answering(503, "{}"),
+        answering(429, '{"error":"slow_down"}'),
+        answering(400, '{"error":"slow_down"}'),
+        async () => {
+          throw new TypeError("fetch failed");
+        },
+        answering(400, '{"error":"expired_token"}'),
+      ].map(async (fetch) => settle(poll(fetch, DEVICE))),
+    );
+
+    expect(
+      outcomes.map((outcome) =>
+        Result.isSuccess(outcome) ? outcome.success : outcome.failure.transient,
+      ),
+    ).toEqual(["pending", true, true, true, true, false]);
+  });
+
+  it("signs out only on a revoked refresh and keeps a re-login's token", () => {
+    const now = 1000;
+    const live = { value: LOGIN, status: "active" } as const;
+    const fresh = { ...LOGIN, accessToken: "access-2", refreshToken: "refresh-2" };
+
+    expect(afterRenew(LOGIN, Result.succeed(fresh), live, now)).toEqual({
+      token: "access-2",
+      store: fresh,
+      revoke: false,
+    });
+
+    for (const failure of [
+      refusal(500, "server_error"),
+      refusal(429, "rate_limited"),
+      new ChatGptFailed({ step: "refresh", kind: "unreached", reason: "fetch failed" }),
+    ]) {
+      expect(afterRenew(LOGIN, Result.fail(failure), live, now)).toEqual({
+        token: "access-1",
+        store: undefined,
+        revoke: false,
+      });
+      expect(afterRenew({ ...LOGIN, expiresAt: 0 }, Result.fail(failure), live, now).revoke).toBe(
+        false,
+      );
+    }
+
+    for (const failure of [refusal(400, "invalid_grant"), refusal(401, "token_expired")]) {
+      expect(afterRenew(LOGIN, Result.fail(failure), live, now)).toEqual({
+        token: null,
+        store: undefined,
+        revoke: true,
+      });
+    }
+
+    expect(refusal(400, "invalid_request").revoked).toBe(false);
+
+    const relogged = { value: fresh, status: "active" } as const;
+
+    expect(afterRenew(LOGIN, Result.fail(refusal(401, "x")), relogged, now)).toEqual({
+      token: "access-2",
+      store: undefined,
+      revoke: false,
+    });
+    expect(afterRenew(LOGIN, Result.succeed(LOGIN), undefined, now).token).toBeNull();
+  });
+
+  it("calls a key refused only when the vendor answers 401 or 403", () => {
+    expect(refusedKey("401 invalid x-api-key")).toBe(true);
+    expect(refusedKey("403 Forbidden")).toBe(true);
+    expect(refusedKey("fetch failed")).toBe(false);
+    expect(refusedKey("Request was aborted.")).toBe(false);
+    expect(refusedKey("429 rate limited")).toBe(false);
+  });
+
+  it("opens the secrets scan only on local dev and the dev stage", () => {
+    expect(devOnly({ RAIDEN_DEV: "1" })).toBe(true);
+    expect(devOnly({ RAIDEN_STAGE: "dev" })).toBe(true);
+    expect(devOnly({})).toBe(false);
+    expect(devOnly({ RAIDEN_DEV: "0", RAIDEN_STAGE: "prod" })).toBe(false);
   });
 });

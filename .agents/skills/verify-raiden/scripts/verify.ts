@@ -12,7 +12,6 @@ import {
 import { createServer, connect } from "node:net";
 import { join } from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
-import { DatabaseSync } from "node:sqlite";
 import { parseArgs } from "node:util";
 import { Option, Schema } from "effect";
 import { chromium } from "playwright-core";
@@ -30,12 +29,12 @@ import {
   liveUrl,
   modelsStatus,
   RequestFailed,
+  scanSecrets,
   setModel,
   storeGithubToken,
   storeKey,
   submit,
 } from "../../../../src/protocol/client.ts";
-import { ChatGptLogin } from "../../../../src/providers/chatgpt.ts";
 import {
   AgentDoc,
   DEFAULT_MODEL,
@@ -1210,43 +1209,6 @@ const repoSteps = async (
   }
 };
 
-const VAULT = join(root, ".wrangler", "state", "v3", "do", "raiden-Home");
-
-const VaultValue = Schema.Struct({ value: Schema.String });
-
-const loginTokens = Schema.decodeUnknownOption(Schema.fromJsonString(ChatGptLogin));
-
-const storedSecrets = () =>
-  existsSync(VAULT)
-    ? readdirSync(VAULT)
-        .filter((file) => file.endsWith(".sqlite") && file !== "metadata.sqlite")
-        .flatMap((file) => {
-          const db = new DatabaseSync(join(VAULT, file), { readOnly: true });
-
-          try {
-            const tables = new Set(
-              db
-                .prepare("SELECT name FROM sqlite_master WHERE type = 'table'")
-                .all()
-                .map((table) => String(table["name"])),
-            );
-
-            return ["vault_secrets", "vault_keys"]
-              .filter((table) => tables.has(table))
-              .flatMap((table) => db.prepare(`SELECT value FROM ${table}`).all())
-              .flatMap((raw) => Option.toArray(Schema.decodeUnknownOption(VaultValue)(raw)))
-              .flatMap(({ value }) =>
-                Option.match(loginTokens(value), {
-                  onNone: () => [value],
-                  onSome: (login) => [login.accessToken, login.refreshToken, login.idToken],
-                }),
-              );
-          } finally {
-            db.close();
-          }
-        })
-    : [];
-
 const keychain = (service: string) =>
   new Promise<string | undefined>((resolve) => {
     execFile(
@@ -1525,12 +1487,6 @@ const modelSteps = async (
 
     await check("secrets-absent", async () => {
       const built = await run(["vite", "build"], "build-models.log");
-      const vault = values.stage === undefined ? storedSecrets() : [];
-
-      for (const stored of vault) {
-        secrets.add(stored);
-      }
-
       const sources = {
         browserTraffic: traffic.join("\n"),
         liveSnapshot: await firstFrame(endpoint),
@@ -1544,13 +1500,19 @@ const modelSteps = async (
           text.includes(secret) ? [`secret ${index} in ${source}`] : [],
         ),
       );
+      const vault = await scanSecrets(origin, sources);
 
       return {
-        ok: built === 0 && traffic.length > 0 && secrets.size > 0 && found.length === 0,
+        ok:
+          built === 0 &&
+          traffic.length > 0 &&
+          secrets.size + vault.stored > 0 &&
+          found.length === 0 &&
+          vault.found.length === 0,
         detail: {
           built,
           secrets: secrets.size,
-          fromVault: vault.length,
+          vault,
           scanned: Object.fromEntries(
             Object.entries(sources).map(([source, text]) => [source, text.length]),
           ),

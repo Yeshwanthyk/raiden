@@ -121,6 +121,8 @@ export const providers = (resolve: (provider: string) => Promise<string | null>)
   vendor("opencode-go", async () => resolve("opencode-go")),
 ];
 
+export const refusedKey = (reason: string) => /^(?:401|403)\b/u.test(reason);
+
 export const testCall = Effect.fnUntraced(function* (id: Vendor, key: string) {
   const { name, test, subscription } = VENDORS[id];
 
@@ -153,18 +155,14 @@ export const testCall = Effect.fnUntraced(function* (id: Vendor, key: string) {
     ),
   );
 
-  if (answer.stopReason === "error") {
-    return yield* new KeyRefused({
-      vendor: name,
-      reason: reasonOf(answer.errorMessage ?? "no reason given"),
-    });
+  const reason = reasonOf(answer.errorMessage ?? answer.stopReason);
+
+  if (answer.stopReason === "error" && refusedKey(reason)) {
+    return yield* new KeyRefused({ vendor: name, reason });
   }
 
   if (answer.stopReason !== "stop" && answer.stopReason !== "length") {
-    return yield* new TestUnfinished({
-      vendor: name,
-      reason: answer.errorMessage ?? answer.stopReason,
-    });
+    return yield* new TestUnfinished({ vendor: name, reason });
   }
 
   return key;

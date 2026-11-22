@@ -1,7 +1,15 @@
 import { Option, Schema } from "effect";
 import { ModelChoice, ModelsStatus } from "../providers/contract.ts";
 import type { Vendor } from "../providers/contract.ts";
-import { Created, ListFrame, Listing, Refused, VaultStatus } from "./home.ts";
+import {
+  Created,
+  ListFrame,
+  Listing,
+  Refused,
+  ScanAnswer,
+  SECRETS_SCAN,
+  VaultStatus,
+} from "./home.ts";
 import type { CreateSession } from "./home.ts";
 import { Changes, LiveFrame, Receipt } from "./session.ts";
 
@@ -43,6 +51,8 @@ const plainOf = Schema.decodeUnknownOption(
 );
 
 const modelsOf = Schema.decodeUnknownOption(Schema.fromJsonString(ModelsStatus));
+
+const scanOf = Schema.decodeUnknownOption(Schema.fromJsonString(ScanAnswer));
 
 const choiceOf = Schema.decodeUnknownOption(Schema.fromJsonString(ModelChoice));
 
@@ -179,6 +189,13 @@ export const forgetChatgpt = async (origin: Origin) =>
 
 export const storeKey = async (origin: Origin, vendor: Vendor, key: string) =>
   models(origin, `/api/models/keys/${vendor}`, "PUT", JSON.stringify({ key }));
+
+export const scanSecrets = async (origin: Origin, sources: Readonly<Record<string, string>>) =>
+  answered(
+    await call(origin, new URL(SECRETS_SCAN, origin.base), "POST", JSON.stringify({ sources })),
+    scanOf,
+    SECRETS_SCAN,
+  );
 
 export const dropKey = async (origin: Origin, vendor: Vendor) =>
   models(origin, `/api/models/keys/${vendor}`, "DELETE");

@@ -3,7 +3,8 @@
 Settings (`/settings`) holds the model logins: ChatGPT through the openai-codex device flow, and
 OpenCode Go and Anthropic API keys, each test-called before it is saved. Every login lives in the
 Home vault; a Session reads it over Home RPC (`modelKey`) on each model request and never stores
-it. Home's alarm polls a pending device flow and refreshes the ChatGPT token before it expires.
+it. Home's alarm polls a pending device flow; the ChatGPT token is refreshed on the first model
+request within an hour of its expiry.
 The composer's model chip picks the session's model; Workers AI is the default and needs nothing.
 
 ## Behaviors
@@ -48,9 +49,11 @@ The composer's model chip picks the session's model; Workers AI is the default a
    in the keychain (`raiden-opencode-go`, `raiden-anthropic`) is stored through Settings first.
    When still locked, `model-locked-<provider>` expects `PUT /model` to answer 409 "isn't signed
    in", and the turn step is reported unrun.
-6. `secrets-absent`: `vite build`, then scan every source in M6 for every stored secret. Locally
-   the secrets are read from the Home object's SQLite file, so a real ChatGPT login is split into
-   its three tokens. Only lengths and the names of sources that matched are recorded.
+6. `secrets-absent`: `vite build`, then scan every source in M6 for the secrets verify knows (the
+   GitHub token, the refused keys, keychain keys), and send the sources to the dev-only
+   `POST /api/dev/secrets-scan`, where Home checks them against every stored secret, a ChatGPT
+   login split into its three tokens. Home answers only a count and the names of sources that
+   matched. Only lengths, counts and source names are recorded.
 
 ## Proof
 
@@ -76,7 +79,7 @@ Then `pnpm verify --stage dev`.
 
 - chatgpt.com answered with a 403 HTML page from local `wrangler dev` in S2, so a local ChatGPT
   turn proves nothing; prove it on a stage.
-- A stage run cannot read raiden-dev's vault, so `secrets-absent` there scans for the GitHub token
-  and the keys it stored itself, not the ChatGPT tokens.
+- The secrets scan route answers only on local dev and `raiden-dev` (`RAIDEN_STAGE=dev`); a stage
+  deployed before it existed answers 404 and `secrets-absent` fails there until it is redeployed.
 - The device code is single-use and expires in 15 minutes; an expired flow lands in `signed_out`
   with the reason.
