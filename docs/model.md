@@ -20,6 +20,7 @@ Raiden stores only facts no library records. Turn state belongs to pi-durable an
 | Owed host work                                  | agents `Lifecycle`                 | one fixed-id row in `cf_agents_jobs` (`dist/lifecycle-CB5Dmtrt.js:444`)                                                     | derived: `owed(state)`          |
 | Session list row                                | Home                               | `sessions(id, repo, prompt, title, rev, ui, updated)`; `prompt` is the first line of the first message, at most 120 chars   | projection pushed by Session    |
 | Project, logins, keys                           | Home                               | `projects`, `vault_logins`, `vault_secrets`, `vault_keys`                                                                   | Home RPC                        |
+| Uploaded and captured files                     | R2 `FILES`                         | `sessions/<session>/<file>`: bytes, content type, `name` metadata; the transcript holds only `<raiden-file>` tags           | tiles via `readFiles`           |
 
 `Observed` is passed into `decide` and `view`, so a guard always reads pi's live value and the Workspace's live git status. pi reports `busy` only after it starts the run, so `busy` alone lags a submit. A submit therefore logs `submitted{operationId}` in the same synchronous block as its `decide`, before it reads the request body or calls pi; `ready.turns` holds that id until `turn_ended`, which the Session appends when pi's `wait(operationId)` settles (or at once if the body is bad). A Ship decided after the submit sees the turn and answers `refuse:busy`. No separate mutex is held.
 
@@ -168,6 +169,15 @@ Session publishes `Published{rev, ui}` to Home. `publish(last, ui)` bumps `rev` 
 
 A user message with images is stored as one pi-durable record in a `TEXT` column (pi-durable `migrations.js:26-31`), and a DO row holds at most 8 MB (Cloudflare Durable Objects limits page). pi-durable fits each image to 2000 px and 4.5 MiB (`tools/image-processor.d.ts:3-10`), so several images can still exceed the row. Raiden fits the message's images to one total under the row limit after base64, and keeps originals in R2. pi-durable's comment at `storage/sqlite/statements.js:67` says 2 MB; the measured platform limit is the 8 MB row.
 
+- Budget (`src/files/media.ts`): at most 4 images and 4 files a message, text at most 200,000 chars, and the images share 6 MiB of base64 (`limitsFor(n)` gives each `min(4.5 MiB, 6 MiB / n)`). `src/files/fit.test.ts` is the property: random noise PNGs up to 2600x2000, four at a time beside the longest text, always fit, and the stored JSON row stays under 8,000,000 bytes.
+- Flow: the composer uploads each file to `POST /api/sessions/:id/files` first (raw body, streamed to R2 with its Content-Length; images up to 20 MiB, video up to 95 MiB), then submits `{ text, files: [id] }`. The Session reads the originals back from R2, fits the images, and submits text plus `ImageContent` to pi. A file id the session doesn't have refuses the submit with 400 and ends the turn it opened.
+- The message text carries one `<raiden-files>` block: a `<raiden-file kind file type name/>` tag per file plus the fit notes. The transcript strips the block and turns the tags into tiles; the files are served from `GET /api/sessions/:id/files/:file` with byte ranges.
+- Video never reaches the model: the block says so in a note. A recorded clip is a video file like any other.
+- Upload reads an image's header before storing it (`src/files/header.ts`): a header it can't read refuses with 415, and one over 16 megapixels (4096x4096) refuses with 422, so decoding never nears the Durable Object's 128 MB. A byte range the file can't satisfy answers 416.
+- Any failure while the Session reads a submit's body or files answers 503 and ends the turn it just opened, so I3 holds. A retried key whose turn pi still holds answers 202 `accepted: false` without reading the files again.
+- The `screenshot` tool (`src/browse/screenshot.ts`) names its file from a hash of the session and the tool call id, and reuses the saved PNG when a replayed call runs again (I1), so a replay leaves no orphan object. It shoots through Browser Run `quickAction("screenshot")`, saves the PNG to R2, and returns a tag plus the fitted image, so a screenshot is a tile under the turn. Its `Target` seam maps the URL before the shot; it is the identity for public URLs, and the serve mode above supplies the preview URL.
+- No new Session states or transitions: uploads are not in the log, and a submit with files is the same `submit` decision. I1 to I6 are unchanged; files are not covered by I6 pull/push.
+
 ## Scenarios
 
 "Pure" rows run in `fold.test.ts` as `decide`/`fold`/`view` traces. "DO" rows need a real Session DO under `wrangler dev`; "deploy" rows need `raiden-dev`. Rows marked † changed after S2.
@@ -220,19 +230,23 @@ Planted breaks, each seen failing and then reverted (21): `owed` without `drain`
 
 **Session index row** (`sessions`): the `Published` row above. Home never decides session state.
 
-**ChatGPT login** (`vault_logins`, token in `vault_secrets`):
+**ChatGPT login** (device flow in `vault_logins`, tokens in `vault_secrets` row `chatgpt`):
 
-| State         | Trigger to leave                                           | UI                          |
-| ------------- | ---------------------------------------------------------- | --------------------------- |
-| `signed_out`  | begin device flow → `pending`                              | Sign in                     |
-| `pending`     | poll approved → `active`; expired or denied → `signed_out` | code, Open ChatGPT, spinner |
-| `active`      | `expires_at` near → `refreshing`; forget → `signed_out`    | signed in                   |
-| `refreshing`  | refresh ok → `active`; refused → `needs_login`             | signed in                   |
-| `needs_login` | begin device flow → `pending`                              | Sign in again               |
+| State         | Trigger to leave                                                                                                                                                                                   | UI                           |
+| ------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------- |
+| `signed_out`  | `POST /api/models/chatgpt` → `pending`                                                                                                                                                             | Sign in (and the last error) |
+| `pending`     | Home's alarm polls every interval: approved → `active`; denied or 15 min → `signed_out{error}`; unreached, 5xx, 429 or `slow_down` → `pending`, interval doubled up to 60 s; Cancel → `signed_out` | code, Open ChatGPT, spinner  |
+| `active`      | `modelKey` within 60 min of expiry → `refreshing`; Sign out → `signed_out`                                                                                                                         | signed in                    |
+| `refreshing`  | ok → `active` (new tokens); 401, or 400 `invalid_grant`-like → `needs_login`; any other failure → `active` (old token until it expires, then none for that request)                                | signed in                    |
+| `needs_login` | Sign in again → `pending`                                                                                                                                                                          | Sign in again                |
+
+`refreshing` is not stored: it is one in-flight promise in Home, shared by every `modelKey` call that finds the token near expiry (single flight). Every request to auth.openai.com gives up after 15 s, so the shared promise always settles and a hung refresh fails one model request instead of holding every ChatGPT turn. A refresh result is kept only if the stored refresh token is still the one it used, so a sign-out or a new login during the refresh wins, and the callers get the new login's token. A poll result is dropped the same way when the device id changed. `afterRenew` in `src/providers/chatgpt.ts` is the pure rule for what a finished refresh does.
 
 The provider's `apiKey.resolve` runs on every model request (S2 Q3, `docs/spikes/s2-harness.md:131`), and it reads the token from Home over RPC each time; Session never caches or stores it. A token saved mid-session applies to the next request and a lost one fails that request with `model_error`. chatgpt.com answered with the 403 HTML page even from local `wrangler dev` (`:132`), so local proves nothing about ChatGPT. Workers AI is the default model until a ChatGPT route works on `raiden-dev`.
 
-**API key** (`vault_keys`): `signed_out` → `testing` → `active` | `refused`. A key is saved only after the test call passes.
+**API key** (`vault_keys`): `signed_out` → `testing` → `active` | `signed_out` with the refusal. `testing` is the `PUT /api/models/keys/:vendor` request itself: the test call runs before the write, so a refused key is never stored and `refused` is a response, not a row. Remove → `signed_out`.
+
+**Session model** (pi `docs["pi.agent"].model`): unset (Workers AI default) → chosen by `PUT /api/sessions/:id/model`, which `decide`s `set_model` (refused when pulled), checks the model is offered (400) and its provider unlocked (409), then calls pi `setModel`. A provider that loses its login keeps the choice; the next request fails `model_error` and the composer shows "<name> isn't signed in".
 
 **GitHub token** (`vault_secrets`): `missing` | `active` | `refused`. Used only inside `GithubProxy` (I4, I5).
 

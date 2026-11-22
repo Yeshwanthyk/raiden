@@ -2,20 +2,20 @@
 
 Coordinator: the parent thread. Each unit runs in its own child thread and worktree, branching from `main`. The coordinator reviews each unit's evidence, merges it to `main`, and updates this file.
 
-| Unit                                      | Owner (model)                                  | Owns                                                      | Needs            | State                                                                                                               |
-| ----------------------------------------- | ---------------------------------------------- | --------------------------------------------------------- | ---------------- | ------------------------------------------------------------------------------------------------------------------- |
-| Foundation: lint stack, vendored Effect   | coordinator                                    | repo root                                                 | —                | done `ed106b4`                                                                                                      |
-| A. Shape brief                            | Opus 5.5                                       | `docs/shape.md`                                           | —                | done `345a64a`                                                                                                      |
-| B. Spike S1: container on a real repo     | Opus 5.5                                       | `work/spikes/s1`                                          | Cloudflare token | partial `92b105d`: Q3, Q4 from source; Q1, Q2 need a deploy                                                         |
-| C. Spike S2: PiHarness + ChatGPT token    | Opus 5.5                                       | `work/spikes/s2`                                          | ChatGPT sign-in  | done `7c57de5`: harness yes; ChatGPT blocked 403, needs a real token                                                |
-| D. Spike S3: pi-durable ↔ pi CLI JSONL    | Opus 5.5                                       | `work/spikes/s3`                                          | —                | done `161d6bc`: works with loss; see `docs/spikes/s3-session-convert.md`                                            |
-| E. UI design                              | Fable 5.2                                      | `docs/ui/`                                                | —                | done `21a7b9e`                                                                                                      |
-| F. State model (I1–I6, statechart)        | Opus 5.5 high                                  | `docs/model.md`, `src/session/state.ts`                   | A                | done `86a2724`                                                                                                      |
-| G. Local stack = prod + verify-raiden     | Opus 5.5                                       | `wrangler`/`vite` config, `.agents/skills/verify-raiden/` | A                | done `eb4fd06`: pnpm check 47 tests; pnpm verify 8/8 locally                                                        |
-| Design challenge of A + F + E             | Fable 5.2 + GPT-6 Astra                        | read-only                                                 | A, E, F          | done: 12 findings, applied by F2                                                                                    |
-| F2. Model fixes from the challenge        | Opus 5.5 high                                  | `docs/model.md`, `src/session/`                           | challenge        | done: 124 tests, 17 planted breaks caught                                                                           |
-| H. Deploy raiden-dev (reuse scotty setup) | Opus 5.5 high                                  | `deploy/`, dev env, verify stage-dev                      | chunk 1          | merged `eb4eca7`; stage verify waits on sign-in                                                                     |
-| Chunks 1–8                                | Opus 5.5 each, reviewed by a separate Opus 5.5 | per chunk                                                 | F, G, spikes     | chunk 1 done (`7b9eff1`); chunk 2 done (`3de9474`); chunk 3 done with V2 folded in (`047e950`); chunks 4, 5, 6 next |
+| Unit                                      | Owner (model)                                  | Owns                                                      | Needs            | State                                                                                                                                                                   |
+| ----------------------------------------- | ---------------------------------------------- | --------------------------------------------------------- | ---------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Foundation: lint stack, vendored Effect   | coordinator                                    | repo root                                                 | —                | done `ed106b4`                                                                                                                                                          |
+| A. Shape brief                            | Opus 5.5                                       | `docs/shape.md`                                           | —                | done `345a64a`                                                                                                                                                          |
+| B. Spike S1: container on a real repo     | Opus 5.5                                       | `work/spikes/s1`                                          | Cloudflare token | partial `92b105d`: Q3, Q4 from source; Q1, Q2 need a deploy                                                                                                             |
+| C. Spike S2: PiHarness + ChatGPT token    | Opus 5.5                                       | `work/spikes/s2`                                          | ChatGPT sign-in  | done `7c57de5`: harness yes; ChatGPT blocked 403, needs a real token                                                                                                    |
+| D. Spike S3: pi-durable ↔ pi CLI JSONL    | Opus 5.5                                       | `work/spikes/s3`                                          | —                | done `161d6bc`: works with loss; see `docs/spikes/s3-session-convert.md`                                                                                                |
+| E. UI design                              | Fable 5.2                                      | `docs/ui/`                                                | —                | done `21a7b9e`                                                                                                                                                          |
+| F. State model (I1–I6, statechart)        | Opus 5.5 high                                  | `docs/model.md`, `src/session/state.ts`                   | A                | done `86a2724`                                                                                                                                                          |
+| G. Local stack = prod + verify-raiden     | Opus 5.5                                       | `wrangler`/`vite` config, `.agents/skills/verify-raiden/` | A                | done `eb4fd06`: pnpm check 47 tests; pnpm verify 8/8 locally                                                                                                            |
+| Design challenge of A + F + E             | Fable 5.2 + GPT-6 Astra                        | read-only                                                 | A, E, F          | done: 12 findings, applied by F2                                                                                                                                        |
+| F2. Model fixes from the challenge        | Opus 5.5 high                                  | `docs/model.md`, `src/session/`                           | challenge        | done: 124 tests, 17 planted breaks caught                                                                                                                               |
+| H. Deploy raiden-dev (reuse scotty setup) | Opus 5.5 high                                  | `deploy/`, dev env, verify stage-dev                      | chunk 1          | merged `eb4eca7`; stage verify waits on sign-in                                                                                                                         |
+| Chunks 1–8                                | Opus 5.5 each, reviewed by a separate Opus 5.5 | per chunk                                                 | F, G, spikes     | chunk 1 done (`7b9eff1`); chunk 2 done (`3de9474`); chunk 3 done with V2 folded in (`047e950`); chunk 6 done (`fce68bf`); chunk 5 done (`c4e5101`); chunk 4 in progress |
 
 Deferred from the chunk 1 review, each assigned to a later chunk:
 
@@ -37,3 +37,26 @@ Deferred from the chunk 3 review:
 - Ship popover with an editable title and body, and Commit, Push and PR step rows in the chat: to the UI chunk.
 - Size: about 1,270 lines against a budget of about 1,100.
 - Stage proof: `pnpm verify --stage dev` passes on raiden-dev (`20261121T153035Z-54407`). A busy Durable Object keeps the old code until it idles, so redeploy-mid-turn proves the turn spans the deploy; resuming on new code after an eviction is proved locally by restart-mid-turn.
+
+Deferred from the chunk 6 review:
+
+- Video is shown in chat but not sent to the model; images can't be pasted on the new-session page; R2 files aren't deleted with a session.
+- SSRF hardening for screenshot URLs (IP literals, localhost, internal hosts) and redacting the mapped URL in `Failed.said` land with serve (chunk 4).
+- Read `<raiden-file>` tags only inside `<raiden-files>` or from screenshot results; fail instead of falling back to `ctx.id.name ?? ""`; style pass on `src/files/store.ts`.
+- Size: about 1,700 changed lines against the ~1,200 aim.
+- `pnpm -s check` failed one test once after the merge and passed 183/183 on rerun: a flaky test to find.
+
+Deferred from the chunk 5 review:
+
+- Home's alarm only polls the ChatGPT device flow; any future Home alarm must share it (noted in `docs/decisions.md`).
+- A failed re-sign-in while a login is active isn't shown; a new session doesn't start on the last model; the new-session page has no model chip.
+- Home's refresh backoff and sign-out rule are tested as pure functions only, not end to end.
+- `turn-chatgpt`, `turn-opencode-go`, `turn-anthropic` wait on the owner's logins on raiden-dev; `secrets-absent` on raiden-dev needs the redeploy.
+- Size: about 2,400 changed lines against the ~1,200 aim.
+
+Wave 3 (owner go, 2026-11-21): self-host for anyone (each person deploys to their own Cloudflare account), GitHub via `gh auth token` like scotty; end to end first, then Codex-desktop-level ease.
+
+- L. Launch: `raiden` CLI (init, login github, login chatgpt, doctor, destroy), install script, README, repo picker. Opus 5.5 high, branch `unit/L-launch`. Proof creates then destroys `raiden-try` on the owner's account (approved). Code at `7a6858a`; review: merge after fixes (destroy and init must only touch what raiden made; install.sh under curl; permissions; --json noise; size ~2,350 lines). Fixes queued after its live proof.
+- D. Ease-of-use design (Needs-you inbox, sidebar status, ⌘K, composer chips, run view) from the owner's reference. Fable 5.1 high, `docs/ui/` only, branch `unit/D-design`; a GPT-6 Astra challenge follows. Done: merged with the Astra fixes (`40cb902`); build order is create/send/stop → tool output + Ship → preview → ask/answer → Needs you → ⌘K. Its new states (question park, preview record, published summary) go into `docs/model.md` when built.
+- E. End-to-end dogfood on raiden-dev after chunk 4 merges and the owner's sign-ins; output is a ranked gap list.
+- Then chunk 7 (pull down) and building D's design, on a separate go.

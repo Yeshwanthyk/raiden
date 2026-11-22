@@ -1,5 +1,9 @@
+import { Option } from "effect";
+import { devOnly, stageOf } from "./access/contract.ts";
 import { Access } from "./access/wiring.ts";
+import { files } from "./files/store.ts";
 import { OWNER } from "./home/object.ts";
+import { SECRETS_SCAN } from "./protocol/home.ts";
 
 export { Home } from "./home/object.ts";
 
@@ -10,9 +14,20 @@ export { GithubProxy } from "./github/proxy.ts";
 export { WorkspaceProxy, WorkspaceServiceProxy } from "@cloudflare/computer";
 
 const SESSION_PATH =
-  /^\/api\/sessions\/([A-Za-z0-9_-]{1,64})\/(?:ping|live|messages|changes|ship|retry|sandbox|preview\/\d{2,5}(?:\/.*)?)$/u;
+  /^\/api\/sessions\/([A-Za-z0-9_-]{1,64})\/(?:ping|live|messages|changes|ship|retry|model|sandbox|preview\/\d{2,5}(?:\/.*)?)$/u;
 
-const HOME_PATHS = new Set(["/api/live", "/api/sessions", "/api/vault", "/api/vault/github"]);
+const FILES_PATH = /^\/api\/sessions\/([A-Za-z0-9_-]{1,64})\/files(?:\/([0-9a-f]{32}))?$/u;
+
+const HOME_PATHS = new Set([
+  "/api/live",
+  "/api/sessions",
+  "/api/vault",
+  "/api/vault/github",
+  "/api/models",
+  "/api/models/chatgpt",
+  "/api/models/keys/anthropic",
+  "/api/models/keys/opencode-go",
+]);
 
 const foreign = (request: Request, url: URL) => {
   const origin = request.headers.get("Origin");
@@ -31,8 +46,17 @@ const route = (request: Request, env: Env, url: URL) => {
     return Response.json({ name: "raiden", version: env.CF_VERSION_METADATA });
   }
 
-  if (HOME_PATHS.has(url.pathname)) {
+  if (
+    HOME_PATHS.has(url.pathname) ||
+    (url.pathname === SECRETS_SCAN && Option.exists(stageOf(env), devOnly))
+  ) {
     return env.Home.getByName(OWNER).fetch(request);
+  }
+
+  const file = FILES_PATH.exec(url.pathname);
+
+  if (file !== null) {
+    return files(request, env.FILES, file[1] ?? "", file[2]);
   }
 
   const session = SESSION_PATH.exec(url.pathname)?.[1];

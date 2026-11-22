@@ -4,8 +4,8 @@ import { Option } from "effect";
 import { describe, expect, it, vi } from "vitest";
 import { decodeListFrame } from "../protocol/client.ts";
 import { ListFrame } from "../protocol/home.ts";
-import type { Listing, Refused, Row } from "../protocol/home.ts";
-import { Ui } from "../session/state.ts";
+import type { Listing, Refused, Row, ScanAnswer } from "../protocol/home.ts";
+import { Event, Ui } from "../session/state.ts";
 import { digest, LIST_READ_ONLY, OWNER } from "./object.ts";
 
 const ORIGIN = "https://raiden.test";
@@ -351,5 +351,96 @@ describe("Home", () => {
 
     expect(event.code).toBe(1008);
     expect(event.reason).toBe(LIST_READ_ONLY);
+  });
+
+  it("ends a turn whose provider has no key and shows the sign-in error", async () => {
+    const id = "keyless-1";
+
+    await seed(id);
+    await runInDurableObject(env.Session.getByName(id), (_, state) => {
+      for (const event of [
+        Event.cases.created.make({ repo: "acme/seeded", branch: `raiden/${id}`, key: "seed" }),
+        Event.cases.cloned.make({ head: "0".repeat(40), defaultBranch: "main" }),
+      ]) {
+        state.storage.sql.exec(
+          "INSERT INTO events (at, src, kind, op, data) VALUES (?, 'seed', ?, NULL, ?)",
+          Date.now(),
+          event._tag,
+          JSON.stringify(event),
+        );
+      }
+    });
+    await evictDurableObject(env.Session.getByName(id));
+    await runInDurableObject(home(), (_, state) => {
+      state.storage.sql.exec(
+        "INSERT INTO vault_keys (vendor, value, updated) VALUES ('anthropic', 'sk-ant-api-unchecked', 0)",
+      );
+    });
+
+    const chosen = await SELF.fetch(`${ORIGIN}/api/sessions/${id}/model`, {
+      method: "PUT",
+      body: JSON.stringify({ provider: "anthropic", model: "claude-haiku-4-5" }),
+    });
+
+    expect(chosen.status).toBe(200);
+
+    const dropped = await SELF.fetch(`${ORIGIN}/api/models/keys/anthropic`, { method: "DELETE" });
+
+    expect(dropped.status).toBe(200);
+
+    const { socket, row } = await listen();
+
+    const posted = await SELF.fetch(`${ORIGIN}/api/sessions/${id}/messages`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "idempotency-key": "keyless-turn" },
+      body: JSON.stringify({ text: "hello" }),
+    });
+
+    expect(posted.status).toBe(202);
+
+    const failed = await row((candidate) => candidate.id === id && Ui.guards.error(candidate.ui));
+
+    expect(Ui.guards.error(failed.ui) && failed.ui.cause).toBe("sign_in");
+
+    const kinds = await runInDurableObject(env.Session.getByName(id), (_, state) =>
+      state.storage.sql
+        .exec("SELECT kind FROM events")
+        .toArray()
+        .map((event) => event.kind),
+    );
+
+    expect(kinds).toContain("turn_ended");
+    socket.close();
+  });
+
+  it("scans sources for stored secrets and answers only the names that hold one", async () => {
+    const key = "sk-ant-api-scan-target";
+
+    await runInDurableObject(home(), (_, state) => {
+      state.storage.sql.exec(
+        "INSERT OR REPLACE INTO vault_keys (vendor, value, updated) VALUES ('anthropic', ?, 0)",
+        key,
+      );
+    });
+
+    const scanned = await SELF.fetch(`${ORIGIN}/api/dev/secrets-scan`, {
+      method: "POST",
+      body: JSON.stringify({ sources: { frames: `{"a":"${key}"}`, bundle: "nothing here" } }),
+    });
+
+    expect(scanned.status).toBe(200);
+
+    expect(await scanned.clone().text()).not.toContain(key);
+
+    const answered: ScanAnswer = await scanned.json();
+
+    expect(answered).toStrictEqual({ stored: 1, found: ["frames"] });
+
+    const malformed = await SELF.fetch(`${ORIGIN}/api/dev/secrets-scan`, {
+      method: "POST",
+      body: "{}",
+    });
+
+    expect(malformed.status).toBe(400);
   });
 });

@@ -1,5 +1,7 @@
 import { Option, Predicate, Schema } from "effect";
 import type { ConversationWatch } from "@earendil-works/pi-durable";
+import { readFiles } from "../files/media.ts";
+import type { Tile } from "../files/media.ts";
 import type { View } from "./session.ts";
 
 const Part = Schema.Struct({
@@ -60,7 +62,11 @@ const Conversation = Schema.Struct({
 
 const conversationOf = Schema.decodeUnknownOption(Conversation);
 
-const ROLES = { "pi.user": "user", "pi.assistant": "assistant" } as const;
+const ROLES = {
+  "pi.user": "user",
+  "pi.assistant": "assistant",
+  "pi.tool-result": "assistant",
+} as const;
 
 export type Tool = {
   readonly call: string;
@@ -77,6 +83,7 @@ export type Line = {
   readonly role: "user" | "assistant" | "tool";
   readonly text: string;
   readonly tool?: Tool;
+  readonly files: ReadonlyArray<Tile>;
 };
 
 type Result = typeof Message.Type;
@@ -109,7 +116,7 @@ const toolLine = (
     output:
       result === undefined
         ? (slot?.output ?? "")
-        : textOf(result.content).replace(/\n?\[exit -?\d+\]$/u, ""),
+        : readFiles(textOf(result.content)).text.replace(/\n?\[exit -?\d+\]$/u, ""),
     running: result === undefined && slot !== undefined && slot.status !== "done",
     failed: result?.isError === true,
     exit: result?.details?.exit,
@@ -121,6 +128,7 @@ const toolLine = (
     role: "tool",
     text: part.arguments?.command ?? part.arguments?.path ?? "",
     tool,
+    files: [],
   } satisfies Line;
 };
 
@@ -130,15 +138,23 @@ const linesOf = (
   slots: ReadonlyMap<string, Running>,
 ) => {
   const role =
-    entry.kind === "pi.user" || entry.kind === "pi.assistant" ? ROLES[entry.kind] : undefined;
+    entry.kind === "pi.user" || entry.kind === "pi.assistant" || entry.kind === "pi.tool-result"
+      ? ROLES[entry.kind]
+      : undefined;
 
-  const text = (entry.model ?? [])
-    .map((message) => textOf(message.content))
-    .join("")
-    .trim();
+  const read = readFiles(
+    (entry.model ?? [])
+      .map((message) => textOf(message.content))
+      .join("")
+      .trim(),
+  );
+
+  const text = entry.kind === "pi.tool-result" ? "" : read.text;
 
   const said =
-    role === undefined || text === "" ? [] : [{ id: entry.id, role, text } satisfies Line];
+    role === undefined || (text === "" && read.tiles.length === 0)
+      ? []
+      : [{ id: entry.id, role, text, files: read.tiles } satisfies Line];
 
   const calls =
     role === "assistant"

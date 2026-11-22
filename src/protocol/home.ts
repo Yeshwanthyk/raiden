@@ -34,7 +34,11 @@ export const ListFrame = Schema.TaggedUnion({
 
 export type ListFrame = typeof ListFrame.Type;
 
-export const CreateSession = Schema.Struct({ id: SessionId, repo: Repo, ...SubmitBody.fields });
+export const CreateSession = Schema.Struct({
+  id: SessionId,
+  repo: Repo,
+  text: SubmitBody.fields.text.check(Schema.isNonEmpty()),
+});
 
 export const Created = Schema.Struct({ id: Schema.String, accepted: Schema.Boolean });
 
@@ -50,6 +54,17 @@ export type Refused = typeof Refused.Type;
 export const GithubStatus = Schema.Literals(["missing", "active", "refused"]);
 
 export const VaultStatus = Schema.Struct({ github: GithubStatus });
+
+export const SECRETS_SCAN = "/api/dev/secrets-scan";
+
+export const ScanBody = Schema.Struct({ sources: Schema.Record(Schema.String, Schema.String) });
+
+export const ScanAnswer = Schema.Struct({
+  stored: Schema.Number,
+  found: Schema.Array(Schema.String),
+});
+
+export type ScanAnswer = typeof ScanAnswer.Type;
 
 export const VaultBody = Schema.Struct({
   token: Schema.String.check(Schema.isTrimmed(), Schema.isNonEmpty(), Schema.isMaxLength(255)),

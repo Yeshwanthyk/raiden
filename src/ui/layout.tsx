@@ -5,6 +5,7 @@ import { firstLine, groups, orphaned } from "../protocol/list.ts";
 import type { Group } from "../protocol/list.ts";
 import { Ui } from "../session/state.ts";
 import { seenRev, SessionsProvider, useSessions } from "./sessions.tsx";
+import { signedIn, useModels } from "./settings.tsx";
 
 const SHOWN = 5;
 
@@ -168,6 +169,10 @@ const Sidebar = ({ current }: { current: string | undefined }) => {
 
   const folds = groups(sessions.rows, sessions.projects);
 
+  const { pathname } = useLocation();
+
+  const models = useModels(pathname !== "/settings");
+
   return (
     <aside className="sidebar">
       <div className="sidebar-top">
@@ -192,6 +197,14 @@ const Sidebar = ({ current }: { current: string | undefined }) => {
           <div className="sidebar-empty quiet">No sessions yet.</div>
         ) : null}
       </nav>
+      <Link
+        to="/settings"
+        className="sidebar-foot"
+        data-route-active={pathname === "/settings" || undefined}
+      >
+        <span>Settings</span>
+        <span className="quiet sidebar-models">{signedIn(models.status).join(" · ")}</span>
+      </Link>
     </aside>
   );
 };
@@ -201,7 +214,14 @@ const Shell = () => {
 
   const { pathname } = useLocation();
 
-  const route = sessionId === undefined ? (pathname === "/new" ? "new" : "list") : "chat";
+  const route =
+    sessionId === undefined
+      ? pathname === "/new"
+        ? "new"
+        : pathname === "/settings"
+          ? "settings"
+          : "list"
+      : "chat";
 
   return (
     <div className="app" data-route={route}>

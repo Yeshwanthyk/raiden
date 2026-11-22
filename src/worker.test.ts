@@ -30,6 +30,8 @@ const fetchWith = async (vars: Record<string, string>, path: string, init: Reque
     Home: env.Home,
     AI: env.AI,
     LOADER: env.LOADER,
+    FILES: env.FILES,
+    BROWSER: env.BROWSER,
     ...vars,
   });
 

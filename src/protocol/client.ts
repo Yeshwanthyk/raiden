@@ -1,7 +1,17 @@
 import { Option, Schema } from "effect";
-import { Created, ListFrame, Listing, Refused, VaultStatus } from "./home.ts";
+import { ModelChoice, ModelsStatus } from "../providers/contract.ts";
+import type { Vendor } from "../providers/contract.ts";
+import {
+  Created,
+  ListFrame,
+  Listing,
+  Refused,
+  ScanAnswer,
+  SECRETS_SCAN,
+  VaultStatus,
+} from "./home.ts";
 import type { CreateSession } from "./home.ts";
-import { Changes, LiveFrame, Receipt } from "./session.ts";
+import { Changes, LiveFrame, Receipt, Uploaded } from "./session.ts";
 
 export type Origin = {
   readonly base: string;
@@ -26,6 +36,8 @@ export class RequestFailed extends Error {
 
 const receiptOf = Schema.decodeUnknownOption(Schema.fromJsonString(Receipt));
 
+const uploadedOf = Schema.decodeUnknownOption(Schema.fromJsonString(Uploaded));
+
 const changesOf = Schema.decodeUnknownOption(Schema.fromJsonString(Changes));
 
 const vaultOf = Schema.decodeUnknownOption(Schema.fromJsonString(VaultStatus));
@@ -35,6 +47,16 @@ const createdOf = Schema.decodeUnknownOption(Schema.fromJsonString(Created));
 const listingOf = Schema.decodeUnknownOption(Schema.fromJsonString(Listing));
 
 const refusedOf = Schema.decodeUnknownOption(Schema.fromJsonString(Refused));
+
+const saidOf = Schema.decodeUnknownOption(
+  Schema.fromJsonString(Schema.Struct({ error: Schema.String })),
+);
+
+const modelsOf = Schema.decodeUnknownOption(Schema.fromJsonString(ModelsStatus));
+
+const scanOf = Schema.decodeUnknownOption(Schema.fromJsonString(ScanAnswer));
+
+const choiceOf = Schema.decodeUnknownOption(Schema.fromJsonString(ModelChoice));
 
 export const decodeFrame = Schema.decodeUnknownOption(Schema.fromJsonString(LiveFrame));
 
@@ -68,12 +90,16 @@ const answered = async <A>(
 
   const refused = refusedOf(body);
 
+  const said = saidOf(body);
+
   throw Option.isSome(refused)
     ? new RequestFailed(refused.value.error.message, response.status, refused.value.error._tag)
-    : new RequestFailed(
-        `${action} failed (${response.status}): ${body.slice(0, 200)}`,
-        response.status,
-      );
+    : Option.isSome(said)
+      ? new RequestFailed(said.value.error, response.status)
+      : new RequestFailed(
+          `${action} failed (${response.status}): ${body.slice(0, 200)}`,
+          response.status,
+        );
 };
 
 const command = async <A>(
@@ -99,8 +125,39 @@ const command = async <A>(
   return answered(response, decode, url.pathname);
 };
 
-export const submit = (endpoint: Endpoint, text: string, key: string) =>
-  command(endpoint, sessionUrl(endpoint, "messages"), key, JSON.stringify({ text }), receiptOf);
+export const submit = (
+  endpoint: Endpoint,
+  text: string,
+  key: string,
+  files: ReadonlyArray<string> = [],
+) =>
+  command(
+    endpoint,
+    sessionUrl(endpoint, "messages"),
+    key,
+    JSON.stringify(files.length === 0 ? { text } : { text, files }),
+    receiptOf,
+  );
+
+export const fileUrl = (endpoint: Endpoint, file: string) =>
+  sessionUrl(endpoint, `files/${file}`).pathname;
+
+export const upload = async (endpoint: Endpoint, blob: Blob, name: string) => {
+  const response = await fetch(sessionUrl(endpoint, "files"), {
+    method: "POST",
+    headers: {
+      ...endpoint.headers,
+      accept: "application/json",
+      "content-type": blob.type,
+      "x-file-name": encodeURIComponent(name),
+    },
+    body: blob,
+    credentials: "same-origin",
+    cache: "no-store",
+  });
+
+  return answered(response, uploadedOf, "Upload");
+};
 
 export const ship = (endpoint: Endpoint, key: string) =>
   command(endpoint, sessionUrl(endpoint, "ship"), key, "{}", receiptOf);
@@ -142,3 +199,43 @@ export const storeGithubToken = async (origin: Origin, token: string) => {
 
   return answered(response, vaultOf, "Vault");
 };
+
+const call = async (origin: Origin, url: URL, method: string, body?: string) =>
+  fetch(url, {
+    method,
+    headers: { ...origin.headers, accept: "application/json", "content-type": "application/json" },
+    body: body ?? null,
+    credentials: "same-origin",
+    cache: "no-store",
+  });
+
+const models = async (origin: Origin, path: string, method: string, body?: string) =>
+  answered(await call(origin, new URL(path, origin.base), method, body), modelsOf, path);
+
+export const modelsStatus = async (origin: Origin) => models(origin, "/api/models", "GET");
+
+export const beginChatgpt = async (origin: Origin) =>
+  models(origin, "/api/models/chatgpt", "POST", "{}");
+
+export const forgetChatgpt = async (origin: Origin) =>
+  models(origin, "/api/models/chatgpt", "DELETE");
+
+export const storeKey = async (origin: Origin, vendor: Vendor, key: string) =>
+  models(origin, `/api/models/keys/${vendor}`, "PUT", JSON.stringify({ key }));
+
+export const scanSecrets = async (origin: Origin, sources: Readonly<Record<string, string>>) =>
+  answered(
+    await call(origin, new URL(SECRETS_SCAN, origin.base), "POST", JSON.stringify({ sources })),
+    scanOf,
+    SECRETS_SCAN,
+  );
+
+export const dropKey = async (origin: Origin, vendor: Vendor) =>
+  models(origin, `/api/models/keys/${vendor}`, "DELETE");
+
+export const setModel = async (endpoint: Endpoint, choice: ModelChoice) =>
+  answered(
+    await call(endpoint, sessionUrl(endpoint, "model"), "PUT", JSON.stringify(choice)),
+    choiceOf,
+    "Model",
+  );
