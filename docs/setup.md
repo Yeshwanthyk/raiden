@@ -57,7 +57,8 @@ CLOUDFLARE_API_TOKEN=$(security find-generic-password -s scotty-cloudflare -w) p
 
 1. `CLOUDFLARE_ENV=dev vite build` writes `dist/raiden/wrangler.json` with name `raiden-dev`.
 2. `wrangler deploy` uploads it and applies the `env.dev` routes in `wrangler.jsonc`: the custom
-   domain `raiden-dev.yeshyendamuri.dev` and the zone route `raiden-dev.yeshyendamuri.dev/*`.
+   domain `raiden-dev.yeshyendamuri.dev` and the zone route `raiden-dev.yeshyendamuri.dev/*`, and
+   the same pair for the preview host `raiden-dev-preview.yeshyendamuri.dev`.
    `workers.dev` and preview URLs are off, so Access is the only door.
 3. `deploy/access.ts` creates or updates the self-hosted Access app `raiden-dev` (Worker and
    preview-Worker destinations, one allow policy for `RAIDEN_OWNER_EMAIL`, 720h sessions). It
@@ -69,19 +70,22 @@ Rerunning it is safe: each step finds what exists and updates it.
 
 What it leaves on Cloudflare:
 
-| Resource                                                    | Made by            |
-| ----------------------------------------------------------- | ------------------ |
-| Worker `raiden-dev` and its Durable Objects                 | `wrangler deploy`  |
-| Custom domain `raiden-dev.yeshyendamuri.dev` (DNS, cert)    | `wrangler deploy`  |
-| Zone route `raiden-dev.yeshyendamuri.dev/*`                 | `wrangler deploy`  |
-| Access app `raiden-dev`                                     | `deploy/access.ts` |
-| Secrets `ACCESS_TEAM_DOMAIN`, `ACCESS_AUD`, `ACCESS_EMAILS` | `deploy/access.ts` |
+| Resource                                                             | Made by            |
+| -------------------------------------------------------------------- | ------------------ |
+| Worker `raiden-dev` and its Durable Objects                          | `wrangler deploy`  |
+| Custom domain `raiden-dev.yeshyendamuri.dev` (DNS, cert)             | `wrangler deploy`  |
+| Zone route `raiden-dev.yeshyendamuri.dev/*`                          | `wrangler deploy`  |
+| Custom domain and zone route `raiden-dev-preview.yeshyendamuri.dev`  | `wrangler deploy`  |
+| Access app `raiden-dev`                                              | `deploy/access.ts` |
+| Access app `raiden-dev-preview` (bypass; the session token gates it) | `deploy/access.ts` |
+| Secrets `ACCESS_TEAM_DOMAIN`, `ACCESS_AUD`, `ACCESS_EMAILS`          | `deploy/access.ts` |
 
 ### The wildcard route
 
 scotty owns a `*.yeshyendamuri.dev/*` route. A custom domain alone does not beat it: requests
 to `raiden-dev.yeshyendamuri.dev` reached scotty's Worker behind scotty's Access app. The zone
-route `raiden-dev.yeshyendamuri.dev/*` is more specific, so it wins. `deploy/access.ts` stops
+route `raiden-dev.yeshyendamuri.dev/*` is more specific, so it wins; the preview host needs its own
+zone route for the same reason. `deploy/access.ts` stops
 with "behind another Access app" if the `kid` it sees is still someone else's aud after two
 minutes. Never edit scotty's route or DNS to fix this.
 

@@ -29,6 +29,7 @@
         { "pattern": "raiden-dev.yeshyendamuri.dev", "custom_domain": true },
         { "pattern": "raiden-dev.yeshyendamuri.dev/*", "zone_name": "yeshyendamuri.dev" },
         { "pattern": "raiden-dev-preview.yeshyendamuri.dev", "custom_domain": true },
+        { "pattern": "raiden-dev-preview.yeshyendamuri.dev/*", "zone_name": "yeshyendamuri.dev" },
       ],
       "workers_dev": false,
       "preview_urls": false,
