@@ -13,6 +13,16 @@ export const AccessVars = Schema.Struct({
 
 export type AccessVars = typeof AccessVars.Type;
 
+export const StageVars = Schema.Struct({
+  RAIDEN_DEV: Schema.optionalKey(Schema.String),
+  RAIDEN_STAGE: Schema.optionalKey(Schema.String),
+});
+
+export const stageOf = Schema.decodeUnknownOption(StageVars);
+
+export const devOnly = (stage: typeof StageVars.Type) =>
+  stage.RAIDEN_DEV === "1" || stage.RAIDEN_STAGE === "dev";
+
 export const JwtHeader = Schema.Struct({ alg: Schema.Literal("RS256"), kid: Schema.String });
 
 export const JwtClaims = Schema.Struct({

@@ -1,5 +1,15 @@
 import { Option, Schema } from "effect";
-import { Created, ListFrame, Listing, Refused, VaultStatus } from "./home.ts";
+import { ModelChoice, ModelsStatus } from "../providers/contract.ts";
+import type { Vendor } from "../providers/contract.ts";
+import {
+  Created,
+  ListFrame,
+  Listing,
+  Refused,
+  ScanAnswer,
+  SECRETS_SCAN,
+  VaultStatus,
+} from "./home.ts";
 import type { CreateSession } from "./home.ts";
 import { Changes, LiveFrame, Receipt, Uploaded } from "./session.ts";
 
@@ -41,6 +51,12 @@ const refusedOf = Schema.decodeUnknownOption(Schema.fromJsonString(Refused));
 const saidOf = Schema.decodeUnknownOption(
   Schema.fromJsonString(Schema.Struct({ error: Schema.String })),
 );
+
+const modelsOf = Schema.decodeUnknownOption(Schema.fromJsonString(ModelsStatus));
+
+const scanOf = Schema.decodeUnknownOption(Schema.fromJsonString(ScanAnswer));
+
+const choiceOf = Schema.decodeUnknownOption(Schema.fromJsonString(ModelChoice));
 
 export const decodeFrame = Schema.decodeUnknownOption(Schema.fromJsonString(LiveFrame));
 
@@ -183,3 +199,43 @@ export const storeGithubToken = async (origin: Origin, token: string) => {
 
   return answered(response, vaultOf, "Vault");
 };
+
+const call = async (origin: Origin, url: URL, method: string, body?: string) =>
+  fetch(url, {
+    method,
+    headers: { ...origin.headers, accept: "application/json", "content-type": "application/json" },
+    body: body ?? null,
+    credentials: "same-origin",
+    cache: "no-store",
+  });
+
+const models = async (origin: Origin, path: string, method: string, body?: string) =>
+  answered(await call(origin, new URL(path, origin.base), method, body), modelsOf, path);
+
+export const modelsStatus = async (origin: Origin) => models(origin, "/api/models", "GET");
+
+export const beginChatgpt = async (origin: Origin) =>
+  models(origin, "/api/models/chatgpt", "POST", "{}");
+
+export const forgetChatgpt = async (origin: Origin) =>
+  models(origin, "/api/models/chatgpt", "DELETE");
+
+export const storeKey = async (origin: Origin, vendor: Vendor, key: string) =>
+  models(origin, `/api/models/keys/${vendor}`, "PUT", JSON.stringify({ key }));
+
+export const scanSecrets = async (origin: Origin, sources: Readonly<Record<string, string>>) =>
+  answered(
+    await call(origin, new URL(SECRETS_SCAN, origin.base), "POST", JSON.stringify({ sources })),
+    scanOf,
+    SECRETS_SCAN,
+  );
+
+export const dropKey = async (origin: Origin, vendor: Vendor) =>
+  models(origin, `/api/models/keys/${vendor}`, "DELETE");
+
+export const setModel = async (endpoint: Endpoint, choice: ModelChoice) =>
+  answered(
+    await call(endpoint, sessionUrl(endpoint, "model"), "PUT", JSON.stringify(choice)),
+    choiceOf,
+    "Model",
+  );

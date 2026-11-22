@@ -30,6 +30,7 @@
       ],
       "workers_dev": false,
       "preview_urls": false,
+      "vars": { "RAIDEN_STAGE": "dev" },
       "version_metadata": { "binding": "CF_VERSION_METADATA" },
       "ai": { "binding": "AI", "remote": true },
       "browser": { "binding": "BROWSER", "remote": true },

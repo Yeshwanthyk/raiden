@@ -9,6 +9,7 @@ import { Ui } from "../session/state.ts";
 import type { ShipAction } from "../session/state.ts";
 import { Changes } from "./changes.tsx";
 import { useLive } from "./live.ts";
+import { LostLogin, ModelPicker } from "./model-picker.tsx";
 import { markSeen, useSessions } from "./sessions.tsx";
 import type { Transcript } from "../protocol/conversation.ts";
 import { transcript } from "../protocol/conversation.ts";
@@ -317,6 +318,7 @@ export const Chat = ({ session }: { session: string }) => {
         {(note ?? attachments.failure) === undefined ? null : (
           <div className="composer-note">{note ?? attachments.failure}</div>
         )}
+        <LostLogin view={view} />
         <Strip held={attachments.held} onRemove={attachments.remove} />
         <form
           className="composer"
@@ -335,6 +337,7 @@ export const Chat = ({ session }: { session: string }) => {
             onPaste={onPaste}
           />
           <div className="composer-bar">
+            <ModelPicker endpoint={endpoint} view={view} onError={setNote} />
             <label className="composer-tool" aria-label="Attach">
               +
               <input

@@ -16,6 +16,8 @@ import { OWNER } from "../home/object.ts";
 import { transcript } from "../protocol/conversation.ts";
 import type { Transcript } from "../protocol/conversation.ts";
 import { IdempotencyKey, SubmitBody } from "../protocol/session.ts";
+import { providers } from "../providers/catalog.ts";
+import { DEFAULT_MODEL, ModelChoice, nameOf, offered, unlocked } from "../providers/contract.ts";
 import type { Changes, FrameOps } from "../protocol/session.ts";
 import { decide, fold, owed, publish, reconcile, view } from "./fold.ts";
 import { clone, commit, diff, inspect, push } from "./git.ts";
@@ -24,7 +26,7 @@ import { Command, Decision, Event, Lock, Phase, Ship, Ui } from "./state.ts";
 import type { Observed, Published } from "./state.ts";
 import { createWorkspaceTools, openWorkspace } from "./workspace.ts";
 
-const MODEL = "@cf/deepseek-ai/deepseek-v4.1-flash-1017";
+const MODEL = DEFAULT_MODEL.id;
 
 const PREAMBLE =
   "You are raiden, a coding assistant. The user's repository is checked out at /workspace. Use the tools to read and change its files, then answer plainly and briefly. The user ships your changes as a pull request.";
@@ -91,6 +93,8 @@ const keyOf = Schema.decodeUnknownOption(IdempotencyKey);
 
 const bodyOf = Schema.decodeUnknownOption(Schema.fromJsonString(SubmitBody));
 
+const choiceOf = Schema.decodeUnknownOption(Schema.fromJsonString(ModelChoice));
+
 export const READ_ONLY = "The live socket is read-only.";
 
 type Outgoing = Data.TaggedEnum<{
@@ -144,6 +148,10 @@ export class Session extends DurableObject<Env> {
       const models = createModels();
 
       models.setProvider(this.#ai.provider);
+
+      for (const provider of providers(async (id) => this.env.Home.getByName(OWNER).modelKey(id))) {
+        models.setProvider(provider);
+      }
 
       return Harness.open(storage, { models, registry: this.#registry, onWake }, context);
     },
@@ -678,6 +686,38 @@ export class Session extends DurableObject<Env> {
     return receipt(key.value, await this.#apply(make(key.value), key.value));
   }
 
+  async #setModel(request: Request) {
+    const choice = choiceOf(await request.text());
+
+    if (Option.isNone(choice) || !offered(choice.value.provider, choice.value.model)) {
+      return refuse('The body must be {"provider", "model"} naming a model raiden offers.', 400);
+    }
+
+    const { provider, model } = choice.value;
+
+    const command = Command.cases.set_model.make({ model: `${provider}/${model}` });
+
+    const early = this.#decide(command);
+
+    if (Decision.guards.refuse(early)) {
+      return refuse(early.reason, 409);
+    }
+
+    if (!unlocked(await this.env.Home.getByName(OWNER).models(), provider)) {
+      return refuse(`${nameOf(provider)} isn't signed in. Add it in Settings first.`, 409);
+    }
+
+    const decision = this.#decide(command);
+
+    if (Decision.guards.refuse(decision)) {
+      return refuse(decision.reason, 409);
+    }
+
+    await this.#harness.session().setModel({ provider, id: model });
+
+    return Response.json(choice.value);
+  }
+
   async #changes() {
     const phase = this.#log.state().phase;
 
@@ -724,6 +764,10 @@ export class Session extends DurableObject<Env> {
 
     if (url.pathname.endsWith("/retry") && post) {
       return this.#command(request, (key) => Command.cases.retry_clone.make({ key }));
+    }
+
+    if (url.pathname.endsWith("/model") && request.method === "PUT") {
+      return this.#setModel(request);
     }
 
     if (url.pathname.endsWith("/changes") && request.method === "GET") {
