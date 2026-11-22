@@ -1,6 +1,7 @@
 import { Option } from "effect";
 import { devOnly, stageOf } from "./access/contract.ts";
 import { Access } from "./access/wiring.ts";
+import { files } from "./files/store.ts";
 import { OWNER } from "./home/object.ts";
 import { SECRETS_SCAN } from "./protocol/home.ts";
 
@@ -12,6 +13,8 @@ export { GithubProxy } from "./github/proxy.ts";
 
 const SESSION_PATH =
   /^\/api\/sessions\/([A-Za-z0-9_-]{1,64})\/(?:ping|live|messages|changes|ship|retry|model)$/u;
+
+const FILES_PATH = /^\/api\/sessions\/([A-Za-z0-9_-]{1,64})\/files(?:\/([0-9a-f]{32}))?$/u;
 
 const HOME_PATHS = new Set([
   "/api/live",
@@ -46,6 +49,12 @@ const route = (request: Request, env: Env, url: URL) => {
     (url.pathname === SECRETS_SCAN && Option.exists(stageOf(env), devOnly))
   ) {
     return env.Home.getByName(OWNER).fetch(request);
+  }
+
+  const file = FILES_PATH.exec(url.pathname);
+
+  if (file !== null) {
+    return files(request, env.FILES, file[1] ?? "", file[2]);
   }
 
   const session = SESSION_PATH.exec(url.pathname)?.[1];

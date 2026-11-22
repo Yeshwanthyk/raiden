@@ -1,4 +1,5 @@
 import { Schema } from "effect";
+import { FILE, MAX_FILES, MAX_TEXT_CHARS } from "../files/media.ts";
 
 export const IdempotencyKey = Schema.String.check(
   Schema.isTrimmed(),
@@ -6,7 +7,22 @@ export const IdempotencyKey = Schema.String.check(
   Schema.isMaxLength(256),
 );
 
-export const SubmitBody = Schema.Struct({ text: Schema.String.check(Schema.isNonEmpty()) });
+export const FileId = Schema.String.check(Schema.isPattern(FILE));
+
+export const SubmitBody = Schema.Struct({
+  text: Schema.String.check(Schema.isMaxLength(MAX_TEXT_CHARS)),
+  files: Schema.optionalKey(Schema.Array(FileId).check(Schema.isMaxLength(MAX_FILES))),
+});
+
+export const Uploaded = Schema.Struct({
+  kind: Schema.Literals(["image", "video"]),
+  file: FileId,
+  type: Schema.String,
+  name: Schema.String,
+  bytes: Schema.Number,
+});
+
+export type Uploaded = typeof Uploaded.Type;
 
 export const Receipt = Schema.Struct({ operationId: Schema.String, accepted: Schema.Boolean });
 

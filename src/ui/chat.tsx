@@ -1,7 +1,7 @@
 import { Link } from "@tanstack/react-router";
 import { Option, Predicate } from "effect";
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { KeyboardEvent } from "react";
+import type { ClipboardEvent, KeyboardEvent } from "react";
 import type { Endpoint } from "../protocol/client.ts";
 import { retryClone, ship, submit } from "../protocol/client.ts";
 import type { Row } from "../protocol/home.ts";
@@ -14,18 +14,34 @@ import { markSeen, useSessions } from "./sessions.tsx";
 import type { Transcript } from "../protocol/conversation.ts";
 import { transcript } from "../protocol/conversation.ts";
 import { firstLine } from "../protocol/list.ts";
+import type { Picked } from "./tiles.tsx";
+import { Lightbox, Strip, Tiles, useAttachments, useRecorder } from "./tiles.tsx";
 
-type Pending = { readonly text: string; readonly key: string };
+type Pending = { readonly text: string; readonly files: string; readonly key: string };
 
-const Thread = ({ model }: { model: Transcript }) => (
+const Thread = ({
+  model,
+  endpoint,
+  onOpen,
+}: {
+  model: Transcript;
+  endpoint: Endpoint;
+  onOpen: (src: string) => void;
+}) => (
   <div className="thread-inner">
     {model.lines.map((line) =>
       line.role === "user" ? (
-        <div className="user-message" key={line.id}>
-          {line.text}
+        <div className="user-turn" key={line.id}>
+          {line.files.length === 0 ? null : (
+            <Tiles endpoint={endpoint} files={line.files} onOpen={onOpen} />
+          )}
+          {line.text === "" ? null : <div className="user-message">{line.text}</div>}
         </div>
       ) : (
         <div className="answer" data-role="assistant" key={line.id}>
+          {line.files.length === 0 ? null : (
+            <Tiles endpoint={endpoint} files={line.files} onOpen={onOpen} />
+          )}
           {line.text}
         </div>
       ),
@@ -180,6 +196,27 @@ export const Chat = ({ session }: { session: string }) => {
 
   const failed = useRef<Pending>(undefined);
 
+  const [opened, setOpened] = useState<string>();
+
+  const attachments = useAttachments(endpoint);
+
+  const attach = (picked: ReadonlyArray<Picked>) => {
+    setNote(attachments.add(picked));
+  };
+
+  const recorder = useRecorder((clip) => attach([clip]));
+
+  const onPaste = (event: ClipboardEvent<HTMLTextAreaElement>) => {
+    const pasted = Array.from(event.clipboardData.files);
+
+    if (pasted.length > 0) {
+      event.preventDefault();
+      attach(pasted.map((file) => ({ blob: file, name: file.name || "Pasted image" })));
+    }
+  };
+
+  const sendable = attachments.ready && (draft.trim() !== "" || attachments.held.length > 0);
+
   const thread = useRef<HTMLDivElement>(null);
 
   const model = view === undefined ? Option.none() : transcript(view);
@@ -191,25 +228,33 @@ export const Chat = ({ session }: { session: string }) => {
   const send = async () => {
     const text = draft.trim();
 
-    if (text === "") {
+    const files = attachments.files;
+
+    if (!sendable) {
       return;
     }
 
-    const key = failed.current?.text === text ? failed.current.key : crypto.randomUUID();
+    const joined = files.join(",");
+
+    const key =
+      failed.current?.text === text && failed.current.files === joined
+        ? failed.current.key
+        : crypto.randomUUID();
 
     setDraft("");
     setNote(undefined);
 
     try {
-      const receipt = await submit(endpoint, text, key);
+      const receipt = await submit(endpoint, text, key, files);
 
       failed.current = undefined;
+      attachments.clear();
 
       if (!receipt.accepted) {
         setNote("Already sent.");
       }
     } catch (error) {
-      failed.current = { text, key };
+      failed.current = { text, files: joined, key };
       setDraft(text);
       setNote(String(error));
     }
@@ -264,14 +309,17 @@ export const Chat = ({ session }: { session: string }) => {
                 {view === undefined ? "Loading…" : "Unreadable view."}
               </div>
             ),
-            onSome: (value) => <Thread model={value} />,
+            onSome: (value) => <Thread model={value} endpoint={endpoint} onOpen={setOpened} />,
           })}
         </div>
         {panel ? <Changes endpoint={endpoint} rev={row?.rev} /> : null}
       </div>
       <div className="composer-wrap">
-        {note === undefined ? null : <div className="composer-note">{note}</div>}
+        {(note ?? attachments.failure) === undefined ? null : (
+          <div className="composer-note">{note ?? attachments.failure}</div>
+        )}
         <LostLogin view={view} />
+        <Strip held={attachments.held} onRemove={attachments.remove} />
         <form
           className="composer"
           onSubmit={(event) => {
@@ -286,20 +334,58 @@ export const Chat = ({ session }: { session: string }) => {
             value={draft}
             onChange={(event) => setDraft(event.target.value)}
             onKeyDown={onKeyDown}
+            onPaste={onPaste}
           />
           <div className="composer-bar">
             <ModelPicker endpoint={endpoint} view={view} onError={setNote} />
+            <label className="composer-tool" aria-label="Attach">
+              +
+              <input
+                type="file"
+                accept="image/*,video/*"
+                multiple
+                hidden
+                onChange={(event) => {
+                  attach(
+                    Array.from(event.target.files ?? [], (file) => ({
+                      blob: file,
+                      name: file.name,
+                    })),
+                  );
+                  event.target.value = "";
+                }}
+              />
+            </label>
             <button
-              className="send-button"
-              type="submit"
-              disabled={draft.trim() === ""}
-              aria-label="Send"
+              className="composer-tool"
+              type="button"
+              aria-label={recorder.recording ? "Stop recording" : "Record"}
+              aria-pressed={recorder.recording}
+              onClick={() => {
+                if (recorder.recording) {
+                  recorder.stop();
+
+                  return;
+                }
+
+                void (async () => {
+                  try {
+                    await recorder.start();
+                  } catch (error) {
+                    setNote(String(error));
+                  }
+                })();
+              }}
             >
+              {recorder.recording ? "■" : "●"}
+            </button>
+            <button className="send-button" type="submit" disabled={!sendable} aria-label="Send">
               ↑
             </button>
           </div>
         </form>
       </div>
+      {opened === undefined ? null : <Lightbox src={opened} onClose={() => setOpened(undefined)} />}
     </main>
   );
 };
