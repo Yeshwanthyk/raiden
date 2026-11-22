@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { Endpoint } from "../protocol/client.ts";
 import { previewLink } from "../protocol/client.ts";
 import type { Server as ServerSchema } from "../protocol/session.ts";
@@ -19,7 +19,13 @@ const Stopped = ({ server }: { server: Server | undefined }) => (
   </div>
 );
 
-export const Preview = ({ endpoint, moment }: { endpoint: Endpoint; moment: string }) => {
+export const Preview = ({
+  endpoint,
+  servers,
+}: {
+  endpoint: Endpoint;
+  servers: ReadonlyArray<Server> | undefined;
+}) => {
   const [port, setPort] = useState("5173");
   const [asked, setAsked] = useState({ port: "5173", reload: 0 });
   const [link, setLink] = useState<Link>({ state: "loading" });
@@ -47,7 +53,24 @@ export const Preview = ({ endpoint, moment }: { endpoint: Endpoint; moment: stri
     return () => {
       current = false;
     };
-  }, [endpoint, asked, moment]);
+  }, [endpoint, asked]);
+
+  const server =
+    link.state === "ready"
+      ? (servers?.find((each) => String(each.port) === asked.port) ?? link.server)
+      : undefined;
+
+  const state = server?.state;
+
+  const was = useRef(state);
+
+  useEffect(() => {
+    if (was.current === "stopped" && state === "serving") {
+      setAsked((last) => ({ ...last, reload: last.reload + 1 }));
+    }
+
+    was.current = state;
+  }, [state]);
 
   return (
     <div className="changes preview" data-state={link.state}>
@@ -89,10 +112,8 @@ export const Preview = ({ endpoint, moment }: { endpoint: Endpoint; moment: stri
           {link.detail}
         </div>
       ) : null}
-      {link.state === "ready" && link.server?.state !== "serving" ? (
-        <Stopped server={link.server} />
-      ) : null}
-      {link.state === "ready" && link.server?.state === "serving" ? (
+      {link.state === "ready" && server?.state === "stopped" ? <Stopped server={server} /> : null}
+      {link.state === "ready" && server?.state !== "stopped" ? (
         <iframe
           key={link.url}
           className="preview-frame"

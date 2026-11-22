@@ -2,11 +2,22 @@ import { SELF } from "cloudflare:test";
 import { Option, Schema } from "effect";
 import { describe, expect, it } from "vitest";
 import { PreviewLink, SandboxStatus } from "../protocol/session.ts";
-import { portOf, PREVIEW_PARAM, tokensOf, withoutToken } from "./preview.ts";
+import {
+  LINK_LIFE,
+  PREVIEW_COOKIE,
+  PREVIEW_LIFE,
+  PREVIEW_PARAM,
+  labelOf,
+  portOf,
+  previewCookie,
+  previewLink,
+  tokensOf,
+  withoutToken,
+} from "./preview.ts";
 
 const APP = "https://raiden.test";
 
-const PREVIEW = "https://preview.raiden.test";
+const ORIGIN = { suffix: ".preview.raiden.test", secret: "raiden-test-preview-secret" };
 
 const linkOf = Schema.decodeUnknownOption(Schema.fromJsonString(PreviewLink));
 
@@ -17,6 +28,9 @@ const mint = async (session: string, port = 5173) => {
 
   return { status: response.status, link: linkOf(await response.text()) };
 };
+
+const minted = async (session: string, port = 5173) =>
+  new URL(Option.getOrThrow((await mint(session, port)).link).url);
 
 const statusOf = Schema.decodeUnknownOption(Schema.fromJsonString(SandboxStatus));
 
@@ -33,6 +47,18 @@ const visit = async (url: string, cookie?: string) => {
     body: await response.text(),
   };
 };
+
+const pairOf = (header: string | null) => (header ?? "").split(";")[0] ?? "";
+
+const traded = async (session: string) => {
+  const url = await minted(session);
+
+  const answer = await visit(url.href);
+
+  return { origin: url.origin, cookie: pairOf(answer.cookie) };
+};
+
+const NO_CONTAINERS = '{"error":"This stage has no containers."}';
 
 describe("preview origin", () => {
   it("allows ports 1024 to 65535 except the container's control port", () => {
@@ -53,11 +79,11 @@ describe("preview origin", () => {
     ]);
   });
 
-  it("reads the preview token from a cookie header and strips it before the dev server", () => {
-    const header = `a=1; ${PREVIEW_PARAM}=t1; b=2; ${PREVIEW_PARAM}=t2`;
+  it("reads the preview cookie from a cookie header and strips it before the dev server", () => {
+    const header = `a=1; ${PREVIEW_COOKIE}=t1; b=2; ${PREVIEW_COOKIE}=t2; raiden_preview=t3`;
 
     expect(tokensOf(header)).toStrictEqual(["t1", "t2"]);
-    expect(withoutToken(header)).toBe("a=1; b=2");
+    expect(withoutToken(header)).toBe("a=1; b=2; raiden_preview=t3");
     expect(tokensOf(null)).toStrictEqual([]);
   });
 
@@ -69,65 +95,154 @@ describe("preview origin", () => {
     expect(Option.getOrThrow((await mint("pv-status")).link).server).toBeUndefined();
   });
 
-  it("mints a link on the preview host and refuses the control port", async () => {
-    const minted = await mint("pv-mint");
+  it("mints a link on an origin of its own for each session and port, and refuses the control port", async () => {
+    const url = await minted("pv-mint");
 
-    expect(minted.status).toBe(200);
-    const url = new URL(Option.getOrThrow(minted.link).url);
-
-    expect(url.origin).toBe(PREVIEW);
-    expect(url.pathname).toBe("/api/sessions/pv-mint/preview/5173/");
-    expect(url.searchParams.get(PREVIEW_PARAM)).toMatch(/^[0-9a-f]{64}$/u);
+    expect(url.protocol).toBe("https:");
+    expect(url.hostname).toBe(`${await labelOf("pv-mint")}-5173.preview.raiden.test`);
+    expect(url.pathname).toBe("/");
+    expect(url.searchParams.get(PREVIEW_PARAM)).toMatch(
+      /^pv-mint\.5173\.\d+\.[0-9a-f]{32}\.[0-9a-f]{64}$/u,
+    );
+    expect(
+      new Set([
+        url.origin,
+        (await minted("pv-mint", 5174)).origin,
+        (await minted("pv-mint-b")).origin,
+      ]).size,
+    ).toBe(3);
     expect((await mint("pv-mint", 8080)).status).toBe(400);
   });
 
-  it("trades the link's token for a cookie scoped to the session, then serves past the gate", async () => {
-    const url = new URL(Option.getOrThrow((await mint("pv-trade")).link).url);
+  it("trades the link once for a host-only cookie, then serves past the gate", async () => {
+    const url = await minted("pv-trade");
 
     url.searchParams.set("page", "2");
-    const traded = await visit(url.href);
+    const first = await visit(url.href);
 
-    expect(traded.status).toBe(302);
-    expect(traded.location).toBe("/api/sessions/pv-trade/preview/5173/?page=2");
-    expect(traded.cookie).toContain("Path=/api/sessions/pv-trade/;");
-    expect(traded.cookie).toContain("HttpOnly; Secure; SameSite=Lax");
+    expect(first.status).toBe(302);
+    expect(first.location).toBe("/?page=2");
+    expect(first.cookie).toMatch(
+      new RegExp(
+        `^${PREVIEW_COOKIE}=pv-trade\\.5173\\.\\d+\\.[0-9a-f]{64}; Path=/; Max-Age=43200; HttpOnly; Secure; SameSite=Lax$`,
+        "u",
+      ),
+    );
 
-    const cookie = (traded.cookie ?? "").split(";")[0] ?? "";
+    const cookie = pairOf(first.cookie);
 
-    const served = await visit(`${PREVIEW}/api/sessions/pv-trade/preview/5173/`, cookie);
-
-    expect(served).toMatchObject({
+    expect(await visit(`${url.origin}/`, cookie)).toMatchObject({
       status: 404,
-      body: '{"error":"This stage has no containers."}',
+      body: NO_CONTAINERS,
+    });
+    expect(await visit(url.href)).toMatchObject({
+      status: 403,
+      body: '{"error":"This preview link was already used; open the preview from raiden again."}',
+    });
+    expect(await visit(url.href, cookie)).toMatchObject({
+      status: 302,
+      location: "/?page=2",
+      cookie: null,
     });
   });
 
-  it("refuses a preview with no token, a forged token or another session's token", async () => {
-    const other = new URL(Option.getOrThrow((await mint("pv-other")).link).url);
+  it("sends every path on a preview origin to the dev server, never to the app", async () => {
+    const at = await traded("pv-only");
 
-    const token = other.searchParams.get(PREVIEW_PARAM) ?? "";
-
-    const tries = [
-      await visit(`${PREVIEW}/api/sessions/pv-gate/preview/5173/`),
-      await visit(
-        `${PREVIEW}/api/sessions/pv-gate/preview/5173/?${PREVIEW_PARAM}=${"0".repeat(64)}`,
-      ),
-      await visit(`${PREVIEW}/api/sessions/pv-gate/preview/5173/`, `${PREVIEW_PARAM}=${token}`),
-      await visit(`${PREVIEW}/api/sessions/pv-gate/preview/5173/?${PREVIEW_PARAM}=${token}`),
-    ];
-
-    expect(tries.map((answer) => answer.status)).toStrictEqual([403, 403, 403, 403]);
+    for (const path of ["/", "/api/health", "/api/vault", "/api/sessions/pv-only/ping"]) {
+      expect(await visit(`${at.origin}${path}`, at.cookie), path).toMatchObject({
+        status: 404,
+        body: NO_CONTAINERS,
+      });
+      expect((await visit(`${at.origin}${path}`)).status, path).toBe(403);
+    }
   });
 
-  it("answers only preview paths on the preview host", async () => {
-    for (const path of ["/", "/api/health", "/api/vault", "/api/sessions/pv-only/ping"]) {
-      expect((await visit(`${PREVIEW}${path}`)).status, path).toBe(404);
-    }
+  it("answers another site's page only when it navigates to the preview", async () => {
+    const at = await traded("pv-site");
 
-    expect((await visit(`${PREVIEW}/api/sessions/pv-only/preview/8080/`)).status).toBe(404);
+    const ask = async (site: string, mode: string) => {
+      const response = await SELF.fetch(`${at.origin}/`, {
+        headers: { Cookie: at.cookie, "Sec-Fetch-Site": site, "Sec-Fetch-Mode": mode },
+      });
+
+      return `${site} ${mode} ${response.status}`;
+    };
+
+    expect([
+      await ask("same-site", "cors"),
+      await ask("same-site", "no-cors"),
+      await ask("cross-site", "cors"),
+      await ask("same-site", "navigate"),
+      await ask("same-origin", "cors"),
+      await ask("none", "navigate"),
+    ]).toStrictEqual([
+      "same-site cors 403",
+      "same-site no-cors 403",
+      "cross-site cors 403",
+      "same-site navigate 404",
+      "same-origin cors 404",
+      "none navigate 404",
+    ]);
+  });
+
+  it("refuses a missing, forged, expired or misplaced link or cookie", async () => {
+    const url = await minted("pv-gate");
+
+    const token = url.searchParams.get(PREVIEW_PARAM) ?? "";
+
+    const other = await traded("pv-gate-other");
+
+    const at = (path: string) => `${url.origin}${path}`;
+
+    const stale = new URL(await previewLink(ORIGIN, "pv-gate", 5173, Date.now() - LINK_LIFE - 1));
+
+    const wrong = new URL(
+      await previewLink({ ...ORIGIN, secret: "another-secret" }, "pv-gate", 5173, Date.now()),
+    );
+
+    const elsewhere = await minted("pv-gate", 5174);
+
+    const old = pairOf(await previewCookie(ORIGIN, "pv-gate", 5173, Date.now() - PREVIEW_LIFE - 1));
+
+    const tries = {
+      none: await visit(at("/")),
+      forged: await visit(at(`/?${PREVIEW_PARAM}=${token.slice(0, -1)}0`)),
+      stale: await visit(stale.href),
+      wrong: await visit(wrong.href),
+      port: await visit(
+        at(`/?${PREVIEW_PARAM}=${elsewhere.searchParams.get(PREVIEW_PARAM) ?? ""}`),
+      ),
+      session: await visit(at("/"), other.cookie),
+      cookie: await visit(at("/"), old),
+      unknown: await visit(`https://0000000000000000-5173.preview.raiden.test/`),
+      control: await visit(`https://${await labelOf("pv-gate")}-8080.preview.raiden.test/`),
+    };
+
+    expect(
+      Object.fromEntries(Object.entries(tries).map(([name, answer]) => [name, answer.status])),
+    ).toStrictEqual({
+      none: 403,
+      forged: 403,
+      stale: 403,
+      wrong: 403,
+      port: 403,
+      session: 403,
+      cookie: 403,
+      unknown: 403,
+      control: 404,
+    });
+    expect((await visit(url.href)).status).toBe(302);
   });
 
   it("never serves a preview from the app host", async () => {
-    expect((await visit(`${APP}/api/sessions/pv-app/preview/5173/`)).status).toBe(404);
+    const url = await minted("pv-app");
+
+    const answer = await visit(
+      `${APP}/?${PREVIEW_PARAM}=${url.searchParams.get(PREVIEW_PARAM) ?? ""}`,
+    );
+
+    expect(answer.cookie).toBeNull();
+    expect(answer.body).not.toContain(NO_CONTAINERS);
   });
 });

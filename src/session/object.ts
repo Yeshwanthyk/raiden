@@ -27,16 +27,15 @@ import { clone, commit, diff, inspect, push } from "./git.ts";
 import { openLog } from "./log.ts";
 import { Command, Decision, Event, Lock, Phase, SandboxAction, Ship, Ui } from "./state.ts";
 import type { ExecOutcome, Observed, Published } from "./state.ts";
+import type { Origin } from "./preview.ts";
 import {
-  mintToken,
-  PREVIEW_LIFE,
+  admit,
+  onPreview,
   PREVIEW_PARAM,
-  PREVIEW_PATH,
   portOf,
   previewCookie,
-  previewHost,
   previewLink,
-  tokensOf,
+  previewOrigin,
   withoutToken,
 } from "./preview.ts";
 import { createWorkspaceTools, openWorkspace } from "./workspace.ts";
@@ -194,7 +193,7 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
     [this.#shell, ...Option.toArray(this.#container)],
   );
 
-  #lock = lockHost(this.ctx.id.name ?? "", {
+  #lock = lockHost({
     state: () => this.#log.state(),
     decide: (command) => this.#decide(command),
     append: (events, exec) => this.#locked(events, exec),
@@ -238,8 +237,9 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS pings (at INTEGER NOT NULL)");
+    ctx.storage.sql.exec("DROP TABLE IF EXISTS preview_tokens");
     ctx.storage.sql.exec(
-      "CREATE TABLE IF NOT EXISTS preview_tokens (token TEXT PRIMARY KEY, expires INTEGER NOT NULL)",
+      "CREATE TABLE IF NOT EXISTS preview_spent (nonce TEXT PRIMARY KEY, expires INTEGER NOT NULL)",
     );
     ctx.storage.sql.exec(
       "CREATE TABLE IF NOT EXISTS published (slot INTEGER PRIMARY KEY CHECK (slot = 0), rev INTEGER NOT NULL, ui TEXT NOT NULL, acked INTEGER NOT NULL)",
@@ -882,20 +882,26 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
     return new Response(null, { status: 101, webSocket: pair[0] });
   }
 
-  #admits(token: string) {
+  #spend(nonce: string, expires: number) {
+    const now = Date.now();
+
+    this.ctx.storage.sql.exec("DELETE FROM preview_spent WHERE expires <= ?", now);
+
     return (
-      this.ctx.storage.sql
-        .exec("SELECT token FROM preview_tokens WHERE token = ? AND expires > ?", token, Date.now())
-        .toArray().length > 0
+      this.ctx.storage.sql.exec(
+        "INSERT OR IGNORE INTO preview_spent (nonce, expires) VALUES (?, ?)",
+        nonce,
+        expires,
+      ).rowsWritten > 0
     );
   }
 
-  #previewLink(port: string) {
-    const host = previewHost(this.env);
+  async #previewLink(port: string) {
+    const origin = previewOrigin(this.env);
 
     const open = portOf(port);
 
-    if (Option.isNone(host)) {
+    if (Option.isNone(origin)) {
       return refuse("This stage has no preview host.", 404);
     }
 
@@ -903,19 +909,8 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
       return refuse("Pick a port from 1024 to 65535 other than 8080.", 400);
     }
 
-    const token = mintToken();
-
-    const now = Date.now();
-
-    this.ctx.storage.sql.exec("DELETE FROM preview_tokens WHERE expires <= ?", now);
-    this.ctx.storage.sql.exec(
-      "INSERT INTO preview_tokens (token, expires) VALUES (?, ?)",
-      token,
-      now + PREVIEW_LIFE,
-    );
-
     return Response.json({
-      url: previewLink(host.value, this.ctx.id.name ?? "", open.value, token),
+      url: await previewLink(origin.value, this.ctx.id.name ?? "", open.value, Date.now()),
       ...Option.match(
         Option.fromUndefinedOr(this.#execs.servers().find((server) => server.port === open.value)),
         { onNone: () => ({}), onSome: (server) => ({ server }) },
@@ -923,36 +918,50 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
     });
   }
 
-  async #preview(request: Request, url: URL, port: string) {
-    const open = portOf(port);
+  async #preview(request: Request, url: URL, origin: Origin) {
+    const now = Date.now();
 
-    if (!Option.contains(previewHost(this.env), url.hostname) || Option.isNone(open)) {
-      return refuse("Not found.", 404);
+    const admission = await admit(origin, request, now);
+
+    if (admission.kind === "refused") {
+      return refuse(admission.message, admission.status);
     }
 
-    const given = url.searchParams.get(PREVIEW_PARAM);
+    if (admission.session !== this.ctx.id.name) {
+      return refuse("Open the preview from raiden.", 403);
+    }
 
-    if (given !== null) {
-      if (!this.#admits(given)) {
-        return refuse("This preview link has expired; open the preview from raiden again.", 403);
+    if (url.searchParams.has(PREVIEW_PARAM)) {
+      const fresh =
+        Option.isSome(admission.link) &&
+        this.#spend(admission.link.value.nonce, admission.link.value.expires);
+
+      if (!fresh && !admission.held) {
+        return refuse(
+          "This preview link was already used; open the preview from raiden again.",
+          403,
+        );
       }
 
       url.searchParams.delete(PREVIEW_PARAM);
 
-      return new Response(null, {
-        status: 302,
-        headers: {
-          Location: `${url.pathname}${url.search}`,
-          "Set-Cookie": previewCookie(this.ctx.id.name ?? "", given),
-          "Cache-Control": "no-store",
-          "Referrer-Policy": "no-referrer",
-        },
+      const headers = new Headers({
+        Location: `${url.pathname}${url.search}`,
+        "Cache-Control": "no-store",
+        "Referrer-Policy": "no-referrer",
       });
+
+      if (fresh) {
+        headers.set(
+          "Set-Cookie",
+          await previewCookie(origin, admission.session, admission.port, now),
+        );
+      }
+
+      return new Response(null, { status: 302, headers });
     }
 
-    if (!tokensOf(request.headers.get("Cookie")).some((token) => this.#admits(token))) {
-      return refuse("Open the preview from raiden.", 403);
-    }
+    await this.#lifecycle.start();
 
     const container = this.#execs.container;
 
@@ -986,7 +995,7 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
     headers.set("Cookie", withoutToken(request.headers.get("Cookie")));
 
     return this.getWorkspaceContainer().fetchPort(
-      open.value,
+      admission.port,
       new Request(new Request(`http://localhost${url.pathname}${url.search}`, request), {
         headers,
       }),
@@ -1031,15 +1040,15 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
       return this.#container.value.handleFetch(request);
     }
 
+    const origin = previewOrigin(this.env);
+
+    if (Option.isSome(origin) && onPreview(origin.value, url.hostname)) {
+      return this.#preview(request, url, origin.value);
+    }
+
     await this.#lifecycle.start();
 
     const post = request.method === "POST";
-
-    const preview = PREVIEW_PATH.exec(url.pathname);
-
-    if (preview !== null) {
-      return this.#preview(request, url, preview[2] ?? "");
-    }
 
     const link = PREVIEW_LINK.exec(url.pathname);
 

@@ -28,12 +28,14 @@
       "routes": [
         { "pattern": "raiden-dev.yeshyendamuri.dev", "custom_domain": true },
         { "pattern": "raiden-dev.yeshyendamuri.dev/*", "zone_name": "yeshyendamuri.dev" },
-        { "pattern": "raiden-dev-preview.yeshyendamuri.dev", "custom_domain": true },
-        { "pattern": "raiden-dev-preview.yeshyendamuri.dev/*", "zone_name": "yeshyendamuri.dev" },
+        { "pattern": "*-raiden-dev-preview.yeshyendamuri.dev/*", "zone_name": "yeshyendamuri.dev" },
       ],
       "workers_dev": false,
       "preview_urls": false,
-      "vars": { "RAIDEN_STAGE": "dev", "PREVIEW_HOST": "raiden-dev-preview.yeshyendamuri.dev" },
+      "vars": {
+        "RAIDEN_STAGE": "dev",
+        "PREVIEW_SUFFIX": "-raiden-dev-preview.yeshyendamuri.dev",
+      },
       "version_metadata": { "binding": "CF_VERSION_METADATA" },
       "ai": { "binding": "AI", "remote": true },
       "browser": { "binding": "BROWSER", "remote": true },

@@ -141,6 +141,7 @@ const box: Box = {
   kill: async () => {
     world = { ...world, proc: "none" };
   },
+  installed: async () => true,
   push: async () => {
     world = { ...world, push: "checked" };
     log("Check");
@@ -181,7 +182,7 @@ const shell: Runner = async () => {
   return { id: "shell", events: done.events, kill: async () => undefined };
 };
 
-const { host } = lockHost("conform", {
+const { host } = lockHost({
   state: () => session,
   decide: asks,
   append: (events) => {

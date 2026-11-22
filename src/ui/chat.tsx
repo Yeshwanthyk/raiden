@@ -399,10 +399,7 @@ export const Chat = ({ session }: { session: string }) => {
         </div>
         {panel === "changes" ? <Changes endpoint={endpoint} rev={row?.rev} /> : null}
         {panel === "preview" ? (
-          <Preview
-            endpoint={endpoint}
-            moment={`${moment}:${(sandbox.status?.servers ?? []).map((server) => server.state).join(",")}`}
-          />
+          <Preview endpoint={endpoint} servers={sandbox.status?.servers} />
         ) : null}
       </div>
       <div className="composer-wrap">

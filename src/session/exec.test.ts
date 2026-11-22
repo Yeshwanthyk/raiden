@@ -97,7 +97,7 @@ const world = (
 
   const runs: Array<ReturnType<typeof stream>> = [];
 
-  const lock = lockHost("s1", {
+  const lock = lockHost({
     state: () => state,
     decide: (command) => decide(state, quiet, command),
     append: (events) => {
@@ -503,7 +503,7 @@ describe("serve", () => {
     const result = await at.sandbox.serve({ command: "npx vite" });
 
     expect(at.steps).toEqual(["push", "installed:/workspace", "serve:npx vite"]);
-    expect(text(result)).toContain("/api/sessions/s1/preview/5173/");
+    expect(text(result)).toContain("served from /.");
     expect(text(result)).toContain("answers 200");
     expect(at.tools.servers()).toEqual([
       { port: 5173, command: "npx vite", state: "serving", tail: [] },

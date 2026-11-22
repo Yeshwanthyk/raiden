@@ -99,12 +99,12 @@ const saved = Schema.decodeUnknownSync(App)(
 
 process.stdout.write(`Access app ${NAME} ${found === undefined ? "created" : "updated"}\n`);
 
-const PreviewVars = Schema.Struct({ PREVIEW_HOST: Schema.String });
+const PreviewVars = Schema.Struct({ PREVIEW_SUFFIX: Schema.String });
 
 const previewOrigin = async () => {
   const config = unstable_readConfig({ config: join(root, "wrangler.jsonc"), env: "dev" });
 
-  const host = Schema.decodeUnknownSync(PreviewVars)(config.vars).PREVIEW_HOST;
+  const host = `*${Schema.decodeUnknownSync(PreviewVars)(config.vars).PREVIEW_SUFFIX}`;
 
   const name = `${NAME}-preview`;
 
@@ -124,7 +124,7 @@ const previewOrigin = async () => {
     : call("PUT", `/access/apps/${existing}`, bypass));
 
   process.stdout.write(
-    `Access app ${name} ${existing === undefined ? "created" : "updated"}: ${host} bypasses Access; the session's preview token gates it\n`,
+    `Access app ${name} ${existing === undefined ? "created" : "updated"}: ${host} bypasses Access; the Worker's signed preview link and cookie gate it\n`,
   );
 };
 
@@ -165,6 +165,9 @@ execFileSync(
       ACCESS_TEAM_DOMAIN: team,
       ACCESS_AUD: saved.result.aud,
       ACCESS_EMAILS: email,
+      PREVIEW_SECRET: Array.from(crypto.getRandomValues(new Uint8Array(32)), (byte) =>
+        byte.toString(16).padStart(2, "0"),
+      ).join(""),
     }),
     stdio: ["pipe", "inherit", "inherit"],
   },

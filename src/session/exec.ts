@@ -6,7 +6,7 @@ import type {
 } from "@cloudflare/computer";
 import type { ToolRegistration } from "@earendil-works/pi-durable";
 import { Option, Schema } from "effect";
-import { portOf, previewBase } from "./preview.ts";
+import { PREVIEW_BASE, portOf } from "./preview.ts";
 import { fold } from "./fold.ts";
 import { Command, Decision, Event } from "./state.ts";
 import type { ExecOutcome, State } from "./state.ts";
@@ -96,7 +96,6 @@ export type Box = {
 };
 
 export type ExecHost = {
-  readonly session: string;
   readonly writable: () => boolean;
   readonly take: (exec: string, command: string) => Promise<boolean>;
   readonly release: (exec: string, outcome: typeof ExecOutcome.Type) => void;
@@ -296,18 +295,14 @@ export const serial = () => {
   };
 };
 
-export const lockHost = (
-  session: string,
-  log: {
-    readonly state: () => State;
-    readonly decide: (command: Command) => Decision;
-    readonly append: (events: ReadonlyArray<Event>, exec: string) => void;
-  },
-) => {
+export const lockHost = (log: {
+  readonly state: () => State;
+  readonly decide: (command: Command) => Decision;
+  readonly append: (events: ReadonlyArray<Event>, exec: string) => void;
+}) => {
   const chain = serial();
 
   const host: ExecHost = {
-    session,
     writable: () => Decision.guards.go(log.decide(Command.cases.write.make({}))),
     take: async (exec, command) =>
       chain(async () => {
@@ -508,7 +503,7 @@ export const createExecTools = (
 
       const port = open.value;
 
-      const base = previewBase(host.session, port);
+      const base = PREVIEW_BASE;
 
       const cwd = directory(call.cwd);
 
@@ -583,7 +578,7 @@ export const createExecTools = (
 
       return {
         output: say(
-          `${before === undefined ? "Started" : "Restarted"} ${call.command} as ${server.id}; port ${port} ${answer}. The user sees it in the Preview tab at ${base}. ${KEPT}${last}`,
+          `${before === undefined ? "Started" : "Restarted"} ${call.command} as ${server.id}; port ${port} ${answer}. The user sees it in the Preview tab, on its own origin, served from ${base}. ${KEPT}${last}`,
         ),
       };
     };
@@ -667,7 +662,7 @@ export const createExecTools = (
         },
         {
           name: "serve",
-          description: `Start a long-running dev server in the container, after npm install has run there with the container tool. It returns once started and reports its last output lines when the port does not answer; run any command that finishes, such as curl, with the container tool. Serving again on a port stops the server already there. The preview path is in $PREVIEW_BASE, so pass it as the base, for Vite: npx vite --host 0.0.0.0 --port ${PREVIEW_PORT} --strictPort --base $PREVIEW_BASE. ${KEPT}`,
+          description: `Start a long-running dev server in the container, after npm install has run there with the container tool. It returns once started and reports its last output lines when the port does not answer; run any command that finishes, such as curl, with the container tool. Serving again on a port stops the server already there. Each preview has its own origin and serves from the root, which is in $PREVIEW_BASE, for Vite: npx vite --host 0.0.0.0 --port ${PREVIEW_PORT} --strictPort --base $PREVIEW_BASE. ${KEPT}`,
           parameters: SERVE_PARAMETERS,
           replay: "unsafe",
           executionMode: "sequential",

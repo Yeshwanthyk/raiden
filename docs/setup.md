@@ -58,36 +58,61 @@ CLOUDFLARE_API_TOKEN=$(security find-generic-password -s scotty-cloudflare -w) p
 1. `CLOUDFLARE_ENV=dev vite build` writes `dist/raiden/wrangler.json` with name `raiden-dev`.
 2. `wrangler deploy` uploads it and applies the `env.dev` routes in `wrangler.jsonc`: the custom
    domain `raiden-dev.yeshyendamuri.dev` and the zone route `raiden-dev.yeshyendamuri.dev/*`, and
-   the same pair for the preview host `raiden-dev-preview.yeshyendamuri.dev`.
+   the zone route `*-raiden-dev-preview.yeshyendamuri.dev/*` for the preview origins.
    `workers.dev` and preview URLs are off, so Access is the only door.
 3. `deploy/access.ts` creates or updates the self-hosted Access app `raiden-dev` (Worker and
    preview-Worker destinations, one allow policy for `RAIDEN_OWNER_EMAIL`, 720h sessions). It
    then waits up to two minutes until an anonymous `GET /api/health` answers 302 with this
    app's aud as `kid`, and sets the Worker secrets `ACCESS_TEAM_DOMAIN`, `ACCESS_AUD` and
-   `ACCESS_EMAILS` with `wrangler secret bulk`.
+   `ACCESS_EMAILS` with `wrangler secret bulk`, and a new random `PREVIEW_SECRET`, which ends
+   every open preview's cookie. It also creates or updates `raiden-dev-preview`, an Access app
+   for `*-raiden-dev-preview.yeshyendamuri.dev` with a public destination and a bypass policy.
 
 Rerunning it is safe: each step finds what exists and updates it.
 
 What it leaves on Cloudflare:
 
-| Resource                                                             | Made by            |
-| -------------------------------------------------------------------- | ------------------ |
-| Worker `raiden-dev` and its Durable Objects                          | `wrangler deploy`  |
-| Custom domain `raiden-dev.yeshyendamuri.dev` (DNS, cert)             | `wrangler deploy`  |
-| Zone route `raiden-dev.yeshyendamuri.dev/*`                          | `wrangler deploy`  |
-| Custom domain and zone route `raiden-dev-preview.yeshyendamuri.dev`  | `wrangler deploy`  |
-| Access app `raiden-dev`                                              | `deploy/access.ts` |
-| Access app `raiden-dev-preview` (bypass; the session token gates it) | `deploy/access.ts` |
-| Secrets `ACCESS_TEAM_DOMAIN`, `ACCESS_AUD`, `ACCESS_EMAILS`          | `deploy/access.ts` |
+| Resource                                                       | Made by            |
+| -------------------------------------------------------------- | ------------------ |
+| Worker `raiden-dev` and its Durable Objects                    | `wrangler deploy`  |
+| Custom domain `raiden-dev.yeshyendamuri.dev` (DNS, cert)       | `wrangler deploy`  |
+| Zone route `raiden-dev.yeshyendamuri.dev/*`                    | `wrangler deploy`  |
+| Zone route `*-raiden-dev-preview.yeshyendamuri.dev/*`          | `wrangler deploy`  |
+| Access app `raiden-dev`                                        | `deploy/access.ts` |
+| Access app `raiden-dev-preview` (bypass; signed links gate it) | `deploy/access.ts` |
+| Secrets `ACCESS_TEAM_DOMAIN`, `ACCESS_AUD`, `ACCESS_EMAILS`    | `deploy/access.ts` |
+| Secret `PREVIEW_SECRET`                                        | `deploy/access.ts` |
 
 ### The wildcard route
 
 scotty owns a `*.yeshyendamuri.dev/*` route. A custom domain alone does not beat it: requests
 to `raiden-dev.yeshyendamuri.dev` reached scotty's Worker behind scotty's Access app. The zone
-route `raiden-dev.yeshyendamuri.dev/*` is more specific, so it wins; the preview host needs its own
-zone route for the same reason. `deploy/access.ts` stops
+route `raiden-dev.yeshyendamuri.dev/*` is more specific, so it wins. The preview route
+`*-raiden-dev-preview.yeshyendamuri.dev/*` has a longer fixed part than scotty's, so it wins for
+raiden's preview hosts and matches no other host. `deploy/access.ts` stops
 with "behind another Access app" if the `kid` it sees is still someone else's aud after two
 minutes. Never edit scotty's route or DNS to fix this.
+
+### Preview origins
+
+Each (session, port) preview is served from its own host, `<label>-<port>` followed by the
+Worker var `PREVIEW_SUFFIX`; `wrangler.jsonc` `env.dev` sets it to
+`-raiden-dev-preview.yeshyendamuri.dev`. A stage needs three things for it:
+
+1. A proxied DNS record that answers for those hosts. `yeshyendamuri.dev` already has a wildcard
+   record, so dev adds none; a zone without one needs `*` (or `*.<sub>` with a suffix under it).
+2. A zone route `*<PREVIEW_SUFFIX>/*` to this Worker.
+3. An Access bypass for `*<PREVIEW_SUFFIX>`, which `deploy/access.ts` makes, since an Access
+   login cannot complete inside the Preview frame. The Worker's signed link and cookie gate it.
+
+Same-site risk: a preview host under the app's registrable domain is same-site to the app. Repo
+JavaScript in a preview can set cookies on the whole domain (cookie tossing), and browsers send
+same-site requests whatever the cookie's `SameSite`. raiden reads only cookies it signed, its
+preview cookie is `__Host-` so no other host can set it, and the app refuses same-site `/api/`
+calls, but other apps on the same domain get no such guard. A self-hoster should give previews a
+registrable domain of their own: point `PREVIEW_SUFFIX`, the route and the bypass at a separate
+zone. The frame is then cross-site to the app, so its cookie would need `SameSite=None;
+Partitioned`, which raiden does not set yet.
 
 ## 5. Sign in
 

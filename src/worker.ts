@@ -4,7 +4,8 @@ import { Access } from "./access/wiring.ts";
 import { files } from "./files/store.ts";
 import { OWNER } from "./home/object.ts";
 import { SECRETS_SCAN } from "./protocol/home.ts";
-import { PREVIEW_PATH, previewHost } from "./session/preview.ts";
+import type { Origin } from "./session/preview.ts";
+import { admit, onPreview, previewOrigin } from "./session/preview.ts";
 
 export { Home } from "./home/object.ts";
 
@@ -42,12 +43,12 @@ const foreign = (request: Request, url: URL) => {
   );
 };
 
-const previewRoute = (request: Request, env: Env, url: URL) => {
-  const session = PREVIEW_PATH.exec(url.pathname)?.[1];
+const previewRoute = async (request: Request, env: Env, origin: Origin) => {
+  const admission = await admit(origin, request, Date.now());
 
-  return session === undefined
-    ? new Response("Not found.", { status: 404 })
-    : env.Session.getByName(session).fetch(request);
+  return admission.kind === "refused"
+    ? Response.json({ error: admission.message }, { status: admission.status })
+    : env.Session.getByName(admission.session).fetch(request);
 };
 
 const route = (request: Request, env: Env, url: URL) => {
@@ -87,8 +88,10 @@ export const worker = (access: Access) =>
       const url = new URL(request.url);
 
       try {
-        if (Option.contains(previewHost(env), url.hostname)) {
-          return await previewRoute(request, env, url);
+        const origin = previewOrigin(env);
+
+        if (Option.isSome(origin) && onPreview(origin.value, url.hostname)) {
+          return await previewRoute(request, env, origin.value);
         }
 
         const refused = await access.refuse(request, env);

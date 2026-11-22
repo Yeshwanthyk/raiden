@@ -15,7 +15,7 @@ import { setTimeout as pause } from "node:timers/promises";
 import { parseArgs } from "node:util";
 import { Option, Schema } from "effect";
 import { chromium } from "playwright-core";
-import type { Page } from "playwright-core";
+import type { BrowserContext, Page } from "playwright-core";
 import type { Endpoint, Origin } from "../../../../src/protocol/client.ts";
 import {
   beginChatgpt,
@@ -1756,10 +1756,7 @@ const isolated = async (page: Page, base: string, endpoint: Endpoint) => {
     }
   });
 
-  const attack = new URL(
-    `/api/sessions/${endpoint.session}/preview/5173/${ISOLATION_PAGE}`,
-    origin,
-  );
+  const attack = new URL(`/${ISOLATION_PAGE}`, origin);
 
   attack.searchParams.set("app", base);
   attack.searchParams.set("session", endpoint.session);
@@ -1783,7 +1780,7 @@ const isolated = async (page: Page, base: string, endpoint: Endpoint) => {
   const stayed = page.url() === home;
 
   await page.screenshot({ path: join(evidence, "preview-isolated.png") });
-  await frame.goto(new URL(`/api/sessions/${endpoint.session}/preview/5173/`, origin).href);
+  await frame.goto(new URL("/", origin).href);
 
   const rendered = await frame
     .locator("#root h1")
@@ -1805,7 +1802,7 @@ const isolated = async (page: Page, base: string, endpoint: Endpoint) => {
       !escaped &&
       stayed &&
       rendered &&
-      appFromPreview === 404,
+      appFromPreview === 403,
     detail: {
       said: Option.getOrNull(said),
       seen,
@@ -1815,6 +1812,64 @@ const isolated = async (page: Page, base: string, endpoint: Endpoint) => {
       rendered,
       appFromPreview,
       previewOrigin: origin === new URL(base).origin ? "same as the app" : "separate",
+    },
+  };
+};
+
+const readFrom = async (page: Page, url: string) => {
+  const frame = await page
+    .locator(".preview-frame")
+    .elementHandle()
+    .then(async (handle) => handle?.contentFrame());
+
+  return frame === undefined || frame === null
+    ? "no preview frame"
+    : frame.evaluate(
+        async (target) =>
+          fetch(target, { credentials: "include" }).then(
+            (response) => `read ${response.status}`,
+            (error: unknown) => `refused ${String(error)}`,
+          ),
+        url,
+      );
+};
+
+const crossSession = async (page: Page, context: BrowserContext, endpoint: Endpoint) => {
+  const own = (await page.locator(".preview-frame").getAttribute("src")) ?? "";
+  const other = await previewLink({ ...endpoint, session: `${endpoint.session}-other` }, "5173");
+  const traded = await context.request.get(other.url, { maxRedirects: 0 });
+  const target = new URL("/", other.url);
+  const held = (await context.cookies(target.href)).some((cookie) =>
+    cookie.name.startsWith("__Host-raiden_preview"),
+  );
+  const seen: Array<number> = [];
+  const listen = (response: { url: () => string; status: () => number }) => {
+    if (response.url().startsWith(target.origin)) {
+      seen.push(response.status());
+    }
+  };
+
+  page.on("response", listen);
+
+  const self = own === "" ? "no preview frame" : await readFrom(page, new URL("/", own).href);
+  const across = await readFrom(page, target.href);
+
+  page.off("response", listen);
+
+  return {
+    ok:
+      traded.status() === 302 &&
+      held &&
+      self === "read 200" &&
+      across.startsWith("refused") &&
+      !seen.includes(200),
+    detail: {
+      traded: traded.status(),
+      held,
+      self,
+      across,
+      seen,
+      origins: { own: own === "" ? null : new URL(own).hostname, other: target.hostname },
     },
   };
 };
@@ -1994,6 +2049,12 @@ const containerSteps = async (
     await check("preview-isolated", async () =>
       previewShown
         ? isolated(page, base, endpoint)
+        : { ok: false, detail: { error: "no preview rendered" } },
+    );
+
+    await check("preview-cross-session", async () =>
+      previewShown
+        ? crossSession(page, context, endpoint)
         : { ok: false, detail: { error: "no preview rendered" } },
     );
 
