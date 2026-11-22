@@ -82,11 +82,27 @@ const png = async ({ width, height, seed }: Picture) => {
   ]);
 };
 
-const picture = fc.record({
-  width: fc.integer({ min: 600, max: 2600 }),
-  height: fc.integer({ min: 400, max: 2000 }),
-  seed: fc.integer({ min: 1, max: 2 ** 31 - 1 }),
-});
+const picture = (limit: number) =>
+  fc
+    .record({
+      width: fc.integer({ min: 600, max: 2600 }),
+      percent: fc.integer({ min: 50, max: 150 }),
+      seed: fc.integer({ min: 1, max: 2 ** 31 - 1 }),
+    })
+    .map(
+      ({ width, percent, seed }) =>
+        ({
+          width,
+          height: Math.ceil((limit * percent) / 100 / 3 / width),
+          seed,
+        }) satisfies Picture,
+    );
+
+const pictures = fc
+  .integer({ min: 1, max: MAX_IMAGES })
+  .chain((count) =>
+    fc.array(picture(limitsFor(count).maxBytes), { minLength: count, maxLength: count }),
+  );
 
 const processor = createCloudflarePhotonImages();
 
@@ -101,34 +117,31 @@ describe("a message's images", () => {
 
   it("stays under the Durable Object row limit after base64", async () => {
     await fc.assert(
-      fc.asyncProperty(
-        fc.array(picture, { minLength: 1, maxLength: MAX_IMAGES }),
-        async (pictures) => {
-          const originals = await Promise.all(
-            pictures.map(async (each, index) => ({
-              tile: {
-                kind: "image",
-                file: index.toString(16).padStart(32, "0"),
-                type: "image/png",
-                name: `noise-${index}.png`,
-              } as const,
-              bytes: await png(each),
-            })),
-          );
+      fc.asyncProperty(pictures, async (drawn) => {
+        const originals = await Promise.all(
+          drawn.map(async (each, index) => ({
+            tile: {
+              kind: "image",
+              file: index.toString(16).padStart(32, "0"),
+              type: "image/png",
+              name: `noise-${index}.png`,
+            } as const,
+            bytes: await png(each),
+          })),
+        );
 
-          const input = await userInput(WORST_TEXT, originals, processor);
+        const input = await userInput(WORST_TEXT, originals, processor);
 
-          const images = input.flatMap((part) => (part.type === "image" ? [part.data.length] : []));
+        const images = input.flatMap((part) => (part.type === "image" ? [part.data.length] : []));
 
-          const row = new TextEncoder().encode(
-            JSON.stringify({ role: "user", content: input, timestamp: Date.now() }),
-          ).length;
+        const row = new TextEncoder().encode(
+          JSON.stringify({ role: "user", content: input, timestamp: Date.now() }),
+        ).length;
 
-          expect(images.reduce((total, size) => total + size, 0)).toBeLessThanOrEqual(IMAGE_BUDGET);
-          expect(images).toHaveLength(pictures.length);
-          expect(row).toBeLessThan(ROW_BYTES);
-        },
-      ),
+        expect(images.reduce((total, size) => total + size, 0)).toBeLessThanOrEqual(IMAGE_BUDGET);
+        expect(images).toHaveLength(drawn.length);
+        expect(row).toBeLessThan(ROW_BYTES);
+      }),
       { numRuns: 3 },
     );
   });
