@@ -196,8 +196,10 @@
         position: relative;
       }
       :root[data-device="phone"] .stage {
-        width: 390px;
-        height: min(844px, calc(100dvh - 72px));
+        width: var(--phone-width, 390px);
+        height: var(--phone-height, min(844px, calc(100dvh - 72px)));
+        display: flex;
+        flex-direction: column;
         margin: 16px auto 0;
         border-radius: 34px;
         box-shadow:
@@ -207,6 +209,8 @@
       }
       .app {
         height: 100%;
+        min-height: 0;
+        flex: 1;
         display: grid;
         grid-template-columns: var(--sidebar-width) minmax(0, 1fr);
       }
@@ -1677,8 +1681,105 @@
         gap: 8px;
         align-items: center;
       }
+      .menu-row .act {
+        margin-left: auto;
+        color: var(--quiet);
+        font-size: 11.5px;
+        white-space: nowrap;
+        display: inline-flex;
+        gap: 6px;
+        align-items: center;
+      }
       .menu-row svg {
         color: var(--quiet);
+      }
+      .test-line {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 6px;
+        margin-top: 8px;
+        font-size: 12px;
+        color: var(--muted);
+      }
+      .test-line .label {
+        color: var(--quiet);
+        margin-right: 2px;
+      }
+      .test-line .arrow,
+      .test-line .sep {
+        color: var(--quiet);
+      }
+      .test-line .ok,
+      .inbox-card .ok,
+      .card .ok {
+        color: var(--done);
+      }
+      .test-line .err {
+        color: var(--danger);
+      }
+      .composer-text.typed {
+        color: var(--ink);
+      }
+      .composer-text.typed::after {
+        content: "";
+        display: inline-block;
+        width: 1.5px;
+        height: 16px;
+        margin-left: 1px;
+        vertical-align: -3px;
+        background: var(--ink);
+        animation: blink 1.1s steps(2, start) infinite;
+      }
+      .keyboard {
+        height: 250px;
+        flex: none;
+        background: var(--kb-bg, #d1d4da);
+        border-top: 1px solid rgb(0 0 0 / 0.08);
+        display: grid;
+        grid-template-rows: repeat(4, 42px);
+        gap: 10px;
+        padding: 10px 6px;
+        align-content: start;
+      }
+      .keyboard i {
+        --key: var(--kb-key, #fff);
+        display: block;
+        margin: 0 auto;
+        width: 100%;
+        background: repeating-linear-gradient(
+          90deg,
+          var(--key) 0 calc(10% - 6px),
+          transparent calc(10% - 6px) 10%
+        );
+        border-radius: 5px;
+        filter: drop-shadow(0 1px 0 rgb(0 0 0 / 0.25));
+      }
+      .keyboard i:nth-child(2) {
+        width: 90%;
+      }
+      .keyboard i:nth-child(3) {
+        width: 100%;
+        background: repeating-linear-gradient(
+          90deg,
+          var(--key) 0 calc(12.5% - 6px),
+          transparent calc(12.5% - 6px) 12.5%
+        );
+      }
+      .keyboard i:nth-child(4) {
+        width: 100%;
+        background: linear-gradient(
+          90deg,
+          var(--key) 0 16%,
+          transparent 16% 18%,
+          var(--key) 18% 82%,
+          transparent 82% 84%,
+          var(--key) 84%
+        );
+      }
+      :root[data-theme="dark"] .keyboard {
+        --kb-bg: #2b2b2d;
+        --kb-key: #4a4a4d;
       }
       .menu-row .lock {
         font-size: 10.5px;
@@ -1714,71 +1815,6 @@
         letter-spacing: -0.02em;
         text-align: center;
       }
-      /* The needs-you strip above the new-chat composer. */
-      .strip {
-        border: 1px solid var(--line);
-        border-radius: var(--radius);
-        background: var(--surface);
-        overflow: hidden;
-      }
-      .strip-head {
-        display: flex;
-        align-items: center;
-        gap: 8px;
-        height: 32px;
-        padding: 0 8px 0 12px;
-        font-size: 12.5px;
-        font-weight: 500;
-        border-bottom: 1px solid var(--line);
-      }
-      .strip-head .count {
-        margin-right: auto;
-      }
-      .strip-row {
-        display: grid;
-        grid-template-columns: 16px auto minmax(0, 1fr) auto;
-        align-items: center;
-        column-gap: 8px;
-        height: 32px;
-        padding: 0 12px;
-        font-size: 12.5px;
-      }
-      .strip-row + .strip-row {
-        border-top: 1px solid var(--line);
-      }
-      .strip-row:hover {
-        background: var(--hover);
-      }
-      .strip-row .kind {
-        font-weight: 500;
-      }
-      .strip-row[data-kind="ask"] .kind {
-        color: var(--attention);
-      }
-      .strip-row[data-kind="ship"] .kind {
-        color: var(--done);
-      }
-      .strip-row[data-kind="failed"] .kind {
-        color: var(--danger);
-      }
-      .strip-row .what {
-        color: var(--muted);
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
-      }
-      .strip-row .what b {
-        font-weight: 500;
-        color: var(--ink);
-      }
-      .strip-row .act {
-        color: var(--quiet);
-        font-size: 11.5px;
-        display: inline-flex;
-        gap: 4px;
-        align-items: center;
-      }
-
       /* ---------- Command bar (scotty CommandMenu.tsx:23) ---------- */
       .cmdk-scrim {
         position: absolute;
@@ -2101,7 +2137,10 @@
           height: 44px;
         }
         .preview-frame {
-          grid-template-columns: 120px minmax(0, 1fr);
+          grid-template-columns: minmax(0, 1fr);
+        }
+        .preview-frame .thumb {
+          max-width: 200px;
         }
         .cmdk-scrim {
           padding: 0;
@@ -2125,6 +2164,54 @@
           left: 0 !important;
           width: 100%;
           max-width: none;
+        }
+        .composer-bar .chips {
+          overflow: visible;
+          flex: 1;
+        }
+        .chip {
+          flex: 1 1 0;
+          justify-content: center;
+          max-width: max-content;
+        }
+        .chip .branch,
+        .chip[title^="Sandbox"] {
+          display: none;
+        }
+        .worklog[data-settled] .tool,
+        .worklog[data-settled] .tool-output {
+          display: none;
+        }
+        .worklog[data-settled] .worklog-head .chev {
+          transform: none;
+        }
+        .menu-row .act {
+          height: 26px;
+          padding: 0 10px;
+          border-radius: 999px;
+          color: var(--ink);
+          box-shadow: inset 0 0 0 1px var(--line);
+        }
+        .menu-row .act kbd {
+          display: none;
+        }
+        .cmdk-list .menu-row {
+          height: 40px;
+        }
+        .preview-frame .actions {
+          flex-wrap: wrap;
+        }
+      }
+      @container stage (max-width: 360px) {
+        .card-head {
+          flex-wrap: wrap;
+          row-gap: 2px;
+        }
+        .card-head .spacer {
+          display: none;
+        }
+        .card-head .quiet {
+          flex-basis: 100%;
         }
       }
 
@@ -2291,7 +2378,7 @@
             <div class="sidebar-field">
               <button class="sidebar-search" data-nav="cmdk">
                 <svg class="i" style="width: 15px; height: 15px"><use href="#i-search" /></svg
-                ><span>Go to, ask or answer…</span><kbd>⌘K</kbd>
+                ><span>Go to, send or answer…</span><kbd>⌘K</kbd>
               </button>
             </div>
             <button class="sidebar-new" aria-label="New chat" title="New chat" data-nav="new">
@@ -2301,7 +2388,8 @@
 
           <a class="needs-row" href="#" data-nav="inbox" data-current-when="inbox">
             <svg class="i" data-s="14"><use href="#i-inbox" /></svg><span>Needs you</span
-            ><span class="count" data-tone="needs">5</span>
+            ><span class="count" data-tone="needs" title="3 blocked">3</span
+            ><span class="count" title="2 ready to review">2</span>
           </a>
 
           <div class="session-groups">
@@ -2310,7 +2398,7 @@
                 <svg class="i chev" data-s="12"><use href="#i-chev" /></svg
                 ><span class="repo">raiden-fixture</span
                 ><span class="fold-counts"
-                  ><span class="count" data-tone="needs" title="2 need you">2</span></span
+                  ><span class="count" data-tone="needs" title="1 blocked">1</span></span
                 ><span class="fold-add" title="New chat in raiden-fixture"
                   ><svg class="i" data-s="13"><use href="#i-plus" /></svg
                 ></span>
@@ -2348,8 +2436,7 @@
                 <svg class="i chev" data-s="12"><use href="#i-chev" /></svg
                 ><span class="repo">raiden</span
                 ><span class="fold-counts"
-                  ><span class="count" data-tone="working" title="1 working">1</span
-                  ><span class="count" data-tone="needs" title="1 needs you">1</span></span
+                  ><span class="count" data-tone="working" title="1 working">1</span></span
                 ><span class="fold-add"
                   ><svg class="i" data-s="13"><use href="#i-plus" /></svg
                 ></span>
@@ -2384,7 +2471,7 @@
                 <svg class="i chev" data-s="12"><use href="#i-chev" /></svg
                 ><span class="repo">ky</span
                 ><span class="fold-counts"
-                  ><span class="count" data-tone="needs" title="1 needs you">1</span></span
+                  ><span class="count" data-tone="needs" title="1 blocked">1</span></span
                 ><span class="fold-add"
                   ><svg class="i" data-s="13"><use href="#i-plus" /></svg
                 ></span>
@@ -2439,7 +2526,7 @@
               </button>
               <div class="header-title">
                 <h1>Needs you</h1>
-                <span class="header-sub">5 across 3 projects · 1 unread</span>
+                <span class="header-sub">3 blocked · 2 ready to review · 1 unread</span>
               </div>
               <div class="header-actions">
                 <button class="button desktop-only" data-tone="quiet">Mark all read</button>
@@ -2447,6 +2534,7 @@
             </header>
             <div class="page">
               <div class="page-inner">
+                <h2>Blocked<span class="count" data-tone="needs">3</span></h2>
                 <article class="inbox-card" data-kind="ask">
                   <div class="inbox-head">
                     <span class="kind"><span class="ask-mark">?</span>Asked you</span
@@ -2485,36 +2573,6 @@
                   </div>
                 </article>
 
-                <article class="inbox-card" data-kind="ship">
-                  <div class="inbox-head">
-                    <span class="kind"
-                      ><svg class="i" data-s="13"><use href="#i-pr" /></svg>Ready to ship</span
-                    ><span class="sep">·</span
-                    ><a class="session" href="#" data-nav="chat">Dark-mode toggle in the header</a
-                    ><span class="repo">raiden-fixture</span><span class="age">12m</span>
-                  </div>
-                  <div class="inbox-body">
-                    <div class="ship-line">
-                      <span>2 files</span
-                      ><span class="diff-stat"
-                        ><span class="stat-add">+38</span><span class="stat-del">−4</span></span
-                      ><span class="branch">raiden/k3f9 → main</span><span>· tests pass</span>
-                    </div>
-                    <div class="field" style="margin-top: 8px">
-                      <span class="label">PR</span
-                      ><span class="value">Add a dark-mode toggle to the header</span>
-                    </div>
-                  </div>
-                  <div class="inbox-foot">
-                    <button class="button" data-tone="primary">
-                      <svg class="i" data-s="13"><use href="#i-pr" /></svg>Ship
-                    </button>
-                    <button class="button" data-tone="quiet" data-nav="chat">Review changes</button>
-                    <span class="spacer"></span>
-                    <button class="button" data-tone="quiet">Later</button>
-                  </div>
-                </article>
-
                 <article class="inbox-card" data-kind="failed">
                   <div class="inbox-head">
                     <span class="kind"><span class="dot"></span>Failed</span
@@ -2526,7 +2584,7 @@
                   </div>
                   <div class="inbox-foot">
                     <button class="button">Retry clone</button>
-                    <a class="button" data-tone="quiet" href="#">Check the token</a>
+                    <a class="button" data-tone="quiet" href="#">Open chat</a>
                   </div>
                 </article>
 
@@ -2552,9 +2610,53 @@
                   </div>
                   <div class="inbox-foot">
                     <button class="button" data-tone="quiet">Cancel</button>
-                    <a class="button" data-tone="quiet" href="#"
-                      >Switch those chats to Workers AI</a
+                    <span class="spacer"></span>
+                    <button
+                      class="button"
+                      data-tone="quiet"
+                      disabled
+                      title="Resumes each failed chat once the login is active"
                     >
+                      Continue 2 chats · after approval
+                    </button>
+                  </div>
+                </article>
+
+                <h2>Ready to review<span class="count">2</span></h2>
+                <article class="inbox-card" data-kind="ship">
+                  <div class="inbox-head">
+                    <span class="kind"
+                      ><svg class="i" data-s="13"><use href="#i-pr" /></svg>Ready to ship</span
+                    ><span class="sep">·</span
+                    ><a class="session" href="#" data-nav="chat">Dark-mode toggle in the header</a
+                    ><span class="repo">raiden-fixture</span><span class="age">12m</span>
+                  </div>
+                  <div class="inbox-body">
+                    <div class="ship-line">
+                      <span>2 files</span
+                      ><span class="diff-stat"
+                        ><span class="stat-add">+38</span><span class="stat-del">−4</span></span
+                      ><span class="branch">raiden/k3f9 → main</span>
+                    </div>
+                    <div class="test-line">
+                      <span class="label">Last run</span><span class="mono">npm test</span
+                      ><span class="arrow">→</span><span class="ok">5 passed</span
+                      ><span class="sep">·</span><span class="mono">npm run lint</span
+                      ><span class="arrow">→</span><span class="err">exit 1</span
+                      ><span class="quiet">· stale, 1 edit since</span>
+                    </div>
+                    <div class="field" style="margin-top: 8px">
+                      <span class="label">PR</span
+                      ><span class="value">Add a dark-mode toggle to the header</span>
+                    </div>
+                  </div>
+                  <div class="inbox-foot">
+                    <button class="button" data-tone="primary">
+                      <svg class="i" data-s="13"><use href="#i-pr" /></svg>Ship
+                    </button>
+                    <button class="button" data-tone="quiet" data-nav="chat">Review changes</button>
+                    <span class="spacer"></span>
+                    <button class="button" data-tone="quiet">Later</button>
                   </div>
                 </article>
 
@@ -2578,7 +2680,10 @@
                       ></span>
                       <div class="facts">
                         <span class="url">localhost:5173</span>
-                        <span>Dev server up 2m · <span class="mono">npm run dev</span></span>
+                        <span
+                          ><span class="ok">Reachable</span> · up 2m ·
+                          <span class="mono">npm run dev</span></span
+                        >
                         <span>The turn is still running: sidebar groups are being wired.</span>
                       </div>
                     </div>
@@ -2590,12 +2695,13 @@
                     <button class="button" data-tone="quiet">
                       <svg class="i" data-s="13"><use href="#i-camera" /></svg>Screenshot
                     </button>
+                    <button class="button" data-tone="quiet">Restart</button>
                     <span class="spacer"></span>
                     <button class="button" data-tone="quiet">Dismiss</button>
                   </div>
                 </article>
 
-                <h2>Unread</h2>
+                <h2>Unread<span class="count">1</span></h2>
                 <a class="unread-row" href="#">
                   <span class="status-mark" data-status="unseen"><span class="dot"></span></span>
                   <span class="what"
@@ -2650,7 +2756,7 @@
                         looks.
                       </div>
                       <div class="assistant">
-                        <div class="worklog">
+                        <div class="worklog" data-settled>
                           <div class="worklog-head">
                             <svg class="i chev" data-s="12"><use href="#i-chev" /></svg>Worked for
                             6s <span class="spacer"></span><span>1 step</span>
@@ -2681,7 +2787,7 @@
 
                     <article class="turn" id="run">
                       <div class="assistant">
-                        <div class="worklog">
+                        <div class="worklog" data-settled>
                           <div class="worklog-head">
                             <svg class="i chev" data-s="12"><use href="#i-chev" /></svg>Worked for
                             1m 12s <span class="spacer"></span><span>6 steps · 2 files</span>
@@ -2773,7 +2879,7 @@
                             <span class="kind"
                               ><svg class="i" data-s="13"><use href="#i-globe" /></svg>Preview</span
                             ><span class="mono">localhost:5173</span><span class="spacer"></span
-                            ><span class="quiet">up 48s</span>
+                            ><span class="quiet"><span class="ok">Reachable</span> · up 48s</span>
                           </div>
                           <div class="preview-frame">
                             <a class="thumb" href="#" data-nav="panel" aria-label="Open preview"
@@ -2786,9 +2892,7 @@
                             ></a>
                             <div class="facts">
                               <span class="url">npm run dev · Vite 8</span>
-                              <span
-                                >Serves the current files; restarts if the sandbox restarts.</span
-                              >
+                              <span>Serves the current files on its own origin.</span>
                               <div class="actions">
                                 <button class="button" data-nav="panel">
                                   Open<svg class="i" data-s="12"><use href="#i-chev" /></svg>
@@ -2798,7 +2902,11 @@
                                   >Screenshot
                                 </button>
                                 <button class="button" data-tone="quiet">
+                                  <svg class="i" data-s="13"><use href="#i-reload" /></svg>Restart
+                                </button>
+                                <button class="button" data-tone="quiet">
                                   <svg class="i" data-s="13"><use href="#i-stop" /></svg>Stop
+                                  preview
                                 </button>
                               </div>
                             </div>
@@ -2869,7 +2977,10 @@
                               ><svg class="i" data-s="13"><use href="#i-pr" /></svg>Ready to
                               ship</span
                             ><span class="mono">raiden/k3f9 → main</span><span class="spacer"></span
-                            ><span class="quiet">2 files · tests pass</span>
+                            ><span class="quiet"
+                              >2 files · last run: <span class="mono">npm test</span> → 5
+                              passed</span
+                            >
                           </div>
                           <div class="card-body">
                             <div class="field">
@@ -2954,7 +3065,7 @@
                     <span class="field"
                       ><span class="dot"></span><span class="value">localhost:5173/</span></span
                     >
-                    <button class="icon-button" aria-label="Reload">
+                    <button class="icon-button" aria-label="Refresh preview">
                       <svg class="i" data-s="14"><use href="#i-reload" /></svg>
                     </button>
                     <button class="icon-button" aria-label="Screenshot to chat">
@@ -3000,32 +3111,6 @@
             <div class="new-page">
               <div class="new-hero">
                 <h1>What should raiden do?</h1>
-                <div class="strip">
-                  <div class="strip-head">
-                    <svg class="i" data-s="14"><use href="#i-inbox" /></svg>Needs you
-                    <span class="count" data-tone="needs">5</span>
-                    <a class="card-link" href="#" data-nav="inbox"
-                      >All<svg class="i" data-s="12"><use href="#i-chev" /></svg
-                    ></a>
-                  </div>
-                  <a class="strip-row" href="#" data-kind="ask">
-                    <span class="ask-mark">?</span><span class="kind">Asked you</span
-                    ><span class="what"><b>Fix the flaky Header test</b> · which fix?</span
-                    ><span class="act">Answer<kbd>↵</kbd></span>
-                  </a>
-                  <a class="strip-row" href="#" data-kind="ship" data-nav="chat">
-                    <svg class="i" data-s="13" style="color: var(--done)"><use href="#i-pr" /></svg
-                    ><span class="kind">Ready to ship</span
-                    ><span class="what"><b>Dark-mode toggle in the header</b> · +38 −4</span
-                    ><span class="act">Ship</span>
-                  </a>
-                  <a class="strip-row" href="#" data-kind="failed">
-                    <span class="status-mark" data-status="failed"><span class="dot"></span></span
-                    ><span class="kind">Failed</span
-                    ><span class="what"><b>Port the GitHub proxy</b> · clone, 404</span
-                    ><span class="act">Retry</span>
-                  </a>
-                </div>
               </div>
               <div class="composer-wrap">
                 <div class="composer">
@@ -3117,38 +3202,68 @@
         </main>
 
         <!-- ===== ⌘K ===== -->
+        <div class="keyboard" id="keyboard" hidden aria-hidden="true">
+          <i></i><i></i><i></i><i></i>
+        </div>
         <div class="cmdk-scrim" id="cmdk" hidden data-nav="cmdk-close">
           <div class="cmdk" role="dialog" aria-label="Go to, ask or answer">
             <div class="cmdk-input">
               <svg class="i" style="color: var(--quiet)"><use href="#i-search" /></svg>
-              <span class="ph">Go to, ask or answer…</span><span class="caret"></span>
-              <kbd>esc</kbd>
+              <span class="ph">Go to, send or answer…</span><span class="caret"></span>
+              <kbd class="desktop-only">esc</kbd>
+              <button class="button mobile-only" data-tone="quiet" data-nav="cmdk-close">
+                Close
+              </button>
             </div>
             <div class="cmdk-list">
               <div class="menu-group">
-                <div class="menu-label">Needs you · 5</div>
+                <div class="menu-label">Send</div>
+                <button class="menu-row">
+                  <svg class="i" data-s="14"><use href="#i-send" /></svg
+                  ><span class="name">Send to <b>Dark-mode toggle in the header</b></span
+                  ><span class="act">New turn<kbd>↵</kbd></span>
+                </button>
+                <button class="menu-row">
+                  <svg class="i" data-s="14"><use href="#i-plus" /></svg
+                  ><span class="name">Send to a new chat…</span
+                  ><span class="meta">pick a repo</span>
+                </button>
+              </div>
+              <div class="menu-group">
+                <div class="menu-label">Blocked · 3</div>
                 <button class="menu-row" data-kind="ask" aria-selected="true">
                   <span class="ask-mark">?</span><span class="kind">Asked you</span
                   ><span class="sep">·</span><span class="name">Fix the flaky Header test</span
-                  ><span class="meta">answer <kbd>⌘↵</kbd></span>
-                </button>
-                <button class="menu-row" data-kind="ship">
-                  <svg class="i" data-s="14" style="color: var(--done)"><use href="#i-pr" /></svg
-                  ><span class="kind">Ready to ship</span><span class="sep">·</span
-                  ><span class="name">Dark-mode toggle in the header</span
-                  ><span class="meta">ship <kbd>⌘↵</kbd></span>
+                  ><span class="act">Answer<kbd>⌘↵</kbd></span>
                 </button>
                 <button class="menu-row" data-kind="failed">
                   <span class="status-mark" data-status="failed"><span class="dot"></span></span
                   ><span class="kind">Failed</span><span class="sep">·</span
                   ><span class="name">Port the GitHub proxy</span
-                  ><span class="meta">retry clone <kbd>⌘↵</kbd></span>
+                  ><span class="act">Retry clone<kbd>⌘↵</kbd></span>
                 </button>
                 <button class="menu-row" data-kind="login">
                   <svg class="i" data-s="14" style="color: var(--attention)">
                     <use href="#i-spark" /></svg
                   ><span class="kind">Sign in</span><span class="sep">·</span
-                  ><span class="name">ChatGPT signed out</span><span class="meta">2 more…</span>
+                  ><span class="name">ChatGPT signed out</span
+                  ><span class="act">Sign in<kbd>⌘↵</kbd></span>
+                </button>
+              </div>
+              <div class="menu-group">
+                <div class="menu-label">Ready to review · 2</div>
+                <button class="menu-row" data-kind="ship">
+                  <svg class="i" data-s="14" style="color: var(--done)"><use href="#i-pr" /></svg
+                  ><span class="kind">Ready to ship</span><span class="sep">·</span
+                  ><span class="name">Dark-mode toggle in the header</span
+                  ><span class="act">Review<kbd>⌘↵</kbd></span>
+                </button>
+                <button class="menu-row" data-kind="preview">
+                  <svg class="i" data-s="14" style="color: var(--working)">
+                    <use href="#i-globe" /></svg
+                  ><span class="kind">Preview</span><span class="sep">·</span
+                  ><span class="name">Group the sidebar by project</span
+                  ><span class="act">Open<kbd>⌘↵</kbd></span>
                 </button>
               </div>
               <div class="menu-group">
@@ -3211,8 +3326,8 @@
             </div>
             <div class="cmdk-foot">
               <span><kbd>↑↓</kbd> move</span><span><kbd>↵</kbd> open</span
-              ><span><kbd>⌘↵</kbd> answer in place</span
-              ><span>type anything else to ask this chat</span>
+              ><span><kbd>⌘↵</kbd> act in place</span
+              ><span>typed text goes to the Send row, never anywhere else</span>
             </div>
           </div>
         </div>
@@ -3249,11 +3364,18 @@
         screen: "chat",
         theme: matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light",
         tab: "preview",
+        kb: "",
+        width: "",
+        height: "",
       };
       for (const part of location.hash.slice(1).split("&")) {
         const [key, value] = part.split("=");
         if (key === "bare") root.dataset.bare = "";
         else if (key in state && value) state[key] = value;
+      }
+      // Phone frame overrides for the narrow shoots: #device=phone&width=320&height=568
+      for (const key of ["width", "height"]) {
+        if (state[key]) root.style.setProperty(`--phone-${key}`, `${state[key]}px`);
       }
       const mainOf = {
         inbox: "inbox",
@@ -3272,6 +3394,15 @@
         for (const section of document.querySelectorAll("[data-main]"))
           section.hidden = section.dataset.main !== main;
         document.getElementById("cmdk").hidden = state.screen !== "cmdk";
+        document.getElementById("keyboard").hidden = !state.kb;
+        const composerText = document.querySelector('[data-main="chat"] .composer-text');
+        composerText.textContent = state.kb
+          ? "Mock the timer in the test"
+          : "Ask raiden, or say what to change…";
+        composerText.classList.toggle("typed", Boolean(state.kb));
+        document
+          .querySelector('[data-main="chat"] .send-button')
+          .toggleAttribute("data-off", !state.kb);
         document.getElementById("repo-popover").hidden = state.screen !== "repo";
         document
           .getElementById("repo-chip")
