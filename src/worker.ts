@@ -11,8 +11,10 @@ export { Session } from "./session/object.ts";
 
 export { GithubProxy } from "./github/proxy.ts";
 
+export { WorkspaceProxy, WorkspaceServiceProxy } from "@cloudflare/computer";
+
 const SESSION_PATH =
-  /^\/api\/sessions\/([A-Za-z0-9_-]{1,64})\/(?:ping|live|messages|changes|ship|retry|model)$/u;
+  /^\/api\/sessions\/([A-Za-z0-9_-]{1,64})\/(?:ping|live|messages|changes|ship|retry|model|sandbox|preview\/\d{2,5}(?:\/.*)?)$/u;
 
 const FILES_PATH = /^\/api\/sessions\/([A-Za-z0-9_-]{1,64})\/files(?:\/([0-9a-f]{32}))?$/u;
 

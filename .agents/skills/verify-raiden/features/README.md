@@ -28,6 +28,7 @@
 | [chat-survives-redeploy](chat-survives-redeploy.md) | a turn on `raiden-dev` finishes across a real redeploy, resumed by the alarm alone                | `redeploy-mid-turn` (stage only)                                   |
 | [media](media.md)                                   | a screenshot tile, a pasted image the model reads, a recorded clip that plays inline              | `screenshot-inline`, `pasted-image-described`, `clip-plays-inline` |
 | [model-login](model-login.md)                       | Settings logins: ChatGPT device flow, keys refused, the model chip, no secret in frames or bundle | `models-status` to `secrets-absent`, `turn-*`                      |
+| [run-in-container](run-in-container.md)             | shell everywhere; container tests, restart and dev-server preview on a stage                      | `shell-runs`, `no-container-here`, `container-*`, `serve-preview`  |
 | [access](access.md)                                 | who may reach raiden: dev admission, anonymous and cross-site refusal                             | 01, 06, and `access-refuses-anonymous` on a stage                  |
 
 ## Not covered

@@ -107,8 +107,18 @@ It drives `raiden-dev` through Access and redeploys it once mid-turn
 from is what `raiden-dev` serves afterwards. Without a token it exits 3 and says
 `run cloudflared access login <url>`.
 
+## Containers
+
+Only `env.dev` has containers. `pnpm deploy:dev` first runs `deploy/image.ts`, which builds the
+sandbox image with no Docker: it copies the pinned `node:22.23.5-trixie` and computerd layers by
+digest, the way scotty's `deploy/image.ts` copies images, adds a layer with Debian's
+`fuse3`/`libfuse3-4` 3.17.2 (computerd needs libfuse 3.17+), and pushes the result to
+`registry.cloudflare.com/<account>/raiden/sandbox`. `wrangler.jsonc` pins that image by digest
+with no account in it. When an input changes, the script stops and prints the new reference; put
+it in `wrangler.jsonc` and deploy again. `node --experimental-strip-types deploy/image.ts --digest`
+prints it without pushing. Container stdout (computerd's startup errors) is in Workers
+Observability under the container's application id, not under `raiden-dev`.
+
 ## Not here yet
 
-- Containers. When they land, copy the image by digest the way scotty's `deploy/image.ts` does:
-  it copies an already-built image between registries, so it needs no Docker on this machine.
 - Prod and CI.
