@@ -219,19 +219,23 @@ Planted breaks, each seen failing and then reverted (21): `owed` without `drain`
 
 **Session index row** (`sessions`): the `Published` row above. Home never decides session state.
 
-**ChatGPT login** (`vault_logins`, token in `vault_secrets`):
+**ChatGPT login** (device flow in `vault_logins`, tokens in `vault_secrets` row `chatgpt`):
 
-| State         | Trigger to leave                                           | UI                          |
-| ------------- | ---------------------------------------------------------- | --------------------------- |
-| `signed_out`  | begin device flow → `pending`                              | Sign in                     |
-| `pending`     | poll approved → `active`; expired or denied → `signed_out` | code, Open ChatGPT, spinner |
-| `active`      | `expires_at` near → `refreshing`; forget → `signed_out`    | signed in                   |
-| `refreshing`  | refresh ok → `active`; refused → `needs_login`             | signed in                   |
-| `needs_login` | begin device flow → `pending`                              | Sign in again               |
+| State         | Trigger to leave                                                                                                              | UI                           |
+| ------------- | ----------------------------------------------------------------------------------------------------------------------------- | ---------------------------- |
+| `signed_out`  | `POST /api/models/chatgpt` → `pending`                                                                                        | Sign in (and the last error) |
+| `pending`     | Home's alarm polls every interval: approved → `active`; denied, failed or 15 min → `signed_out{error}`; Cancel → `signed_out` | code, Open ChatGPT, spinner  |
+| `active`      | `modelKey` within 60 min of expiry → `refreshing`; Sign out → `signed_out`                                                    | signed in                    |
+| `refreshing`  | ok → `active` (new tokens); refused before expiry → `active` (old token); refused after → `needs_login`                       | signed in                    |
+| `needs_login` | Sign in again → `pending`                                                                                                     | Sign in again                |
+
+`refreshing` is not stored: it is one in-flight promise in Home, shared by every `modelKey` call that finds the token near expiry (single flight). A refresh result is kept only if the stored refresh token is still the one it used, so a sign-out or a new login during the refresh wins. A poll result is dropped the same way when the device id changed.
 
 The provider's `apiKey.resolve` runs on every model request (S2 Q3, `docs/spikes/s2-harness.md:131`), and it reads the token from Home over RPC each time; Session never caches or stores it. A token saved mid-session applies to the next request and a lost one fails that request with `model_error`. chatgpt.com answered with the 403 HTML page even from local `wrangler dev` (`:132`), so local proves nothing about ChatGPT. Workers AI is the default model until a ChatGPT route works on `raiden-dev`.
 
-**API key** (`vault_keys`): `signed_out` → `testing` → `active` | `refused`. A key is saved only after the test call passes.
+**API key** (`vault_keys`): `signed_out` → `testing` → `active` | `signed_out` with the refusal. `testing` is the `PUT /api/models/keys/:vendor` request itself: the test call runs before the write, so a refused key is never stored and `refused` is a response, not a row. Remove → `signed_out`.
+
+**Session model** (pi `docs["pi.agent"].model`): unset (Workers AI default) → chosen by `PUT /api/sessions/:id/model`, which `decide`s `set_model` (refused when pulled), checks the model is offered (400) and its provider unlocked (409), then calls pi `setModel`. A provider that loses its login keeps the choice; the next request fails `model_error` and the composer shows "<name> isn't signed in".
 
 **GitHub token** (`vault_secrets`): `missing` | `active` | `refused`. Used only inside `GithubProxy` (I4, I5).
 

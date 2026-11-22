@@ -5,6 +5,7 @@ import { createRoot } from "react-dom/client";
 import { Chat } from "./chat.tsx";
 import { Layout } from "./layout.tsx";
 import { NewSession } from "./new-session.tsx";
+import { Settings } from "./settings.tsx";
 import "./app.css";
 
 const searchOf = Schema.decodeUnknownOption(
@@ -46,7 +47,13 @@ const chat = createRoute({
   component: ChatPage,
 });
 
-const router = createRouter({ routeTree: root.addChildren([home, start, chat]) });
+const settings = createRoute({
+  getParentRoute: () => root,
+  path: "/settings",
+  component: Settings,
+});
+
+const router = createRouter({ routeTree: root.addChildren([home, start, chat, settings]) });
 
 declare module "@tanstack/react-router" {
   interface Register {

@@ -1,0 +1,171 @@
+import { openAICodexResponsesApi } from "@earendil-works/pi-ai/api/openai-codex-responses.lazy";
+import { createModels, createProvider } from "@earendil-works/pi-ai/models";
+import type { Provider } from "@earendil-works/pi-ai/models";
+import type { ProviderStreams } from "@earendil-works/pi-ai";
+import { anthropicProvider } from "@earendil-works/pi-ai/providers/anthropic";
+import { OPENAI_CODEX_MODELS } from "@earendil-works/pi-ai/providers/openai-codex.models";
+import { opencodeGoProvider } from "@earendil-works/pi-ai/providers/opencode-go";
+import { Effect, Option, Schema } from "effect";
+import type { Vendor } from "./contract.ts";
+
+type Resolve = () => Promise<string | null>;
+
+const VENDORS = {
+  anthropic: {
+    name: "Anthropic",
+    provider: anthropicProvider,
+    test: "claude-haiku-4-5",
+    subscription: (key: string) => key.includes("sk-ant-oat"),
+  },
+  "opencode-go": {
+    name: "OpenCode Go",
+    provider: opencodeGoProvider,
+    test: "deepseek-v4.1-flash",
+    subscription: () => false,
+  },
+} as const satisfies Record<
+  Vendor,
+  { name: string; provider: () => Provider; test: string; subscription: (key: string) => boolean }
+>;
+
+const TEST = { maxTokens: 16, timeoutMs: 20_000 } as const;
+
+export class KeyRefused extends Schema.TaggedError<KeyRefused>()("KeyRefused", {
+  vendor: Schema.String,
+  reason: Schema.String,
+}) {
+  get refusal() {
+    return `${this.vendor} refused the key: ${this.reason}`;
+  }
+}
+
+export class TestUnfinished extends Schema.TaggedError<TestUnfinished>()("TestUnfinished", {
+  vendor: Schema.String,
+  reason: Schema.String,
+}) {
+  get refusal() {
+    return `${this.vendor} didn't finish the test call (${this.reason}). Try again.`;
+  }
+}
+
+const vendorMessage = Schema.decodeUnknownOption(
+  Schema.fromJsonString(
+    Schema.Union([
+      Schema.Struct({ error: Schema.Struct({ message: Schema.String }) }),
+      Schema.Struct({ message: Schema.String }),
+    ]),
+  ),
+);
+
+export const reasonOf = (raw: string) => {
+  const start = raw.indexOf("{");
+
+  return Option.match(vendorMessage(raw.slice(start)), {
+    onNone: () => raw,
+    onSome: (body) =>
+      [
+        raw.slice(0, start).replace(/[:\s]+$/u, ""),
+        "error" in body ? body.error.message : body.message,
+      ]
+        .filter((part) => part !== "")
+        .join(" "),
+  });
+};
+
+const keyed = (provider: Provider, name: string, resolve: Resolve) =>
+  ({
+    ...provider,
+    auth: {
+      apiKey: {
+        name,
+        resolve: async () => {
+          const key = await resolve();
+
+          return key === null ? undefined : { auth: { apiKey: key }, source: "the raiden vault" };
+        },
+      },
+    },
+  }) satisfies Provider;
+
+const sse = (api: ProviderStreams) =>
+  ({
+    ...api,
+    stream: (model, context, given) => api.stream(model, context, { ...given, transport: "sse" }),
+    streamSimple: (model, context, given) =>
+      api.streamSimple(model, context, { ...given, transport: "sse" }),
+  }) satisfies ProviderStreams;
+
+export const chatgpt = (resolve: Resolve) =>
+  keyed(
+    createProvider({
+      id: "chatgpt",
+      name: "ChatGPT",
+      baseUrl: "https://chatgpt.com/backend-api",
+      auth: { apiKey: { name: "ChatGPT sign-in", resolve: async () => undefined } },
+      models: Object.values(OPENAI_CODEX_MODELS).map((model) => ({
+        ...model,
+        provider: "chatgpt",
+      })),
+      api: sse(openAICodexResponsesApi()),
+    }),
+    "ChatGPT sign-in",
+    resolve,
+  );
+
+export const vendor = (id: Vendor, resolve: Resolve) =>
+  keyed(VENDORS[id].provider(), `${VENDORS[id].name} API key`, resolve);
+
+export const providers = (resolve: (provider: string) => Promise<string | null>) => [
+  chatgpt(async () => resolve("chatgpt")),
+  vendor("anthropic", async () => resolve("anthropic")),
+  vendor("opencode-go", async () => resolve("opencode-go")),
+];
+
+export const testCall = Effect.fnUntraced(function* (id: Vendor, key: string) {
+  const { name, test, subscription } = VENDORS[id];
+
+  if (subscription(key)) {
+    return yield* new KeyRefused({
+      vendor: name,
+      reason: "that's a subscription token; paste an API key (sk-ant-api…)",
+    });
+  }
+
+  const trial = createModels();
+
+  trial.setProvider(vendor(id, async () => key));
+
+  const model = trial.getModel(id, test);
+
+  if (model === undefined) {
+    return yield* new TestUnfinished({ vendor: name, reason: `no ${test} model` });
+  }
+
+  const answer = yield* Effect.promise(async () =>
+    trial.completeSimple(
+      model,
+      { messages: [{ role: "user", content: "Say hi.", timestamp: Date.now() }] },
+      {
+        maxTokens: TEST.maxTokens,
+        signal: AbortSignal.timeout(TEST.timeoutMs),
+        sessionId: crypto.randomUUID(),
+      },
+    ),
+  );
+
+  if (answer.stopReason === "error") {
+    return yield* new KeyRefused({
+      vendor: name,
+      reason: reasonOf(answer.errorMessage ?? "no reason given"),
+    });
+  }
+
+  if (answer.stopReason !== "stop" && answer.stopReason !== "length") {
+    return yield* new TestUnfinished({
+      vendor: name,
+      reason: answer.errorMessage ?? answer.stopReason,
+    });
+  }
+
+  return key;
+});

@@ -9,6 +9,7 @@ import { Ui } from "../session/state.ts";
 import type { ShipAction } from "../session/state.ts";
 import { Changes } from "./changes.tsx";
 import { useLive } from "./live.ts";
+import { LostLogin, ModelPicker } from "./model-picker.tsx";
 import { markSeen, useSessions } from "./sessions.tsx";
 import type { Transcript } from "../protocol/conversation.ts";
 import { transcript } from "../protocol/conversation.ts";
@@ -270,6 +271,7 @@ export const Chat = ({ session }: { session: string }) => {
       </div>
       <div className="composer-wrap">
         {note === undefined ? null : <div className="composer-note">{note}</div>}
+        <LostLogin view={view} />
         <form
           className="composer"
           onSubmit={(event) => {
@@ -286,6 +288,7 @@ export const Chat = ({ session }: { session: string }) => {
             onKeyDown={onKeyDown}
           />
           <div className="composer-bar">
+            <ModelPicker endpoint={endpoint} view={view} onError={setNote} />
             <button
               className="send-button"
               type="submit"

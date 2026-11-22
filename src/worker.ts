@@ -8,9 +8,18 @@ export { Session } from "./session/object.ts";
 export { GithubProxy } from "./github/proxy.ts";
 
 const SESSION_PATH =
-  /^\/api\/sessions\/([A-Za-z0-9_-]{1,64})\/(?:ping|live|messages|changes|ship|retry)$/u;
+  /^\/api\/sessions\/([A-Za-z0-9_-]{1,64})\/(?:ping|live|messages|changes|ship|retry|model)$/u;
 
-const HOME_PATHS = new Set(["/api/live", "/api/sessions", "/api/vault", "/api/vault/github"]);
+const HOME_PATHS = new Set([
+  "/api/live",
+  "/api/sessions",
+  "/api/vault",
+  "/api/vault/github",
+  "/api/models",
+  "/api/models/chatgpt",
+  "/api/models/keys/anthropic",
+  "/api/models/keys/opencode-go",
+]);
 
 const foreign = (request: Request, url: URL) => {
   const origin = request.headers.get("Origin");

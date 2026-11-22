@@ -12,22 +12,38 @@ import {
 import { createServer, connect } from "node:net";
 import { join } from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
+import { DatabaseSync } from "node:sqlite";
 import { parseArgs } from "node:util";
 import { Option, Schema } from "effect";
 import { chromium } from "playwright-core";
 import type { Page } from "playwright-core";
 import type { Endpoint, Origin } from "../../../../src/protocol/client.ts";
 import {
+  beginChatgpt,
   changes,
   createSession,
   decodeFrame,
   decodeListFrame,
+  forgetChatgpt,
   listSessions,
   listUrl,
   liveUrl,
+  modelsStatus,
+  RequestFailed,
+  setModel,
   storeGithubToken,
+  storeKey,
   submit,
 } from "../../../../src/protocol/client.ts";
+import { ChatGptLogin } from "../../../../src/providers/chatgpt.ts";
+import {
+  AgentDoc,
+  DEFAULT_MODEL,
+  Login,
+  unlocked,
+  VERIFICATION_URL,
+} from "../../../../src/providers/contract.ts";
+import type { ModelChoice } from "../../../../src/providers/contract.ts";
 import type { Transcript } from "../../../../src/protocol/conversation.ts";
 import { transcript } from "../../../../src/protocol/conversation.ts";
 import { ListFrame } from "../../../../src/protocol/home.ts";
@@ -1194,6 +1210,360 @@ const repoSteps = async (
   }
 };
 
+const VAULT = join(root, ".wrangler", "state", "v3", "do", "raiden-Home");
+
+const VaultValue = Schema.Struct({ value: Schema.String });
+
+const loginTokens = Schema.decodeUnknownOption(Schema.fromJsonString(ChatGptLogin));
+
+const storedSecrets = () =>
+  existsSync(VAULT)
+    ? readdirSync(VAULT)
+        .filter((file) => file.endsWith(".sqlite") && file !== "metadata.sqlite")
+        .flatMap((file) => {
+          const db = new DatabaseSync(join(VAULT, file), { readOnly: true });
+
+          try {
+            const tables = new Set(
+              db
+                .prepare("SELECT name FROM sqlite_master WHERE type = 'table'")
+                .all()
+                .map((table) => String(table["name"])),
+            );
+
+            return ["vault_secrets", "vault_keys"]
+              .filter((table) => tables.has(table))
+              .flatMap((table) => db.prepare(`SELECT value FROM ${table}`).all())
+              .flatMap((raw) => Option.toArray(Schema.decodeUnknownOption(VaultValue)(raw)))
+              .flatMap(({ value }) =>
+                Option.match(loginTokens(value), {
+                  onNone: () => [value],
+                  onSome: (login) => [login.accessToken, login.refreshToken, login.idToken],
+                }),
+              );
+          } finally {
+            db.close();
+          }
+        })
+    : [];
+
+const keychain = (service: string) =>
+  new Promise<string | undefined>((resolve) => {
+    execFile(
+      "security",
+      ["find-generic-password", "-s", service, "-w"],
+      { timeout: 15_000 },
+      (error, stdout) => {
+        const value = stdout.trim();
+
+        resolve(error === null && value !== "" ? value : undefined);
+      },
+    );
+  });
+
+const refusal = async (attempt: Promise<ModelChoice>) => {
+  try {
+    await attempt;
+
+    return { status: 200, message: "" };
+  } catch (error) {
+    return error instanceof RequestFailed
+      ? { status: error.status, message: error.message }
+      : { status: 0, message: String(error) };
+  }
+};
+
+const SessionView = Schema.fromJsonString(
+  Schema.Struct({
+    view: Schema.Struct({
+      entries: Schema.Array(
+        Schema.Struct({
+          kind: Schema.String,
+          model: Schema.optional(
+            Schema.Array(
+              Schema.Struct({
+                role: Schema.String,
+                provider: Schema.optional(Schema.String),
+                model: Schema.optional(Schema.String),
+              }),
+            ),
+          ),
+        }),
+      ),
+      docs: Schema.Struct({ "pi.agent": Schema.optional(AgentDoc) }),
+    }),
+  }),
+);
+
+const sessionModel = async (endpoint: Endpoint) => {
+  const { view } = Schema.decodeUnknownSync(SessionView)(await firstFrame(endpoint));
+  const replied = view.entries
+    .flatMap((entry) => entry.model ?? [])
+    .filter((message) => message.role === "assistant")
+    .at(-1);
+
+  return {
+    chosen: view.docs["pi.agent"]?.model ?? null,
+    replied: replied === undefined ? null : `${replied.provider}/${replied.model}`,
+  };
+};
+
+const SWITCH = { provider: "cloudflare", model: "@cf/zai-org/glm-5.3" } as const;
+
+const OWNER_MODELS = [
+  { provider: "chatgpt", model: "gpt-6.1-sol", keychain: undefined },
+  { provider: "opencode-go", model: "deepseek-v4.1-flash", keychain: "raiden-opencode-go" },
+  { provider: "anthropic", model: "claude-haiku-4-5", keychain: "raiden-anthropic" },
+] as const;
+
+const modelSteps = async (
+  base: string,
+  headers: Record<string, string>,
+  cookies: ReadonlyArray<Cookie>,
+  fixture: string,
+  token: string | undefined,
+) => {
+  const origin = { base, headers } satisfies Origin;
+  const endpoint = { base, session: `${session}-model`, headers };
+  const secrets = new Set(token === undefined ? [] : [token]);
+  const traffic: Array<string> = [];
+  const browser = await chromium.launch();
+  const view = watchView(endpoint);
+
+  try {
+    const context = await browser.newContext({
+      extraHTTPHeaders: headers,
+      viewport: { width: 1100, height: 760 },
+    });
+
+    await context.addCookies([...cookies]);
+
+    const page = await context.newPage();
+
+    page.on("websocket", (socket) => {
+      socket.on("framereceived", (frame) => traffic.push(String(frame.payload)));
+    });
+    page.on("response", (response) => {
+      if (response.request().resourceType() === "fetch") {
+        void response.text().then((text) => traffic.push(text));
+      }
+    });
+
+    let status = await modelsStatus(origin);
+
+    record("models-status", true, {
+      chatgpt: status.chatgpt._tag,
+      anthropic: status.anthropic,
+      "opencode-go": status["opencode-go"],
+    });
+
+    if (Login.guards.active(status.chatgpt)) {
+      skip("chatgpt-device-start", "ChatGPT is signed in; a new device login would replace it");
+    } else {
+      await check("chatgpt-device-start", async () => {
+        const started = (await beginChatgpt(origin)).chatgpt;
+        const pending = Login.guards.pending(started) ? started : undefined;
+
+        await page.goto(`${base}/settings`);
+
+        const shown = await page.locator(".device-user-code").textContent({ timeout: 30_000 });
+
+        await page.screenshot({ path: join(evidence, "settings-device-code.png") });
+
+        const after = (await forgetChatgpt(origin)).chatgpt;
+
+        return {
+          ok:
+            pending !== undefined &&
+            /^[A-Z0-9-]{6,12}$/u.test(pending.userCode) &&
+            pending.url === VERIFICATION_URL &&
+            pending.expiresAt > Date.now() &&
+            shown === pending.userCode &&
+            Login.guards.signed_out(after),
+          detail: {
+            url: pending?.url ?? null,
+            codeShape: pending?.userCode.replaceAll(/[A-Z0-9]/gu, "X") ?? null,
+            shownInSettings: shown === pending?.userCode,
+            after: after._tag,
+            screenshot: "settings-device-code.png",
+          },
+        };
+      });
+    }
+
+    for (const vendor of ["opencode-go", "anthropic"] as const) {
+      if (status[vendor] === "active") {
+        skip(`key-refused-${vendor}`, "a key is already saved");
+        continue;
+      }
+
+      await check(`key-refused-${vendor}`, async () => {
+        const bad = `sk-raiden-verify-${process.pid}-${vendor}`;
+        const row = page.locator(`.settings-row[data-provider="${vendor}"]`);
+        const screenshot = `settings-key-refused-${vendor}.png`;
+
+        secrets.add(bad);
+        await page.goto(`${base}/settings`);
+        await row.getByLabel(/API key$/u).fill(bad);
+        await row.getByRole("button", { name: "Save" }).click();
+        await row.locator(".key-form[data-refused]").waitFor({ timeout: 60_000 });
+
+        const shown = (await row.locator(".settings-text .quiet").textContent()) ?? "";
+
+        await page.screenshot({ path: join(evidence, screenshot) });
+
+        const after = (await modelsStatus(origin))[vendor];
+
+        return {
+          ok: shown.includes("refused the key") && after === "signed_out",
+          detail: { shown, after, screenshot },
+        };
+      });
+    }
+
+    await check("model-switch", async () => {
+      const chosen = `${SWITCH.provider}/${SWITCH.model}`;
+
+      await createSession(
+        origin,
+        { id: endpoint.session, repo: fixture, text: PROMPTS.alpha },
+        `verify-model-create-${process.pid}`,
+      );
+      await view.until("the first turn to settle", settled);
+
+      const before = await sessionModel(endpoint);
+
+      await page.goto(`${base}/s/${encodeURIComponent(endpoint.session)}`);
+      await page.locator(".model-chip").click();
+      await page
+        .locator(`.model-option[data-model="${chosen}"]:enabled`)
+        .waitFor({ timeout: 30_000 });
+
+      const locked = await page.locator(".model-option:disabled").count();
+
+      await page.screenshot({ path: join(evidence, "model-menu.png") });
+      await page.locator(`.model-option[data-model="${chosen}"]`).click();
+      await page.locator(`.model-chip[data-model="${chosen}"]`).waitFor({ timeout: 30_000 });
+      await submit(endpoint, PROMPTS.beta, `verify-model-${process.pid}`);
+
+      const model = await view.until(
+        "the turn on the chosen model",
+        (each) => settled(each) && usersSaying(each, PROMPTS.beta) > 0,
+      );
+      const after = await sessionModel(endpoint);
+
+      await page.screenshot({ path: join(evidence, "model-switched.png") });
+
+      return {
+        ok:
+          before.replied === `${DEFAULT_MODEL.provider}/${DEFAULT_MODEL.id}` &&
+          after.chosen?.modelId === SWITCH.model &&
+          after.replied === chosen &&
+          answerAfter(model, PROMPTS.beta).trim() !== "",
+        detail: {
+          before,
+          after,
+          locked,
+          answer: answerAfter(model, PROMPTS.beta),
+          screenshots: ["model-menu.png", "model-switched.png"],
+        },
+      };
+    });
+
+    for (const owned of OWNER_MODELS) {
+      const service = owned.keychain;
+      const key =
+        owned.provider === "chatgpt" || status[owned.provider] === "active" || service === undefined
+          ? undefined
+          : await keychain(service);
+
+      if (key !== undefined && owned.provider !== "chatgpt") {
+        secrets.add(key);
+        status = await storeKey(origin, owned.provider, key);
+      }
+
+      if (!unlocked(status, owned.provider)) {
+        await check(`model-locked-${owned.provider}`, async () => {
+          const refused = await refusal(
+            setModel(endpoint, { provider: owned.provider, model: owned.model }),
+          );
+
+          return {
+            ok: refused.status === 409 && refused.message.includes("isn't signed in"),
+            detail: refused,
+          };
+        });
+        skip(
+          `turn-${owned.provider}`,
+          owned.provider === "chatgpt"
+            ? "needs the owner's ChatGPT device sign-in in Settings"
+            : `needs an ${owned.provider} API key in Settings or the ${service} keychain entry`,
+        );
+        continue;
+      }
+
+      await check(`turn-${owned.provider}`, async () => {
+        const prompt = `Reply with one word: ${owned.provider}.`;
+
+        await setModel(endpoint, { provider: owned.provider, model: owned.model });
+        await submit(endpoint, prompt, `verify-${owned.provider}-${process.pid}`);
+
+        const model = await view.until(
+          `the ${owned.provider} turn`,
+          (each) => settled(each) && usersSaying(each, prompt) > 0,
+        );
+        const after = await sessionModel(endpoint);
+
+        return {
+          ok:
+            after.replied === `${owned.provider}/${owned.model}` &&
+            answerAfter(model, prompt).trim() !== "",
+          detail: { after, answer: answerAfter(model, prompt) },
+        };
+      });
+    }
+
+    await check("secrets-absent", async () => {
+      const built = await run(["vite", "build"], "build-models.log");
+      const vault = values.stage === undefined ? storedSecrets() : [];
+
+      for (const stored of vault) {
+        secrets.add(stored);
+      }
+
+      const sources = {
+        browserTraffic: traffic.join("\n"),
+        liveSnapshot: await firstFrame(endpoint),
+        listing: JSON.stringify(await listSessions(origin)),
+        models: JSON.stringify(await modelsStatus(origin)),
+        bundle: readTree(join(root, "dist")),
+        evidence: readTree(evidence),
+      };
+      const found = [...secrets].flatMap((secret, index) =>
+        Object.entries(sources).flatMap(([source, text]) =>
+          text.includes(secret) ? [`secret ${index} in ${source}`] : [],
+        ),
+      );
+
+      return {
+        ok: built === 0 && traffic.length > 0 && secrets.size > 0 && found.length === 0,
+        detail: {
+          built,
+          secrets: secrets.size,
+          fromVault: vault.length,
+          scanned: Object.fromEntries(
+            Object.entries(sources).map(([source, text]) => [source, text.length]),
+          ),
+          found,
+        },
+      };
+    });
+  } finally {
+    view.close();
+    await browser.close();
+  }
+};
+
 const drive = async (
   base: string,
   headers: Record<string, string>,
@@ -1315,6 +1685,7 @@ const drive = async (
 
   await sidebarSteps(base, headers, cookies, fixture);
   await repoSteps(base, headers, cookies, fixture, token);
+  await modelSteps(base, headers, cookies, fixture, token);
 };
 
 const restartMidTurn = (base: string, fixture: string, restart: () => Promise<void>) =>

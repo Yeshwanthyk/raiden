@@ -1,5 +1,6 @@
 import { DurableObject } from "cloudflare:workers";
-import { Option, Schema } from "effect";
+import { Effect, Layer, Option, Result, Schema } from "effect";
+import { openEdge } from "../core/edge.ts";
 import { CreateSession, ListFrame, Row, VaultBody } from "../protocol/home.ts";
 import type { Listing } from "../protocol/home.ts";
 import { firstLine } from "../protocol/list.ts";
@@ -8,6 +9,11 @@ import { keep } from "../session/fold.ts";
 import { Ui } from "../session/state.ts";
 import type { Published } from "../session/state.ts";
 import { answer, BadBody, Conflict, NoKey } from "./contract.ts";
+import { testCall } from "../providers/catalog.ts";
+import { begin, DEVICE_CODE_TTL_MS, poll, renew, RENEW_BEFORE_MS } from "../providers/chatgpt.ts";
+import type { ChatGptLogin } from "../providers/chatgpt.ts";
+import { KeyBody, Login, Vendor, VERIFICATION_URL } from "../providers/contract.ts";
+import type { ModelsStatus } from "../providers/contract.ts";
 import { checkToken, openVault } from "./vault.ts";
 
 export const OWNER = "owner";
@@ -41,8 +47,20 @@ const sessionOf = Schema.decodeUnknownOption(Schema.fromJsonString(CreateSession
 
 const vaultOf = Schema.decodeUnknownOption(Schema.fromJsonString(VaultBody));
 
+const keyBodyOf = Schema.decodeUnknownOption(Schema.fromJsonString(KeyBody));
+
+const vendorOf = Schema.decodeUnknownOption(Vendor);
+
+const KEY_PATH = /^\/api\/models\/keys\/([a-z-]+)$/u;
+
+const EXPIRED = "The code expired before it was entered. Start again.";
+
 export class Home extends DurableObject<Env> {
   #vault = openVault(this.ctx.storage.sql);
+
+  #edge = openEdge(Layer.empty);
+
+  #renewing: Promise<string | null> | undefined;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -222,6 +240,153 @@ export class Home extends DurableObject<Env> {
     return Response.json({ github: this.#vault.status() });
   }
 
+  models() {
+    const pending = this.#vault.pending();
+
+    const login = this.#vault.login();
+
+    const chatgpt =
+      pending !== undefined && pending.error === null && pending.expires_at > Date.now()
+        ? Login.cases.pending.make({
+            userCode: pending.device.userCode,
+            url: VERIFICATION_URL,
+            expiresAt: pending.expires_at,
+          })
+        : login === undefined
+          ? Login.cases.signed_out.make(
+              pending === undefined ? {} : { error: pending.error ?? EXPIRED },
+            )
+          : login.status === "active"
+            ? Login.cases.active.make({})
+            : Login.cases.needs_login.make({});
+
+    return {
+      chatgpt,
+      anthropic: this.#vault.key("anthropic") === null ? "signed_out" : "active",
+      "opencode-go": this.#vault.key("opencode-go") === null ? "signed_out" : "active",
+    } satisfies ModelsStatus;
+  }
+
+  async modelKey(provider: string) {
+    const vendor = vendorOf(provider);
+
+    if (Option.isSome(vendor)) {
+      return this.#vault.key(vendor.value);
+    }
+
+    const login = this.#vault.login();
+
+    if (provider !== "chatgpt" || login?.status !== "active") {
+      return null;
+    }
+
+    if (login.value.expiresAt - Date.now() >= RENEW_BEFORE_MS) {
+      return login.value.accessToken;
+    }
+
+    this.#renewing ??= this.#renew(login.value).finally(() => {
+      this.#renewing = undefined;
+    });
+
+    return this.#renewing;
+  }
+
+  async #renew(current: ChatGptLogin) {
+    const renewed = await this.#edge.runPromise(Effect.result(renew(current)));
+
+    const still = this.#vault.login()?.value.refreshToken === current.refreshToken;
+
+    if (Result.isSuccess(renewed) && still) {
+      this.#vault.putLogin(renewed.success);
+
+      return renewed.success.accessToken;
+    }
+
+    if (current.expiresAt > Date.now()) {
+      return still ? current.accessToken : null;
+    }
+
+    if (still) {
+      this.#vault.needsLogin();
+    }
+
+    return null;
+  }
+
+  async #begin() {
+    const started = await this.#edge.runPromise(Effect.result(begin()));
+
+    if (Result.isFailure(started)) {
+      return Response.json({ error: started.failure.refusal }, { status: 502 });
+    }
+
+    this.#vault.wait(started.success, Date.now() + DEVICE_CODE_TTL_MS);
+    await this.ctx.storage.setAlarm(Date.now() + started.success.intervalMs);
+
+    return Response.json(this.models());
+  }
+
+  override async alarm() {
+    const pending = this.#vault.pending();
+
+    if (pending === undefined || pending.error !== null) {
+      return;
+    }
+
+    if (pending.expires_at <= Date.now()) {
+      this.#vault.ended(EXPIRED);
+
+      return;
+    }
+
+    const polled = await this.#edge.runPromise(Effect.result(poll(pending.device)));
+
+    if (this.#vault.pending()?.device.deviceAuthId !== pending.device.deviceAuthId) {
+      return;
+    }
+
+    if (Result.isFailure(polled)) {
+      this.#vault.ended(polled.failure.refusal);
+    } else if (polled.success === "pending") {
+      this.#vault.later(Date.now() + pending.device.intervalMs);
+      await this.ctx.storage.setAlarm(Date.now() + pending.device.intervalMs);
+    } else {
+      this.#vault.putLogin(polled.success);
+      this.#vault.done();
+    }
+  }
+
+  async #forget() {
+    this.#vault.dropLogin();
+    await this.ctx.storage.deleteAlarm();
+
+    return Response.json(this.models());
+  }
+
+  async #key(request: Request, vendor: Vendor) {
+    if (request.method === "DELETE") {
+      this.#vault.dropKey(vendor);
+
+      return Response.json(this.models());
+    }
+
+    const body = keyBodyOf(await request.text());
+
+    if (Option.isNone(body)) {
+      return Response.json({ error: 'The body must be {"key": <string>}.' }, { status: 400 });
+    }
+
+    const tested = await this.#edge.runPromise(Effect.result(testCall(vendor, body.value.key)));
+
+    if (Result.isFailure(tested)) {
+      return Response.json({ error: tested.failure.refusal }, { status: 422 });
+    }
+
+    this.#vault.putKey(vendor, tested.success);
+
+    return Response.json(this.models());
+  }
+
   title(id: string, title: string) {
     const written = this.ctx.storage.sql.exec(
       "UPDATE sessions SET title = ? WHERE id = ? AND title IS NULL",
@@ -251,6 +416,24 @@ export class Home extends DurableObject<Env> {
 
     if (pathname === "/api/vault/github" && request.method === "PUT") {
       return this.#store(request);
+    }
+
+    if (pathname === "/api/models" && request.method === "GET") {
+      return Response.json(this.models());
+    }
+
+    if (pathname === "/api/models/chatgpt" && request.method === "POST") {
+      return this.#begin();
+    }
+
+    if (pathname === "/api/models/chatgpt" && request.method === "DELETE") {
+      return this.#forget();
+    }
+
+    const vendor = vendorOf(KEY_PATH.exec(pathname)?.[1]);
+
+    if (Option.isSome(vendor) && (request.method === "PUT" || request.method === "DELETE")) {
+      return this.#key(request, vendor.value);
     }
 
     if (pathname === "/api/sessions" && request.method === "GET") {
