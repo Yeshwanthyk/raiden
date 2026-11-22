@@ -27,6 +27,18 @@ import { clone, commit, diff, inspect, push } from "./git.ts";
 import { openLog } from "./log.ts";
 import { Command, Decision, Event, Lock, Phase, SandboxAction, Ship, Ui } from "./state.ts";
 import type { ExecOutcome, Observed, Published } from "./state.ts";
+import {
+  mintToken,
+  PREVIEW_LIFE,
+  PREVIEW_PARAM,
+  PREVIEW_PATH,
+  portOf,
+  previewCookie,
+  previewHost,
+  previewLink,
+  tokensOf,
+  withoutToken,
+} from "./preview.ts";
 import { createWorkspaceTools, openWorkspace } from "./workspace.ts";
 
 const MODEL = DEFAULT_MODEL.id;
@@ -100,7 +112,7 @@ const sandboxOf = Schema.decodeUnknownOption(
   Schema.fromJsonString(Schema.Struct({ action: SandboxAction })),
 );
 
-const PREVIEW = /\/preview\/(\d{2,5})(?:\/|$)/u;
+const PREVIEW_LINK = /\/preview-link\/(\d{1,5})$/u;
 
 const NAVIGATION = new Set(["document", "iframe"]);
 
@@ -226,6 +238,9 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS pings (at INTEGER NOT NULL)");
+    ctx.storage.sql.exec(
+      "CREATE TABLE IF NOT EXISTS preview_tokens (token TEXT PRIMARY KEY, expires INTEGER NOT NULL)",
+    );
     ctx.storage.sql.exec(
       "CREATE TABLE IF NOT EXISTS published (slot INTEGER PRIMARY KEY CHECK (slot = 0), rev INTEGER NOT NULL, ui TEXT NOT NULL, acked INTEGER NOT NULL)",
     );
@@ -876,7 +891,74 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
     return new Response(null, { status: 101, webSocket: pair[0] });
   }
 
-  async #preview(request: Request, url: URL, port: number) {
+  #admits(token: string) {
+    return (
+      this.ctx.storage.sql
+        .exec("SELECT token FROM preview_tokens WHERE token = ? AND expires > ?", token, Date.now())
+        .toArray().length > 0
+    );
+  }
+
+  #previewLink(port: string) {
+    const host = previewHost(this.env);
+
+    const open = portOf(port);
+
+    if (Option.isNone(host)) {
+      return refuse("This stage has no preview host.", 404);
+    }
+
+    if (Option.isNone(open)) {
+      return refuse("Pick a port from 1024 to 65535 other than 8080.", 400);
+    }
+
+    const token = mintToken();
+
+    const now = Date.now();
+
+    this.ctx.storage.sql.exec("DELETE FROM preview_tokens WHERE expires <= ?", now);
+    this.ctx.storage.sql.exec(
+      "INSERT INTO preview_tokens (token, expires) VALUES (?, ?)",
+      token,
+      now + PREVIEW_LIFE,
+    );
+
+    return Response.json({
+      url: previewLink(host.value, this.ctx.id.name ?? "", open.value, token),
+    });
+  }
+
+  async #preview(request: Request, url: URL, port: string) {
+    const open = portOf(port);
+
+    if (!Option.contains(previewHost(this.env), url.hostname) || Option.isNone(open)) {
+      return refuse("Not found.", 404);
+    }
+
+    const given = url.searchParams.get(PREVIEW_PARAM);
+
+    if (given !== null) {
+      if (!this.#admits(given)) {
+        return refuse("This preview link has expired; open the preview from raiden again.", 403);
+      }
+
+      url.searchParams.delete(PREVIEW_PARAM);
+
+      return new Response(null, {
+        status: 302,
+        headers: {
+          Location: `${url.pathname}${url.search}`,
+          "Set-Cookie": previewCookie(this.ctx.id.name ?? "", given),
+          "Cache-Control": "no-store",
+          "Referrer-Policy": "no-referrer",
+        },
+      });
+    }
+
+    if (!tokensOf(request.headers.get("Cookie")).some((token) => this.#admits(token))) {
+      return refuse("Open the preview from raiden.", 403);
+    }
+
     if (Option.isNone(this.#container)) {
       return refuse("This stage has no containers.", 404);
     }
@@ -895,9 +977,15 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
       await this.#previews;
     }
 
+    const headers = new Headers(request.headers);
+
+    headers.set("Cookie", withoutToken(request.headers.get("Cookie")));
+
     return this.getWorkspaceContainer().fetchPort(
-      port,
-      new Request(`http://localhost${url.pathname}${url.search}`, request),
+      open.value,
+      new Request(new Request(`http://localhost${url.pathname}${url.search}`, request), {
+        headers,
+      }),
     );
   }
 
@@ -934,10 +1022,16 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
 
     const post = request.method === "POST";
 
-    const preview = PREVIEW.exec(url.pathname);
+    const preview = PREVIEW_PATH.exec(url.pathname);
 
     if (preview !== null) {
-      return this.#preview(request, url, Number(preview[1]));
+      return this.#preview(request, url, preview[2] ?? "");
+    }
+
+    const link = PREVIEW_LINK.exec(url.pathname);
+
+    if (link !== null && post) {
+      return this.#previewLink(link[1] ?? "");
     }
 
     if (url.pathname.endsWith("/sandbox") && post) {

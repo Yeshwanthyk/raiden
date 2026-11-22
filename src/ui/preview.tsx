@@ -1,19 +1,52 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type { Endpoint } from "../protocol/client.ts";
+import { previewLink } from "../protocol/client.ts";
+
+type Link =
+  | { readonly state: "loading" }
+  | { readonly state: "failed"; readonly detail: string }
+  | { readonly state: "ready"; readonly url: string };
+
+const SANDBOX = "allow-scripts allow-same-origin allow-forms allow-modals allow-popups";
 
 export const Preview = ({ endpoint }: { endpoint: Endpoint }) => {
   const [port, setPort] = useState("5173");
-  const [url, setUrl] = useState(`/api/sessions/${endpoint.session}/preview/5173/`);
-  const [reload, setReload] = useState(0);
+  const [asked, setAsked] = useState({ port: "5173", reload: 0 });
+  const [link, setLink] = useState<Link>({ state: "loading" });
+
+  useEffect(() => {
+    let current = true;
+
+    void (async () => {
+      try {
+        const answer = await previewLink(endpoint, asked.port);
+
+        if (current) {
+          setLink({ state: "ready", url: answer.url });
+        }
+      } catch (error) {
+        if (current) {
+          setLink({
+            state: "failed",
+            detail: error instanceof Error ? error.message : String(error),
+          });
+        }
+      }
+    })();
+
+    return () => {
+      current = false;
+    };
+  }, [endpoint, asked]);
 
   return (
-    <div className="changes preview">
+    <div className="changes preview" data-state={link.state}>
       <form
         className="preview-bar"
         onSubmit={(event) => {
           event.preventDefault();
-          setUrl(`/api/sessions/${endpoint.session}/preview/${port}/`);
-          setReload((count) => count + 1);
+          setLink({ state: "loading" });
+          setAsked((last) => ({ port, reload: last.reload + 1 }));
         }}
       >
         <div className="address">
@@ -29,17 +62,32 @@ export const Preview = ({ endpoint }: { endpoint: Endpoint }) => {
             ↻
           </button>
         </div>
-        <a
-          className="address-go"
-          href={url}
-          target="_blank"
-          rel="noreferrer"
-          aria-label="Open in a new tab"
-        >
-          ↗
-        </a>
+        {link.state === "ready" ? (
+          <a
+            className="address-go"
+            href={link.url}
+            target="_blank"
+            rel="noreferrer"
+            aria-label="Open in a new tab"
+          >
+            ↗
+          </a>
+        ) : null}
       </form>
-      <iframe key={`${url}#${reload}`} className="preview-frame" src={url} title="Preview" />
+      {link.state === "failed" ? (
+        <div className="notice" data-tone="error">
+          {link.detail}
+        </div>
+      ) : null}
+      {link.state === "ready" ? (
+        <iframe
+          key={link.url}
+          className="preview-frame"
+          src={link.url}
+          sandbox={SANDBOX}
+          title="Preview"
+        />
+      ) : null}
     </div>
   );
 };

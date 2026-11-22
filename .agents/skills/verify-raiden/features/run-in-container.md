@@ -16,11 +16,15 @@ server the user sees in the Preview tab.
 - X4: "Start the dev server." starts Vite on 5173 with the `serve` tool. The preview answers
   200; after the agent edits `index.html`'s title with a file tool, the next preview shows the
   new title, because each preview pushes the Workspace first.
+- X5: the preview is on its own host. The fixture's `isolation.html`, loaded in the Preview
+  frame, calls the app's `/api/vault` and `POST .../ping` and sets `top.location`: both calls get
+  403 from the app, the page cannot read its preview cookie, the app tab stays on `/s/<id>`, the
+  preview host answers 404 for `/api/vault`, and the fixture's heading renders after.
 
 ## User entry points
 
 - HTTP: `POST /api/sessions/<id>/messages` (the prompts), `POST .../sandbox` with
-  `{"action":"stop"}`, `GET .../preview/5173/`.
+  `{"action":"stop"}`, `POST .../preview-link/5173`, then the link on the preview host.
 - WebSocket: `.../live` for the tool rows.
 - Browser: `/s/<id>`, the Preview tab.
 
@@ -36,14 +40,19 @@ server the user sees in the Preview tab.
 3. `container-restart` stops the sandbox, then asks the container tool for
    `stat -c %Y /proc/1 && cat package.json`.
 4. `serve-preview` asks for the dev server, fetches the preview, asks for the title edit,
-   fetches again, then opens the Preview tab and screenshots it.
+   fetches again, then opens the Preview tab and screenshots it. Each fetch mints a preview
+   link and trades its token for the cookie.
+5. `preview-isolated` points the Preview frame at `isolation.html` on the preview host, records
+   the app responses the frame caused, screenshots, then loads the preview again.
 
 ## Proof
 
 `container-tests.json` (pill, live, runs with exit codes and output, answer),
 `container-restart.json` (stop time, container start time, last run), `serve-preview.json`
 (serve runs, titles before and after, `shown`: the fixture's heading rendered in the Preview frame), and `container-running.png`,
-`container-tests.png`, `serve-preview.png`. Locally `shell-runs.json` and
+`container-tests.png`, `serve-preview.png`, and `preview-isolated.json` (what the page
+recorded, the app's statuses for its calls, whether the tab escaped, `rendered`) with
+`preview-isolated.png`. Locally `shell-runs.json` and
 `no-container-here.json`.
 
 ## Gotchas

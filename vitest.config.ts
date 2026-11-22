@@ -18,7 +18,12 @@ export default defineConfig({
             remoteBindings: false,
             wrangler: { configPath: "./wrangler.jsonc" },
             miniflare: {
-              bindings: { RAIDEN_DEV: "1", RAIDEN_DEV_EMAIL: OWNER, ACCESS_EMAILS: OWNER },
+              bindings: {
+                RAIDEN_DEV: "1",
+                RAIDEN_DEV_EMAIL: OWNER,
+                ACCESS_EMAILS: OWNER,
+                PREVIEW_HOST: "preview.raiden.test",
+              },
             },
           }),
         ],

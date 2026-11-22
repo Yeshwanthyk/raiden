@@ -1,6 +1,7 @@
 import type { SyncProgress, Workspace, WorkspaceRuntimeExecHandle } from "@cloudflare/computer";
 import type { ToolExecutionApi, ToolRegistration } from "@earendil-works/pi-durable";
 import { Option, Schema } from "effect";
+import { portOf, previewBase } from "./preview.ts";
 import type { ExecOutcome } from "./state.ts";
 import { ROOT } from "./workspace.ts";
 
@@ -254,9 +255,15 @@ const serveTool = (
         return refusal("A command holds the workspace; start the server when it ends.");
       }
 
-      const port = call.value.port ?? PREVIEW_PORT;
+      const open = portOf(String(call.value.port ?? PREVIEW_PORT));
 
-      const base = `/api/sessions/${host.session}/preview/${port}/`;
+      if (Option.isNone(open)) {
+        return refusal("Pick a port from 1024 to 65535 other than 8080.");
+      }
+
+      const port = open.value;
+
+      const base = previewBase(host.session, port);
 
       await synced(workspace.push(CONTAINER));
 

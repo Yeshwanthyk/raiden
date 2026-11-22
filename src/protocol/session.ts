@@ -67,4 +67,6 @@ export type LiveFrame = typeof LiveFrame.Type;
 
 export const Changes = Schema.Struct({ diff: Schema.String });
 
+export const PreviewLink = Schema.Struct({ url: Schema.String });
+
 export type Changes = typeof Changes.Type;
