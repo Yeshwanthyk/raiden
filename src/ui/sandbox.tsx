@@ -69,7 +69,7 @@ export const SandboxChip = ({
     <div className="model-picker">
       <button
         type="button"
-        className="model-chip sandbox-chip"
+        className="sandbox-chip"
         aria-haspopup="menu"
         aria-expanded={open}
         data-sandbox={chip}

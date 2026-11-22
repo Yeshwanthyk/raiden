@@ -655,7 +655,8 @@ a {
   position: relative;
 }
 
-.model-chip {
+.model-chip,
+.sandbox-chip {
   display: inline-flex;
   align-items: center;
   max-width: 14rem;
@@ -675,7 +676,9 @@ a {
 }
 
 .model-chip:hover,
-.model-chip[aria-expanded="true"] {
+.model-chip[aria-expanded="true"],
+.sandbox-chip:hover,
+.sandbox-chip[aria-expanded="true"] {
   background: var(--hover);
   color: var(--ink);
 }
