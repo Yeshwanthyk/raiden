@@ -11,7 +11,7 @@ import {
   VaultStatus,
 } from "./home.ts";
 import type { CreateSession } from "./home.ts";
-import { Changes, LiveFrame, PreviewLink, Receipt, Uploaded } from "./session.ts";
+import { Changes, LiveFrame, PreviewLink, Receipt, SandboxStatus, Uploaded } from "./session.ts";
 
 export type Origin = {
   readonly base: string;
@@ -41,6 +41,8 @@ const uploadedOf = Schema.decodeUnknownOption(Schema.fromJsonString(Uploaded));
 const changesOf = Schema.decodeUnknownOption(Schema.fromJsonString(Changes));
 
 const previewLinkOf = Schema.decodeUnknownOption(Schema.fromJsonString(PreviewLink));
+
+const sandboxOf = Schema.decodeUnknownOption(Schema.fromJsonString(SandboxStatus));
 
 const vaultOf = Schema.decodeUnknownOption(Schema.fromJsonString(VaultStatus));
 
@@ -186,6 +188,32 @@ export const previewLink = async (endpoint: Endpoint, port: string) => {
   });
 
   return answered(response, previewLinkOf, "Preview");
+};
+
+export const sandboxStatus = async (endpoint: Endpoint) => {
+  const response = await fetch(sessionUrl(endpoint, "sandbox"), {
+    headers: { ...endpoint.headers, accept: "application/json" },
+    credentials: "same-origin",
+    cache: "no-store",
+  });
+
+  return answered(response, sandboxOf, "Sandbox");
+};
+
+export const sandboxAction = async (endpoint: Endpoint, action: "stop" | "restart") => {
+  const response = await fetch(sessionUrl(endpoint, "sandbox"), {
+    method: "POST",
+    headers: {
+      ...endpoint.headers,
+      accept: "application/json",
+      "content-type": "application/json",
+    },
+    credentials: "same-origin",
+    cache: "no-store",
+    body: JSON.stringify({ action }),
+  });
+
+  return answered(response, sandboxOf, "Sandbox");
 };
 
 export const createSession = (origin: Origin, request: typeof CreateSession.Type, key: string) =>

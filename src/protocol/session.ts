@@ -67,6 +67,20 @@ export type LiveFrame = typeof LiveFrame.Type;
 
 export const Changes = Schema.Struct({ diff: Schema.String });
 
-export const PreviewLink = Schema.Struct({ url: Schema.String });
+export const Server = Schema.Struct({
+  port: Schema.Number,
+  command: Schema.String,
+  state: Schema.Literals(["serving", "stopped"]),
+  tail: Schema.Array(Schema.String),
+});
+
+export const SandboxStatus = Schema.Struct({
+  running: Schema.Boolean,
+  servers: Schema.Array(Server),
+});
+
+export type SandboxStatus = typeof SandboxStatus.Type;
+
+export const PreviewLink = Schema.Struct({ url: Schema.String, server: Schema.optional(Server) });
 
 export type Changes = typeof Changes.Type;

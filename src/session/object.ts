@@ -20,9 +20,9 @@ import type { Transcript } from "../protocol/conversation.ts";
 import { IdempotencyKey, SubmitBody } from "../protocol/session.ts";
 import { providers } from "../providers/catalog.ts";
 import { DEFAULT_MODEL, ModelChoice, nameOf, offered, unlocked } from "../providers/contract.ts";
-import type { Changes, FrameOps } from "../protocol/session.ts";
+import type { Changes, FrameOps, SandboxStatus } from "../protocol/session.ts";
 import { decide, fold, owed, publish, reconcile, view } from "./fold.ts";
-import { CONTAINER, SHELL, createExecTools, DEADLINE, settle, synced } from "./exec.ts";
+import { CONTAINER, SETTLE, SHELL, boxOf, createExecTools, runnerOf, serial } from "./exec.ts";
 import { clone, commit, diff, inspect, push } from "./git.ts";
 import { openLog } from "./log.ts";
 import { Command, Decision, Event, Lock, Phase, SandboxAction, Ship, Ui } from "./state.ts";
@@ -116,8 +116,6 @@ const PREVIEW_LINK = /\/preview-link\/(\d{1,5})$/u;
 
 const NAVIGATION = new Set(["document", "iframe"]);
 
-const DEADLINE_CHECK = 5000;
-
 const choiceOf = Schema.decodeUnknownOption(Schema.fromJsonString(ModelChoice));
 
 export const READ_ONLY = "The live socket is read-only.";
@@ -196,24 +194,36 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
     [this.#shell, ...Option.toArray(this.#container)],
   );
 
-  #previews = Promise.resolve(0);
+  #serial = serial();
+
+  #waiting = Option.none<number>();
+
+  #box = Option.map(this.#container, () =>
+    boxOf(this.#workspace, {
+      destroy: async () => this.ctx.container?.destroy().catch(() => undefined),
+      fetchPort: async (port, request) => this.getWorkspaceContainer().fetchPort(port, request),
+    }),
+  );
 
   #execs = createExecTools(
-    this.#workspace,
     {
       session: this.ctx.id.name ?? "",
       writable: () => Decision.guards.go(this.#decide(Command.cases.write.make({}))),
-      take: (exec, command) => this.#take(exec, command),
+      take: async (exec, command) => this.#serial(async () => this.#take(exec, command)),
       release: (exec, outcome) => this.#release(exec, outcome),
-      serving: () => Decision.guards.go(this.#decide(Command.cases.serve.make({ command: "" }))),
-      restart: async () => this.ctx.container?.destroy().catch(() => undefined),
+      serve: async (start) =>
+        this.#serial(async () =>
+          Decision.guards.go(this.#decide(Command.cases.serve.make({ command: "" })))
+            ? Option.some(await start())
+            : Option.none(),
+        ),
     },
     {
-      shell: this.#shell,
-      container: Option.map(this.#container, (backend) => ({
-        backend,
-        fetchPort: async (port: number, request: Request) =>
-          this.getWorkspaceContainer().fetchPort(port, request),
+      shell: { description: this.#shell.description, exec: runnerOf(this.#workspace, SHELL) },
+      container: Option.zipWith(this.#container, this.#box, (backend, box) => ({
+        description: backend.description,
+        box,
+        settle: SETTLE,
       })),
     },
   );
@@ -402,7 +412,10 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
   async #kick() {
     const job = this.#lifecycle.jobs.get(WORK);
 
-    if (owed(this.#log.state()).length > 0 && (job === undefined || job.time > Date.now())) {
+    if (
+      owed(this.#log.state()).length > 0 &&
+      (job === undefined || (job.time > Date.now() && Option.contains(this.#waiting, job.time)))
+    ) {
       await this.#lifecycle.jobs.push({ id: WORK, fn: WORK, time: Date.now(), singleflight: true });
     }
   }
@@ -531,21 +544,20 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
     ) {
       const exec = phase.lock.exec;
 
-      const started = this.#execs.running.get(exec);
+      const container = this.#execs.container;
 
-      if (started !== undefined) {
-        if (Date.now() < started + DEADLINE) {
-          return started + DEADLINE;
-        }
+      const due = Option.isSome(container)
+        ? await container.value.deadline(exec, Date.now())
+        : Option.none();
 
-        await this.#workspace.runtime.killExec(exec, { backend: CONTAINER });
-
-        return Date.now() + DEADLINE_CHECK;
+      if (Option.isSome(due)) {
+        return due.value;
       }
 
-      const outcome = await settle(this.#workspace, exec);
+      const lost: typeof ExecOutcome.Type = "lost";
 
-      await this.ctx.container?.destroy().catch(() => undefined);
+      const outcome = Option.isSome(container) ? await container.value.expire(exec) : lost;
+
       this.#log.append(
         phase.recovering
           ? reconcile(state, outcome)
@@ -576,8 +588,12 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
       );
 
       if (Option.isNone(stepped)) {
+        this.#waiting = Option.none();
+
         return { rescheduleAt: retryAt(job, Date.now()) };
       }
+
+      this.#waiting = Option.fromUndefinedOr(stepped.value);
 
       if (stepped.value !== undefined) {
         return { rescheduleAt: stepped.value };
@@ -925,6 +941,10 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
 
     return Response.json({
       url: previewLink(host.value, this.ctx.id.name ?? "", open.value, token),
+      ...Option.match(
+        Option.fromUndefinedOr(this.#execs.servers().find((server) => server.port === open.value)),
+        { onNone: () => ({}), onSome: (server) => ({ server }) },
+      ),
     });
   }
 
@@ -959,7 +979,7 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
       return refuse("Open the preview from raiden.", 403);
     }
 
-    if (Option.isNone(this.#container)) {
+    if (Option.isNone(this.#box)) {
       return refuse("This stage has no containers.", 404);
     }
 
@@ -970,11 +990,21 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
     const dest = request.headers.get("Sec-Fetch-Dest");
 
     if (dest === null || NAVIGATION.has(dest)) {
-      this.#previews = this.#previews.then(
-        async () => synced(this.#workspace.push(CONTAINER)),
-        async () => synced(this.#workspace.push(CONTAINER)),
-      );
-      await this.#previews;
+      const box = this.#box.value;
+
+      const pushed = await this.#serial(async () => {
+        if (!Decision.guards.go(this.#decide(Command.cases.preview.make({})))) {
+          return false;
+        }
+
+        await box.push();
+
+        return true;
+      });
+
+      if (!pushed) {
+        return refuse("A command holds the workspace; the preview opens when it ends.", 409);
+      }
     }
 
     const headers = new Headers(request.headers);
@@ -1002,13 +1032,22 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
       return refuse(decision.reason, 409);
     }
 
-    if (this.ctx.container === undefined) {
+    const container = this.#execs.container;
+
+    if (Option.isNone(container)) {
       return refuse("This stage has no containers.", 404);
     }
 
-    await this.ctx.container.destroy().catch(() => undefined);
+    await container.value.destroy();
 
-    return Response.json({ action: body.value.action, running: this.ctx.container.running });
+    return Response.json({ action: body.value.action, ...this.#sandboxStatus() });
+  }
+
+  #sandboxStatus() {
+    return {
+      running: this.ctx.container?.running ?? false,
+      servers: this.#execs.servers(),
+    } satisfies SandboxStatus;
   }
 
   override async fetch(request: Request) {
@@ -1036,6 +1075,10 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
 
     if (url.pathname.endsWith("/sandbox") && post) {
       return this.#sandbox(request);
+    }
+
+    if (url.pathname.endsWith("/sandbox") && request.method === "GET") {
+      return Response.json(this.#sandboxStatus());
     }
 
     if (url.pathname.endsWith("/live")) {
