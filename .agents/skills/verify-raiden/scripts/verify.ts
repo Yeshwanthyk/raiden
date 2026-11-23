@@ -29,13 +29,16 @@ import {
   liveUrl,
   modelsStatus,
   previewLink,
+  readInstructions,
   RequestFailed,
+  saveInstructions,
   sandboxStatus,
   scanSecrets,
   setModel,
   storeGithubToken,
   storeKey,
   submit,
+  syncSkills,
 } from "../../../../src/protocol/client.ts";
 import {
   AgentDoc,
@@ -45,6 +48,7 @@ import {
   VERIFICATION_URL,
 } from "../../../../src/providers/contract.ts";
 import type { ModelChoice } from "../../../../src/providers/contract.ts";
+import { DEFAULT_SOURCE } from "../../../../src/protocol/skills.ts";
 import type { Transcript } from "../../../../src/protocol/conversation.ts";
 import { transcript } from "../../../../src/protocol/conversation.ts";
 import { ListFrame } from "../../../../src/protocol/home.ts";
@@ -70,7 +74,7 @@ const { values } = parseArgs({
   options: { stage: { type: "string" }, only: { type: "string" } },
 });
 
-const everything = values.only !== "exec";
+const everything = values.only === undefined;
 
 const Health = Schema.Struct({
   name: Schema.Literal("raiden"),
@@ -132,6 +136,14 @@ const EXEC_PROMPTS = {
   after: "Use the container tool to run exactly this: stat -c %Y /proc/1 && cat package.json",
   serve: "Start the dev server.",
   edit: `With the edit tool, change the title in index.html to "${MARKER}". Leave the dev server running.`,
+} as const;
+
+const RULE = "End every reply with the word BANANA.";
+
+const SKILL_PROMPTS = {
+  rule: "In one sentence, what does a compass do?",
+  load: (name: string) =>
+    `Call the skill tool with the name "${name}". Then use the shell tool to run exactly: head -n 5 /workspace/.raiden/skills/${name}/SKILL.md`,
 } as const;
 
 const Built = Schema.fromJsonString(Schema.Struct({ name: Schema.String }));
@@ -1745,6 +1757,7 @@ const drive = async (
 
   const token = await vaultWrite(base, headers);
 
+  await skillSteps(base, headers, cookies, fixture, token);
   await pickerSteps(base, headers, cookies, fixture, token);
   await chatSteps(base, headers, cookies, fixture);
 
@@ -1802,6 +1815,131 @@ const ranIn = (model: Transcript, name: string) =>
         ]
       : [],
   );
+
+const endsWithBanana = (answer: string) => /banana[\s.!*_"'`)\]]*$/iu.test(answer.trim());
+
+const skillSteps = async (
+  base: string,
+  headers: Record<string, string>,
+  cookies: ReadonlyArray<Cookie>,
+  fixture: string,
+  token: string | undefined,
+) => {
+  const origin = { base, headers };
+  const browser = await chromium.launch();
+  let loaded = "";
+
+  try {
+    await check("skills-synced", async () => {
+      const synced = await syncSkills(origin, DEFAULT_SOURCE);
+      const context = await browser.newContext({
+        extraHTTPHeaders: headers,
+        viewport: { width: 1100, height: 900 },
+      });
+
+      await context.addCookies([...cookies]);
+
+      const page = await context.newPage();
+
+      await page.goto(`${base}/settings`);
+
+      const section = page.locator('section[aria-label="Skills"][data-state="synced"]');
+
+      await section.waitFor({ timeout: 30_000 });
+      await section.locator(".skills-list summary").click();
+      await section.locator("li[data-skill]").first().waitFor({ timeout: 10_000 });
+      await section.scrollIntoViewIfNeeded();
+      await page.screenshot({ path: join(evidence, "settings-skills.png"), fullPage: true });
+
+      const shown = await section.locator("li[data-skill]").count();
+      const sha = await section.locator("[data-sha]").getAttribute("data-sha");
+      const body = JSON.stringify(synced);
+
+      loaded =
+        (synced.skills.find((each) => each.name === "recap") ?? synced.skills[0])?.name ?? "";
+
+      return {
+        ok:
+          /^[0-9a-f]{40}$/u.test(synced.sha ?? "") &&
+          synced.error === null &&
+          synced.skills.length > 0 &&
+          shown === synced.skills.length &&
+          sha === synced.sha &&
+          (token === undefined || !body.includes(token)),
+        detail: {
+          source: synced.source,
+          sha: synced.sha,
+          skills: synced.skills.map((each) => each.name),
+          skipped: [...synced.skipped],
+          shown,
+          tokenInAnswer: token !== undefined && body.includes(token),
+          screenshot: "settings-skills.png",
+        },
+      };
+    });
+
+    await check("instructions-obeyed", async () => {
+      const before = await readInstructions(origin);
+      const endpoint = { base, session: `${session}-rule`, headers };
+      const view = watchView(endpoint);
+
+      try {
+        await saveInstructions(origin, RULE);
+        await createSession(
+          origin,
+          { id: endpoint.session, repo: fixture, text: SKILL_PROMPTS.rule },
+          `verify-rule-${process.pid}`,
+        );
+
+        const model = await view.until(
+          "the instructed turn to settle",
+          (each) => usersSaying(each, SKILL_PROMPTS.rule) > 0 && settled(each),
+        );
+        const answer = answerAfter(model, SKILL_PROMPTS.rule);
+
+        return { ok: endsWithBanana(answer), detail: { rule: RULE, answer } };
+      } finally {
+        view.close();
+        await saveInstructions(origin, before.text);
+      }
+    });
+
+    await check("skill-loaded", async () => {
+      if (loaded === "") {
+        return { ok: false, detail: { error: "no synced skill to load" } };
+      }
+
+      const endpoint = { base, session: `${session}-skill`, headers };
+      const view = watchView(endpoint);
+      const text = SKILL_PROMPTS.load(loaded);
+
+      try {
+        await createSession(
+          origin,
+          { id: endpoint.session, repo: fixture, text },
+          `verify-skill-${process.pid}`,
+        );
+
+        const model = await view.until(
+          "the skill turn to settle",
+          (each) => usersSaying(each, text) > 0 && settled(each),
+        );
+        const skill = ranIn(model, "skill");
+        const shell = ranIn(model, "shell");
+        const read = shell.find((each) => each.exit === 0 && each.output.includes("description:"));
+
+        return {
+          ok: skill.some((each) => !each.failed) && read !== undefined,
+          detail: { name: loaded, skill, shell },
+        };
+      } finally {
+        view.close();
+      }
+    });
+  } finally {
+    await browser.close();
+  }
+};
 
 const turnOf = async (view: ReturnType<typeof watchView>, endpoint: Endpoint, text: string) => {
   await submit(endpoint, text, `verify-exec-${process.pid}-${text.length}-${Date.now()}`);
@@ -2625,10 +2763,16 @@ const local = async () => {
       if (everything) {
         await drive(base, {}, [], fixture);
       } else {
-        await vaultWrite(base, {});
+        const token = await vaultWrite(base, {});
+
+        if (values.only === "skills") {
+          await skillSteps(base, {}, [], fixture, token);
+        }
       }
 
-      await shellSteps(base, fixture);
+      if (values.only !== "skills") {
+        await shellSteps(base, fixture);
+      }
 
       if (everything) {
         await restartMidTurn(base, fixture, restart);

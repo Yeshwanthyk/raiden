@@ -12,6 +12,8 @@ import {
   VaultStatus,
 } from "./home.ts";
 import type { CreateSession } from "./home.ts";
+import { Instructions, SkillsStatus } from "./skills.ts";
+import type { SkillSource } from "./skills.ts";
 import { Changes, LiveFrame, PreviewLink, Receipt, SandboxStatus, Uploaded } from "./session.ts";
 
 export type Origin = {
@@ -62,6 +64,10 @@ const reposOf = Schema.decodeUnknownOption(Schema.fromJsonString(RepoPage));
 const modelsOf = Schema.decodeUnknownOption(Schema.fromJsonString(ModelsStatus));
 
 const scanOf = Schema.decodeUnknownOption(Schema.fromJsonString(ScanAnswer));
+
+const skillsOf = Schema.decodeUnknownOption(Schema.fromJsonString(SkillsStatus));
+
+const instructionsOf = Schema.decodeUnknownOption(Schema.fromJsonString(Instructions));
 
 const choiceOf = Schema.decodeUnknownOption(Schema.fromJsonString(ModelChoice));
 
@@ -293,4 +299,28 @@ export const setModel = async (endpoint: Endpoint, choice: ModelChoice) =>
     await call(endpoint, sessionUrl(endpoint, "model"), "PUT", JSON.stringify(choice)),
     choiceOf,
     "Model",
+  );
+
+export const skillsStatus = async (origin: Origin) =>
+  answered(await call(origin, new URL("/api/skills", origin.base), "GET"), skillsOf, "Skills");
+
+export const syncSkills = async (origin: Origin, source: SkillSource) =>
+  answered(
+    await call(origin, new URL("/api/skills/sync", origin.base), "POST", JSON.stringify(source)),
+    skillsOf,
+    "Skills sync",
+  );
+
+export const readInstructions = async (origin: Origin) =>
+  answered(
+    await call(origin, new URL("/api/instructions", origin.base), "GET"),
+    instructionsOf,
+    "Instructions",
+  );
+
+export const saveInstructions = async (origin: Origin, text: string) =>
+  answered(
+    await call(origin, new URL("/api/instructions", origin.base), "PUT", JSON.stringify({ text })),
+    instructionsOf,
+    "Instructions",
   );

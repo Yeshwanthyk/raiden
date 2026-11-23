@@ -1084,6 +1084,145 @@ a {
   font-size: 12.5px;
 }
 
+.settings-section + .settings-section {
+  padding-top: 8px;
+}
+
+.skills-form {
+  flex: 0 1 26rem;
+  min-width: 0;
+}
+
+.skills-form input {
+  flex: 1 1 0;
+  width: auto;
+  min-width: 0;
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+
+.skills-form .skills-repo {
+  flex-grow: 2.2;
+}
+
+.key-form input:focus-visible,
+.instructions textarea:focus-visible {
+  outline: 0;
+  box-shadow: inset 0 0 0 1px var(--line-hover);
+}
+
+.skills-sha {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--muted);
+  text-decoration: underline;
+  text-decoration-color: var(--line-hover);
+  text-underline-offset: 2px;
+}
+
+.skills-empty {
+  padding: 14px 0;
+  font-size: 12.5px;
+}
+
+.skills-list summary {
+  padding: 12px 0;
+  color: var(--muted);
+  font-size: 12.5px;
+  cursor: pointer;
+}
+
+.skills-list ul {
+  max-height: 22rem;
+  margin: 0;
+  padding: 0 12px;
+  overflow-y: auto;
+  list-style: none;
+  border-radius: var(--radius-md);
+  background: var(--raised);
+}
+
+.skills-list li {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.skills-list li:last-child {
+  border-bottom: 0;
+}
+
+.skill-name {
+  flex: 0 0 11rem;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+
+.skill-about {
+  flex: 1;
+  min-width: 0;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  font-size: 12.5px;
+}
+
+.instructions {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.instructions textarea {
+  width: 100%;
+  min-height: 8rem;
+  padding: 10px 12px;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  box-shadow: inset 0 0 0 1px var(--line-strong);
+  color: var(--ink);
+  font: 12px/1.55 var(--font-mono);
+  resize: vertical;
+}
+
+.instructions-foot {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.instructions-hint {
+  flex: 1;
+  min-width: 0;
+  font-size: 12.5px;
+}
+
+.instructions-count {
+  flex: none;
+  margin-left: auto;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.instructions-count[data-over] {
+  color: var(--danger);
+}
+
+.instructions-foot .state-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: 0;
+}
+
 @media (max-width: 767px) {
   .composer textarea,
   .repo-field {
@@ -1175,6 +1314,37 @@ a {
   }
 
   .settings-control:has(.key-form) {
+    flex: 1 1 100%;
+  }
+
+  .skills-form {
+    flex: 1 1 100%;
+    flex-wrap: wrap;
+  }
+
+  .skills-form .skills-repo {
+    flex: 1 1 100%;
+  }
+
+  .skills-form input,
+  .instructions textarea {
+    font-size: 16px;
+  }
+
+  .skills-list li {
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .skill-name {
+    flex: none;
+  }
+
+  .instructions-foot {
+    flex-wrap: wrap;
+  }
+
+  .instructions-hint {
     flex: 1 1 100%;
   }
 

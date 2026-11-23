@@ -207,7 +207,9 @@ describe("preview origin", () => {
 
     const tries = {
       none: await visit(at("/")),
-      forged: await visit(at(`/?${PREVIEW_PARAM}=${token.slice(0, -1)}0`)),
+      forged: await visit(
+        at(`/?${PREVIEW_PARAM}=${token.slice(0, -1)}${token.endsWith("0") ? "1" : "0"}`),
+      ),
       stale: await visit(stale.href),
       wrong: await visit(wrong.href),
       port: await visit(

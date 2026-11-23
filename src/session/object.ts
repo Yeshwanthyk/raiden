@@ -38,6 +38,8 @@ import {
   previewOrigin,
   withoutToken,
 } from "./preview.ts";
+import { createSkillSections, createSkillTool } from "./skills.ts";
+import type { SkillHost } from "./skills.ts";
 import { createWorkspaceTools, openWorkspace } from "./workspace.ts";
 
 const MODEL = DEFAULT_MODEL.id;
@@ -244,13 +246,24 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
     ctx.storage.sql.exec(
       "CREATE TABLE IF NOT EXISTS published (slot INTEGER PRIMARY KEY CHECK (slot = 0), rev INTEGER NOT NULL, ui TEXT NOT NULL, acked INTEGER NOT NULL)",
     );
+    const writable = () => Decision.guards.go(this.#decide(Command.cases.write.make({})));
+
+    const skills = {
+      context: async () => env.Home.getByName(OWNER).promptContext(),
+      bundle: async (key) => env.FILES.get(key).then(async (object) => object?.text()),
+      workspace: this.#workspace,
+      writable,
+    } satisfies SkillHost;
+
     this.#registry.install({
       name: "raiden",
-      sections: [{ key: "preamble", render: () => PREAMBLE, tag: false }],
+      sections: [
+        { key: "preamble", render: () => PREAMBLE, tag: false },
+        ...createSkillSections(skills),
+      ],
       tools: [
-        ...createWorkspaceTools(this.#workspace, () =>
-          Decision.guards.go(this.#decide(Command.cases.write.make({}))),
-        ),
+        ...createWorkspaceTools(this.#workspace, writable),
+        createSkillTool(skills),
         createScreenshotTool({
           browser: env.BROWSER,
           target: publicTarget,

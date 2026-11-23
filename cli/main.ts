@@ -7,6 +7,7 @@ import type { CliFailure } from "./client.ts";
 import { bold, dim, json, red } from "./common.ts";
 import { destroy, init } from "./init.ts";
 import { doctor, login } from "./setup.ts";
+import { skills } from "./skills.ts";
 
 const overview = `${bold("raiden")} — your own coding agent on your Cloudflare account
 
@@ -15,6 +16,7 @@ const overview = `${bold("raiden")} — your own coding agent on your Cloudflare
   login github              Save your gh token in raiden (--stdin reads a piped token)
   login chatgpt             Sign in to ChatGPT with a device code
   doctor                    Check Access, the Worker, Home, GitHub and models
+  skills sync               Pull the skills repo into raiden (--repo, --branch, --folder)
   destroy --name <name>     Remove what init made (--force: not made from this machine)
 
   --json                    JSON output (the default when piped)`;
@@ -43,6 +45,13 @@ chatgpt   Prints a device code, opens the page, and waits until you enter it.`,
 Checks each part of the setup and prints the fix for each problem. Exits 3 when one fails.`,
   ],
   [
+    "skills",
+    `Usage: raiden skills sync [--repo <owner>/<name>] [--branch <branch>] [--folder <path>]
+Pulls the branch head of the skills repo with your stored GitHub token and makes its skills
+live in every chat. Flags you leave out keep the last synced value (first time:
+Yeshwanthyk/agent-skills, main, skills/). A failed sync leaves the previous skills live.`,
+  ],
+  [
     "destroy",
     `Usage: raiden destroy --name <name> [--account <id>] [--force]
 Removes the Access app guarding the Worker, the Worker with every session, and the bucket with
@@ -51,7 +60,9 @@ up; --force removes one set up elsewhere, or a same-named Worker that is not rai
   ],
 ]);
 
-const root = Command.make("raiden").pipe(Command.withSubcommands([init, login, doctor, destroy]));
+const root = Command.make("raiden").pipe(
+  Command.withSubcommands([init, login, doctor, skills, destroy]),
+);
 
 const report = (error: CliFailure) =>
   Effect.sync(() => {

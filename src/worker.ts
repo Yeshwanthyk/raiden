@@ -30,6 +30,9 @@ const HOME_PATHS = new Set([
   "/api/models/chatgpt",
   "/api/models/keys/anthropic",
   "/api/models/keys/opencode-go",
+  "/api/skills",
+  "/api/skills/sync",
+  "/api/instructions",
 ]);
 
 const CROSS = new Set(["same-site", "cross-site"]);
