@@ -76,6 +76,8 @@ the live view, and `21 ship-opens-pr` reads the PR back with `gh`. `chat.png` is
 `clone-failed.png` and `adopted-clone-failed.png` come from [edit-to-pr](features/edit-to-pr.md).
 `settings-device-code.png`, `settings-key-refused-*.png`, `model-menu.png` and `model-switched.png`
 come from [model-login](features/model-login.md).
+`settings-skills.png` comes from [skills](features/skills.md); `pnpm verify --only skills` runs
+only that recipe.
 Evidence never holds the Access token or the GitHub token: the first goes in request headers and
 the browser cookie only, the second in one request body, and `i4-token-absent` searches the
 evidence directory for it. A stage run adds

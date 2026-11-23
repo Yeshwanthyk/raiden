@@ -32,6 +32,8 @@ import { KeyBody, Login, Vendor, VERIFICATION_URL } from "../providers/contract.
 import type { ModelsStatus } from "../providers/contract.ts";
 import { checkToken, openVault } from "./vault.ts";
 import { listRepos } from "../github/repos.ts";
+import { Instructions, SkillSource } from "../protocol/skills.ts";
+import { openSkills, syncSkills } from "./skills.ts";
 
 export const OWNER = "owner";
 
@@ -76,6 +78,10 @@ const scanOf = Schema.decodeUnknownOption(Schema.fromJsonString(ScanBody));
 
 const pageOf = Schema.decodeUnknownOption(PageQuery);
 
+const sourceOf = Schema.decodeUnknownOption(Schema.fromJsonString(SkillSource));
+
+const instructionsOf = Schema.decodeUnknownOption(Schema.fromJsonString(Instructions));
+
 const network: Fetch = async (input, init) => fetch(input, init);
 
 export class Home extends DurableObject<Env> {
@@ -84,6 +90,10 @@ export class Home extends DurableObject<Env> {
   #edge = openEdge(Layer.empty);
 
   #renewing: Promise<string | null> | undefined;
+
+  #skills = openSkills(this.ctx.storage);
+
+  #syncing = false;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -465,6 +475,63 @@ export class Home extends DurableObject<Env> {
     return Response.json(this.models());
   }
 
+  promptContext() {
+    return { instructions: this.#skills.instructions(), skills: this.#skills.live() };
+  }
+
+  async #sync(request: Request) {
+    const source = sourceOf(await request.text());
+
+    if (Option.isNone(source)) {
+      return Response.json(
+        {
+          error:
+            'The body must be {"repo": "<owner>/<name>", "branch": "<branch>", "folder": "<path>"}.',
+        },
+        { status: 400 },
+      );
+    }
+
+    if (this.#syncing) {
+      return Response.json({ error: "A skills sync is already running." }, { status: 409 });
+    }
+
+    this.#syncing = true;
+
+    const synced = await this.#edge
+      .runPromise(
+        Effect.result(
+          syncSkills(network, this.env.FILES, this.#skills, source.value, this.#vault.token()),
+        ),
+      )
+      .finally(() => {
+        this.#syncing = false;
+      });
+
+    if (Result.isSuccess(synced)) {
+      return Response.json(synced.success);
+    }
+
+    this.#skills.fail(synced.failure.message, Date.now());
+
+    return Response.json({ error: synced.failure.message }, { status: synced.failure.status });
+  }
+
+  async #saveInstructions(request: Request) {
+    const body = instructionsOf(await request.text());
+
+    if (Option.isNone(body)) {
+      return Response.json(
+        { error: 'The body must be {"text": <string>} of at most 32 KiB.' },
+        { status: 400 },
+      );
+    }
+
+    this.#skills.setInstructions(body.value.text);
+
+    return Response.json({ text: this.#skills.instructions() });
+  }
+
   title(id: string, title: string) {
     const written = this.ctx.storage.sql.exec(
       "UPDATE sessions SET title = ? WHERE id = ? AND title IS NULL",
@@ -516,6 +583,22 @@ export class Home extends DurableObject<Env> {
 
     if (Option.isSome(vendor) && (request.method === "PUT" || request.method === "DELETE")) {
       return this.#key(request, vendor.value);
+    }
+
+    if (pathname === "/api/skills" && request.method === "GET") {
+      return Response.json(this.#skills.status(this.#syncing));
+    }
+
+    if (pathname === "/api/skills/sync" && request.method === "POST") {
+      return this.#sync(request);
+    }
+
+    if (pathname === "/api/instructions" && request.method === "GET") {
+      return Response.json({ text: this.#skills.instructions() });
+    }
+
+    if (pathname === "/api/instructions" && request.method === "PUT") {
+      return this.#saveInstructions(request);
     }
 
     if (pathname === SECRETS_SCAN && request.method === "POST") {

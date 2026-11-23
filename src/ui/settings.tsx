@@ -6,8 +6,14 @@ import {
   dropKey,
   forgetChatgpt,
   modelsStatus,
+  readInstructions,
+  saveInstructions,
+  skillsStatus,
   storeKey,
+  syncSkills,
 } from "../protocol/client.ts";
+import { INSTRUCTIONS_BYTES } from "../protocol/skills.ts";
+import type { SkillSource, SkillsStatus } from "../protocol/skills.ts";
 import { Login, OFFER, unlocked } from "../providers/contract.ts";
 import type { ModelsStatus, Vendor } from "../providers/contract.ts";
 
@@ -250,8 +256,333 @@ const KeyRow = ({
   );
 };
 
+const UNITS = [
+  ["year", 31_536_000],
+  ["month", 2_592_000],
+  ["week", 604_800],
+  ["day", 86_400],
+  ["hour", 3600],
+  ["minute", 60],
+] as const;
+
+const relative = new Intl.RelativeTimeFormat(undefined, { numeric: "auto" });
+
+export const ago = (at: number, now: number) => {
+  const seconds = Math.round((Math.min(at, now) - now) / 1000);
+
+  const unit = UNITS.find(([, size]) => Math.abs(seconds) >= size);
+
+  return unit === undefined
+    ? relative.format(0, "second")
+    : relative.format(Math.round(seconds / unit[1]), unit[0]);
+};
+
+export const skillsState = (status: SkillsStatus, running: boolean) => {
+  if (running || status.syncing) {
+    return "syncing";
+  }
+
+  if (status.error !== null) {
+    return "failed";
+  }
+
+  return status.sha === null ? "empty" : "synced";
+};
+
+const Synced = ({ status, now }: { status: SkillsStatus; now: number }) => {
+  if (status.sha === null || status.syncedAt === null) {
+    return <span className="quiet">Not synced yet. Sync runs only when you press it.</span>;
+  }
+
+  return (
+    <span className="quiet" data-synced>
+      Synced{" "}
+      <a
+        className="skills-sha"
+        data-sha={status.sha}
+        href={`https://github.com/${status.source.repo}/commit/${status.sha}`}
+        target="_blank"
+        rel="noreferrer"
+      >
+        {status.sha.slice(0, 7)}
+      </a>
+      {" · "}
+      <time
+        dateTime={new Date(status.syncedAt).toISOString()}
+        title={new Date(status.syncedAt).toLocaleString()}
+      >
+        {ago(status.syncedAt, now)}
+      </time>
+    </span>
+  );
+};
+
+const SkillList = ({ status }: { status: SkillsStatus }) =>
+  status.skills.length === 0 ? (
+    <div className="quiet skills-empty">No skills yet. Sync to load them from the repo.</div>
+  ) : (
+    <details className="skills-list">
+      <summary>
+        {status.skills.length} {status.skills.length === 1 ? "skill" : "skills"}
+        {status.skipped.length === 0 ? null : (
+          <span className="quiet skills-skipped" title={status.skipped.join("\n")}>
+            {" · "}
+            {status.skipped.length} skipped
+          </span>
+        )}
+      </summary>
+      <ul>
+        {status.skills.map((skill) => (
+          <li key={skill.name} data-skill={skill.name}>
+            <span className="skill-name">{skill.name}</span>
+            <span className="quiet skill-about" title={skill.description}>
+              {skill.description}
+            </span>
+          </li>
+        ))}
+      </ul>
+    </details>
+  );
+
+const Skills = ({
+  status,
+  sync,
+}: {
+  status: SkillsStatus;
+  sync: (source: SkillSource) => Promise<void>;
+}) => {
+  const [source, setSource] = useState(status.source);
+
+  const [running, setRunning] = useState(false);
+
+  const [now] = useState(Date.now);
+
+  const state = skillsState(status, running);
+
+  const busy = state === "syncing";
+
+  return (
+    <section className="settings-section" aria-label="Skills" data-state={state}>
+      <h2 className="settings-heading">Skills</h2>
+      {status.error === null ? null : (
+        <div className="notice" data-tone="error" data-skills-error>
+          {status.error.message}{" "}
+          {status.sha === null ? "Nothing was synced." : "Your previous skills stay live."}
+        </div>
+      )}
+      <div className="settings-row skills-source">
+        <div className="settings-text">
+          <span className="settings-title">GitHub repo</span>
+          <Synced status={status} now={now} />
+        </div>
+        <form
+          className="key-form skills-form"
+          onSubmit={(event) => {
+            event.preventDefault();
+            setRunning(true);
+            void sync({
+              repo: source.repo.trim(),
+              branch: source.branch.trim(),
+              folder: source.folder.trim(),
+            }).finally(() => setRunning(false));
+          }}
+        >
+          <input
+            className="skills-repo"
+            aria-label="Skills repo"
+            placeholder="owner/repo"
+            spellCheck={false}
+            autoCapitalize="off"
+            value={source.repo}
+            onChange={(event) => setSource({ ...source, repo: event.target.value })}
+          />
+          <input
+            aria-label="Branch"
+            placeholder="main"
+            spellCheck={false}
+            autoCapitalize="off"
+            value={source.branch}
+            onChange={(event) => setSource({ ...source, branch: event.target.value })}
+          />
+          <input
+            aria-label="Folder"
+            placeholder="skills/"
+            spellCheck={false}
+            autoCapitalize="off"
+            value={source.folder}
+            onChange={(event) => setSource({ ...source, folder: event.target.value })}
+          />
+          <button
+            type="submit"
+            className="state-button"
+            data-sync
+            disabled={busy || source.repo.trim() === ""}
+          >
+            {busy ? <span className="spinner" /> : null}
+            {busy ? "Syncing" : "Sync"}
+          </button>
+        </form>
+      </div>
+      <SkillList status={status} />
+    </section>
+  );
+};
+
+const kib = (bytes: number) => (bytes / 1024).toFixed(1);
+
+const utf8 = new TextEncoder();
+
+export const instructionsState = (text: string, saved: string, saving: boolean) => {
+  if (saving) {
+    return "saving";
+  }
+
+  if (utf8.encode(text).length > INSTRUCTIONS_BYTES) {
+    return "over";
+  }
+
+  return text === saved ? "clean" : "dirty";
+};
+
+const SAVE_LABEL = { clean: "Saved", dirty: "Save", saving: "Saving", over: "Save" } as const;
+
+const Instructions = ({
+  saved,
+  save,
+}: {
+  saved: string;
+  save: (text: string) => Promise<string | undefined>;
+}) => {
+  const [text, setText] = useState(saved);
+
+  const [saving, setSaving] = useState(false);
+
+  const [refused, setRefused] = useState<string>();
+
+  const bytes = utf8.encode(text).length;
+
+  const state = instructionsState(text, saved, saving);
+
+  return (
+    <section className="settings-section" aria-label="Instructions" data-state={state}>
+      <h2 className="settings-heading">Instructions</h2>
+      {refused === undefined ? null : (
+        <div className="notice" data-tone="error">
+          {refused}
+        </div>
+      )}
+      <form
+        className="instructions"
+        onSubmit={(event) => {
+          event.preventDefault();
+          setSaving(true);
+          setRefused(undefined);
+          void save(text)
+            .then(setRefused)
+            .finally(() => setSaving(false));
+        }}
+      >
+        <textarea
+          aria-label="Global AGENTS.md"
+          rows={14}
+          spellCheck={false}
+          placeholder="# AGENTS.md"
+          value={text}
+          onChange={(event) => setText(event.target.value)}
+        />
+        <div className="instructions-foot">
+          <span className="quiet instructions-hint">
+            Goes into every chat&apos;s system prompt, before the repo&apos;s own AGENTS.md.
+          </span>
+          {bytes >= INSTRUCTIONS_BYTES * 0.8 ? (
+            <span
+              className="quiet instructions-count"
+              data-over={bytes > INSTRUCTIONS_BYTES ? true : undefined}
+            >
+              {kib(bytes)} / {INSTRUCTIONS_BYTES / 1024} KiB
+            </span>
+          ) : null}
+          <button type="submit" className="state-button" data-save disabled={state !== "dirty"}>
+            {saving ? <span className="spinner" /> : null}
+            {SAVE_LABEL[state]}
+          </button>
+        </div>
+      </form>
+    </section>
+  );
+};
+
+const useSkills = () => {
+  const [status, setStatus] = useState<SkillsStatus>();
+
+  const [instructions, setInstructions] = useState<string>();
+
+  const [error, setError] = useState<string>();
+
+  const [reloads, setReloads] = useState(0);
+
+  const syncing = status?.syncing === true;
+
+  useEffect(() => {
+    let current = true;
+
+    const load = async () => {
+      try {
+        const [skills, saved] = await Promise.all([
+          skillsStatus(origin()),
+          readInstructions(origin()),
+        ]);
+
+        if (current) {
+          setStatus(skills);
+          setInstructions((kept) => kept ?? saved.text);
+          setError(undefined);
+        }
+      } catch (error_) {
+        if (current) {
+          setError(error_ instanceof Error ? error_.message : String(error_));
+        }
+      }
+    };
+
+    void load();
+
+    const timer = syncing ? setInterval(() => void load(), WAIT) : undefined;
+
+    return () => {
+      current = false;
+      clearInterval(timer);
+    };
+  }, [syncing, reloads]);
+
+  const sync = useCallback(async (source: SkillSource) => {
+    try {
+      setStatus(await syncSkills(origin(), source));
+      setError(undefined);
+    } catch {
+      setReloads((count) => count + 1);
+    }
+  }, []);
+
+  const save = useCallback(async (text: string) => {
+    try {
+      const next = await saveInstructions(origin(), text);
+
+      setInstructions(next.text);
+
+      return undefined;
+    } catch (error_) {
+      return error_ instanceof Error ? error_.message : String(error_);
+    }
+  }, []);
+
+  return { status, instructions, error, sync, save };
+};
+
 export const Settings = () => {
   const { status, error, run } = useModels(true);
+
+  const skills = useSkills();
 
   return (
     <main className="settings">
@@ -289,6 +620,17 @@ export const Settings = () => {
           </>
         )}
       </section>
+      {skills.error === undefined ? null : (
+        <section className="settings-section" aria-label="Skills and instructions">
+          <div className="notice" data-tone="error">
+            {skills.error}
+          </div>
+        </section>
+      )}
+      {skills.status === undefined ? null : <Skills status={skills.status} sync={skills.sync} />}
+      {skills.instructions === undefined ? null : (
+        <Instructions saved={skills.instructions} save={skills.save} />
+      )}
     </main>
   );
 };
