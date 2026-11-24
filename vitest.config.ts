@@ -16,6 +16,7 @@ export default defineConfig({
             "tools/oxlint/raiden/*.test.ts",
             "deploy/*.test.ts",
             "cli/*.test.ts",
+            "eval/*.test.ts",
           ],
         },
       },

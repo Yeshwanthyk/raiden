@@ -1,0 +1,133 @@
+import { NodeRuntime, NodeServices } from "@effect/platform-node";
+import { Effect, FileSystem, Option, Predicate, Schema } from "effect";
+import { failure } from "../cli/client.ts";
+import type { CliFailure } from "../cli/client.ts";
+import { connect, output, say } from "../cli/common.ts";
+import { parseModel } from "../cli/sessions.ts";
+import { Recording, recordingOf } from "./recording.ts";
+import { runTask } from "./run.ts";
+import { MEASURES, score, totals } from "./score.ts";
+import { taskNamed, tasks } from "./tasks.ts";
+
+const USAGE = [
+  "node eval/main.ts tasks",
+  "node eval/main.ts score <recording.json>",
+  "node eval/main.ts run <task> --side before|after --model <model> --go",
+].join("\n  ");
+
+const usage = (message: string) => failure("usage", message, USAGE, 2);
+
+const textOf = Schema.encodeEffect(Schema.fromJsonString(Recording));
+
+const scored = (recording: Recording) => {
+  const verdicts = score(recording);
+
+  const spent = totals(recording);
+
+  return output(
+    { verdicts, totals: spent },
+    [
+      ...MEASURES.map((measure) => {
+        const { result, why } = verdicts[measure];
+
+        return `${measure.padEnd(11)} ${result.padEnd(11)} ${why.join("; ")}`;
+      }),
+      Object.entries(spent)
+        .map(([what, count]) => `${what} ${count}`)
+        .join(" · "),
+    ].join("\n"),
+  );
+};
+
+const scoreFile = Effect.fn("eval.score")(function* (file: string) {
+  const fs = yield* FileSystem.FileSystem;
+
+  const text = yield* fs
+    .readFileString(file)
+    .pipe(Effect.mapError(() => usage(`Could not read ${file}`)));
+
+  return yield* Option.match(recordingOf(text), {
+    onNone: () => Effect.fail(usage(`${file} is not a recording`)),
+    onSome: scored,
+  });
+});
+
+const flag = (args: ReadonlyArray<string>, name: string) => {
+  const at = args.indexOf(name);
+
+  return at === -1 ? undefined : args[at + 1];
+};
+
+const run = Effect.fn("eval.main.run")(function* (args: ReadonlyArray<string>) {
+  const task = taskNamed(args[0] ?? "");
+
+  const side = flag(args, "--side");
+
+  const spec = flag(args, "--model");
+
+  if (task === undefined || (side !== "before" && side !== "after") || spec === undefined) {
+    return yield* usage("A run needs a task, a side and a model");
+  }
+
+  const model = yield* parseModel(spec, "new");
+
+  if (!args.includes("--go")) {
+    return yield* usage(`This starts a paid Captain for ${task.id}. Add --go to start it`);
+  }
+
+  const { url, origin } = yield* connect;
+
+  if (!new URL(url).hostname.startsWith("raiden-dev.")) {
+    return yield* usage("Runs go to raiden-dev only");
+  }
+
+  const fs = yield* FileSystem.FileSystem;
+
+  const recording = yield* runTask(origin, task, side, model).pipe(Effect.scoped);
+
+  const dir = new URL("../work/eval/", import.meta.url).pathname;
+
+  const file = `${dir}${recording.captain}.json`;
+
+  yield* fs.makeDirectory(dir, { recursive: true });
+  yield* fs.writeFileString(file, yield* textOf(recording));
+  yield* say(file);
+
+  return yield* scored(recording);
+});
+
+const [command, ...rest] = process.argv.slice(2).filter((arg) => arg !== "--json");
+
+const chosen =
+  command === "tasks"
+    ? output(
+        tasks.map(({ id, open }) => ({ id, open })),
+        tasks.map(({ id, open }) => `${id}\n${open}`).join("\n\n"),
+      )
+    : command === "score" && rest[0] !== undefined
+      ? scoreFile(rest[0])
+      : command === "run"
+        ? run(rest)
+        : Effect.fail(usage("Unknown command"));
+
+const report = (error: CliFailure) =>
+  say(`${error.message}\n  ${error.hint}`).pipe(
+    Effect.andThen(
+      Effect.sync(() => {
+        process.exitCode = error.exit;
+      }),
+    ),
+  );
+
+NodeRuntime.runMain(
+  chosen.pipe(
+    Effect.mapError((error) =>
+      Predicate.isTagged(error, "CliFailure")
+        ? error
+        : failure("eval_failed", "The eval stopped early", USAGE),
+    ),
+    Effect.catchTag("CliFailure", report),
+    Effect.provide(NodeServices.layer),
+  ),
+  { disableErrorReporting: true },
+);
