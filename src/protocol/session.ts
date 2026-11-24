@@ -108,6 +108,7 @@ export const SessionDebug = Schema.Struct({
 });
 
 export type SessionDebug = typeof SessionDebug.Type;
+
 export const PrState = Schema.Literals(["open", "draft", "merged", "closed"]);
 
 export const Mergeable = Schema.Literals(["mergeable", "conflicting", "unknown"]);

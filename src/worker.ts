@@ -19,6 +19,7 @@ export { GithubProxy } from "./github/proxy.ts";
 export { Egress } from "./providers/egress.ts";
 
 export { McpProxy } from "./mcp/proxy.ts";
+
 export { WorkspaceProxy, WorkspaceServiceProxy } from "@cloudflare/computer";
 
 const SESSION_PATH =
