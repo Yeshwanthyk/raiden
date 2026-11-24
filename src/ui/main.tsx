@@ -2,6 +2,7 @@ import { createRootRoute, createRoute, createRouter, RouterProvider } from "@tan
 import { Option, Schema } from "effect";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
+import { BoxPage, NewBoxPage } from "./box.tsx";
 import { Chat } from "./chat.tsx";
 import { Layout } from "./layout.tsx";
 import { NewSession } from "./new-session.tsx";
@@ -47,13 +48,40 @@ const chat = createRoute({
   component: ChatPage,
 });
 
+const NewBoxRoutePage = () => {
+  const { repo } = newBox.useSearch();
+
+  return <NewBoxPage key={repo ?? ""} repo={repo} />;
+};
+
+const newBox = createRoute({
+  getParentRoute: () => root,
+  path: "/b/new",
+  validateSearch: (search) => Option.getOrElse(searchOf(search), () => ({ repo: undefined })),
+  component: NewBoxRoutePage,
+});
+
+const BoxRoutePage = () => {
+  const { boxId } = boxRoute.useParams();
+
+  return <BoxPage key={boxId} boxId={boxId} />;
+};
+
+const boxRoute = createRoute({
+  getParentRoute: () => root,
+  path: "/b/$boxId",
+  component: BoxRoutePage,
+});
+
 const settings = createRoute({
   getParentRoute: () => root,
   path: "/settings",
   component: Settings,
 });
 
-const router = createRouter({ routeTree: root.addChildren([home, start, chat, settings]) });
+const router = createRouter({
+  routeTree: root.addChildren([home, start, chat, newBox, boxRoute, settings]),
+});
 
 declare module "@tanstack/react-router" {
   interface Register {

@@ -30,10 +30,19 @@ const LINE = 400;
 
 export const PREVIEW_PORT = 5173;
 
+const BOOTSTRAP_TIMEOUT = 120_000;
+
+const POLL_INTERVAL = 350;
+
+const AUTO_INSTALL =
+  "if [ -f pnpm-lock.yaml ]; then pnpm install --frozen-lockfile || pnpm install; elif [ -f yarn.lock ]; then yarn install; elif [ -f package-lock.json ]; then npm ci || npm install; else npm install; fi";
+
 const Args = Schema.Struct({
   command: Schema.String,
   cwd: Schema.optional(Schema.String),
   port: Schema.optional(Schema.Number),
+  setup: Schema.optional(Schema.String),
+  env: Schema.optional(Schema.Record(Schema.String, Schema.String)),
 });
 
 const argsOf = Schema.decodeUnknownOption(Args);
@@ -60,6 +69,16 @@ const SERVE_PARAMETERS = {
       type: "number",
       description: `The port the server listens on. Default ${PREVIEW_PORT}.`,
     },
+    setup: {
+      type: "string",
+      description:
+        "Optional setup command (e.g. pnpm install) run before starting the server if dependencies are missing or setup is requested.",
+    },
+    env: {
+      type: "object",
+      additionalProperties: { type: "string" },
+      description: "Optional non-secret environment variables for the dev server.",
+    },
   },
 } as const;
 
@@ -80,6 +99,7 @@ export type RunOptions = {
   readonly id?: string;
   readonly cwd: string;
   readonly base?: string;
+  readonly env?: Readonly<Record<string, string>>;
   readonly timeoutMs?: number;
 };
 
@@ -112,6 +132,7 @@ export type Server = {
 type Start =
   | { readonly kind: "lost" }
   | { readonly kind: "bare" }
+  | { readonly kind: "setup_failed"; readonly code: number; readonly tail: ReadonlyArray<string> }
   | { readonly kind: "started"; readonly run: Run };
 
 type Live = {
@@ -166,8 +187,20 @@ export const runnerOf = (workspace: Workspace, backend: string) => {
       exec.timeoutMs = options.timeoutMs;
     }
 
+    const env: Record<string, string> = {};
+
+    if (options.env !== undefined) {
+      for (const [key, value] of Object.entries(options.env)) {
+        env[key] = value;
+      }
+    }
+
     if (options.base !== undefined) {
-      exec.env = { PREVIEW_BASE: options.base };
+      env.PREVIEW_BASE = options.base;
+    }
+
+    if (Object.keys(env).length > 0) {
+      exec.env = env;
     }
 
     return runOf(await workspace.runtime.exec(command, exec));
@@ -421,6 +454,19 @@ export const createExecTools = (
     return finish(api, await drain(run, api), SHELL);
   };
 
+  const stopServer = async (port: number) => {
+    const existing = served.get(port);
+
+    if (existing === undefined) {
+      return false;
+    }
+
+    served.set(port, { ...existing, state: "stopped" });
+    await existing.run.kill().catch(() => undefined);
+
+    return true;
+  };
+
   const sandbox = (box: Box, ms: number) => {
     const destroy = async () => {
       for (const [port, server] of served) {
@@ -510,6 +556,8 @@ export const createExecTools = (
 
       const before = served.get(port);
 
+      const env = { ...call.env, HOST: "0.0.0.0", PORT: String(port) };
+
       const started = await host.serve(async () => {
         if (before !== undefined) {
           served.delete(port);
@@ -522,13 +570,42 @@ export const createExecTools = (
           return start;
         }
 
-        if (!(await box.installed(cwd).catch(() => true))) {
+        const missingDeps = !(await box.installed(cwd).catch(() => true));
+
+        const setupCmd = call.setup?.trim() ?? "";
+
+        if (missingDeps && setupCmd === "") {
           const start: Start = { kind: "bare" };
 
           return start;
         }
 
-        const start: Start = { kind: "started", run: await box.exec(call.command, { cwd, base }) };
+        if (setupCmd !== "" && (setupCmd !== "auto" || missingDeps)) {
+          let setupTail: ReadonlyArray<string> = [];
+
+          const setupRun = await box.exec(setupCmd === "auto" ? AUTO_INSTALL : setupCmd, {
+            cwd,
+            env,
+            timeoutMs: BOOTSTRAP_TIMEOUT,
+          });
+
+          const setupCode = await drain(setupRun, {
+            output: (chunk) => {
+              setupTail = tailOf(setupTail, chunk);
+            },
+          });
+
+          if (setupCode !== 0) {
+            const start: Start = { kind: "setup_failed", code: setupCode, tail: setupTail };
+
+            return start;
+          }
+        }
+
+        const start: Start = {
+          kind: "started",
+          run: await box.exec(call.command, { cwd, base, env }),
+        };
 
         return start;
       });
@@ -545,8 +622,15 @@ export const createExecTools = (
 
       if (started.value.kind === "bare") {
         return refusal(
-          `${cwd} has a package.json but no node_modules. Packages installed in the container are lost when it restarts, and it has restarted since the last install. Run npm install there with the container tool, then serve again.`,
+          `${cwd} has a package.json but no node_modules. Packages installed in the container are lost when it restarts, and it has restarted since the last install. Run npm install there with the container tool (or pass setup: "auto"), then serve again.`,
         );
+      }
+
+      if (started.value.kind === "setup_failed") {
+        const last =
+          started.value.tail.length > 0 ? `\nSetup output:\n${started.value.tail.join("\n")}` : "";
+
+        return refusal(`Setup failed with exit ${started.value.code}.${last}`);
       }
 
       const server = started.value.run;
@@ -559,16 +643,60 @@ export const createExecTools = (
         return -1;
       });
 
-      const answer = await within(
-        Promise.race([
+      const pollDeadline = Date.now() + ms;
+
+      let answer = "does not answer yet";
+
+      while (Date.now() < pollDeadline) {
+        const remaining = Math.max(1, pollDeadline - Date.now());
+
+        const probe = await Promise.race([
           box.fetchPort(port, new Request(`http://localhost${base}`)).then(
-            (response) => `answers ${response.status}`,
-            async () => Promise.withResolvers<string>().promise,
+            (response) => ({ kind: "answered" as const, status: response.status }),
+            () => ({ kind: "refused" as const }),
           ),
-          ended.then((code) => `never answered: the server exited ${code}`),
-        ]),
-        ms,
-      ).catch(() => "does not answer yet");
+          ended.then((code) => ({ kind: "exited" as const, code })),
+          new Promise<{ readonly kind: "timeout" }>((resolve) => {
+            AbortSignal.timeout(remaining).addEventListener("abort", () =>
+              resolve({ kind: "timeout" }),
+            );
+          }),
+        ]);
+
+        if (probe.kind === "answered") {
+          answer = `answers ${probe.status}`;
+          break;
+        }
+
+        if (probe.kind === "exited") {
+          answer = `never answered: the server exited ${probe.code}`;
+          break;
+        }
+
+        if (probe.kind === "timeout") {
+          break;
+        }
+
+        const wait = Math.min(POLL_INTERVAL, Math.max(0, pollDeadline - Date.now()));
+
+        if (wait <= 0) {
+          break;
+        }
+
+        const paused = await Promise.race([
+          ended.then((code) => ({ kind: "exited" as const, code })),
+          new Promise<{ readonly kind: "next" }>((resolve) => {
+            AbortSignal.timeout(wait).addEventListener("abort", () => resolve({ kind: "next" }), {
+              once: true,
+            });
+          }),
+        ]);
+
+        if (paused.kind === "exited") {
+          answer = `never answered: the server exited ${paused.code}`;
+          break;
+        }
+      }
 
       const tail = served.get(port)?.tail ?? [];
 
@@ -623,7 +751,7 @@ export const createExecTools = (
       return outcome;
     };
 
-    return { run, serve, deadline, expire, destroy, push: box.push };
+    return { run, serve, stopServer, deadline, expire, destroy, push: box.push };
   };
 
   const container = Option.map(backends.container, (each) => ({
@@ -651,7 +779,7 @@ export const createExecTools = (
       const serving: ReadonlyArray<ToolRegistration> = [
         {
           name: "serve",
-          description: `Start a long-running dev server in the container, after npm install has run there with the container tool. It returns once started and reports its last output lines when the port does not answer; run any command that finishes, such as curl, with the container tool. Serving again on a port stops the server already there. Each preview has its own origin and serves from the root, which is in $PREVIEW_BASE, for Vite: npx vite --host 0.0.0.0 --port ${PREVIEW_PORT} --strictPort --base $PREVIEW_BASE. ${KEPT}`,
+          description: `Start a long-running dev server in the container. If package.json exists without node_modules (or setup is given), serve automatically runs dependency setup before starting the server and polls the port until it answers. Serving again on a port stops the server already there. Each preview has its own origin and serves from the root, which is in $PREVIEW_BASE (with HOST=0.0.0.0 and PORT set), for Vite: npx vite --host 0.0.0.0 --port ${PREVIEW_PORT} --strictPort --base $PREVIEW_BASE. ${KEPT}`,
           parameters: SERVE_PARAMETERS,
           replay: "unsafe",
           executionMode: "sequential",

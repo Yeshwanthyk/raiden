@@ -1,6 +1,7 @@
 import { Schema } from "effect";
 import { ModelChoice } from "../providers/contract.ts";
 import { Ui } from "../session/state.ts";
+import { BoxRow } from "./box.ts";
 import { SubmitBody } from "./session.ts";
 import { RunnerName } from "../runner/contract.ts";
 
@@ -34,6 +35,7 @@ export type Row = typeof Row.Type;
 export const Listing = Schema.Struct({
   projects: Schema.Array(Schema.String),
   sessions: Schema.Array(Row),
+  boxes: Schema.optional(Schema.Array(BoxRow)),
 });
 
 export type Listing = typeof Listing.Type;
@@ -41,6 +43,8 @@ export type Listing = typeof Listing.Type;
 export const ListFrame = Schema.TaggedUnion({
   row: { row: Row },
   removed: { id: Schema.String },
+  box: { box: BoxRow },
+  boxRemoved: { id: Schema.String },
 });
 
 export type ListFrame = typeof ListFrame.Type;

@@ -1,8 +1,15 @@
 import { Link, Outlet, useLocation, useParams } from "@tanstack/react-router";
 import { createContext, useCallback, useContext, useEffect, useState } from "react";
 import type { Row } from "../protocol/home.ts";
-import { childrenOf, firstLine, groups, orphaned, settledRoots } from "../protocol/list.ts";
-import type { Group, Rows } from "../protocol/list.ts";
+import {
+  boxesFor,
+  childrenOf,
+  firstLine,
+  groups,
+  orphaned,
+  settledRoots,
+} from "../protocol/list.ts";
+import type { Boxes, Group, Rows } from "../protocol/list.ts";
 import { Ui } from "../session/state.ts";
 import { CommandMenu } from "./command-menu.tsx";
 import { BrandMark, Icon, Spinner } from "./icon.tsx";
@@ -248,11 +255,13 @@ const SessionRow = ({
 const Fold = ({
   group,
   rows,
+  boxes,
   current,
   now,
 }: {
   group: Group;
   rows: Rows;
+  boxes: Boxes;
   current: string | undefined;
   now: number;
 }) => {
@@ -260,12 +269,24 @@ const Fold = ({
 
   const shown = all ? group.rows : group.rows.slice(0, SHOWN);
 
+  const projectBoxes = boxesFor(boxes, group.repo);
+
   return (
     <details className="fold-group" open data-repo={group.repo}>
       <summary className="fold-toggle" title={group.repo}>
         <Icon name="chevronRight" size={12} className="fold-chevron" />
         <span className="fold-name">{shortRepo(group.repo)}</span>
         <span className="fold-count">{group.rows.length}</span>
+        <Link
+          to="/b/new"
+          search={{ repo: group.repo }}
+          className="fold-new pressable"
+          aria-label={`New Box in ${group.repo}`}
+          title={`New shared Box in ${group.repo}`}
+          onClick={(event) => event.stopPropagation()}
+        >
+          <Icon name="columns" size={12} />
+        </Link>
         <Link
           to="/new"
           search={{ repo: group.repo }}
@@ -278,6 +299,19 @@ const Fold = ({
         </Link>
       </summary>
       <div className="fold-rows">
+        {projectBoxes.map((box) => (
+          <Link
+            key={box.id}
+            to="/b/$boxId"
+            params={{ boxId: box.id }}
+            className="session-row box-row pressable"
+            title={box.description || `${box.name} (${box.id})`}
+          >
+            <Icon name="columns" size={12} className="box-row-icon" />
+            <span className="title mono">{box.name}</span>
+            <span className="slot quiet tabular">:{box.port}</span>
+          </Link>
+        ))}
         {shown.map((row) => {
           const kids = childrenOf(rows, row.id);
 
@@ -388,7 +422,14 @@ const Sidebar = ({
       </nav>
       <nav className="session-groups" data-scroll aria-label="Session list">
         {folds.map((group) => (
-          <Fold key={group.repo} group={group} rows={sessions.rows} current={current} now={now} />
+          <Fold
+            key={group.repo}
+            group={group}
+            rows={sessions.rows}
+            boxes={sessions.boxes}
+            current={current}
+            now={now}
+          />
         ))}
         {sessions.loaded && folds.length === 0 && settled.length === 0 ? (
           <p className="sidebar-empty">No sessions yet. Start one and it shows up here.</p>

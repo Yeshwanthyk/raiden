@@ -1,0 +1,715 @@
+import { DurableObject } from "cloudflare:workers";
+import { ContainerBackend, withWorkspaceContainer } from "@cloudflare/computer/backends/container";
+import { Option, Schema } from "effect";
+import { BoxExecBody, BoxFetchBody, BoxServeBody, BoxSqlBody } from "../protocol/box.ts";
+import type {
+  BoxExecResult,
+  BoxFetchResult,
+  BoxServeResult,
+  BoxSqlResult,
+  BoxStatus,
+} from "../protocol/box.ts";
+import type { Server } from "../session/exec.ts";
+import {
+  CONTAINER,
+  DEADLINE,
+  PREVIEW_PORT,
+  SETTLE,
+  boxOf,
+  pushed,
+  serial,
+  tailOf,
+} from "../session/exec.ts";
+import type { Origin } from "../session/preview.ts";
+import {
+  admit,
+  onPreview,
+  portOf,
+  PREVIEW_BASE,
+  PREVIEW_PARAM,
+  previewCookie,
+  previewLink,
+  previewOrigin,
+  withoutToken,
+} from "../session/preview.ts";
+import { ROOT } from "../session/root.ts";
+import { openWorkspace } from "../session/workspace.ts";
+
+export const BOX_INTERNAL_PREFIX = "_box_";
+
+const BOOTSTRAP_TIMEOUT = 120_000;
+
+const POLL_INTERVAL = 350;
+
+const MAX_OUTPUT = 64_000;
+
+const MAX_FETCH_BODY = 256_000;
+
+const NAVIGATION = new Set(["document", "iframe"]);
+
+const AUTO_INSTALL =
+  "if [ -f pnpm-lock.yaml ]; then pnpm install --frozen-lockfile || pnpm install; elif [ -f yarn.lock ]; then yarn install; elif [ -f package-lock.json ]; then npm ci || npm install; else npm install; fi";
+
+const FORBIDDEN_SQL = /\b(?:_box_|_vfs_|vfs_|computer_)/iu;
+
+const INTERNAL_TABLE = /^(?:_box_|_vfs_|vfs_|computer_|sqlite_|__|_cf_)/u;
+
+const PREVIEW_LINK = /\/preview-link\/(\d{1,5})$/u;
+
+const STOP_PORT = /\/stop\/(\d{1,5})$/u;
+
+const execBodyOf = Schema.decodeUnknownOption(Schema.fromJsonString(BoxExecBody));
+
+const serveBodyOf = Schema.decodeUnknownOption(Schema.fromJsonString(BoxServeBody));
+
+const fetchBodyOf = Schema.decodeUnknownOption(Schema.fromJsonString(BoxFetchBody));
+
+const sqlBodyOf = Schema.decodeUnknownOption(Schema.fromJsonString(BoxSqlBody));
+
+const tableRowOf = Schema.decodeUnknownOption(Schema.Struct({ name: Schema.String }));
+
+const jsonRowOf = Schema.decodeUnknownOption(Schema.Record(Schema.String, Schema.MutableJson));
+
+const refuse = (message: string, status: number) => Response.json({ error: message }, { status });
+
+const directory = (cwd: string | undefined) =>
+  cwd === undefined || cwd.trim() === "" ? ROOT : cwd.startsWith("/") ? cwd : `${ROOT}/${cwd}`;
+
+const clip = (text: string, limit: number) =>
+  text.length > limit ? `${text.slice(0, limit)}\n…(truncated)` : text;
+
+const drainRun = async (run: {
+  readonly events: () => AsyncIterable<{
+    readonly name: string;
+    readonly value?: string;
+    readonly code?: number;
+  }>;
+}) => {
+  const chunks: Array<string> = [];
+
+  let exit = -1;
+
+  for await (const event of run.events()) {
+    if (event.name === "exit" && event.code !== undefined) {
+      exit = event.code;
+    } else if (event.value !== undefined) {
+      chunks.push(event.value);
+    }
+  }
+
+  return { exit, output: clip(chunks.join(""), MAX_OUTPUT) };
+};
+
+export class Box extends withWorkspaceContainer(class extends DurableObject<Env> {}) {
+  #binding = { binding: "Box", id: this.ctx.id.toString() };
+
+  #container = Option.map(
+    Option.fromUndefinedOr(this.ctx.container),
+    () =>
+      new ContainerBackend({
+        id: CONTAINER,
+        container: () => this,
+        workspace: this.#binding,
+        egress: { mode: "direct" },
+        name: "app",
+        instance: "standard-2",
+        ignore: ["**/node_modules"],
+      }),
+  );
+
+  #workspace = openWorkspace(
+    this.ctx.storage,
+    async () => new Response("Boxes do not hold GitHub credentials.", { status: 403 }),
+    Option.toArray(this.#container),
+  );
+
+  #box = Option.map(this.#container, () =>
+    boxOf(this.#workspace, {
+      destroy: async () => this.ctx.container?.destroy().catch(() => undefined),
+      fetchPort: async (port, request) => this.getWorkspaceContainer().fetchPort(port, request),
+    }),
+  );
+
+  #chain = serial();
+
+  #served = new Map<
+    number,
+    Server & {
+      readonly run: {
+        readonly id: string;
+        readonly events: () => AsyncIterable<
+          | { readonly name: "stdout" | "stderr"; readonly value: string }
+          | { readonly name: "exit"; readonly code: number }
+        >;
+        readonly kill: () => Promise<void>;
+      };
+    }
+  >();
+
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, env);
+    ctx.storage.sql.exec(
+      "CREATE TABLE IF NOT EXISTS _box_spent (nonce TEXT PRIMARY KEY, expires INTEGER NOT NULL)",
+    );
+  }
+
+  #servers() {
+    return Array.from(this.#served.values(), ({ port, command, state, tail }) => ({
+      port,
+      command,
+      state,
+      tail,
+    })) satisfies ReadonlyArray<Server>;
+  }
+
+  #tables() {
+    return this.ctx.storage.sql
+      .exec("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name ASC")
+      .toArray()
+      .flatMap((raw) =>
+        Option.toArray(
+          Option.filter(
+            Option.map(tableRowOf(raw), (row) => row.name),
+            (name) => !INTERNAL_TABLE.test(name),
+          ),
+        ),
+      );
+  }
+
+  status() {
+    return {
+      id: this.ctx.id.name ?? "",
+      running: this.ctx.container?.running ?? false,
+      servers: this.#servers(),
+      tables: this.#tables(),
+    } satisfies BoxStatus;
+  }
+
+  querySql(sql: string, params: ReadonlyArray<string | number | null> = []) {
+    if (FORBIDDEN_SQL.test(sql)) {
+      return { ok: false, error: "Queries cannot access internal _box_ tables." } as const;
+    }
+
+    try {
+      const cursor = this.ctx.storage.sql.exec(sql, ...params);
+
+      const rawRows = cursor.toArray();
+
+      const rows = rawRows.flatMap((raw) => Option.toArray(jsonRowOf(raw)));
+
+      return {
+        ok: true,
+        result: {
+          rows,
+          rowsRead: cursor.rowsRead,
+          rowsWritten: cursor.rowsWritten,
+        } satisfies BoxSqlResult,
+      } as const;
+    } catch (error) {
+      return {
+        ok: false,
+        error: error instanceof Error ? error.message : String(error),
+      } as const;
+    }
+  }
+
+  async exec(command: string, cwd?: string) {
+    const box = Option.getOrUndefined(this.#box);
+
+    if (box === undefined) {
+      return { ok: false, error: "This stage has no containers." } as const;
+    }
+
+    return this.#chain(async () => {
+      await this.#workspace.ready();
+
+      if ((await pushed(box, SETTLE)) === "lost") {
+        return { ok: false, error: "Workspace sync to Box container timed out." } as const;
+      }
+
+      const run = await box.exec(command, { cwd: directory(cwd), timeoutMs: DEADLINE });
+
+      const result = await drainRun(run);
+
+      await box.pull(AbortSignal.timeout(SETTLE)).catch(() => undefined);
+
+      return { ok: true, result: result satisfies BoxExecResult } as const;
+    });
+  }
+
+  #stopped(port: number, id: string) {
+    const server = this.#served.get(port);
+
+    if (server?.run.id === id) {
+      this.#served.set(port, { ...server, state: "stopped" });
+    }
+  }
+
+  async #keep(
+    port: number,
+    run: {
+      readonly id: string;
+      readonly events: () => AsyncIterable<
+        | { readonly name: "stdout" | "stderr"; readonly value: string }
+        | { readonly name: "exit"; readonly code: number }
+      >;
+    },
+  ) {
+    let code = -1;
+
+    for await (const event of run.events()) {
+      const known = this.#served.get(port);
+
+      if (known?.run.id !== run.id) {
+        return code;
+      }
+
+      if (event.name === "exit") {
+        code = event.code;
+      } else {
+        this.#served.set(port, { ...known, tail: tailOf(known.tail, event.value) });
+      }
+    }
+
+    this.#stopped(port, run.id);
+
+    return code;
+  }
+
+  async serve(input: BoxServeBody) {
+    const box = Option.getOrUndefined(this.#box);
+
+    if (box === undefined) {
+      return {
+        ok: false,
+        detail: "This stage has no containers.",
+      } satisfies BoxServeResult;
+    }
+
+    const command = input.command?.trim() ?? "";
+
+    if (command === "") {
+      return {
+        ok: false,
+        detail: "Provide a start command for the Box.",
+      } satisfies BoxServeResult;
+    }
+
+    const open = portOf(String(input.port ?? PREVIEW_PORT));
+
+    if (Option.isNone(open)) {
+      return {
+        ok: false,
+        detail: "Pick a port from 1024 to 65535 other than 8080.",
+      } satisfies BoxServeResult;
+    }
+
+    const port = open.value;
+
+    const cwd = directory(input.cwd);
+
+    const env = { ...input.env, HOST: "0.0.0.0", PORT: String(port) };
+
+    const started = await this.#chain(async () => {
+      await this.#workspace.ready();
+
+      const before = this.#served.get(port);
+
+      if (before !== undefined) {
+        this.#served.delete(port);
+        await before.run.kill().catch(() => undefined);
+      }
+
+      if ((await pushed(box, SETTLE)) === "lost") {
+        return { kind: "lost" as const };
+      }
+
+      const missingDeps = !(await box.installed(cwd).catch(() => true));
+
+      const setupCmd = input.setup?.trim() || "auto";
+
+      if (setupCmd !== "" && (setupCmd !== "auto" || missingDeps)) {
+        const setupRun = await box.exec(setupCmd === "auto" ? AUTO_INSTALL : setupCmd, {
+          cwd,
+          env,
+          timeoutMs: BOOTSTRAP_TIMEOUT,
+        });
+
+        const setupResult = await drainRun(setupRun);
+
+        if (setupResult.exit !== 0) {
+          return {
+            kind: "setup_failed" as const,
+            code: setupResult.exit,
+            output: setupResult.output,
+          };
+        }
+      }
+
+      const run = await box.exec(command, { cwd, base: PREVIEW_BASE, env });
+
+      return { kind: "started" as const, run };
+    });
+
+    if (started.kind === "lost") {
+      return {
+        ok: false,
+        detail: "Files did not reach the Box container in time; it was restarted. Try again.",
+      } satisfies BoxServeResult;
+    }
+
+    if (started.kind === "setup_failed") {
+      return {
+        ok: false,
+        detail: `Setup failed (exit ${started.code}):\n${started.output}`,
+      } satisfies BoxServeResult;
+    }
+
+    const server = started.run;
+
+    this.#served.set(port, { port, command, state: "serving", tail: [], run: server });
+
+    const ended = this.#keep(port, server).catch(() => {
+      this.#stopped(port, server.id);
+
+      return -1;
+    });
+
+    const deadline = Date.now() + SETTLE;
+
+    let answer = "does not answer yet";
+
+    while (Date.now() < deadline) {
+      const remaining = Math.max(1, deadline - Date.now());
+
+      const probe = await Promise.race([
+        box.fetchPort(port, new Request(`http://localhost${PREVIEW_BASE}`)).then(
+          (response) => ({ kind: "answered" as const, status: response.status }),
+          () => ({ kind: "refused" as const }),
+        ),
+        ended.then((code) => ({ kind: "exited" as const, code })),
+        new Promise<{ readonly kind: "timeout" }>((resolve) => {
+          AbortSignal.timeout(remaining).addEventListener("abort", () =>
+            resolve({ kind: "timeout" }),
+          );
+        }),
+      ]);
+
+      if (probe.kind === "answered") {
+        answer = `answers ${probe.status}`;
+        break;
+      }
+
+      if (probe.kind === "exited") {
+        answer = `never answered: exited ${probe.code}`;
+        break;
+      }
+
+      if (probe.kind === "timeout") {
+        break;
+      }
+
+      const wait = Math.min(POLL_INTERVAL, Math.max(0, deadline - Date.now()));
+
+      if (wait <= 0) {
+        break;
+      }
+
+      const paused = await Promise.race([
+        ended.then((code) => ({ kind: "exited" as const, code })),
+        new Promise<{ readonly kind: "next" }>((resolve) => {
+          AbortSignal.timeout(wait).addEventListener("abort", () => resolve({ kind: "next" }), {
+            once: true,
+          });
+        }),
+      ]);
+
+      if (paused.kind === "exited") {
+        answer = `never answered: exited ${paused.code}`;
+        break;
+      }
+    }
+
+    const origin = previewOrigin(this.env);
+
+    const url = Option.isSome(origin)
+      ? await previewLink(origin.value, this.ctx.id.name ?? "", port, Date.now())
+      : undefined;
+
+    const current = this.#servers().find((each) => each.port === port);
+
+    const tail = current?.tail ?? [];
+
+    const last = !answer.startsWith("answers") && tail.length > 0 ? `\n${tail.join("\n")}` : "";
+
+    return {
+      ok: answer.startsWith("answers"),
+      detail: `Port ${port} ${answer}.${last}`,
+      url,
+      server: current,
+    } satisfies BoxServeResult;
+  }
+
+  async stopServer(port: number) {
+    const existing = this.#served.get(port);
+
+    if (existing !== undefined) {
+      this.#served.set(port, { ...existing, state: "stopped" });
+      await existing.run.kill().catch(() => undefined);
+    }
+
+    return this.status();
+  }
+
+  async callPort(input: BoxFetchBody) {
+    const box = Option.getOrUndefined(this.#box);
+
+    if (box === undefined) {
+      return { ok: false, error: "This stage has no containers." } as const;
+    }
+
+    const open = portOf(String(input.port));
+
+    if (Option.isNone(open)) {
+      return { ok: false, error: "Pick a port from 1024 to 65535 other than 8080." } as const;
+    }
+
+    const path = input.path.startsWith("/") ? input.path : `/${input.path}`;
+
+    try {
+      const response = await box.fetchPort(
+        open.value,
+        new Request(`http://localhost${path}`, {
+          method: input.method ?? "GET",
+          headers: input.headers ?? {},
+          body: input.method === "GET" || input.method === "HEAD" ? null : (input.body ?? null),
+        }),
+      );
+
+      const responseHeaders: Record<string, string> = {};
+
+      response.headers.forEach((value, key) => {
+        responseHeaders[key] = value;
+      });
+
+      const body = clip(await response.text(), MAX_FETCH_BODY);
+
+      return {
+        ok: true,
+        result: {
+          status: response.status,
+          headers: responseHeaders,
+          body,
+        } satisfies BoxFetchResult,
+      } as const;
+    } catch (error) {
+      return {
+        ok: false,
+        error: error instanceof Error ? error.message : String(error),
+      } as const;
+    }
+  }
+
+  async previewUrl(port: number, path = PREVIEW_BASE) {
+    const origin = previewOrigin(this.env);
+
+    return Option.isNone(origin)
+      ? undefined
+      : previewLink(origin.value, this.ctx.id.name ?? "", port, Date.now(), path);
+  }
+
+  async destroyContainer() {
+    for (const [port, server] of this.#served) {
+      this.#stopped(port, server.run.id);
+    }
+
+    await this.ctx.container?.destroy().catch(() => undefined);
+
+    return this.status();
+  }
+
+  #spend(nonce: string, expires: number) {
+    const now = Date.now();
+
+    this.ctx.storage.sql.exec("DELETE FROM _box_spent WHERE expires <= ?", now);
+
+    return (
+      this.ctx.storage.sql.exec(
+        "INSERT OR IGNORE INTO _box_spent (nonce, expires) VALUES (?, ?)",
+        nonce,
+        expires,
+      ).rowsWritten > 0
+    );
+  }
+
+  async #preview(request: Request, url: URL, origin: Origin) {
+    const now = Date.now();
+
+    const admission = await admit(origin, request, now);
+
+    if (admission.kind === "refused") {
+      return refuse(admission.message, admission.status);
+    }
+
+    if (admission.session !== this.ctx.id.name) {
+      return refuse("Open the preview from raiden.", 403);
+    }
+
+    if (url.searchParams.has(PREVIEW_PARAM)) {
+      const fresh =
+        Option.isSome(admission.link) &&
+        this.#spend(admission.link.value.nonce, admission.link.value.expires);
+
+      if (!fresh && !admission.held) {
+        return refuse(
+          "This preview link was already used; open the preview from raiden again.",
+          403,
+        );
+      }
+
+      url.searchParams.delete(PREVIEW_PARAM);
+
+      const headers = new Headers({
+        Location: `${url.pathname}${url.search}`,
+        "Cache-Control": "no-store",
+        "Referrer-Policy": "no-referrer",
+      });
+
+      if (fresh) {
+        headers.set(
+          "Set-Cookie",
+          await previewCookie(origin, admission.session, admission.port, now),
+        );
+      }
+
+      return new Response(null, { status: 302, headers });
+    }
+
+    const box = Option.getOrUndefined(this.#box);
+
+    if (box === undefined) {
+      return refuse("This stage has no containers.", 404);
+    }
+
+    const dest = request.headers.get("Sec-Fetch-Dest");
+
+    const isUpgrade = request.headers.get("Upgrade")?.toLowerCase() === "websocket";
+
+    if (!isUpgrade && (dest === null || NAVIGATION.has(dest))) {
+      await this.#chain(async () => pushed(box, SETTLE));
+    }
+
+    const headers = new Headers(request.headers);
+
+    headers.set("Cookie", withoutToken(request.headers.get("Cookie")));
+
+    return this.getWorkspaceContainer().fetchPort(
+      admission.port,
+      new Request(new Request(`http://localhost${url.pathname}${url.search}`, request), {
+        headers,
+      }),
+    );
+  }
+
+  override async fetch(request: Request) {
+    const url = new URL(request.url);
+
+    if (url.pathname === "/api" && Option.isSome(this.#container)) {
+      return this.#container.value.handleFetch(request);
+    }
+
+    const origin = previewOrigin(this.env);
+
+    if (Option.isSome(origin) && onPreview(origin.value, url.hostname)) {
+      return this.#preview(request, url, origin.value);
+    }
+
+    if (url.pathname.endsWith("/status") && request.method === "GET") {
+      return Response.json(this.status());
+    }
+
+    if (url.pathname.endsWith("/exec") && request.method === "POST") {
+      const body = execBodyOf(await request.text());
+
+      if (Option.isNone(body)) {
+        return refuse("Invalid exec body.", 400);
+      }
+
+      const answer = await this.exec(body.value.command, body.value.cwd);
+
+      return answer.ok ? Response.json(answer.result) : refuse(answer.error, 409);
+    }
+
+    if (url.pathname.endsWith("/serve") && request.method === "POST") {
+      const body = serveBodyOf(await request.text());
+
+      if (Option.isNone(body)) {
+        return refuse("Invalid serve body.", 400);
+      }
+
+      const answer = await this.serve(body.value);
+
+      return answer.ok ? Response.json(answer) : refuse(answer.detail, 409);
+    }
+
+    const stop = STOP_PORT.exec(url.pathname);
+
+    if (stop !== null && request.method === "POST") {
+      const open = portOf(stop[1] ?? "");
+
+      if (Option.isNone(open)) {
+        return refuse("Invalid port.", 400);
+      }
+
+      return Response.json(await this.stopServer(open.value));
+    }
+
+    if (url.pathname.endsWith("/fetch") && request.method === "POST") {
+      const body = fetchBodyOf(await request.text());
+
+      if (Option.isNone(body)) {
+        return refuse("Invalid fetch body.", 400);
+      }
+
+      const answer = await this.callPort(body.value);
+
+      return answer.ok ? Response.json(answer.result) : refuse(answer.error, 502);
+    }
+
+    if (url.pathname.endsWith("/sql") && request.method === "POST") {
+      const body = sqlBodyOf(await request.text());
+
+      if (Option.isNone(body)) {
+        return refuse("Invalid SQL body.", 400);
+      }
+
+      const answer = this.querySql(body.value.sql, body.value.params ?? []);
+
+      return answer.ok ? Response.json(answer.result) : refuse(answer.error, 400);
+    }
+
+    const link = PREVIEW_LINK.exec(url.pathname);
+
+    if (link !== null && request.method === "POST") {
+      const open = portOf(link[1] ?? "");
+
+      if (Option.isNone(open) || Option.isNone(origin)) {
+        return refuse("Preview link unavailable.", 400);
+      }
+
+      return Response.json({
+        url: await previewLink(origin.value, this.ctx.id.name ?? "", open.value, Date.now()),
+        ...Option.match(
+          Option.fromUndefinedOr(this.#servers().find((server) => server.port === open.value)),
+          { onNone: () => ({}), onSome: (server) => ({ server }) },
+        ),
+      });
+    }
+
+    if (url.pathname.endsWith("/sandbox") && request.method === "POST") {
+      return Response.json(await this.destroyContainer());
+    }
+
+    return refuse("Not found.", 404);
+  }
+}

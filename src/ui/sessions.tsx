@@ -4,8 +4,8 @@ import type { ReactNode } from "react";
 import type { Origin } from "../protocol/client.ts";
 import { decodeListFrame, listSessions, listUrl } from "../protocol/client.ts";
 import type { ListFrame } from "../protocol/home.ts";
-import { fold, merge } from "../protocol/list.ts";
-import type { Rows } from "../protocol/list.ts";
+import { fold, foldBoxes, merge, mergeBox } from "../protocol/list.ts";
+import type { Boxes, Rows } from "../protocol/list.ts";
 import { keepOpen } from "./live.ts";
 import type { Connection } from "./live.ts";
 
@@ -16,12 +16,19 @@ export const PAGE = {
 
 export type Sessions = {
   readonly rows: Rows;
+  readonly boxes: Boxes;
   readonly projects: ReadonlyArray<string>;
   readonly loaded: boolean;
   readonly connection: Connection;
 };
 
-const EMPTY: Sessions = { rows: new Map(), projects: [], loaded: false, connection: "connecting" };
+const EMPTY: Sessions = {
+  rows: new Map(),
+  boxes: new Map(),
+  projects: [],
+  loaded: false,
+  connection: "connecting",
+};
 
 const openList = (update: (change: (sessions: Sessions) => Sessions) => void) =>
   keepOpen(
@@ -37,7 +44,11 @@ const openList = (update: (change: (sessions: Sessions) => Sessions) => void) =>
         }
 
         if (pending === undefined) {
-          update((sessions) => ({ ...sessions, rows: fold(sessions.rows, frame.value) }));
+          update((sessions) => ({
+            ...sessions,
+            rows: fold(sessions.rows, frame.value),
+            boxes: foldBoxes(sessions.boxes, frame.value),
+          }));
         } else {
           pending.push(frame.value);
         }
@@ -54,6 +65,10 @@ const openList = (update: (change: (sessions: Sessions) => Sessions) => void) =>
               projects: listing.projects,
               loaded: true,
               rows: buffered.reduce(fold, listing.sessions.reduce(merge, EMPTY.rows)),
+              boxes: buffered.reduce(
+                foldBoxes,
+                (listing.boxes ?? []).reduce(mergeBox, EMPTY.boxes),
+              ),
             }));
           },
           () => socket.close(4000, "The session list failed to load."),

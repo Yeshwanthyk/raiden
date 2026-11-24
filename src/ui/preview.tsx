@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { Endpoint } from "../protocol/client.ts";
-import { previewLink } from "../protocol/client.ts";
-import type { Server as ServerSchema } from "../protocol/session.ts";
+import { previewLink, startPreview, stopPreview } from "../protocol/client.ts";
+import type { SandboxStatus, Server as ServerSchema } from "../protocol/session.ts";
 import { Icon, Spinner } from "./icon.tsx";
 
 type Server = typeof ServerSchema.Type;
@@ -15,21 +15,35 @@ const SANDBOX = "allow-scripts allow-same-origin allow-forms allow-modals allow-
 
 const Stopped = ({
   server,
+  starting,
+  onStartBox,
   onStartServer,
 }: {
   server: Server | undefined;
+  starting: boolean;
+  onStartBox: () => void;
   onStartServer?: (() => void) | undefined;
 }) => (
   <div className="preview-stopped" data-state="stopped">
-    <div className="notice">Dev server stopped; ask raiden to restart it.</div>
-    {onStartServer === undefined ? null : (
-      <div>
+    <div className="notice">Dev server stopped. Start the Box directly or ask raiden.</div>
+    <div className="preview-stopped-actions">
+      <button
+        type="button"
+        className="button pressable"
+        data-primary="true"
+        disabled={starting}
+        onClick={onStartBox}
+      >
+        {starting ? <Spinner size={12} /> : <Icon name="play" size={12} />}
+        <span>{starting ? "Starting Box…" : "Start Box"}</span>
+      </button>
+      {onStartServer === undefined ? null : (
         <button type="button" className="button pressable" onClick={onStartServer}>
-          <Icon name="play" size={12} />
-          <span>Ask raiden to restart dev server</span>
+          <Icon name="sparkles" size={12} />
+          <span>Ask raiden</span>
         </button>
-      </div>
-    )}
+      )}
+    </div>
     {server === undefined || server.tail.length === 0 ? null : <pre>{server.tail.join("\n")}</pre>}
   </div>
 );
@@ -37,10 +51,12 @@ const Stopped = ({
 export const Preview = ({
   endpoint,
   servers,
+  onSandboxChange,
   onStartServer,
 }: {
   endpoint: Endpoint;
   servers: ReadonlyArray<Server> | undefined;
+  onSandboxChange?: ((status: SandboxStatus) => void) | undefined;
   onStartServer?: (() => void) | undefined;
 }) => {
   const detectedPort =
@@ -54,6 +70,14 @@ export const Preview = ({
   }>({ port: undefined, reload: 0 });
 
   const [device, setDevice] = useState<"desktop" | "phone">("desktop");
+
+  const [showLogs, setShowLogs] = useState(false);
+
+  const [starting, setStarting] = useState(false);
+
+  const [savedNotice, setSavedNotice] = useState<string>();
+
+  const [copied, setCopied] = useState(false);
 
   const [link, setLink] = useState<Link>({ state: "loading" });
 
@@ -109,6 +133,58 @@ export const Preview = ({
     setAsked((last) => ({ port: next, reload: last.reload + 1 }));
   };
 
+  const launchBox = async () => {
+    setStarting(true);
+    setSavedNotice(undefined);
+
+    try {
+      const answer = await startPreview(endpoint);
+
+      const startedPort = answer.server?.port;
+
+      if (startedPort !== undefined) {
+        setEditedPort(String(startedPort));
+        setAsked((last) => ({ port: String(startedPort), reload: last.reload + 1 }));
+      }
+
+      setLink({ state: "ready", url: answer.url, server: answer.server });
+    } catch (error) {
+      setLink({
+        state: "failed",
+        detail: error instanceof Error ? error.message : String(error),
+      });
+    } finally {
+      setStarting(false);
+    }
+  };
+
+  const stopBox = async () => {
+    if (server === undefined) {
+      return;
+    }
+
+    try {
+      const next = await stopPreview(endpoint, server.port);
+
+      onSandboxChange?.(next);
+    } catch (error) {
+      setSavedNotice(error instanceof Error ? error.message : String(error));
+    }
+  };
+
+  const copyUrl = () => {
+    if (link.state !== "ready") {
+      return;
+    }
+
+    void navigator.clipboard.writeText(link.url).then(() => {
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1600);
+    });
+  };
+
+  const noServer = server === undefined;
+
   return (
     <div className="changes preview" data-state={link.state} data-device={device}>
       <form
@@ -136,6 +212,39 @@ export const Preview = ({
             <Icon name="refresh" size={13} />
           </button>
         </div>
+        <button
+          type="button"
+          className="icon-button pressable"
+          aria-label="Start Box"
+          title="Start or restart Box preview"
+          disabled={starting}
+          onClick={() => void launchBox()}
+        >
+          {starting ? <Spinner size={13} /> : <Icon name="play" size={13} />}
+        </button>
+        {server?.state === "serving" ? (
+          <button
+            type="button"
+            className="icon-button pressable"
+            aria-label="Stop server"
+            title="Stop server on this port"
+            onClick={() => void stopBox()}
+          >
+            <Icon name="stop" size={12} />
+          </button>
+        ) : null}
+        {server !== undefined ? (
+          <button
+            type="button"
+            className="icon-button pressable"
+            aria-label="Server logs"
+            title="Toggle server logs"
+            aria-pressed={showLogs}
+            onClick={() => setShowLogs((open) => !open)}
+          >
+            <Icon name="terminal" size={13} />
+          </button>
+        ) : null}
         <div className="preview-device">
           <button
             type="button"
@@ -159,18 +268,30 @@ export const Preview = ({
           </button>
         </div>
         {link.state === "ready" ? (
-          <a
-            className="address-go pressable"
-            href={link.url}
-            target="_blank"
-            rel="noreferrer"
-            aria-label="Open in a new tab"
-            title="Open in a new tab"
-          >
-            <Icon name="external" size={13} />
-          </a>
+          <>
+            <button
+              type="button"
+              className="icon-button pressable"
+              aria-label="Copy preview link"
+              title={copied ? "Copied" : "Copy preview URL"}
+              onClick={copyUrl}
+            >
+              <Icon name={copied ? "check" : "copy"} size={13} />
+            </button>
+            <a
+              className="address-go pressable"
+              href={link.url}
+              target="_blank"
+              rel="noreferrer"
+              aria-label="Open in a new tab"
+              title="Open in a new tab"
+            >
+              <Icon name="external" size={13} />
+            </a>
+          </>
         ) : null}
       </form>
+      {savedNotice === undefined ? null : <div className="preview-notice quiet">{savedNotice}</div>}
       {servers !== undefined && servers.length > 0 ? (
         <div className="preview-ports">
           {servers.map((each) => (
@@ -180,12 +301,22 @@ export const Preview = ({
               className="preview-port-pill pressable"
               aria-pressed={String(each.port) === activePort}
               data-serving={each.state === "serving" || undefined}
+              title={each.command}
               onClick={() => openPort(String(each.port))}
             >
               <span className="preview-port-dot" aria-hidden="true" />
               <span className="tabular">:{each.port}</span>
             </button>
           ))}
+        </div>
+      ) : null}
+      {showLogs && server !== undefined ? (
+        <div className="preview-logs">
+          <div className="preview-logs-head">
+            <span className="mono">{server.command}</span>
+            <span className="quiet">{server.state}</span>
+          </div>
+          <pre>{server.tail.length === 0 ? "(no output yet)" : server.tail.join("\n")}</pre>
         </div>
       ) : null}
       {link.state === "loading" ? (
@@ -200,20 +331,58 @@ export const Preview = ({
             <Icon name="alert" size={14} />
             <span>{link.detail}</span>
           </div>
-          {onStartServer === undefined ? null : (
-            <div>
+          <div className="preview-stopped-actions">
+            <button
+              type="button"
+              className="button pressable"
+              data-primary="true"
+              disabled={starting}
+              onClick={() => void launchBox()}
+            >
+              {starting ? <Spinner size={12} /> : <Icon name="play" size={12} />}
+              <span>{starting ? "Starting Box…" : "Start Box"}</span>
+            </button>
+            {onStartServer === undefined ? null : (
               <button type="button" className="button pressable" onClick={onStartServer}>
-                <Icon name="play" size={12} />
+                <Icon name="sparkles" size={12} />
                 <span>Ask raiden to start dev server</span>
               </button>
-            </div>
-          )}
+            )}
+          </div>
         </div>
       ) : null}
       {link.state === "ready" && server?.state === "stopped" ? (
-        <Stopped server={server} onStartServer={onStartServer} />
+        <Stopped
+          server={server}
+          starting={starting}
+          onStartBox={() => void launchBox()}
+          onStartServer={onStartServer}
+        />
       ) : null}
-      {link.state === "ready" && server?.state !== "stopped" ? (
+      {link.state === "ready" && noServer ? (
+        <div className="preview-stopped">
+          <div className="notice">No server running on port {activePort} yet.</div>
+          <div className="preview-stopped-actions">
+            <button
+              type="button"
+              className="button pressable"
+              data-primary="true"
+              disabled={starting}
+              onClick={() => void launchBox()}
+            >
+              {starting ? <Spinner size={12} /> : <Icon name="play" size={12} />}
+              <span>{starting ? "Starting Box…" : "Start Box"}</span>
+            </button>
+            {onStartServer === undefined ? null : (
+              <button type="button" className="button pressable" onClick={onStartServer}>
+                <Icon name="sparkles" size={12} />
+                <span>Ask raiden</span>
+              </button>
+            )}
+          </div>
+        </div>
+      ) : null}
+      {link.state === "ready" && server?.state === "serving" ? (
         <div className="preview-stage">
           <iframe
             key={link.url}

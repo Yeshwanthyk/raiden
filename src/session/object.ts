@@ -66,8 +66,11 @@ import {
   previewOrigin,
   withoutToken,
 } from "./preview.ts";
+import { BoxServeBody } from "../protocol/box.ts";
 import { createSkillSections, createSkillTool } from "./skills.ts";
 import type { SkillHost } from "./skills.ts";
+import { createBoxesSection, createBoxTools } from "./boxes.ts";
+import type { BoxesHost } from "./boxes.ts";
 import { createSubagentTools } from "./subagents.ts";
 import { createMcpTools } from "./mcp.ts";
 import type { SubagentSummary } from "./subagents.ts";
@@ -77,7 +80,7 @@ import { runnerBox } from "./runner.ts";
 const MODEL = DEFAULT_MODEL.id;
 
 const PREAMBLE =
-  "You are raiden, a coding assistant. The user's repository is checked out at /workspace. Use the tools to read and change its files and to run commands there, then answer plainly and briefly. Each tool's description says what it can run: npm, node, tests and builds need the container tool, and a dev server needs serve; when neither is offered, say this session cannot run them. You can also spawn parallel subagents on isolated branches with subagent_spawn when a task splits cleanly; they report back automatically when done. The user ships your changes as a pull request; once it exists, attach_to_pr posts session screenshots or videos to it.";
+  "You are raiden, a coding assistant. The user's repository is checked out at /workspace. Use the tools to read and change its files and to run commands there, then answer plainly and briefly. Each tool's description says what it can run: npm, node, tests and builds need the container tool, and a dev server needs serve (which polls until ready and supports setup: 'auto'); when neither is offered, say this session cannot run them. You can also spawn parallel subagents on isolated branches with subagent_spawn when a task splits cleanly; they report back automatically when done. This project also supports shared Boxes — persistent Durable Objects with their own SQLite database, Container, and live preview URL visible to all threads and Captains on this repo: use box_list, box_create, box_sql, box_exec, box_serve, and box_fetch to build or tap into them. The user ships your changes as a pull request; once it exists, attach_to_pr posts session screenshots or videos to it.";
 
 const TITLE_PROMPT =
   "You name things for a list. Reply with a title of two to six words for the text the user sends: what it is about, in sentence case, with no quotes and no final period. Reply with the title alone.";
@@ -186,6 +189,18 @@ const PR_ACTION =
   'The body must be {"action": "ready"}, {"action": "merge", "confirm": true, "head": <sha>}, {"action": "link", "number": <n>} or {"action": "attach", "files": [<file id>], "comment"?, "place"?}.';
 
 const PREVIEW_LINK = /\/preview-link\/(\d{1,5})$/u;
+
+const PREVIEW_STOP = /\/preview-stop\/(\d{1,5})$/u;
+
+const previewStartOf = Schema.decodeUnknownOption(Schema.fromJsonString(BoxServeBody));
+
+const packageJsonOf = Schema.decodeUnknownOption(
+  Schema.fromJsonString(
+    Schema.Struct({
+      scripts: Schema.optional(Schema.Record(Schema.String, Schema.String)),
+    }),
+  ),
+);
 
 const NAVIGATION = new Set(["document", "iframe"]);
 
@@ -415,16 +430,88 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
       },
     });
 
+    const resolveBox = async (ref: string) => {
+      const repo = this.#repo();
+
+      if (repo === undefined) {
+        return null;
+      }
+
+      return env.Home.getByName(OWNER).boxByRef(repo, ref);
+    };
+
+    const boxesHost = {
+      list: async () => {
+        const repo = this.#repo();
+
+        return repo === undefined ? [] : env.Home.getByName(OWNER).boxesForRepo(repo);
+      },
+      create: async (input) => {
+        const repo = this.#repo();
+
+        if (repo === undefined) {
+          return { ok: false, reason: "Repository is not ready yet." } as const;
+        }
+
+        return env.Home.getByName(OWNER).createBox({
+          repo,
+          name: input.name,
+          description: input.description,
+          setup: input.setup,
+          command: input.command,
+          port: input.port,
+        });
+      },
+      exec: async (ref, command, cwd) => {
+        const found = await resolveBox(ref);
+
+        return found === null
+          ? ({ ok: false, error: `Box ${ref} not found in this project.` } as const)
+          : env.Box.getByName(found.id).exec(command, cwd);
+      },
+      serve: async (ref, input) => {
+        const found = await resolveBox(ref);
+
+        if (found === null) {
+          return { ok: false, detail: `Box ${ref} not found in this project.` };
+        }
+
+        return env.Box.getByName(found.id).serve({
+          command: input.command ?? found.command,
+          port: input.port ?? found.port,
+          setup: input.setup ?? found.setup,
+          cwd: input.cwd,
+          env: input.env,
+        });
+      },
+      fetch: async (ref, input) => {
+        const found = await resolveBox(ref);
+
+        return found === null
+          ? ({ ok: false, error: `Box ${ref} not found in this project.` } as const)
+          : env.Box.getByName(found.id).callPort(input);
+      },
+      sql: async (ref, sql, params) => {
+        const found = await resolveBox(ref);
+
+        return found === null
+          ? ({ ok: false, error: `Box ${ref} not found in this project.` } as const)
+          : env.Box.getByName(found.id).querySql(sql, params);
+      },
+    } satisfies BoxesHost;
+
     const install = () =>
       this.#registry.install({
         name: "raiden",
         sections: [
           { key: "preamble", render: () => PREAMBLE, tag: false },
           ...createSkillSections(skills),
+          createBoxesSection(boxesHost),
         ],
         tools: [
           ...createWorkspaceTools(this.#workspace, writable),
           createSkillTool(skills),
+          ...createBoxTools(boxesHost),
           ...subagents,
           createScreenshotTool({
             browser: env.BROWSER,
@@ -539,6 +626,12 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
     const seen = this.#model === undefined ? IDLE : observe(this.#model);
 
     return { ...seen, ...this.#git } satisfies Observed;
+  }
+
+  #repo() {
+    const phase = this.#log.state().phase;
+
+    return "repo" in phase ? phase.repo : undefined;
   }
 
   #pr() {
@@ -1605,6 +1698,130 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
       : previewLink(origin.value, this.ctx.id.name ?? "", port, Date.now(), path);
   }
 
+  async #detectStart() {
+    const raw = await this.#workspace.fs
+      .readFile(`${ROOT}/package.json`, "utf8")
+      .catch(() => undefined);
+
+    if (raw === undefined) {
+      return undefined;
+    }
+
+    const pkg = Option.getOrUndefined(packageJsonOf(raw));
+
+    const scripts = pkg?.scripts;
+
+    if (scripts === undefined) {
+      return undefined;
+    }
+
+    const hasPnpm =
+      (await this.#workspace.fs.stat(`${ROOT}/pnpm-lock.yaml`).catch(() => undefined)) !==
+      undefined;
+
+    const hasYarn =
+      (await this.#workspace.fs.stat(`${ROOT}/yarn.lock`).catch(() => undefined)) !== undefined;
+
+    const run = hasPnpm ? "pnpm" : hasYarn ? "yarn" : "npm run";
+
+    const dev = scripts.dev;
+
+    if (dev !== undefined && dev.trim() !== "") {
+      const isVite = dev.includes("vite");
+
+      return {
+        command: isVite ? `${run} dev -- --host 0.0.0.0 --port 5173` : `${run} dev`,
+        port: isVite ? 5173 : 3000,
+      };
+    }
+
+    const start = scripts.start;
+
+    if (start !== undefined && start.trim() !== "") {
+      return { command: `${run} start`, port: 3000 };
+    }
+
+    return undefined;
+  }
+
+  async #previewStart(request: Request) {
+    const origin = previewOrigin(this.env);
+
+    if (Option.isNone(origin)) {
+      return refuse("This stage has no preview host.", 404);
+    }
+
+    const container = this.#execs.container;
+
+    if (Option.isNone(container)) {
+      return refuse("This stage has no containers.", 404);
+    }
+
+    if (!container.value.previews) {
+      return refuse("This session runs on a runner, which has no previews.", 404);
+    }
+
+    const raw = await request.text();
+
+    const asked = raw.trim() === "" ? undefined : Option.getOrUndefined(previewStartOf(raw));
+
+    const detected = asked?.command !== undefined ? undefined : await this.#detectStart();
+
+    const command = asked?.command?.trim() || detected?.command || "";
+
+    if (command === "") {
+      return refuse(
+        "No preview command found in package.json. Pass a command or ask raiden to start the dev server.",
+        400,
+      );
+    }
+
+    const port = asked?.port ?? detected?.port ?? 5173;
+
+    const setup = asked?.setup?.trim() || "auto";
+
+    const result = await container.value.serve({
+      command,
+      port,
+      cwd: asked?.cwd,
+      setup,
+      env: asked?.env,
+    });
+
+    const detail = result.output.map((part) => part.text).join("\n");
+
+    if ("isError" in result && result.isError) {
+      return refuse(detail, 409);
+    }
+
+    return Response.json({
+      url: await previewLink(origin.value, this.ctx.id.name ?? "", port, Date.now()),
+      detail,
+      ...Option.match(
+        Option.fromUndefinedOr(this.#execs.servers().find((server) => server.port === port)),
+        { onNone: () => ({}), onSome: (server) => ({ server }) },
+      ),
+    });
+  }
+
+  async #previewStop(port: string) {
+    const open = portOf(port);
+
+    if (Option.isNone(open)) {
+      return refuse("Pick a port from 1024 to 65535 other than 8080.", 400);
+    }
+
+    const container = this.#execs.container;
+
+    if (Option.isNone(container)) {
+      return refuse("This stage has no containers.", 404);
+    }
+
+    await container.value.stopServer(open.value);
+
+    return Response.json(this.#sandboxStatus());
+  }
+
   async #previewLink(port: string) {
     const origin = previewOrigin(this.env);
 
@@ -1688,7 +1905,9 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
 
     const dest = request.headers.get("Sec-Fetch-Dest");
 
-    if (dest === null || NAVIGATION.has(dest)) {
+    const isUpgrade = request.headers.get("Upgrade")?.toLowerCase() === "websocket";
+
+    if (!isUpgrade && (dest === null || NAVIGATION.has(dest))) {
       const pushed = await this.#lock.preview(container.value, SETTLE);
 
       if (pushed === "busy") {
@@ -1816,6 +2035,16 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
 
     if (link !== null && post) {
       return this.#previewLink(link[1] ?? "");
+    }
+
+    if (url.pathname.endsWith("/preview-start") && post) {
+      return this.#previewStart(request);
+    }
+
+    const stop = PREVIEW_STOP.exec(url.pathname);
+
+    if (stop !== null && post) {
+      return this.#previewStop(stop[1] ?? "");
     }
 
     if (url.pathname.endsWith("/sandbox") && post) {

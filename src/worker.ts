@@ -20,10 +20,17 @@ export { Egress } from "./providers/egress.ts";
 
 export { McpProxy } from "./mcp/proxy.ts";
 
+export { Box } from "./box/object.ts";
+
 export { WorkspaceProxy, WorkspaceServiceProxy } from "@cloudflare/computer";
 
 const SESSION_PATH =
-  /^\/api\/sessions\/([A-Za-z0-9_-]{1,64})\/(?:ping|live|messages|changes|snapshot|ship|pr|retry|model|sandbox|interrupt|preview-link\/\d{1,5})$/u;
+  /^\/api\/sessions\/([A-Za-z0-9_-]{1,64})\/(?:ping|live|messages|changes|snapshot|ship|pr|retry|model|sandbox|interrupt|preview-start|preview-stop\/\d{1,5}|preview-link\/\d{1,5})$/u;
+
+const HOME_BOX_PATH = /^\/api\/boxes\/(box_[A-Za-z0-9_-]{1,56})$/u;
+
+const BOX_OP_PATH =
+  /^\/api\/boxes\/(box_[A-Za-z0-9_-]{1,56})\/(?:status|exec|serve|fetch|sql|sandbox|stop\/\d{1,5}|preview-link\/\d{1,5})$/u;
 
 const HOME_SESSION_PATH = /^\/api\/sessions\/([A-Za-z0-9_-]{1,64})\/(?:settle|unsettle)$/u;
 
@@ -34,6 +41,7 @@ const FILES_PATH = /^\/api\/sessions\/([A-Za-z0-9_-]{1,64})\/files(?:\/([0-9a-f]
 const HOME_PATHS = new Set([
   "/api/live",
   "/api/sessions",
+  "/api/boxes",
   FORK_PATH,
   "/api/vault",
   "/api/vault/github",
@@ -77,8 +85,12 @@ const foreign = (request: Request, url: URL) => {
 const previewRoute = async (request: Request, env: Env, origin: Origin) => {
   const admission = await admit(origin, request, Date.now());
 
-  return admission.kind === "refused"
-    ? Response.json({ error: admission.message }, { status: admission.status })
+  if (admission.kind === "refused") {
+    return Response.json({ error: admission.message }, { status: admission.status });
+  }
+
+  return admission.session.startsWith("box_")
+    ? env.Box.getByName(admission.session).fetch(request)
     : env.Session.getByName(admission.session).fetch(request);
 };
 
@@ -96,12 +108,19 @@ const route: Route = async (request, env, url) => {
   if (
     HOME_PATHS.has(url.pathname) ||
     HOME_SESSION_PATH.test(url.pathname) ||
+    HOME_BOX_PATH.test(url.pathname) ||
     RUNNER_PATH.test(url.pathname) ||
     RUNNERS_PATH.test(url.pathname) ||
     MCP_SERVERS_PATH.test(url.pathname) ||
     (url.pathname === SECRETS_SCAN && Option.exists(stageOf(env), devOnly))
   ) {
     return env.Home.getByName(OWNER).fetch(request);
+  }
+
+  const boxOp = BOX_OP_PATH.exec(url.pathname)?.[1];
+
+  if (boxOp !== undefined) {
+    return env.Box.getByName(boxOp).fetch(request);
   }
 
   const file = FILES_PATH.exec(url.pathname);

@@ -1,8 +1,11 @@
 import { Ui } from "../session/state.ts";
+import type { BoxRow } from "./box.ts";
 import { ListFrame } from "./home.ts";
 import type { Row } from "./home.ts";
 
 export type Rows = ReadonlyMap<string, Row>;
+
+export type Boxes = ReadonlyMap<string, BoxRow>;
 
 export const merge = (rows: Rows, row: Row) => {
   const held = rows.get(row.id);
@@ -35,7 +38,24 @@ export const fold = (rows: Rows, frame: ListFrame) =>
   ListFrame.match(frame, {
     row: (changed) => merge(rows, changed.row),
     removed: (removed) => new Map([...rows].filter(([id]) => id !== removed.id)),
+    box: () => rows,
+    boxRemoved: () => rows,
   });
+
+export const mergeBox = (boxes: Boxes, box: BoxRow) => new Map(boxes).set(box.id, box);
+
+export const foldBoxes = (boxes: Boxes, frame: ListFrame) =>
+  ListFrame.match(frame, {
+    row: () => boxes,
+    removed: () => boxes,
+    box: (changed) => mergeBox(boxes, changed.box),
+    boxRemoved: (removed) => new Map([...boxes].filter(([id]) => id !== removed.id)),
+  });
+
+export const boxesFor = (boxes: Boxes, repo: string) =>
+  [...boxes.values()]
+    .filter((box) => box.repo === repo)
+    .toSorted((a, b) => a.name.localeCompare(b.name));
 
 export const firstLine = (text: string) =>
   text.split("\n").find((line) => line.trim() !== "") ?? "";

@@ -18,6 +18,15 @@ import { NewCode, RunnerList } from "../runner/contract.ts";
 import { Instructions, SkillsStatus } from "./skills.ts";
 import { McpServers } from "./mcp.ts";
 import type { AddMcpServer } from "./mcp.ts";
+import {
+  BoxExecResult,
+  BoxFetchResult,
+  BoxRow,
+  BoxServeResult,
+  BoxSqlResult,
+  BoxStatus,
+} from "./box.ts";
+import type { BoxFetchBody, BoxServeBody, CreateBoxBody, UpdateBoxBody } from "./box.ts";
 import type { SkillSource } from "./skills.ts";
 import {
   Changes,
@@ -437,3 +446,143 @@ export const syncMcpServer = async (origin: Origin, name: string) =>
 
 export const removeMcpServer = async (origin: Origin, name: string) =>
   mcp(origin, `/api/mcp/servers/${encodeURIComponent(name)}`, "DELETE");
+
+const boxRowOf = Schema.decodeUnknownOption(Schema.fromJsonString(BoxRow));
+
+const boxStatusOf = Schema.decodeUnknownOption(Schema.fromJsonString(BoxStatus));
+
+const boxExecOf = Schema.decodeUnknownOption(Schema.fromJsonString(BoxExecResult));
+
+const boxServeOf = Schema.decodeUnknownOption(Schema.fromJsonString(BoxServeResult));
+
+const boxFetchOf = Schema.decodeUnknownOption(Schema.fromJsonString(BoxFetchResult));
+
+const boxSqlOf = Schema.decodeUnknownOption(Schema.fromJsonString(BoxSqlResult));
+
+const deletedOf = Schema.decodeUnknownOption(
+  Schema.fromJsonString(Schema.Struct({ deleted: Schema.Boolean })),
+);
+
+export const createBox = async (origin: Origin, input: CreateBoxBody) =>
+  answered(
+    await call(origin, new URL("/api/boxes", origin.base), "POST", JSON.stringify(input)),
+    boxRowOf,
+    "Create box",
+  );
+
+export const updateBox = async (origin: Origin, id: string, input: UpdateBoxBody) =>
+  answered(
+    await call(
+      origin,
+      new URL(`/api/boxes/${encodeURIComponent(id)}`, origin.base),
+      "PATCH",
+      JSON.stringify(input),
+    ),
+    boxRowOf,
+    "Update box",
+  );
+
+export const deleteBox = async (origin: Origin, id: string) =>
+  answered(
+    await call(origin, new URL(`/api/boxes/${encodeURIComponent(id)}`, origin.base), "DELETE"),
+    deletedOf,
+    "Delete box",
+  );
+
+export const boxStatus = async (origin: Origin, id: string) =>
+  answered(
+    await call(origin, new URL(`/api/boxes/${encodeURIComponent(id)}/status`, origin.base), "GET"),
+    boxStatusOf,
+    "Box status",
+  );
+
+export const boxExec = async (origin: Origin, id: string, command: string, cwd?: string) =>
+  answered(
+    await call(
+      origin,
+      new URL(`/api/boxes/${encodeURIComponent(id)}/exec`, origin.base),
+      "POST",
+      JSON.stringify({ command, cwd }),
+    ),
+    boxExecOf,
+    "Box exec",
+  );
+
+export const boxServe = async (origin: Origin, id: string, input: BoxServeBody) =>
+  answered(
+    await call(
+      origin,
+      new URL(`/api/boxes/${encodeURIComponent(id)}/serve`, origin.base),
+      "POST",
+      JSON.stringify(input),
+    ),
+    boxServeOf,
+    "Box serve",
+  );
+
+export const boxStop = async (origin: Origin, id: string, port: number) =>
+  answered(
+    await call(
+      origin,
+      new URL(`/api/boxes/${encodeURIComponent(id)}/stop/${port}`, origin.base),
+      "POST",
+      "{}",
+    ),
+    boxStatusOf,
+    "Box stop",
+  );
+
+export const boxFetch = async (origin: Origin, id: string, input: BoxFetchBody) =>
+  answered(
+    await call(
+      origin,
+      new URL(`/api/boxes/${encodeURIComponent(id)}/fetch`, origin.base),
+      "POST",
+      JSON.stringify(input),
+    ),
+    boxFetchOf,
+    "Box fetch",
+  );
+
+export const boxSql = async (
+  origin: Origin,
+  id: string,
+  sql: string,
+  params: ReadonlyArray<string | number | null> = [],
+) =>
+  answered(
+    await call(
+      origin,
+      new URL(`/api/boxes/${encodeURIComponent(id)}/sql`, origin.base),
+      "POST",
+      JSON.stringify({ sql, params }),
+    ),
+    boxSqlOf,
+    "Box SQL",
+  );
+
+export const boxPreviewLink = async (origin: Origin, id: string, port: number) =>
+  answered(
+    await call(
+      origin,
+      new URL(`/api/boxes/${encodeURIComponent(id)}/preview-link/${port}`, origin.base),
+      "POST",
+      "{}",
+    ),
+    previewLinkOf,
+    "Box preview",
+  );
+
+export const startPreview = async (endpoint: Endpoint, input: BoxServeBody = {}) =>
+  answered(
+    await call(endpoint, sessionUrl(endpoint, "preview-start"), "POST", JSON.stringify(input)),
+    previewLinkOf,
+    "Start preview",
+  );
+
+export const stopPreview = async (endpoint: Endpoint, port: number) =>
+  answered(
+    await call(endpoint, sessionUrl(endpoint, `preview-stop/${port}`), "POST", "{}"),
+    sandboxOf,
+    "Stop preview",
+  );

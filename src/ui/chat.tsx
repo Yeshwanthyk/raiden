@@ -18,6 +18,7 @@ import { Markdown } from "./markdown.tsx";
 import { LostLogin, ModelPicker } from "./model-picker.tsx";
 import { ChecksDot, PrPanel, PrPill, usePr } from "./pr.tsx";
 import { Preview } from "./preview.tsx";
+import { BoxesPanel } from "./box.tsx";
 import { SandboxChip, useSandbox } from "./sandbox.tsx";
 import { markSeen, useSessions } from "./sessions.tsx";
 import type { Picked } from "./tiles.tsx";
@@ -416,7 +417,7 @@ export const Chat = ({ session }: { session: string }) => {
 
   const [note, setNote] = useState<string>();
 
-  const [panel, setPanel] = useState<"changes" | "preview" | "pr">();
+  const [panel, setPanel] = useState<"changes" | "preview" | "pr" | "boxes">();
 
   const [expanded, setExpanded] = useState(false);
 
@@ -641,6 +642,18 @@ export const Chat = ({ session }: { session: string }) => {
             <StatusPill row={row} />
           )}
           {pr === undefined ? null : <PrPill pr={pr} onOpen={() => setPanel("pr")} />}
+          {row === undefined ? null : (
+            <button
+              type="button"
+              className="header-button button pressable"
+              aria-label="Boxes"
+              aria-pressed={panel === "boxes"}
+              onClick={() => setPanel((open) => (open === "boxes" ? undefined : "boxes"))}
+            >
+              <Icon name="columns" size={14} />
+              <span>Boxes</span>
+            </button>
+          )}
           <button
             type="button"
             className="header-button button pressable"
@@ -905,6 +918,18 @@ export const Chat = ({ session }: { session: string }) => {
                 {serving ? <span className="preview-live-dot" aria-hidden="true" /> : null}
                 <span>Preview</span>
               </button>
+              {row === undefined ? null : (
+                <button
+                  type="button"
+                  role="tab"
+                  className="tab"
+                  aria-selected={panel === "boxes"}
+                  onClick={() => setPanel("boxes")}
+                >
+                  <Icon name="columns" size={12} />
+                  <span>Boxes</span>
+                </button>
+              )}
               {prState.loaded.state === "none" ? null : (
                 <button
                   type="button"
@@ -963,11 +988,13 @@ export const Chat = ({ session }: { session: string }) => {
                 <Preview
                   endpoint={endpoint}
                   servers={sandbox.status?.servers}
+                  onSandboxChange={sandbox.setStatus}
                   onStartServer={() =>
                     void sendFeedback("Start the dev server and serve it for live preview.")
                   }
                 />
               ) : null}
+              {panel === "boxes" && row !== undefined ? <BoxesPanel repo={row.repo} /> : null}
             </div>
           </aside>
         )}
