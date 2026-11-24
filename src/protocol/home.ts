@@ -1,4 +1,5 @@
 import { Schema } from "effect";
+import { ModelChoice } from "../providers/contract.ts";
 import { Ui } from "../session/state.ts";
 import { SubmitBody } from "./session.ts";
 
@@ -22,6 +23,7 @@ export const Row = Schema.Struct({
   updated: Schema.Number,
   parent: Schema.optional(Schema.NullOr(Schema.String)),
   kind: Schema.optional(SessionKind),
+  settled: Schema.optional(Schema.Boolean),
 });
 
 export type Row = typeof Row.Type;
@@ -45,6 +47,7 @@ export const CreateSession = Schema.Struct({
   repo: Repo,
   text: SubmitBody.fields.text.check(Schema.isNonEmpty()),
   kind: Schema.optional(Schema.Literals(["session", "captain"])),
+  model: Schema.optional(ModelChoice),
 });
 
 export const Created = Schema.Struct({ id: Schema.String, accepted: Schema.Boolean });

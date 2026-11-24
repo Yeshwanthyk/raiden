@@ -7,22 +7,62 @@ import type { CliFailure } from "./client.ts";
 import { bold, dim, json, red } from "./common.ts";
 import { destroy, init } from "./init.ts";
 import { debug, logs } from "./logs.ts";
+import {
+  create,
+  diff,
+  interrupt,
+  ls,
+  model,
+  models,
+  open,
+  preview,
+  read,
+  retry,
+  sandbox,
+  send,
+  settle,
+  ship,
+  unsettle,
+  watch,
+} from "./sessions.ts";
 import { doctor, login } from "./setup.ts";
 import { skills } from "./skills.ts";
 
 const overview = `${bold("raiden")} — your own coding agent on your Cloudflare account
 
+${bold("Setup")}
   init --name <name>        Deploy raiden: Worker, R2 bucket, Access app for your email
                             (--email, --account, --dry-run, --force; --env <wrangler env>)
   login github              Save your gh token in raiden (--stdin reads a piped token)
   login chatgpt             Sign in to ChatGPT with a device code
   doctor                    Check Access, the Worker, Home, GitHub and models
-  logs                      Tail live Cloudflare Worker and Durable Object logs
-  debug <session>           Inspect a session's phase, sandbox, and SQLite event log
   skills sync               Pull the skills repo into raiden (--repo, --branch, --folder)
   destroy --name <name>     Remove what init made (--force: not made from this machine)
 
-  --json                    JSON output (the default when piped)`;
+${bold("Sessions")}
+  new <repo> <prompt>       Start a session (--model <id|provider/id>, --captain, --id, --key, -w/--watch)
+  ls [--all] [--repo <r>]   List active sessions (--search <text>; --all includes settled & subagents)
+  read <id>                 Read latest messages (--last N, --role user|assistant)
+  watch <id>                Stream live output over WebSocket (--until-settled)
+  send <id> <text>          Send a follow-up message (- reads stdin; --key, -w/--watch)
+  models                    List offered models and whether each provider is unlocked
+  model <id> <model>        Switch a session's model (e.g. gpt-6.1-sol or chatgpt/gpt-6.1-sol)
+  diff <id>                 Show the session's current git diff
+  ship <id>                 Commit, push raiden/<id>, and open/update PR (--key, -w/--watch)
+  retry <id>                Retry a failed clone
+  sandbox <id> [stop|restart]  Inspect, sleep (stop), or restart the session's container
+  preview <id> <port>       Mint a one-time preview URL for a container port
+  interrupt <id>            Abort the current running turn
+  settle <id…> / unsettle <id…>  Archive sessions from default ls, or bring them back
+  open [id]                 Open raiden, or a session, in the browser
+
+${bold("Diagnostics")}
+  logs                      Tail live Cloudflare Worker and Durable Object logs
+  debug <session>           Inspect a session's phase, sandbox, and SQLite event log
+
+  --json                    JSON output (the default when piped)
+
+${dim("An id can be a full session id or any unique 4+ character prefix from raiden ls.")}`;
 
 const help = new Map([
   [
@@ -73,10 +113,117 @@ Removes the Access app guarding the Worker, the Worker with every session, and t
 its files. In a terminal it asks you to type the name. It removes only a raiden this machine set
 up; --force removes one set up elsewhere, or a same-named Worker that is not raiden.`,
   ],
+  [
+    "new",
+    `Usage: raiden new <owner/repo | https://github.com/owner/repo> <prompt | -> [--model <id|provider/id>] [--captain] [--id <id>] [--key <key>] [-w|--watch]
+Starts a new session on the repository with the prompt (- reads stdin).
+--model picks the model before the first turn runs (e.g. gpt-6.1-sol or chatgpt/gpt-6.1-sol).
+--captain creates a captain session. -w/--watch streams the first turn until it settles.`,
+  ],
+  [
+    "ls",
+    `Usage: raiden ls [--all] [--repo <owner/repo>] [--search <text>]
+Lists sessions, newest updated first. Hides settled sessions and subagents unless --all is set.`,
+  ],
+  [
+    "read",
+    `Usage: raiden read <id> [--last N] [--role user|assistant]
+Prints the session status, active model, and last N messages (default 5, max 500).`,
+  ],
+  [
+    "watch",
+    `Usage: raiden watch <id> [--until-settled]
+Streams live transcript updates and tool output from /api/sessions/<id>/live.`,
+  ],
+  [
+    "send",
+    `Usage: raiden send <id> <text | -> [--key <key>] [-w|--watch]
+Sends a message to a session (- reads stdin). -w/--watch streams the turn until it settles.`,
+  ],
+  [
+    "models",
+    `Usage: raiden models
+Lists every model raiden offers and whether its provider is signed in and ready.`,
+  ],
+  [
+    "model",
+    `Usage: raiden model <id> <model|provider/model>
+Switches a session's model. Example: raiden model 3f2a gpt-6.1-sol`,
+  ],
+  [
+    "diff",
+    `Usage: raiden diff <id>
+Prints the session's current git diff against its base commit.`,
+  ],
+  [
+    "ship",
+    `Usage: raiden ship <id> [--key <key>] [-w|--watch]
+Commits workspace changes, pushes raiden/<id>, and opens or updates a GitHub pull request.`,
+  ],
+  [
+    "retry",
+    `Usage: raiden retry <id> [--key <key>]
+Retries cloning a session whose initial clone failed.`,
+  ],
+  [
+    "sandbox",
+    `Usage: raiden sandbox <id> [stop|restart]
+Shows whether the session's container sandbox is awake and lists its dev servers.
+Pass stop to put the container to sleep, or restart to recycle it.`,
+  ],
+  [
+    "preview",
+    `Usage: raiden preview <id> <port>
+Mints and prints a one-time preview URL for a dev server running on <port>.`,
+  ],
+  [
+    "interrupt",
+    `Usage: raiden interrupt <id>
+Aborts the session's currently running turn.`,
+  ],
+  [
+    "settle",
+    `Usage: raiden settle <id…>
+Marks one or more sessions settled so they stay out of default \`raiden ls\` output.`,
+  ],
+  [
+    "unsettle",
+    `Usage: raiden unsettle <id…>
+Marks one or more settled sessions active again.`,
+  ],
+  [
+    "open",
+    `Usage: raiden open [id]
+Opens raiden, or one session, in your default browser.`,
+  ],
 ]);
 
 const root = Command.make("raiden").pipe(
-  Command.withSubcommands([init, login, doctor, logs, debug, skills, destroy]),
+  Command.withSubcommands([
+    init,
+    login,
+    doctor,
+    logs,
+    debug,
+    skills,
+    destroy,
+    create,
+    ls,
+    read,
+    watch,
+    send,
+    models,
+    model,
+    diff,
+    ship,
+    retry,
+    sandbox,
+    preview,
+    interrupt,
+    settle,
+    unsettle,
+    open,
+  ]),
 );
 
 const report = (error: CliFailure) =>

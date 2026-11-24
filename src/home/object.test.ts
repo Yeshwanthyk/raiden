@@ -475,4 +475,86 @@ describe("Home", () => {
 
     expect(status["status"]).toBe("refused");
   });
+
+  it("validates and applies model on create, and refuses locked or unknown models", async () => {
+    const unknown = await SELF.fetch(`${ORIGIN}/api/sessions`, {
+      method: "POST",
+      headers: { "idempotency-key": "model-key-bad" },
+      body: JSON.stringify({
+        id: "model-bad",
+        repo: "acme/web",
+        text: "Hello",
+        model: { provider: "chatgpt", model: "not-a-model" },
+      }),
+    });
+
+    expect(unknown.status).toBe(400);
+    expect(await refusal(unknown)).toBe("BadBody");
+
+    const locked = await SELF.fetch(`${ORIGIN}/api/sessions`, {
+      method: "POST",
+      headers: { "idempotency-key": "model-key-locked" },
+      body: JSON.stringify({
+        id: "model-locked",
+        repo: "acme/web",
+        text: "Hello",
+        model: { provider: "chatgpt", model: "gpt-6.1-sol" },
+      }),
+    });
+
+    expect(locked.status).toBe(409);
+
+    const ok = await SELF.fetch(`${ORIGIN}/api/sessions`, {
+      method: "POST",
+      headers: { "idempotency-key": "model-key-ok" },
+      body: JSON.stringify({
+        id: "model-ok",
+        repo: "acme/web",
+        text: "Hello",
+        model: { provider: "cloudflare", model: "@cf/zai-org/glm-5.3" },
+      }),
+    });
+
+    expect(ok.status).toBe(202);
+
+    const conflict = await SELF.fetch(`${ORIGIN}/api/sessions`, {
+      method: "POST",
+      headers: { "idempotency-key": "model-key-ok" },
+      body: JSON.stringify({
+        id: "model-ok",
+        repo: "acme/web",
+        text: "Hello",
+        model: { provider: "cloudflare", model: "@cf/qwen/qwen3.8-27b" },
+      }),
+    });
+
+    expect(conflict.status).toBe(409);
+    expect(await refusal(conflict)).toBe("Conflict");
+  });
+
+  it("settles and unsettles a session, broadcasts it, and auto-unsettles on active publish", async () => {
+    await seed("settle-1");
+
+    const list = await listen();
+
+    const settled = await SELF.fetch(`${ORIGIN}/api/sessions/settle-1/settle`, {
+      method: "POST",
+    });
+
+    expect(settled.status).toBe(200);
+    expect((await rowIn("settle-1"))?.settled).toBe(true);
+    expect((await list.row((row) => row.id === "settle-1" && row.settled === true)).settled).toBe(
+      true,
+    );
+
+    await home().publish("settle-1", { rev: 1, ui: Ui.cases.running_turn.make({}) });
+    expect((await rowIn("settle-1"))?.settled).toBe(false);
+
+    const missing = await SELF.fetch(`${ORIGIN}/api/sessions/missing-session/settle`, {
+      method: "POST",
+    });
+
+    expect(missing.status).toBe(404);
+    list.socket.close();
+  });
 });

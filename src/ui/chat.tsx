@@ -155,11 +155,25 @@ const Thread = ({
     {!model.busy && model.failure !== undefined ? (
       <div className="notice" data-tone="error">
         <Icon name="alert" size={14} />
-        <span>{model.failure}</span>
+        <span>{cleanFailure(model.failure)}</span>
       </div>
     ) : null}
   </div>
 );
+
+const cleanFailure = (detail: string) => {
+  const lower = detail.toLowerCase();
+
+  if (lower.includes("<html") || lower.includes("<!doctype html")) {
+    if (lower.includes("blocked-icon") || lower.includes("unable to load site")) {
+      return "ChatGPT blocked the Worker request (403 HTML). Retry or switch models.";
+    }
+
+    return "Provider returned an HTML error page instead of a model response.";
+  }
+
+  return detail;
+};
 
 const SHIP_LABEL = { ship: "Ship", update: "Push update" } satisfies Record<
   typeof ShipAction.Type,

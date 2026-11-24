@@ -13,10 +13,14 @@ export { Session } from "./session/object.ts";
 
 export { GithubProxy } from "./github/proxy.ts";
 
+export { Egress } from "./providers/egress.ts";
+
 export { WorkspaceProxy, WorkspaceServiceProxy } from "@cloudflare/computer";
 
 const SESSION_PATH =
-  /^\/api\/sessions\/([A-Za-z0-9_-]{1,64})\/(?:ping|live|messages|changes|ship|retry|model|sandbox|preview-link\/\d{1,5})$/u;
+  /^\/api\/sessions\/([A-Za-z0-9_-]{1,64})\/(?:ping|live|messages|changes|ship|retry|model|sandbox|interrupt|preview-link\/\d{1,5})$/u;
+
+const HOME_SESSION_PATH = /^\/api\/sessions\/([A-Za-z0-9_-]{1,64})\/(?:settle|unsettle)$/u;
 
 const SESSION_DEBUG_PATH = /^\/api\/sessions\/([A-Za-z0-9_-]{1,64})\/debug$/u;
 
@@ -64,6 +68,7 @@ const route = (request: Request, env: Env, url: URL) => {
 
   if (
     HOME_PATHS.has(url.pathname) ||
+    HOME_SESSION_PATH.test(url.pathname) ||
     (url.pathname === SECRETS_SCAN && Option.exists(stageOf(env), devOnly))
   ) {
     return env.Home.getByName(OWNER).fetch(request);

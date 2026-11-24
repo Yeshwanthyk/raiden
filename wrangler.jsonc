@@ -14,9 +14,13 @@
     "bindings": [
       { "name": "Session", "class_name": "Session" },
       { "name": "Home", "class_name": "Home" },
+      { "name": "Egress", "class_name": "Egress" },
     ],
   },
-  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Session", "Home"] }],
+  "migrations": [
+    { "tag": "v1", "new_sqlite_classes": ["Session", "Home"] },
+    { "tag": "v2", "new_sqlite_classes": ["Egress"] },
+  ],
   "ai": { "binding": "AI", "remote": true },
   "worker_loaders": [{ "binding": "LOADER" }],
   "browser": { "binding": "BROWSER", "remote": true },
@@ -45,12 +49,22 @@
         "bindings": [
           { "name": "Session", "class_name": "Session" },
           { "name": "Home", "class_name": "Home" },
+          { "name": "Egress", "class_name": "Egress" },
         ],
       },
       "worker_loaders": [{ "binding": "LOADER" }],
       "containers": [
         {
           "class_name": "Session",
+          "scheduling_policy": "durable_object",
+          "images": {
+            "app": {
+              "image": "registry.cloudflare.com/raiden/sandbox@sha256:1d4ccde091d3e279f59db3da9f06b5cd9b70104d4cb3270949d4a19f76244fff",
+            },
+          },
+        },
+        {
+          "class_name": "Egress",
           "scheduling_policy": "durable_object",
           "images": {
             "app": {

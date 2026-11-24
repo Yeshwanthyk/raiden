@@ -19,6 +19,7 @@ import { transcript } from "../protocol/conversation.ts";
 import type { Transcript } from "../protocol/conversation.ts";
 import { IdempotencyKey, SubmitBody } from "../protocol/session.ts";
 import { providers } from "../providers/catalog.ts";
+import { chatgptFrom } from "../providers/egress.ts";
 import { DEFAULT_MODEL, ModelChoice, nameOf, offered, unlocked } from "../providers/contract.ts";
 import type { Changes, FrameOps, SandboxStatus, SessionDebug } from "../protocol/session.ts";
 import { decide, fold, owed, publish, reconcile, view } from "./fold.ts";
@@ -242,7 +243,12 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
 
       models.setProvider(this.#ai.provider);
 
-      for (const provider of providers(async (id) => this.env.Home.getByName(OWNER).modelKey(id))) {
+      const cloud = "Egress" in this.env ? chatgptFrom(this.env.Egress) : undefined;
+
+      for (const provider of providers(
+        async (id) => this.env.Home.getByName(OWNER).modelKey(id),
+        cloud,
+      )) {
         models.setProvider(provider);
       }
 
@@ -451,11 +457,15 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
     return row?.parent ?? null;
   }
 
-  async begin(repo: string, text: string, key: string, parent?: string) {
+  async begin(repo: string, text: string, key: string, parent?: string, model?: ModelChoice) {
     await this.#lifecycle.start();
 
     if (parent !== undefined && parent !== "") {
       this.ctx.storage.sql.exec("INSERT OR REPLACE INTO meta (slot, parent) VALUES (0, ?)", parent);
+    }
+
+    if (model !== undefined && Phase.guards.new(this.#log.state().phase)) {
+      await this.#harness.session().setModel({ provider: model.provider, id: model.model });
     }
 
     const id = this.ctx.id.name ?? "";
@@ -1251,6 +1261,15 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
     } satisfies SandboxStatus;
   }
 
+  async #interrupt() {
+    await this.#harness
+      .session()
+      .abort()
+      .catch(() => undefined);
+
+    return Response.json({ ok: true });
+  }
+
   #debug() {
     const state = this.#log.state();
 
@@ -1310,6 +1329,10 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
 
     if (url.pathname.endsWith("/retry") && post) {
       return this.#command(request, (key) => Command.cases.retry_clone.make({ key }));
+    }
+
+    if (url.pathname.endsWith("/interrupt") && post) {
+      return this.#interrupt();
     }
 
     if (url.pathname.endsWith("/model") && request.method === "PUT") {

@@ -28,8 +28,16 @@ import {
   RENEW_BEFORE_MS,
 } from "../providers/chatgpt.ts";
 import type { ChatGptLogin, Fetch } from "../providers/chatgpt.ts";
-import { KeyBody, Login, Vendor, VERIFICATION_URL } from "../providers/contract.ts";
-import type { ModelsStatus } from "../providers/contract.ts";
+import {
+  KeyBody,
+  Login,
+  nameOf,
+  offered,
+  unlocked,
+  Vendor,
+  VERIFICATION_URL,
+} from "../providers/contract.ts";
+import type { ModelChoice, ModelsStatus } from "../providers/contract.ts";
 import { checkToken, openVault } from "./vault.ts";
 import { listRepos } from "../github/repos.ts";
 import { Instructions, SkillSource } from "../protocol/skills.ts";
@@ -39,9 +47,23 @@ export const OWNER = "owner";
 
 export const LIST_READ_ONLY = "The session list is read-only.";
 
-const rowOf = Schema.decodeUnknownOption(
-  Schema.Struct({ ...Row.fields, ui: Schema.fromJsonString(Ui) }),
+const dbRowOf = Schema.decodeUnknownOption(
+  Schema.Struct({
+    ...Row.fields,
+    ui: Schema.fromJsonString(Ui),
+    settled: Schema.optional(Schema.NullOr(Schema.Union([Schema.Boolean, Schema.Number]))),
+  }),
 );
+
+const rowOf = (raw: Readonly<Record<string, SqlStorageValue>>) =>
+  Option.map(
+    dbRowOf(raw),
+    (row) =>
+      ({
+        ...row,
+        settled: row.settled === true || row.settled === 1,
+      }) satisfies Row,
+  );
 
 const repoOf = Schema.decodeUnknownOption(Schema.Struct({ repo: Schema.String }));
 
@@ -51,10 +73,12 @@ const createOf = Schema.decodeUnknownOption(
 
 const PROMPT_CHARS = 120;
 
-export const digest = async (repo: string, text: string) => {
+export const digest = async (repo: string, text: string, model?: ModelChoice) => {
+  const payload = model === undefined ? [repo, text] : [repo, text, model.provider, model.model];
+
   const bytes = await crypto.subtle.digest(
     "SHA-256",
-    new TextEncoder().encode(JSON.stringify([repo, text])),
+    new TextEncoder().encode(JSON.stringify(payload)),
   );
 
   return [...new Uint8Array(bytes)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
@@ -71,6 +95,8 @@ const keyBodyOf = Schema.decodeUnknownOption(Schema.fromJsonString(KeyBody));
 const vendorOf = Schema.decodeUnknownOption(Vendor);
 
 const KEY_PATH = /^\/api\/models\/keys\/([a-z-]+)$/u;
+
+const SETTLE_PATH = /^\/api\/sessions\/([A-Za-z0-9_-]{1,64})\/(settle|unsettle)$/u;
 
 const EXPIRED = "The code expired before it was entered. Start again.";
 
@@ -99,7 +125,7 @@ export class Home extends DurableObject<Env> {
     super(ctx, env);
     ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS projects (repo TEXT PRIMARY KEY)");
     ctx.storage.sql.exec(
-      "CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, repo TEXT NOT NULL, prompt TEXT NOT NULL, title TEXT, rev INTEGER NOT NULL, ui TEXT NOT NULL, updated INTEGER NOT NULL, parent TEXT, kind TEXT NOT NULL DEFAULT 'session')",
+      "CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, repo TEXT NOT NULL, prompt TEXT NOT NULL, title TEXT, rev INTEGER NOT NULL, ui TEXT NOT NULL, updated INTEGER NOT NULL, parent TEXT, kind TEXT NOT NULL DEFAULT 'session', settled INTEGER NOT NULL DEFAULT 0)",
     );
     ctx.storage.sql.exec(
       "CREATE TABLE IF NOT EXISTS creates (id TEXT PRIMARY KEY, key TEXT NOT NULL UNIQUE, body TEXT NOT NULL)",
@@ -119,6 +145,10 @@ export class Home extends DurableObject<Env> {
     if (!cols.has("kind")) {
       ctx.storage.sql.exec("ALTER TABLE sessions ADD COLUMN kind TEXT NOT NULL DEFAULT 'session'");
     }
+
+    if (!cols.has("settled")) {
+      ctx.storage.sql.exec("ALTER TABLE sessions ADD COLUMN settled INTEGER NOT NULL DEFAULT 0");
+    }
   }
 
   #row(id: string) {
@@ -132,7 +162,7 @@ export class Home extends DurableObject<Env> {
 
   #write(row: Row) {
     this.ctx.storage.sql.exec(
-      "INSERT OR REPLACE INTO sessions (id, repo, prompt, title, rev, ui, updated, parent, kind) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      "INSERT OR REPLACE INTO sessions (id, repo, prompt, title, rev, ui, updated, parent, kind, settled) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
       row.id,
       row.repo,
       row.prompt,
@@ -142,6 +172,7 @@ export class Home extends DurableObject<Env> {
       row.updated,
       row.parent ?? null,
       row.kind ?? "session",
+      row.settled === true ? 1 : 0,
     );
   }
 
@@ -192,9 +223,22 @@ export class Home extends DurableObject<Env> {
       return answer(new BadBody());
     }
 
-    const { id, repo, text, kind } = body.value;
+    const { id, repo, text, kind, model } = body.value;
 
-    const hash = await digest(repo, text);
+    if (model !== undefined) {
+      if (!offered(model.provider, model.model)) {
+        return answer(new BadBody());
+      }
+
+      if (!unlocked(this.models(), model.provider)) {
+        return Response.json(
+          { error: `${nameOf(model.provider)} isn't signed in. Add it in Settings first.` },
+          { status: 409 },
+        );
+      }
+    }
+
+    const hash = await digest(repo, text, model);
 
     const stored = this.#createFor(id, key.value);
 
@@ -209,6 +253,7 @@ export class Home extends DurableObject<Env> {
         updated: Date.now(),
         parent: null,
         kind: kind ?? "session",
+        settled: false,
       } satisfies Row;
 
       this.ctx.storage.sql.exec("INSERT OR IGNORE INTO projects (repo) VALUES (?)", repo);
@@ -224,7 +269,13 @@ export class Home extends DurableObject<Env> {
       return answer(new Conflict({ id }));
     }
 
-    const receipt = await this.env.Session.getByName(id).begin(repo, text, key.value);
+    const receipt = await this.env.Session.getByName(id).begin(
+      repo,
+      text,
+      key.value,
+      undefined,
+      model,
+    );
 
     return Response.json({ id, accepted: receipt.accepted }, { status: 202 });
   }
@@ -312,7 +363,18 @@ export class Home extends DurableObject<Env> {
     }
 
     if (keep({ rev: stored.rev, ui: stored.ui }, incoming) === incoming) {
-      const row = { ...stored, rev: incoming.rev, ui: incoming.ui, updated: Date.now() };
+      const active =
+        Ui.guards.running_turn(incoming.ui) ||
+        Ui.guards.running_command(incoming.ui) ||
+        Ui.guards.cloning(incoming.ui);
+
+      const row = {
+        ...stored,
+        rev: incoming.rev,
+        ui: incoming.ui,
+        updated: Date.now(),
+        settled: active ? false : stored.settled,
+      };
 
       this.#write(row);
       this.#broadcast(row);
@@ -630,6 +692,21 @@ export class Home extends DurableObject<Env> {
     return written > 0;
   }
 
+  #settle(id: string, settled: boolean) {
+    const stored = this.#row(id);
+
+    if (stored === undefined) {
+      return Response.json({ error: "Session not found." }, { status: 404 });
+    }
+
+    const row = { ...stored, settled } satisfies Row;
+
+    this.#write(row);
+    this.#broadcast(row);
+
+    return Response.json(row);
+  }
+
   override async fetch(request: Request) {
     const { pathname } = new URL(request.url);
 
@@ -693,6 +770,12 @@ export class Home extends DurableObject<Env> {
 
     if (pathname === "/api/sessions" && request.method === "POST") {
       return this.#create(request);
+    }
+
+    const settleMatch = SETTLE_PATH.exec(pathname);
+
+    if (settleMatch !== null && request.method === "POST") {
+      return this.#settle(settleMatch[1] ?? "", settleMatch[2] === "settle");
     }
 
     return Response.json({ error: "Not found." }, { status: 404 });

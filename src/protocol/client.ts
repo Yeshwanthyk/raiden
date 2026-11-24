@@ -7,6 +7,7 @@ import {
   Listing,
   Refused,
   RepoPage,
+  Row,
   ScanAnswer,
   SECRETS_SCAN,
   VaultStatus,
@@ -80,6 +81,12 @@ const skillsOf = Schema.decodeUnknownOption(Schema.fromJsonString(SkillsStatus))
 const instructionsOf = Schema.decodeUnknownOption(Schema.fromJsonString(Instructions));
 
 const choiceOf = Schema.decodeUnknownOption(Schema.fromJsonString(ModelChoice));
+
+const rowOf = Schema.decodeUnknownOption(Schema.fromJsonString(Row));
+
+const okOf = Schema.decodeUnknownOption(
+  Schema.fromJsonString(Schema.Struct({ ok: Schema.Boolean })),
+);
 
 export const decodeFrame = Schema.decodeUnknownOption(Schema.fromJsonString(LiveFrame));
 
@@ -187,6 +194,20 @@ export const ship = (endpoint: Endpoint, key: string) =>
 
 export const retryClone = (endpoint: Endpoint, key: string) =>
   command(endpoint, sessionUrl(endpoint, "retry"), key, "{}", receiptOf);
+
+export const interrupt = async (endpoint: Endpoint) =>
+  answered(
+    await call(endpoint, sessionUrl(endpoint, "interrupt"), "POST", "{}"),
+    okOf,
+    "Interrupt",
+  );
+
+export const settle = async (endpoint: Endpoint, settled: boolean) =>
+  answered(
+    await call(endpoint, sessionUrl(endpoint, settled ? "settle" : "unsettle"), "POST", "{}"),
+    rowOf,
+    settled ? "Settle" : "Unsettle",
+  );
 
 export const changes = async (endpoint: Endpoint) => {
   const response = await fetch(sessionUrl(endpoint, "changes"), {

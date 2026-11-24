@@ -1,7 +1,7 @@
 import { openAICodexResponsesApi } from "@earendil-works/pi-ai/api/openai-codex-responses.lazy";
 import { createModels, createProvider } from "@earendil-works/pi-ai/models";
 import type { Provider } from "@earendil-works/pi-ai/models";
-import type { ProviderStreams } from "@earendil-works/pi-ai";
+import type { FetchFunction, ProviderStreams } from "@earendil-works/pi-ai";
 import { anthropicProvider } from "@earendil-works/pi-ai/providers/anthropic";
 import { OPENAI_CODEX_MODELS } from "@earendil-works/pi-ai/providers/openai-codex.models";
 import { opencodeGoProvider } from "@earendil-works/pi-ai/providers/opencode-go";
@@ -87,15 +87,42 @@ const keyed = (provider: Provider, name: string, resolve: Resolve) =>
     },
   }) satisfies Provider;
 
-const sse = (api: ProviderStreams) =>
+export const viaCloudWhenTurnedAway = (direct: FetchFunction, cloud: FetchFunction | undefined) => {
+  if (cloud === undefined) {
+    return direct;
+  }
+
+  return (async (input, init) => {
+    const first = await direct(input, init);
+
+    const html = first.headers.get("content-type")?.includes("text/html") === true;
+
+    if (first.status !== 403 || !html) {
+      return first;
+    }
+
+    try {
+      const again = await cloud(input, init);
+
+      await first.body?.cancel();
+
+      return again;
+    } catch {
+      return first;
+    }
+  }) satisfies FetchFunction;
+};
+
+const sse = (api: ProviderStreams, customFetch: FetchFunction) =>
   ({
     ...api,
-    stream: (model, context, given) => api.stream(model, context, { ...given, transport: "sse" }),
+    stream: (model, context, given) =>
+      api.stream(model, context, { ...given, transport: "sse", fetch: customFetch }),
     streamSimple: (model, context, given) =>
-      api.streamSimple(model, context, { ...given, transport: "sse" }),
+      api.streamSimple(model, context, { ...given, transport: "sse", fetch: customFetch }),
   }) satisfies ProviderStreams;
 
-export const chatgpt = (resolve: Resolve) =>
+export const chatgpt = (resolve: Resolve, cloud?: FetchFunction) =>
   keyed(
     createProvider({
       id: "chatgpt",
@@ -106,7 +133,10 @@ export const chatgpt = (resolve: Resolve) =>
         ...model,
         provider: "chatgpt",
       })),
-      api: sse(openAICodexResponsesApi()),
+      api: sse(
+        openAICodexResponsesApi(),
+        viaCloudWhenTurnedAway((input, init) => fetch(input, init), cloud),
+      ),
     }),
     "ChatGPT sign-in",
     resolve,
@@ -115,8 +145,11 @@ export const chatgpt = (resolve: Resolve) =>
 export const vendor = (id: Vendor, resolve: Resolve) =>
   keyed(VENDORS[id].provider(), `${VENDORS[id].name} API key`, resolve);
 
-export const providers = (resolve: (provider: string) => Promise<string | null>) => [
-  chatgpt(async () => resolve("chatgpt")),
+export const providers = (
+  resolve: (provider: string) => Promise<string | null>,
+  cloud?: FetchFunction,
+) => [
+  chatgpt(async () => resolve("chatgpt"), cloud),
   vendor("anthropic", async () => resolve("anthropic")),
   vendor("opencode-go", async () => resolve("opencode-go")),
 ];
