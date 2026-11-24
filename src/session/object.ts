@@ -11,9 +11,17 @@ import { Lifecycle } from "agents/lifecycle";
 import type { LifecycleJob, LifecycleJobContext } from "agents/lifecycle";
 import { createAI } from "agents/models/pi-ai";
 import { Data, Match, Option, Schema } from "effect";
+import { createBrowseTool } from "../browse/browse.ts";
 import { createScreenshotTool, publicTarget } from "../browse/screenshot.ts";
 import { userInput } from "../files/fit.ts";
-import { copyFiles, originals, readFile, saveScreenshot, screenshotFile } from "../files/store.ts";
+import {
+  callFile,
+  copyFiles,
+  originals,
+  readFile,
+  saveCapture,
+  saveScreenshot,
+} from "../files/store.ts";
 import { branchOf } from "../github/proxy.ts";
 import type { Answered } from "../github/pull.ts";
 import { OWNER } from "../home/object.ts";
@@ -412,9 +420,16 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
           createScreenshotTool({
             browser: env.BROWSER,
             target: publicTarget,
-            fileFor: async (callId) => screenshotFile(ctx.id.name ?? "", callId),
+            fileFor: async (callId) => callFile(ctx.id.name ?? "", callId),
             load: async (file) => readFile(env.FILES, ctx.id.name ?? "", file),
             save: async (file, png) => saveScreenshot(env.FILES, ctx.id.name ?? "", file, png),
+            processor: this.#images,
+          }),
+          createBrowseTool({
+            browser: env.BROWSER,
+            preview: async (port, path) => this.#previewFor(port, path),
+            fileFor: async (callId) => callFile(ctx.id.name ?? "", callId),
+            save: async (file, capture) => saveCapture(env.FILES, ctx.id.name ?? "", file, capture),
             processor: this.#images,
           }),
           ...this.#execs.tools,
@@ -1542,6 +1557,14 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
         expires,
       ).rowsWritten > 0
     );
+  }
+
+  async #previewFor(port: number, path: string) {
+    const origin = previewOrigin(this.env);
+
+    return Option.isNone(origin)
+      ? undefined
+      : previewLink(origin.value, this.ctx.id.name ?? "", port, Date.now(), path);
   }
 
   async #previewLink(port: string) {

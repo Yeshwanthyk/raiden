@@ -52,6 +52,12 @@ export class StoreFailed
   }
 }
 
+export type Capture = {
+  readonly bytes: Uint8Array;
+  readonly type: "image/png" | "video/webm";
+  readonly name: string;
+};
+
 export const keyOf = (session: string, file: string) => `sessions/${session}/${file}`;
 
 const fileId = () =>
@@ -257,7 +263,7 @@ export const originals = async (
   return kept.length === files.length ? kept : undefined;
 };
 
-export const screenshotFile = async (session: string, callId: string) =>
+export const callFile = async (session: string, callId: string) =>
   Array.from(
     new Uint8Array(
       await crypto.subtle.digest("SHA-256", new TextEncoder().encode(`${session}\n${callId}`)),
@@ -271,17 +277,24 @@ export const readFile = async (bucket: R2Bucket, session: string, file: string) 
   return object === null ? undefined : new Uint8Array(await object.arrayBuffer());
 };
 
+export const saveCapture = async (
+  bucket: R2Bucket,
+  session: string,
+  file: string,
+  capture: Capture,
+) => {
+  await bucket.put(keyOf(session, file), capture.bytes, {
+    httpMetadata: { contentType: capture.type },
+    customMetadata: { name: capture.name },
+  });
+};
+
 export const saveScreenshot = async (
   bucket: R2Bucket,
   session: string,
   file: string,
   png: Uint8Array,
-) => {
-  await bucket.put(keyOf(session, file), png, {
-    httpMetadata: { contentType: "image/png" },
-    customMetadata: { name: "screenshot.png" },
-  });
-};
+) => saveCapture(bucket, session, file, { bytes: png, type: "image/png", name: "screenshot.png" });
 
 export const copyFiles = async (bucket: R2Bucket, from: string, to: string) => {
   const prefix = keyOf(from, "");
