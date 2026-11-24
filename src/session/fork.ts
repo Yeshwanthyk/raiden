@@ -10,11 +10,9 @@ import type {
   EntryRecord,
   Tx,
 } from "@earendil-works/pi-durable";
-import { ROOT } from "./root.ts";
+import { ROOT, unkept } from "./root.ts";
 
 const PAGE = 500;
-
-const SKIPPED = new Set(["node_modules"]);
 
 const PERMISSIONS = 0o777;
 
@@ -52,7 +50,7 @@ export const copyTree = async (source: Source, target: Target) => {
       if (entry.isSymbolicLink) {
         await target.symlink(await source.readlink(path), path);
         copied += 1;
-      } else if (entry.isDirectory && !SKIPPED.has(entry.name)) {
+      } else if (entry.isDirectory && !unkept(entry.name)) {
         await target.mkdir(path, { recursive: true });
         pending.push(path);
       } else if (entry.isFile) {

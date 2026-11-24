@@ -1,9 +1,9 @@
 import { Workspace } from "@cloudflare/computer";
 import type { WorkspaceRegisteredBackend } from "@cloudflare/computer";
-import { createGitClient } from "@cloudflare/computer/git";
 import { createPiTools } from "@cloudflare/computer/tools/pi-ai";
 import type { ToolRegistration } from "@earendil-works/pi-durable";
-import { ROOT } from "./root.ts";
+import { ROOT, UNKEPT } from "./root.ts";
+import { projectGit } from "./tree.ts";
 
 export { ROOT } from "./root.ts";
 
@@ -15,7 +15,7 @@ const LOCKED = [
   { type: "text", text: "The workspace is locked while a ship commits or a fork copies it." },
 ] as const;
 
-export const UNSYNCED = ["**/node_modules", "**/.pnpm-store"];
+export const UNSYNCED = UNKEPT.map((name) => `**/${name}`);
 
 export const openWorkspace = (
   storage: DurableObjectStorage,
@@ -28,7 +28,7 @@ export const openWorkspace = (
       sql: { exec: (query, ...bindings) => storage.sql.exec(query, ...bindings) },
       transactionSync: (closure) => storage.transactionSync(closure),
     },
-    git: createGitClient({ fetch: fetcher }),
+    git: projectGit(fetcher),
   });
 
 export const piTools = (workspace: Workspace) =>

@@ -224,6 +224,53 @@ describe("Session", () => {
     });
   });
 
+  it("frees a session stuck on a command that filled its tree with a package store", async () => {
+    const stub = env.Session.getByName("stuck-store");
+
+    await ready("stuck-store", "clean");
+    await runInDurableObject(stub, async (_, state) => {
+      const workspace = openWorkspace(state.storage, fetch);
+
+      await workspace.fs.mkdir(`${ROOT}/.pnpm-store/v10/files`, { recursive: true });
+      await workspace.fs.writeFile(`${ROOT}/.pnpm-store/v10/files/00`, "package\n");
+
+      const events = [
+        Event.cases.exec_started.make({ exec: "exec-1", command: "pnpm install" }),
+        ...Array.from({ length: 16 }, () => [
+          Event.cases.woke.make({ busy: true }),
+          Event.cases.exec_settling.make({ exec: "exec-1" }),
+        ]).flat(),
+      ];
+
+      for (const event of events) {
+        state.storage.sql.exec(
+          "INSERT INTO events (at, src, kind, op, data) VALUES (?, 'seed', ?, NULL, ?)",
+          Date.now(),
+          event._tag,
+          JSON.stringify(event),
+        );
+      }
+    });
+    await evictDurableObject(stub);
+    await ping("stuck-store");
+
+    await expect
+      .poll(() =>
+        runInDurableObject(stub, (_, state) =>
+          state.storage.sql
+            .exec("SELECT kind FROM events ORDER BY seq DESC LIMIT 2")
+            .toArray()
+            .map((row) => row.kind),
+        ),
+      )
+      .toStrictEqual(["recovered", "exec_ended"]);
+
+    expect(await said(await ship("stuck-store", "stuck-store-1"))).toStrictEqual({
+      status: 409,
+      body: { error: "no_changes" },
+    });
+  });
+
   it("refuses a submit before the repository is cloned", async () => {
     const response = await post(
       "iota",

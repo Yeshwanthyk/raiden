@@ -4,7 +4,7 @@ import { Base64, Hex } from "effect/encoding";
 import { CHUNK_BYTES, Down, kept, Relay, relative, relayOf } from "../runner/contract.ts";
 import type { ExecFrame, FileEntry, FilePart } from "../runner/contract.ts";
 import type { Box, RunEvent } from "./exec.ts";
-import { ROOT } from "./root.ts";
+import { ROOT, UNKEPT } from "./root.ts";
 
 export type RunnerLink = {
   readonly exec: (frame: ExecFrame) => Promise<ReadableStream<Uint8Array> | null>;
@@ -29,7 +29,7 @@ type Flight = {
   bad: boolean;
 };
 
-const EXCLUDE = [".git", "node_modules", "**/.git", "**/node_modules"];
+const EXCLUDE = [".git", ...UNKEPT].flatMap((name) => [name, `**/${name}`]);
 
 const bytesOf = async (workspace: Workspace, path: string) =>
   new Uint8Array(await new Response(await workspace.fs.readFile(path)).arrayBuffer());

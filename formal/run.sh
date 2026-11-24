@@ -6,9 +6,10 @@ out="$root/work/formal"
 mkdir -p "$out"
 cd "$here"
 python3 tla_chart.py run Sync.tla --config SyncBefore.cfg --fix Sync.cfg --chart tool --viz chart.viz -o "$out/chart.checked.viz"
-for before in SyncChain SyncAbort; do
+python3 tla_chart.py run Recovery.tla --config RecoveryBefore.cfg --fix Recovery.cfg --chart wake --viz recovery.viz -o "$out/recovery.checked.viz"
+for before in SyncChain SyncAbort RecoveryWhole RecoveryEarly; do
   code=0
-  python3 tla_chart.py run Sync.tla --config "$before.cfg" > "$out/$before.txt" || code=$?
+  python3 tla_chart.py run "${before%?????}.tla" --config "$before.cfg" > "$out/$before.txt" || code=$?
   if [ "$code" -ne 1 ]; then
     cat "$out/$before.txt"
     echo "$before.cfg: expected a broken rule (exit 1), got exit $code"
@@ -24,8 +25,8 @@ mutant() {
   local name="$1" from="$2" to="$3" count="$4"
   local dir="$out/mutant-$name"
   rm -rf "$dir"
-  mkdir -p "$dir/formal" "$dir/src"
-  cp -R "$root/src/session" "$dir/src/"
+  mkdir -p "$dir/formal"
+  cp -R "$root/src" "$dir/"
   cp conform.ts "$dir/formal/"
   python3 - "$dir/src/session/exec.ts" "$from" "$to" "$count" <<'PY'
 import sys

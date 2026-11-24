@@ -1,8 +1,11 @@
 import type { Workspace } from "@cloudflare/computer";
 import type { ShipFailure } from "./state.ts";
+import { projectTree } from "./tree.ts";
 import { ROOT } from "./workspace.ts";
 
 const AUTHOR = { name: "raiden", email: "raiden@users.noreply.github.com" };
+
+const BATCH = 200;
 
 const remote = (repo: string) => `https://github.com/${repo}.git`;
 
@@ -27,13 +30,29 @@ export const clone = async (workspace: Workspace, repo: string, branch: string) 
   }
 };
 
+const changesIn = async (workspace: Workspace) => {
+  const tree = await projectTree(workspace);
+
+  try {
+    const status = await tree.git.status({ dir: ROOT });
+
+    return { status, full: tree.full() };
+  } catch (error) {
+    if (!tree.full()) {
+      throw error;
+    }
+
+    return { status: [], full: true };
+  }
+};
+
 export const inspect = async (workspace: Workspace, base: string) => {
   try {
-    const status = await workspace.git.status({ dir: ROOT });
+    const { status, full } = await changesIn(workspace);
 
     const head = await workspace.git.revParse({ dir: ROOT, ref: "HEAD" });
 
-    return { changes: status.length > 0, ahead: head !== base };
+    return { changes: full || status.length > 0, ahead: head !== base };
   } catch {
     return { changes: false, ahead: false };
   }
@@ -41,7 +60,11 @@ export const inspect = async (workspace: Workspace, base: string) => {
 
 export const diff = async (workspace: Workspace, base: string) => {
   try {
-    return await workspace.git.diff({ dir: ROOT, ref: base });
+    const tree = await projectTree(workspace);
+
+    const text = await tree.git.diff({ dir: ROOT, ref: base });
+
+    return tree.full() ? "" : text;
   } catch {
     return "";
   }
@@ -57,12 +80,32 @@ const failure = (text: string) => {
   return reason;
 };
 
+const stage = async (workspace: Workspace, status: ReadonlyArray<{ readonly path: string }>) => {
+  for (let at = 0; at < status.length; at += BATCH) {
+    const present: Array<string> = [];
+    const gone: Array<string> = [];
+
+    for (const { path } of status.slice(at, at + BATCH)) {
+      const stat = await workspace.fs.lstat(`${ROOT}/${path}`).catch(() => undefined);
+
+      (stat === undefined || stat.isDirectory ? gone : present).push(path);
+    }
+
+    await workspace.git.rm({ dir: ROOT, paths: gone });
+    await workspace.git.add({ dir: ROOT, paths: present });
+  }
+};
+
 export const commit = async (workspace: Workspace, base: string, message: string) => {
   try {
-    const status = await workspace.git.status({ dir: ROOT });
+    const { status, full } = await changesIn(workspace);
+
+    if (full) {
+      return { ok: false, reason: "too_many_files" } as const;
+    }
 
     if (status.length > 0) {
-      await workspace.git.add({ dir: ROOT, paths: [], all: true });
+      await stage(workspace, status);
 
       const made = await workspace.git.commit({ dir: ROOT, message, author: AUTHOR });
 
