@@ -137,6 +137,7 @@ type Forking = {
 const runnerRowOf = Schema.decodeUnknownOption(
   Schema.Struct({ runner: Schema.NullOr(Schema.String) }),
 );
+
 const childIdOf = async (parentId: string, callId: string, index: number) => {
   const bytes = await crypto.subtle.digest(
     "SHA-256",
@@ -328,6 +329,7 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
     if (runner !== null) {
       this.#execs = this.#execsFor(runner);
     }
+
     const writable = () => Decision.guards.go(this.#decide(Command.cases.write.make({})));
 
     const skills = {

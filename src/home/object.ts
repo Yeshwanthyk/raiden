@@ -154,6 +154,7 @@ export class Home extends DurableObject<Env> {
     if (!cols.has("kind")) {
       ctx.storage.sql.exec("ALTER TABLE sessions ADD COLUMN kind TEXT NOT NULL DEFAULT 'session'");
     }
+
     if (!cols.has("settled")) {
       ctx.storage.sql.exec("ALTER TABLE sessions ADD COLUMN settled INTEGER NOT NULL DEFAULT 0");
     }
@@ -441,6 +442,7 @@ export class Home extends DurableObject<Env> {
       text,
       key,
       parentId,
+      undefined,
       this.#row(childId)?.runner ?? undefined,
     );
 
