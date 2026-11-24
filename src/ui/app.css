@@ -630,20 +630,13 @@ kbd {
 .brand-mark {
   flex: none;
   display: block;
-  color: #f6f6f4;
+  border-radius: 5.5px;
+  object-fit: cover;
+  background: #161412;
+  box-shadow: 0 0 0 1px var(--line-strong);
 }
 
-.brand-mark rect {
-  fill: #141413;
-  stroke: var(--line-strong);
-  stroke-width: 1;
-}
-
-:root[data-theme="dark"] .brand-mark rect {
-  fill: #1f1f1d;
-}
-
-.brand-mark[data-working] .brand-bolt {
+.brand-mark[data-working] {
   animation: brand-pulse 2.4s ease-in-out infinite;
 }
 
@@ -762,47 +755,10 @@ kbd {
   view-transition-class: captain;
   flex: none;
   display: block;
-  color: #fffaf2;
-}
-
-.avatar-tile {
-  fill: color-mix(in srgb, var(--avatar) calc(100% - var(--avatar-dim)), #000);
-}
-
-.avatar-fill {
-  fill: currentColor;
-}
-
-.captain-avatar[data-palette="coral"] {
-  --avatar: #dd6747;
-}
-
-.captain-avatar[data-palette="tide"] {
-  --avatar: #2f74cf;
-}
-
-.captain-avatar[data-palette="kelp"] {
-  --avatar: #2b8a63;
-}
-
-.captain-avatar[data-palette="amber"] {
-  --avatar: #c9861f;
-}
-
-.captain-avatar[data-palette="plum"] {
-  --avatar: #8353bf;
-}
-
-.captain-avatar[data-palette="slate"] {
-  --avatar: #536078;
-}
-
-.captain-avatar[data-palette="rose"] {
-  --avatar: #cf4f79;
-}
-
-.captain-avatar[data-palette="lagoon"] {
-  --avatar: #1b8794;
+  border-radius: 11px;
+  object-fit: cover;
+  background: #161412;
+  box-shadow: 0 0 0 1px var(--line);
 }
 
 .captain-text {
@@ -1868,8 +1824,8 @@ kbd {
   backdrop-filter: blur(14px);
 }
 
-.title-pill > .captain-avatar .avatar-tile {
-  rx: 14px;
+.title-pill > .captain-avatar {
+  border-radius: 999px;
 }
 
 .title-pill:has(.tier-badge) {

@@ -129,19 +129,14 @@ export const Spinner = ({ size = 13 }: { size?: number }) => (
 );
 
 export const BrandMark = ({ working }: { working: boolean }) => (
-  <svg
+  <img
     className="brand-mark"
     data-working={working || undefined}
-    viewBox="0 0 20 20"
-    width="20"
-    height="20"
+    src="/icon-192.png"
+    width={20}
+    height={20}
+    alt=""
     aria-hidden="true"
-  >
-    <rect width="20" height="20" rx="5.5" />
-    <path
-      className="brand-bolt"
-      d="M11.2 4.2 6.1 10.8h3.7l-.9 5 5-6.6h-3.7l1-5Z"
-      fill="currentColor"
-    />
-  </svg>
+    decoding="async"
+  />
 );

@@ -34,6 +34,8 @@ const ROUTES = {
   "/": "list",
   "/new": "new",
   "/s/$sessionId": "chat",
+  "/b/new": "new",
+  "/b/$boxId": "chat",
   "/settings": "settings",
 } as const;
 

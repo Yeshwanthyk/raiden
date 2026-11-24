@@ -255,6 +255,7 @@ describe("Session forking", () => {
 
     expect((await turn).status).toBe(202);
     expect(await refusal(await forked)).toMatchObject({ status: 409, tag: "Unforkable" });
+    await settled("fork-f", ["say f1"]);
   });
 
   it("stays ready across a restart without cloning", async () => {

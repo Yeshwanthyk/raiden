@@ -81,9 +81,10 @@ describe("avatarOf", () => {
 
     expect(ids.map((id) => avatarOf(id))).toEqual(faces);
 
-    expect(new Set(faces.map(({ palette, motif }) => `${palette}-${motif}`)).size).toBeGreaterThan(
-      24,
-    );
+    expect(new Set(faces.map(({ portrait }) => portrait)).size).toBeGreaterThan(10);
+    expect(
+      faces.every(({ src }) => src.startsWith("/avatars/captain-") && src.endsWith(".png")),
+    ).toBe(true);
   });
 });
 
