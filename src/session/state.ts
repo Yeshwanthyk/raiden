@@ -19,6 +19,7 @@ export const ShipFailure = Schema.Literals([
   "rate_limited",
   "rejected",
   "interrupted",
+  "too_many_files",
   "error",
 ]);
 

@@ -1,0 +1,24 @@
+title A Session reset under a container command
+sub Every wake gives the command up for good before it reads the tree, and the read always fits
+
+== graph A wake
+view: states
+tone free: Session usable
+tone held: Shows resuming
+tone calm: Nothing running
+[*] -> asleep
+asleep: Reset; the job driver will wake it {calm}
+started: Woke, tree not read yet {held}
+stepping: Recovering the command {held}
+gaveup: Command given up, in memory {held}
+kept: Command given up, on disk {held}
+open: Open: messages and tools work {free}
+asleep -> started: wake
+started -> stepping: recovery is owed
+started -> open: nothing owed, bounded tree read
+stepping -> gaveup: pulled, or given up after two tries
+stepping -> asleep: the pull resets the object, try counted
+gaveup -> kept: storage sync
+kept -> open: bounded tree read
+pulled: asleep > started > stepping > gaveup > kept => open | one clean recovery | The command's changes come back and the Session opens.
+resets: asleep > started > stepping > asleep > started > stepping > gaveup > kept => open | the pull runs out of memory | Two tries are counted on disk, then the command is lost and the Session opens.

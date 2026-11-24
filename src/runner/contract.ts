@@ -1,5 +1,6 @@
 import { Schema } from "effect";
 import type { Refusable } from "../core/edge.ts";
+import { unkept } from "../session/root.ts";
 
 export const PROTOCOL = 1;
 
@@ -46,7 +47,7 @@ export const relative = (path: string) =>
   path.split("/").every((part) => part !== "" && part !== "." && part !== "..");
 
 export const kept = (path: string) =>
-  !path.split("/").some((part) => part === ".git" || part === "node_modules");
+  !path.split("/").some((part) => part === ".git" || unkept(part));
 
 export const FilePath = Schema.String.check(
   Schema.makeFilter((path: string) => relative(path), { expected: "a relative path" }),

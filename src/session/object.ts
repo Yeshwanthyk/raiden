@@ -273,6 +273,10 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
 
   #git = { changes: false, ahead: false };
 
+  #reading = Promise.resolve();
+
+  #unread = Option.none<Promise<void>>();
+
   #pushes = Promise.resolve();
 
   #titling = false;
@@ -621,10 +625,14 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
     }
 
     await this.#adopt();
-    await this.#inspect();
-    this.#publish();
 
     const phase = this.#log.state().phase;
+
+    if (!Phase.guards.ready(phase) || !phase.recovering) {
+      await this.#inspect();
+    }
+
+    this.#publish();
 
     for (const turn of Phase.guards.ready(phase) ? phase.turns : []) {
       this.#follow(turn);
@@ -1222,9 +1230,9 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
 
     if (events.some((event) => Event.guards.exec_ended(event))) {
       void this.#inspect().then(() => this.#publish());
-    } else {
-      void this.#kick();
     }
+
+    void this.#kick();
   }
 
   async #kick() {
@@ -1267,12 +1275,24 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
     }
   }
 
-  async #inspect() {
-    const phase = this.#log.state().phase;
+  #inspect() {
+    return Option.getOrElse(this.#unread, () => {
+      const read = this.#reading.then(async () => {
+        this.#unread = Option.none();
+        await this.ctx.storage.sync();
 
-    this.#git = Phase.guards.ready(phase)
-      ? await inspect(this.#workspace, phase.base)
-      : { changes: false, ahead: false };
+        const phase = this.#log.state().phase;
+
+        this.#git = Phase.guards.ready(phase)
+          ? await inspect(this.#workspace, phase.base)
+          : { changes: false, ahead: false };
+      });
+
+      this.#unread = Option.some(read);
+      this.#reading = read.catch(() => undefined);
+
+      return read;
+    });
   }
 
   #seen(value: ConversationWatch["value"]) {
@@ -1402,6 +1422,7 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
       await this.#inspect();
     } else if (job === "reconcile") {
       this.#log.append(reconcile(state, "lost"), "reconcile");
+      await this.#inspect();
     }
 
     this.#publish();

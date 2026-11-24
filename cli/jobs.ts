@@ -23,8 +23,6 @@ type Job = {
 
 const KILL_GRACE_MS = 5000;
 
-const SKIPPED = new Set([".git", "node_modules"]);
-
 const hashes = new Map<
   string,
   { readonly size: number; readonly mtime: number; readonly hash: string }
@@ -55,7 +53,7 @@ export const scan = async (dir: string) => {
     for (const entry of entries) {
       const path = prefix === "" ? entry.name : `${prefix}/${entry.name}`;
 
-      if (entry.isDirectory() && !SKIPPED.has(entry.name)) {
+      if (entry.isDirectory() && kept(entry.name)) {
         await walk(path);
       } else if (entry.isFile() && relative(path) && kept(path)) {
         const stat = await lstat(join(dir, path));
