@@ -1,9 +1,9 @@
-import { Link } from "@tanstack/react-router";
+import { Link, useNavigate } from "@tanstack/react-router";
 import { Option, Predicate } from "effect";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ClipboardEvent, KeyboardEvent } from "react";
 import type { Endpoint } from "../protocol/client.ts";
-import { retryClone, ship, submit } from "../protocol/client.ts";
+import { forkSession, retryClone, ship, submit } from "../protocol/client.ts";
 import type { Line, Transcript } from "../protocol/conversation.ts";
 import { transcript } from "../protocol/conversation.ts";
 import type { Row } from "../protocol/home.ts";
@@ -167,6 +167,11 @@ const SHIP_LABEL = { ship: "Ship", update: "Push update" } satisfies Record<
 >;
 
 const offered = (ui: Ui) => ("ship" in ui ? ui.ship : undefined);
+
+const forkable = (row: Row) =>
+  row.kind !== "subagent" &&
+  (row.parent === undefined || row.parent === null) &&
+  (Ui.guards.ready(row.ui) || Ui.guards.settled(row.ui));
 
 type Act = (action: string, run: (key: string) => ReturnType<typeof ship>) => void;
 
@@ -352,6 +357,17 @@ export const Chat = ({ session }: { session: string }) => {
   const parentRow =
     row?.parent !== undefined && row.parent !== null ? sessions.rows.get(row.parent) : undefined;
 
+  const forkedRow =
+    row?.forkedFrom !== undefined && row.forkedFrom !== null
+      ? sessions.rows.get(row.forkedFrom)
+      : undefined;
+
+  const navigate = useNavigate();
+
+  const forking = useRef<string>(undefined);
+
+  const [busyFork, setBusyFork] = useState(false);
+
   const seen = row?.rev;
 
   const action = row === undefined ? undefined : offered(row.ui);
@@ -402,6 +418,32 @@ export const Chat = ({ session }: { session: string }) => {
         setNote(String(error));
       }
     })();
+  };
+
+  const fork = async () => {
+    const id = forking.current ?? crypto.randomUUID();
+
+    forking.current = id;
+    setBusyFork(true);
+    setNote(undefined);
+
+    try {
+      await forkSession(
+        { base: endpoint.base, headers: endpoint.headers },
+        { id, from: session },
+        id,
+      );
+      forking.current = undefined;
+      await navigate({ to: "/s/$sessionId", params: { sessionId: id } });
+    } catch (error) {
+      if (Predicate.hasProperty(error, "status")) {
+        forking.current = undefined;
+      }
+
+      setNote(String(error));
+    } finally {
+      setBusyFork(false);
+    }
   };
 
   const failed = useRef<Pending>(undefined);
@@ -586,6 +628,20 @@ export const Chat = ({ session }: { session: string }) => {
               </span>
             )}
           </button>
+          {row === undefined || row.kind === "subagent" ? null : (
+            <button
+              type="button"
+              className="header-button button pressable"
+              aria-label="Fork"
+              data-fork
+              disabled={busyFork || !forkable(row)}
+              title="Fork this session: copy the conversation and the workspace into a new session"
+              onClick={() => void fork()}
+            >
+              {busyFork ? <Spinner size={12} /> : <Icon name="fork" size={14} />}
+              <span>Fork</span>
+            </button>
+          )}
           {action === undefined ? null : (
             <button
               type="button"
@@ -611,6 +667,23 @@ export const Chat = ({ session }: { session: string }) => {
               >
                 <Icon name="chevronLeft" size={13} />
                 <span>Back to {parentRow.title ?? firstLine(parentRow.prompt)}</span>
+              </Link>
+            </div>
+          )}
+          {row?.forkedFrom === undefined || row.forkedFrom === null ? null : (
+            <div className="parent-crumb" data-forked-from={row.forkedFrom}>
+              <Link
+                to="/s/$sessionId"
+                params={{ sessionId: row.forkedFrom }}
+                className="parent-crumb-link pressable"
+              >
+                <Icon name="fork" size={13} />
+                <span>
+                  Forked from{" "}
+                  {forkedRow === undefined
+                    ? row.forkedFrom.slice(0, 8)
+                    : (forkedRow.title ?? firstLine(forkedRow.prompt))}
+                </span>
               </Link>
             </div>
           )}

@@ -5,14 +5,16 @@ import { createModels } from "@earendil-works/pi-ai/models";
 import { createRegistry, Harness } from "@earendil-works/pi-durable";
 import { createCloudflarePhotonImages } from "@earendil-works/pi-durable/images/cloudflare";
 import type { ConversationWatch } from "@earendil-works/pi-durable";
-import { PiHarness } from "agents/harness/pi";
+import type { EntryRecord } from "@earendil-works/pi-durable";
+import { PiHarness, ROOT_SESSION } from "agents/harness/pi";
+import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { Lifecycle } from "agents/lifecycle";
 import type { LifecycleJob, LifecycleJobContext } from "agents/lifecycle";
 import { createAI } from "agents/models/pi-ai";
 import { Data, Option, Schema } from "effect";
 import { createScreenshotTool, publicTarget } from "../browse/screenshot.ts";
 import { userInput } from "../files/fit.ts";
-import { originals, readFile, saveScreenshot, screenshotFile } from "../files/store.ts";
+import { copyFiles, originals, readFile, saveScreenshot, screenshotFile } from "../files/store.ts";
 import { branchOf } from "../github/proxy.ts";
 import { OWNER } from "../home/object.ts";
 import { transcript } from "../protocol/conversation.ts";
@@ -22,6 +24,8 @@ import { providers } from "../providers/catalog.ts";
 import { DEFAULT_MODEL, ModelChoice, nameOf, offered, unlocked } from "../providers/contract.ts";
 import type { Changes, FrameOps, SandboxStatus, SessionDebug } from "../protocol/session.ts";
 import { decide, fold, owed, publish, reconcile, view } from "./fold.ts";
+import { copyTree, importEntries, readEntries } from "./fork.ts";
+import { ROOT } from "./root.ts";
 import { CONTAINER, SETTLE, SHELL, boxOf, createExecTools, lockHost, runnerOf } from "./exec.ts";
 import { clone, commit, diff, inspect, push } from "./git.ts";
 import { openLog } from "./log.ts";
@@ -108,6 +112,16 @@ const publishedOf = Schema.decodeUnknownOption(
 const parentOf = Schema.decodeUnknownOption(
   Schema.Struct({ parent: Schema.NullOr(Schema.String) }),
 );
+
+const originOf = Schema.decodeUnknownOption(
+  Schema.Struct({ origin: Schema.String, key: Schema.String }),
+);
+
+type Forking = {
+  readonly repo: string;
+  readonly defaultBranch: string;
+  readonly base: string;
+};
 
 const childIdOf = async (parentId: string, callId: string, index: number) => {
   const bytes = await crypto.subtle.digest(
@@ -266,6 +280,9 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
     ctx.storage.sql.exec(
       "CREATE TABLE IF NOT EXISTS meta (slot INTEGER PRIMARY KEY CHECK (slot = 0), parent TEXT)",
     );
+    ctx.storage.sql.exec(
+      "CREATE TABLE IF NOT EXISTS fork (slot INTEGER PRIMARY KEY CHECK (slot = 0), origin TEXT NOT NULL, key TEXT NOT NULL)",
+    );
     const writable = () => Decision.guards.go(this.#decide(Command.cases.write.make({})));
 
     const skills = {
@@ -403,6 +420,7 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
 
     if (
       id === undefined ||
+      this.#origin() !== undefined ||
       !Phase.guards.new(this.#log.state().phase) ||
       this.#model === undefined ||
       this.#model.lines.length === 0
@@ -449,6 +467,130 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
       .flatMap((raw) => Option.toArray(parentOf(raw)));
 
     return row?.parent ?? null;
+  }
+
+  #origin() {
+    const [row] = this.ctx.storage.sql
+      .exec("SELECT origin, key FROM fork WHERE slot = 0")
+      .toArray()
+      .flatMap((raw) => Option.toArray(originOf(raw)));
+
+    return row;
+  }
+
+  async fork(child: string, key: string, at?: number) {
+    await this.#lifecycle.start();
+    await this.#inspect();
+
+    const decision = this.#decide(Command.cases.fork.make({ fork: child }));
+
+    if (Decision.guards.refuse(decision)) {
+      return { ok: false, reason: decision.reason } as const;
+    }
+
+    if (!Decision.guards.append(decision)) {
+      return { ok: false, reason: "locked" } as const;
+    }
+
+    this.#log.append(decision.events, "fork", key);
+    this.#publish();
+
+    try {
+      const phase = this.#log.state().phase;
+
+      if (!Phase.guards.ready(phase)) {
+        return { ok: false, reason: "not_ready" } as const;
+      }
+
+      const entries = await readEntries(await this.#harness.conversation(ROOT_SESSION), at);
+
+      const begun = await this.env.Session.getByName(child).beginFork(
+        this.ctx.id.name ?? "",
+        key,
+        { repo: phase.repo, defaultBranch: phase.defaultBranch, base: phase.base },
+        entries,
+      );
+
+      return begun.ok
+        ? ({ ok: true, accepted: begun.accepted } as const)
+        : ({ ok: false, reason: begun.reason } as const);
+    } finally {
+      const state = this.#log.state();
+
+      const ended = Event.cases.fork_ended.make({ fork: child });
+
+      if (fold(state, ended) !== state) {
+        this.#log.append([ended], "fork", key);
+      }
+
+      await this.#inspect();
+      this.#publish();
+      await this.#kick();
+    }
+  }
+
+  async beginFork(
+    from: string,
+    key: string,
+    forking: Forking,
+    entries: ReadonlyArray<EntryRecord>,
+  ) {
+    await this.#lifecycle.start();
+
+    const id = this.ctx.id.name ?? "";
+
+    const origin = this.#origin();
+
+    const phase = this.#log.state().phase;
+
+    if (origin !== undefined && (origin.origin !== from || origin.key !== key)) {
+      return { ok: false, reason: "conflict" } as const;
+    }
+
+    if (origin === undefined && !Phase.guards.new(phase)) {
+      return { ok: false, reason: "conflict" } as const;
+    }
+
+    if (!Phase.guards.new(phase)) {
+      return { ok: true, accepted: false } as const;
+    }
+
+    this.ctx.storage.sql.exec(
+      "INSERT OR REPLACE INTO fork (slot, origin, key) VALUES (0, ?, ?)",
+      from,
+      key,
+    );
+
+    const source = await this.env.Session.getByName(from).__getWorkspaceStub();
+
+    await this.#workspace.ready();
+    await copyTree(source.fs, this.#workspace.fs).finally(() => source[Symbol.dispose]());
+    await this.#workspace.git.branch({ dir: ROOT, name: branchOf(id), checkout: true });
+    await copyFiles(this.env.FILES, from, id);
+
+    const conversation = await this.#harness.conversation(ROOT_SESSION);
+
+    await conversation.commit(
+      async (tx) => importEntries(tx, conversation.id, entries),
+      BACKGROUND_CONTEXT,
+    );
+
+    const forked = Event.cases.forked.make({
+      ...forking,
+      branch: branchOf(id),
+      key,
+      forkedFrom: from,
+    });
+
+    if (fold(this.#log.state(), forked) !== this.#log.state()) {
+      this.#log.append([forked], "fork", key);
+    }
+
+    await this.#inspect();
+    this.#publish();
+    await this.#kick();
+
+    return { ok: true, accepted: true } as const;
   }
 
   async begin(repo: string, text: string, key: string, parent?: string) {

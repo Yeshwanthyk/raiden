@@ -218,6 +218,22 @@ export const fold: (state: State, event: Event) => State = (state, event) => {
       Phase.guards.pulled(phase) && phase.importing?.key === pushed.key
         ? to(state, opened(phase, pushed.head, phase.pr))
         : state,
+    fork_started: (started) =>
+      inReady(state, (ready) =>
+        Lock.guards.free(ready.lock)
+          ? { ...ready, lock: Lock.cases.fork.make({ fork: started.fork }) }
+          : undefined,
+      ),
+    fork_ended: (ended) =>
+      inReady(state, (ready) =>
+        Lock.guards.fork(ready.lock) && ready.lock.fork === ended.fork
+          ? { ...ready, lock: free }
+          : undefined,
+      ),
+    forked: (forked) =>
+      Phase.guards.new(phase)
+        ? to(state, opened(forked, forked.base, undefined), forked.key)
+        : state,
     woke: (woke) =>
       Phase.guards.cloning(phase)
         ? to(state, cut(phase, "interrupted", true))
@@ -402,6 +418,13 @@ export const decide: (state: State, observed: Observed, command: Command) => Dec
       );
     },
     delete: (remove) => append(Event.cases.deleted.make({ key: remove.key })),
+    fork: (fork) => {
+      if (!Phase.guards.ready(phase)) {
+        return gate(phase);
+      }
+
+      return shippable(phase) ?? append(Event.cases.fork_started.make({ fork: fork.fork }));
+    },
   });
 };
 
@@ -442,7 +465,7 @@ const readyView = (ready: Ready, observed: Observed) => {
     return Ui.cases.shipping.make({});
   }
 
-  const offer = offerOf(ready, observed);
+  const offer = Lock.guards.fork(ready.lock) ? {} : offerOf(ready, observed);
 
   if (observed.failure !== undefined) {
     return failed(observed.failure, offer);
@@ -503,12 +526,15 @@ export const reconcile: (state: State, outcome: typeof ExecOutcome.Type) => Read
     ...(Lock.guards.commit(lock)
       ? [Event.cases.ship_failed.make({ key: lock.ship, reason: "interrupted" })]
       : []),
+    ...(Lock.guards.fork(lock) ? [Event.cases.fork_ended.make({ fork: lock.fork })] : []),
     Event.cases.recovered.make({}),
   ];
 };
 
+const modeled = (lock: typeof Lock.Type) => (Lock.guards.fork(lock) ? "exec" : lock._tag);
+
 export const held: (state: State) => Modeled["lock"] | undefined = (state) =>
-  Phase.guards.ready(state.phase) ? state.phase.lock._tag : undefined;
+  Phase.guards.ready(state.phase) ? modeled(state.phase.lock) : undefined;
 
 const sameUi = Schema.toEquivalence(Ui);
 

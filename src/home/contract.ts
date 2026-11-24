@@ -16,7 +16,7 @@ export class BadBody extends Schema.TaggedError<BadBody>()("BadBody", {}) implem
     return {
       status: 400,
       message:
-        'The body must be {"repo": "owner/name"} for a project, or {"id", "repo", "text"} for a session.',
+        'The body must be {"repo": "owner/name"} for a project, {"id", "repo", "text"} for a session, or {"id", "from", "at"?} for a fork.',
     } as const;
   }
 }
@@ -33,7 +33,22 @@ export class Conflict
   }
 }
 
-export const answer = (error: NoKey | BadBody | Conflict) =>
+export class Unforkable
+  extends Schema.TaggedError<Unforkable>()("Unforkable", {
+    id: Schema.String,
+    reason: Schema.String,
+  })
+  implements Refusable
+{
+  get refusal() {
+    return {
+      status: 409,
+      message: `Session ${this.id} can't be forked now: ${this.reason}.`,
+    } as const;
+  }
+}
+
+export const answer = (error: NoKey | BadBody | Conflict | Unforkable) =>
   Response.json({ error: { _tag: error._tag, message: error.refusal.message } } satisfies Refused, {
     status: error.refusal.status,
   });

@@ -720,6 +720,13 @@ kbd {
   color: var(--accent);
 }
 
+.fork-icon {
+  display: inline-block;
+  vertical-align: -1px;
+  margin-right: 4px;
+  color: var(--quiet);
+}
+
 .header-title h1 {
   display: flex;
   align-items: center;

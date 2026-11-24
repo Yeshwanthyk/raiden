@@ -3,6 +3,7 @@ import { ModelChoice, ModelsStatus } from "../providers/contract.ts";
 import type { Vendor } from "../providers/contract.ts";
 import {
   Created,
+  FORK_PATH,
   ListFrame,
   Listing,
   Refused,
@@ -11,7 +12,7 @@ import {
   SECRETS_SCAN,
   VaultStatus,
 } from "./home.ts";
-import type { CreateSession } from "./home.ts";
+import type { CreateSession, ForkSession } from "./home.ts";
 import { Instructions, SkillsStatus } from "./skills.ts";
 import type { SkillSource } from "./skills.ts";
 import {
@@ -247,6 +248,9 @@ export const sessionDebug = async (endpoint: Endpoint) => {
 
 export const createSession = (origin: Origin, request: typeof CreateSession.Type, key: string) =>
   command(origin, new URL("/api/sessions", origin.base), key, JSON.stringify(request), createdOf);
+
+export const forkSession = (origin: Origin, request: ForkSession, key: string) =>
+  command(origin, new URL(FORK_PATH, origin.base), key, JSON.stringify(request), createdOf);
 
 export const listSessions = async (origin: Origin) => {
   const response = await fetch(new URL("/api/sessions", origin.base), {
