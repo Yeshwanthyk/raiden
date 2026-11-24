@@ -7,6 +7,7 @@ import {
   JwtClaims,
   JwtHeader,
   KeysUnavailable,
+  MCP_PATH,
   NotSetUp,
   SignInRefused,
 } from "./contract.ts";
@@ -47,9 +48,9 @@ const certsOf = Schema.decodeUnknownEffect(Schema.fromJsonString(Certs));
 
 const decoded = (text: string) => new TextDecoder().decode(bytes(text));
 
-const valid = (claims: JwtClaims, team: string, aud: string, now: number) =>
+const valid = (claims: JwtClaims, team: string, auds: ReadonlyArray<string>, now: number) =>
   claims.iss === `https://${team}` &&
-  [claims.aud].flat().includes(aud) &&
+  [claims.aud].flat().some((aud) => auds.includes(aud)) &&
   claims.exp > now &&
   (claims.nbf ?? 0) <= now + LEEWAY_S;
 
@@ -128,14 +129,14 @@ export class Keys extends Context.Service<
   };
 }
 
-const emailOf = (jwt: string | null, team: string, aud: string) =>
+const emailOf = (jwt: string | null, team: string, auds: ReadonlyArray<string>) =>
   Effect.gen(function* () {
     const [head = "", body = "", signature = "", ...rest] = jwt?.split(".") ?? [];
     const header = Option.getOrUndefined(headerOf(decoded(head)));
     const claims = Option.getOrUndefined(claimsOf(decoded(body)));
     const now = (yield* Clock.currentTimeMillis) / 1000;
 
-    if (rest.length > 0 || !header || !claims || !valid(claims, team, aud, now)) {
+    if (rest.length > 0 || !header || !claims || !valid(claims, team, auds, now)) {
       return undefined;
     }
 
@@ -166,11 +167,16 @@ const admit = (email: string | undefined, emails: string) =>
     ? Effect.succeed({ email })
     : Effect.fail(new SignInRefused());
 
+export const audiences = (vars: AccessVars, pathname: string) =>
+  [vars.ACCESS_AUD, pathname === MCP_PATH ? vars.MCP_ACCESS_AUD : undefined].flatMap((aud) =>
+    aud === undefined || aud === "" ? [] : [aud],
+  );
+
 export const signedIn = (request: Request, vars: AccessVars) =>
   Effect.gen(function* () {
     const dev = vars.RAIDEN_DEV === "1";
 
-    if (dev && vars.ACCESS_AUD) {
+    if (dev && (vars.ACCESS_AUD || vars.MCP_ACCESS_AUD)) {
       return yield* new DevWithAccess();
     }
 
@@ -191,7 +197,11 @@ export const signedIn = (request: Request, vars: AccessVars) =>
       return yield* new NotSetUp();
     }
 
-    const email = yield* emailOf(request.headers.get(ASSERTION), team, aud);
+    const email = yield* emailOf(
+      request.headers.get(ASSERTION),
+      team,
+      audiences(vars, new URL(request.url).pathname),
+    );
 
     return yield* admit(email, emails);
   });

@@ -1,8 +1,10 @@
 import { Option } from "effect";
-import { devOnly, stageOf } from "./access/contract.ts";
+import { devOnly, MCP_PATH, stageOf } from "./access/contract.ts";
 import { Access } from "./access/wiring.ts";
 import { files } from "./files/store.ts";
 import { OWNER } from "./home/object.ts";
+import { mcp } from "./mcp/server.ts";
+import { MCP_SERVERS_PATH } from "./protocol/mcp.ts";
 import { SECRETS_SCAN } from "./protocol/home.ts";
 import type { Origin } from "./session/preview.ts";
 import { admit, onPreview, previewOrigin } from "./session/preview.ts";
@@ -13,10 +15,12 @@ export { Session } from "./session/object.ts";
 
 export { GithubProxy } from "./github/proxy.ts";
 
+export { McpProxy } from "./mcp/proxy.ts";
+
 export { WorkspaceProxy, WorkspaceServiceProxy } from "@cloudflare/computer";
 
 const SESSION_PATH =
-  /^\/api\/sessions\/([A-Za-z0-9_-]{1,64})\/(?:ping|live|messages|changes|ship|retry|model|sandbox|preview-link\/\d{1,5})$/u;
+  /^\/api\/sessions\/([A-Za-z0-9_-]{1,64})\/(?:ping|live|messages|changes|snapshot|ship|retry|model|sandbox|preview-link\/\d{1,5})$/u;
 
 const SESSION_DEBUG_PATH = /^\/api\/sessions\/([A-Za-z0-9_-]{1,64})\/debug$/u;
 
@@ -43,7 +47,7 @@ const foreign = (request: Request, url: URL) => {
   const origin = request.headers.get("Origin");
 
   return (
-    url.pathname.startsWith("/api/") &&
+    (url.pathname.startsWith("/api/") || url.pathname === MCP_PATH) &&
     (CROSS.has(request.headers.get("Sec-Fetch-Site") ?? "") ||
       (origin !== null && origin !== url.origin))
   );
@@ -57,13 +61,20 @@ const previewRoute = async (request: Request, env: Env, origin: Origin) => {
     : env.Session.getByName(admission.session).fetch(request);
 };
 
-const route = (request: Request, env: Env, url: URL) => {
+type Route = (request: Request, env: Env, url: URL) => Promise<Response>;
+
+const route: Route = async (request, env, url) => {
   if (url.pathname === "/api/health") {
     return Response.json({ name: "raiden", version: env.CF_VERSION_METADATA });
   }
 
+  if (url.pathname === MCP_PATH) {
+    return mcp(request, async (inner) => route(inner, env, new URL(inner.url)));
+  }
+
   if (
     HOME_PATHS.has(url.pathname) ||
+    MCP_SERVERS_PATH.test(url.pathname) ||
     (url.pathname === SECRETS_SCAN && Option.exists(stageOf(env), devOnly))
   ) {
     return env.Home.getByName(OWNER).fetch(request);

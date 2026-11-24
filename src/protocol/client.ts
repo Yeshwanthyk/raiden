@@ -13,6 +13,8 @@ import {
 } from "./home.ts";
 import type { CreateSession } from "./home.ts";
 import { Instructions, SkillsStatus } from "./skills.ts";
+import { McpServers } from "./mcp.ts";
+import type { AddMcpServer } from "./mcp.ts";
 import type { SkillSource } from "./skills.ts";
 import {
   Changes,
@@ -344,3 +346,19 @@ export const saveInstructions = async (origin: Origin, text: string) =>
     instructionsOf,
     "Instructions",
   );
+
+const mcpOf = Schema.decodeUnknownOption(Schema.fromJsonString(McpServers));
+
+const mcp = async (origin: Origin, path: string, method: string, body?: string) =>
+  answered(await call(origin, new URL(path, origin.base), method, body), mcpOf, "MCP servers");
+
+export const mcpServers = async (origin: Origin) => mcp(origin, "/api/mcp/servers", "GET");
+
+export const addMcpServer = async (origin: Origin, server: AddMcpServer) =>
+  mcp(origin, "/api/mcp/servers", "POST", JSON.stringify(server));
+
+export const syncMcpServer = async (origin: Origin, name: string) =>
+  mcp(origin, `/api/mcp/servers/${encodeURIComponent(name)}/sync`, "POST", "{}");
+
+export const removeMcpServer = async (origin: Origin, name: string) =>
+  mcp(origin, `/api/mcp/servers/${encodeURIComponent(name)}`, "DELETE");

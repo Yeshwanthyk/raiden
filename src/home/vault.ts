@@ -11,6 +11,10 @@ const secretOf = Schema.decodeUnknownOption(
 
 const CHATGPT = "chatgpt";
 
+const MCP = "mcp:";
+
+const mcpKind = (server: string) => `${MCP}${server}`;
+
 const keyOf = Schema.decodeUnknownOption(Schema.Struct({ value: Schema.String }));
 
 const loginOf = Schema.decodeUnknownOption(
@@ -100,7 +104,28 @@ export const openVault = (sql: SqlStorage) => {
         .toArray()
         .flatMap((raw) => Option.toArray(loginOf(raw)))
         .flatMap(({ value }) => [value.accessToken, value.refreshToken, value.idToken]),
+      ...sql
+        .exec("SELECT value FROM vault_secrets WHERE kind LIKE ?", `${MCP}%`)
+        .toArray()
+        .flatMap((raw) => Option.toArray(keyOf(raw)))
+        .map(({ value }) => value),
     ],
+    mcpToken: (server: string) =>
+      sql
+        .exec("SELECT value FROM vault_secrets WHERE kind = ?", mcpKind(server))
+        .toArray()
+        .flatMap((raw) => Option.toArray(keyOf(raw)))[0]?.value ?? null,
+    putMcpToken: (server: string, token: string) => {
+      sql.exec(
+        "INSERT OR REPLACE INTO vault_secrets (kind, value, status, updated) VALUES (?, ?, 'active', ?)",
+        mcpKind(server),
+        token,
+        Date.now(),
+      );
+    },
+    dropMcpToken: (server: string) => {
+      sql.exec("DELETE FROM vault_secrets WHERE kind = ?", mcpKind(server));
+    },
     login: () =>
       sql
         .exec("SELECT value, status FROM vault_secrets WHERE kind = ?", CHATGPT)

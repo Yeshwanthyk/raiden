@@ -76,12 +76,16 @@ tester.run("no-proxy-token", rules["no-proxy-token"], {
     "const login = await home.repo(id);",
     "const { repo } = await home.tokenless(id);",
     "const tokenForProxy = 1;",
+    "const tools = await home.mcpTools();",
   ],
   invalid: [
     { code: "const login = await home.tokenForProxy(id);", errors: 1 },
     { code: "const login = await env.Home.getByName(OWNER).tokenForProxy(id);", errors: 1 },
     { code: "const login = await home['tokenForProxy'](id);", errors: 1 },
     { code: "const { tokenForProxy } = home;", errors: 1 },
+    { code: "const login = await home.mcpForProxy(server, tool);", errors: 1 },
+    { code: "const login = await home['mcpForProxy'](server, tool);", errors: 1 },
+    { code: "const { mcpForProxy } = env.Home.getByName(OWNER);", errors: 1 },
   ],
 });
 

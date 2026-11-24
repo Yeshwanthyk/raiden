@@ -3330,3 +3330,11 @@ kbd {
     translate: none !important;
   }
 }
+
+.mcp-actions {
+  gap: 6px;
+}
+
+.mcp-error {
+  color: var(--danger);
+}

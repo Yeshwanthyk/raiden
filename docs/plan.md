@@ -21,7 +21,7 @@ Each chat in the sidebar is one **Session DO**. It holds the pi-durable loop (`P
 - UI: React 19 + Vite. `@pierre/words` for streaming text, `@pierre/diffs` for edits, `@pierre/trees` for the file tree.
 - Pin the current versions (checked with `npm view` on 2026-11-20): `@cloudflare/computer` 0.11.4, `@earendil-works/pi-durable` 1.6.0, `agents` 0.34.0. ky is on 0.4 / 1.4 / 0.30, so code ported from ky must be re-checked against the newer APIs.
 
-**Excluded from v1:** session forking, automations and webhooks, multiple users, MCP server, Mac app, local runner machines.
+**Excluded from v1:** session forking, automations and webhooks, multiple users, Mac app, local runner machines.
 
 ## Chunks
 
