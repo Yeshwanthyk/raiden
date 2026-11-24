@@ -5,12 +5,14 @@ import type { ClipboardEvent, KeyboardEvent, PointerEvent } from "react";
 import { createSession } from "../protocol/client.ts";
 import { Repo } from "../protocol/home.ts";
 import type { Row } from "../protocol/home.ts";
-import { firstLine } from "../protocol/list.ts";
+import { captainName, displayName } from "../protocol/list.ts";
 import { Ui } from "../session/state.ts";
+import { CaptainAvatar } from "./captain.tsx";
 import { Icon } from "./icon.tsx";
 import { ago, markOf, SidebarButton, StatusMark, useNow } from "./layout.tsx";
 import { fromLink, RepoPicker } from "./repo-picker.tsx";
 import { PAGE, useSessions } from "./sessions.tsx";
+import { Reveal } from "./motion.tsx";
 import { useRunners } from "./settings.tsx";
 
 const repoOf = Schema.decodeUnknownOption(Repo);
@@ -160,10 +162,8 @@ const PickUp = ({ items, now }: { items: ReadonlyArray<Row>; now: number }) => {
               >
                 <StatusMark mark={mark} />
                 <span className="pickup-title">
-                  {row.kind === "captain" ? (
-                    <Icon name="bolt" size={12} className="captain-icon" />
-                  ) : null}
-                  {row.title ?? firstLine(row.prompt)}
+                  {row.kind === "captain" ? <CaptainAvatar id={row.id} size={20} /> : null}
+                  <span className="pickup-name">{displayName(row)}</span>
                 </span>
                 <span className="pickup-meta">
                   <span>
@@ -188,6 +188,8 @@ type Attempt = {
   readonly key: string;
   readonly repo: string;
   readonly text: string;
+  readonly kind: "session" | "captain";
+  readonly title: string | undefined;
   readonly runner: string | null;
 };
 
@@ -201,6 +203,8 @@ export const NewSession = ({ preset }: { preset: string | undefined }) => {
   const [repo, setRepo] = useState(() => preset ?? readLastRepo());
 
   const [kind, setKind] = useState<"session" | "captain">("session");
+
+  const [name, setName] = useState("");
 
   const { runners } = useRunners();
 
@@ -300,13 +304,25 @@ export const NewSession = ({ preset }: { preset: string | undefined }) => {
 
     const last = failed.current;
 
-    const attempt =
+    const title = kind === "captain" && name.trim() !== "" ? name.trim() : undefined;
+
+    const attempt: Attempt =
       last !== undefined &&
       last.text === text &&
       last.repo === target.value &&
+      last.kind === kind &&
+      last.title === title &&
       last.runner === runner
         ? last
-        : { id: crypto.randomUUID(), key: crypto.randomUUID(), repo: target.value, text, runner };
+        : {
+            id: crypto.randomUUID(),
+            key: crypto.randomUUID(),
+            repo: target.value,
+            text,
+            kind,
+            title,
+            runner,
+          };
 
     setNote(undefined);
     setSending(true);
@@ -318,8 +334,9 @@ export const NewSession = ({ preset }: { preset: string | undefined }) => {
           id: attempt.id,
           repo: attempt.repo,
           text: attempt.text,
-          kind,
+          kind: attempt.kind,
           runner: attempt.runner,
+          title: attempt.title,
         },
         attempt.key,
       );
@@ -352,6 +369,8 @@ export const NewSession = ({ preset }: { preset: string | undefined }) => {
     }
   };
 
+  const suggested = repo.trim() === "" ? "Platform" : captainName(repo.trim());
+
   return (
     <div className="page">
       <header className="header bare">
@@ -381,9 +400,28 @@ export const NewSession = ({ preset }: { preset: string | undefined }) => {
               void send();
             }}
           >
+            <Reveal open={kind === "captain"}>
+              <label className="captain-field">
+                <span className="captain-field-mark">
+                  <Icon name="helm" size={16} />
+                </span>
+                <input
+                  aria-label="Captain name"
+                  placeholder={suggested}
+                  maxLength={80}
+                  value={name}
+                  onChange={(event) => setName(event.target.value)}
+                />
+                <span className="captain-field-hint">Optional</span>
+              </label>
+            </Reveal>
             <textarea
               aria-label="First message"
-              placeholder="Ask raiden to build, fix or explain… or paste a GitHub link"
+              placeholder={
+                kind === "captain"
+                  ? "What should this Captain run for you?"
+                  : "Ask raiden to build, fix or explain… or paste a GitHub link"
+              }
               rows={2}
               autoFocus
               value={draft}

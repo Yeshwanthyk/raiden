@@ -1,11 +1,11 @@
 import { Link } from "@tanstack/react-router";
 import { Option, Schema } from "effect";
-import { useEffect, useRef, useState } from "react";
 import type { Endpoint } from "../protocol/client.ts";
 import { setModel } from "../protocol/client.ts";
 import type { View } from "../protocol/session.ts";
 import { AgentDoc, DEFAULT_MODEL, OFFER, unlocked } from "../providers/contract.ts";
 import { Icon } from "./icon.tsx";
+import { usePopover } from "./popover.ts";
 import { useModels } from "./settings.tsx";
 
 const agentOf = Schema.decodeUnknownOption(
@@ -31,39 +31,11 @@ export const ModelPicker = ({
   view: View | undefined;
   onError: (message: string) => void;
 }) => {
-  const [open, setOpen] = useState(false);
-
-  const rootRef = useRef<HTMLDivElement>(null);
+  const { open, setOpen, rootRef, mounted, menu } = usePopover();
 
   const { status } = useModels(open);
 
   const current = currentModel(view);
-
-  useEffect(() => {
-    if (!open) {
-      return;
-    }
-
-    const onPointerDown = (event: PointerEvent) => {
-      if (rootRef.current !== null && !event.composedPath().includes(rootRef.current)) {
-        setOpen(false);
-      }
-    };
-
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        setOpen(false);
-      }
-    };
-
-    window.addEventListener("pointerdown", onPointerDown);
-    window.addEventListener("keydown", onKeyDown);
-
-    return () => {
-      window.removeEventListener("pointerdown", onPointerDown);
-      window.removeEventListener("keydown", onKeyDown);
-    };
-  }, [open]);
 
   const choose = async (provider: (typeof OFFER)[number]["provider"], model: string) => {
     setOpen(false);
@@ -89,8 +61,8 @@ export const ModelPicker = ({
         <span className="chip-label">{short(current.modelId)}</span>
         <Icon name="chevronDown" size={11} />
       </button>
-      {open ? (
-        <div className="model-menu" role="menu">
+      {mounted ? (
+        <div className="model-menu" role="menu" {...menu}>
           {OFFER.map((group) => {
             const locked = status !== undefined && !unlocked(status, group.provider);
 

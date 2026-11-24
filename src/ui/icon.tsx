@@ -26,7 +26,7 @@ const PATHS = {
   video: "M2.25 4.25h8v7.5h-8zM10.25 6.75l3.5-2v6.5l-3.5-2",
   external: "M9.25 2.75h4v4M13.25 2.75 7.5 8.5M11.25 9.25v4h-8.5v-8.5h4",
   refresh: "M13.25 8a5.25 5.25 0 1 1-1.54-3.71M13.25 2.75v2.5h-2.5",
-  diff: "M4.75 2.75v6.5M1.75 6h6M8.25 13h6M11.25 4.25V13",
+  diff: "M8 2.5v6.5M4.75 5.75h6.5M4.75 12.75h6.5",
   moon: "M13.25 9.6A5.5 5.5 0 1 1 6.4 2.75a4.5 4.5 0 0 0 6.85 6.85Z",
   sun: "M8 10.75a2.75 2.75 0 1 0 0-5.5 2.75 2.75 0 0 0 0 5.5ZM8 1.75v1.5M8 12.75v1.5M1.75 8h1.5M12.75 8h1.5M3.58 3.58l1.06 1.06M11.36 11.36l1.06 1.06M12.42 3.58l-1.06 1.06M4.64 11.36l-1.06 1.06",
   sparkles: "M8 2.25 9.25 6.75 13.75 8 9.25 9.25 8 13.75 6.75 9.25 2.25 8 6.75 6.75Z",
@@ -40,10 +40,17 @@ const PATHS = {
   play: "M5 3.5v9l7-4.5z",
   monitor: "M2.25 3.25h11.5v7.5H2.25zM5.5 13.25h5M8 10.75v2.5",
   phone: "M4.75 2.25h6.5v11.5h-6.5zM7.25 11.5h1.5",
+  more: "M3.25 8.35a.35.35 0 1 0 0-.7.35.35 0 0 0 0 .7ZM8 8.35a.35.35 0 1 0 0-.7.35.35 0 0 0 0 .7ZM12.75 8.35a.35.35 0 1 0 0-.7.35.35 0 0 0 0 .7Z",
+  chevronUp: "M4.25 9.75 8 6l3.75 3.75",
+  helm: "M8 9.4a1.4 1.4 0 1 0 0-2.8 1.4 1.4 0 0 0 0 2.8ZM8 12.1a4.1 4.1 0 1 0 0-8.2 4.1 4.1 0 0 0 0 8.2ZM8 1.4v5.2M8 9.4v5.2M9.21 7.3l4.51-2.6M6.79 8.7l-4.51 2.6M9.21 8.7l4.51 2.6M6.79 7.3 2.28 4.7",
+  thread: "M3.25 4.25h9.5M3.25 8h9.5M3.25 11.75h5.5",
+  scout: "M3.75 2.75v4.5a3 3 0 0 0 3 3h5.5M9.5 7.25l3 3-3 3",
   fork: "M5 2.75v10.5M11 2.75v2a3 3 0 0 1-3 3H5",
 } as const;
 
 export type IconName = keyof typeof PATHS;
+
+const WEIGHT = new Map<IconName, number>([["helm", 1.2]]);
 
 const FILLED = new Set<IconName>(["stop", "play"]);
 
@@ -68,7 +75,7 @@ export const Icon = ({
       viewBox="0 0 16 16"
       fill={fill ? "currentColor" : "none"}
       stroke="currentColor"
-      strokeWidth={fill ? 1 : 1.5}
+      strokeWidth={fill ? 1 : (WEIGHT.get(name) ?? 1.5)}
       strokeLinecap="round"
       strokeLinejoin="round"
       role={label === undefined ? undefined : "img"}
@@ -79,6 +86,28 @@ export const Icon = ({
     </svg>
   );
 };
+
+const DOTS = [2, 6, 10] as const;
+
+export const DotGrid = ({
+  size = 12,
+  tone,
+}: {
+  size?: number;
+  tone?: "signal" | "working" | undefined;
+}) => (
+  <svg
+    className="dot-grid"
+    data-tone={tone}
+    width={size}
+    height={size}
+    viewBox="0 0 12 12"
+    fill="currentColor"
+    aria-hidden="true"
+  >
+    {DOTS.flatMap((y) => DOTS.map((x) => <circle key={`${x}-${y}`} cx={x} cy={y} r="1.15" />))}
+  </svg>
+);
 
 export const Spinner = ({ size = 13 }: { size?: number }) => (
   <svg

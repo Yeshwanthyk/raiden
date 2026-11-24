@@ -13,7 +13,7 @@ import {
   VaultBody,
 } from "../protocol/home.ts";
 import type { Listing, RepoPage, ScanAnswer, SessionKind } from "../protocol/home.ts";
-import { firstLine } from "../protocol/list.ts";
+import { captainName, firstLine } from "../protocol/list.ts";
 import { IdempotencyKey } from "../protocol/session.ts";
 import { keep } from "../session/fold.ts";
 import { Ui } from "../session/state.ts";
@@ -89,8 +89,6 @@ const createOf = Schema.decodeUnknownOption(
 
 const PROMPT_CHARS = 120;
 
-const TITLE_CHARS = 80;
-
 type ChildKind = Exclude<SessionKind, "captain">;
 
 type Placed = {
@@ -118,16 +116,6 @@ export const digest = async (
   );
 
   return [...new Uint8Array(bytes)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
-};
-
-export const captainName = (repo: string) => {
-  const short = repo.split("/").at(-1) ?? repo;
-
-  const words = short.split(/[._-]+/u).filter((word) => word !== "");
-
-  const name = words.map((word) => `${word.charAt(0).toUpperCase()}${word.slice(1)}`).join(" ");
-
-  return (name === "" ? short : name).slice(0, TITLE_CHARS);
 };
 
 const spawnRefusal = (parent: Row, grandparent: Row | undefined, childKind: ChildKind) => {

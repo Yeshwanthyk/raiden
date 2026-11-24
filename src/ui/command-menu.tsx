@@ -1,9 +1,10 @@
 import { useNavigate } from "@tanstack/react-router";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
-import { firstLine } from "../protocol/list.ts";
+import { displayName } from "../protocol/list.ts";
 import { Ui } from "../session/state.ts";
 import { Icon } from "./icon.tsx";
+import { glide } from "./motion.tsx";
 import { useSessions } from "./sessions.tsx";
 import { toggleTheme, useTheme } from "./theme.ts";
 
@@ -33,12 +34,14 @@ const isWorking = (ui: Ui) =>
   });
 
 export const CommandMenu = ({
+  state,
   sidebar,
   onToggleSidebar,
   onClose,
   renderMark,
   formatAgo,
 }: {
+  state: "open" | "closing";
   sidebar: boolean;
   onToggleSidebar: () => void;
   onClose: () => void;
@@ -89,7 +92,7 @@ export const CommandMenu = ({
         label: resolved === "dark" ? "Switch to light mode" : "Switch to dark mode",
         detail: "",
         section: "Actions",
-        run: go(() => toggleTheme()),
+        run: go(() => glide("theme", toggleTheme)),
       },
       {
         id: "settings",
@@ -109,7 +112,7 @@ export const CommandMenu = ({
     const running: Array<Command> = [];
 
     for (const row of all) {
-      const title = row.title ?? firstLine(row.prompt);
+      const title = displayName(row);
 
       const haystack = `${title} ${row.repo} ${row.prompt}`.toLowerCase();
 
@@ -191,6 +194,8 @@ export const CommandMenu = ({
   return (
     <div
       className="overlay"
+      data-state={state}
+      inert={state === "closing"}
       onMouseDown={(event) => {
         if (event.target === event.currentTarget) {
           onClose();

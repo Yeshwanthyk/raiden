@@ -5,6 +5,7 @@ import { createRoot } from "react-dom/client";
 import { BoxPage, NewBoxPage } from "./box.tsx";
 import { Chat } from "./chat.tsx";
 import { Layout } from "./layout.tsx";
+import { pageTravel, watchHandoff } from "./motion.tsx";
 import { NewSession } from "./new-session.tsx";
 import { Settings } from "./settings.tsx";
 import "./app.css";
@@ -79,8 +80,11 @@ const settings = createRoute({
   component: Settings,
 });
 
+watchHandoff();
+
 const router = createRouter({
   routeTree: root.addChildren([home, start, chat, newBox, boxRoute, settings]),
+  defaultViewTransition: { types: pageTravel },
 });
 
 declare module "@tanstack/react-router" {

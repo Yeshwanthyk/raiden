@@ -22,6 +22,7 @@ const Content = Schema.Union([Schema.String, Schema.Array(Part)]);
 const Message = Schema.Struct({
   role: Schema.String,
   content: Content,
+  timestamp: Schema.optional(Schema.Number),
   toolCallId: Schema.optional(Schema.String),
   isError: Schema.optional(Schema.Boolean),
   details: Schema.optional(
@@ -84,6 +85,7 @@ export type Line = {
   readonly text: string;
   readonly tool?: Tool;
   readonly files: ReadonlyArray<Tile>;
+  readonly at?: number | undefined;
 };
 
 type Result = typeof Message.Type;
@@ -154,7 +156,15 @@ const linesOf = (
   const said =
     role === undefined || (text === "" && read.tiles.length === 0)
       ? []
-      : [{ id: entry.id, role, text, files: read.tiles } satisfies Line];
+      : [
+          {
+            id: entry.id,
+            role,
+            text,
+            files: read.tiles,
+            at: entry.model?.[0]?.timestamp,
+          } satisfies Line,
+        ];
 
   const calls =
     role === "assistant"

@@ -1,0 +1,68 @@
+import type { Line } from "../protocol/conversation.ts";
+
+export type Worked = { readonly steps: number; readonly ms: number | undefined };
+
+const turnStarts = (lines: ReadonlyArray<Line>) =>
+  lines.flatMap((line, index) => (line.role === "user" ? [index] : []));
+
+export const workedOf = (lines: ReadonlyArray<Line>, busy: boolean) => {
+  const starts = turnStarts(lines);
+
+  return new Map(
+    starts.flatMap((start, turn) => {
+      const end = starts[turn + 1] ?? lines.length;
+
+      const last = lines[end - 1];
+
+      const steps = lines.slice(start, end).filter((line) => line.role === "tool").length;
+
+      if (
+        last === undefined ||
+        last.role !== "assistant" ||
+        steps === 0 ||
+        (busy && end === lines.length)
+      ) {
+        return [];
+      }
+
+      const began = lines[start]?.at;
+
+      const worked: Worked = {
+        steps,
+        ms: began === undefined || last.at === undefined ? undefined : last.at - began,
+      };
+
+      return [[end - 1, worked] as const];
+    }),
+  );
+};
+
+export const workedLabel = ({ steps, ms }: Worked) => {
+  if (ms === undefined || ms < 0) {
+    return `Worked through ${steps} ${steps === 1 ? "step" : "steps"}`;
+  }
+
+  const seconds = Math.max(1, Math.round(ms / 1000));
+
+  if (seconds < 60) {
+    return `Worked for ${seconds}s`;
+  }
+
+  const minutes = Math.round(seconds / 60);
+
+  if (minutes < 60) {
+    return `Worked for ${minutes}m`;
+  }
+
+  return `Worked for ${Math.floor(minutes / 60)}h ${minutes % 60}m`;
+};
+
+export const firstUnseen = (lines: ReadonlyArray<Line>, seenLine: number) => {
+  if (seenLine > 0) {
+    return lines.findIndex((line) => line.id > seenLine);
+  }
+
+  const lastUser = lines.findLastIndex((line) => line.role === "user");
+
+  return lines.findIndex((line, index) => index > lastUser && line.role === "assistant");
+};

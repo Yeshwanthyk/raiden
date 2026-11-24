@@ -143,11 +143,11 @@ export const RepoPicker = ({
         }
         aria-invalid={!open && value !== "" && Option.isNone(repoOf(value.trim()))}
         value={value}
-        placeholder="Search or owner/repo"
+        placeholder="owner/repo"
         autoCapitalize="off"
         autoCorrect="off"
         spellCheck={false}
-        style={{ width: `${Math.max(17, value.length + 1)}ch` }}
+        style={{ width: `${Math.max(11, value.length + 1)}ch` }}
         onFocus={() => {
           setQuery("");
           setActive(-1);

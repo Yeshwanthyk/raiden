@@ -107,3 +107,21 @@ export const markSeen = (id: string, rev: number) => {
     return;
   }
 };
+
+const SEEN_LINE = "raiden:seen-line:";
+
+export const seenLine = (id: string) => {
+  try {
+    return Number(localStorage.getItem(`${SEEN_LINE}${id}`) ?? 0);
+  } catch {
+    return 0;
+  }
+};
+
+export const markSeenLine = (id: string, line: number) => {
+  try {
+    localStorage.setItem(`${SEEN_LINE}${id}`, String(line));
+  } catch {
+    return;
+  }
+};

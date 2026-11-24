@@ -121,13 +121,6 @@
   border-radius: 50%;
 }
 
-.composer-tool {
-  width: 28px;
-  height: 28px;
-  border-radius: 50%;
-  cursor: pointer;
-}
-
 .composer-tool[aria-pressed="true"] {
   color: var(--danger);
   background: color-mix(in srgb, var(--danger) 12%, transparent);

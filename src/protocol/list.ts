@@ -60,6 +60,29 @@ export const boxesFor = (boxes: Boxes, repo: string) =>
 export const firstLine = (text: string) =>
   text.split("\n").find((line) => line.trim() !== "") ?? "";
 
+const CAPTAIN_CHARS = 80;
+
+export const captainName = (repo: string) => {
+  const short = repo.split("/").at(-1) ?? repo;
+
+  const words = short.split(/[._-]+/u).filter((word) => word !== "");
+
+  const name = words.map((word) => `${word.charAt(0).toUpperCase()}${word.slice(1)}`).join(" ");
+
+  return (name === "" ? short : name).slice(0, CAPTAIN_CHARS);
+};
+
+const untitled = (title: string | null) =>
+  title === null || title.trim() === "" || /^ready[.!]?$/iu.test(title.trim());
+
+export const displayName = (row: Row) => {
+  if (row.title !== null && !untitled(row.title)) {
+    return row.title.trim();
+  }
+
+  return row.kind === "captain" ? captainName(row.repo) : firstLine(row.prompt);
+};
+
 export type Group = { readonly repo: string; readonly rows: ReadonlyArray<Row> };
 
 const isRoot = (row: Row) => row.parent === undefined || row.parent === null;

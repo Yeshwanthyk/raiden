@@ -1,9 +1,12 @@
-import { Link, Outlet, useLocation, useParams } from "@tanstack/react-router";
+import { Link, Outlet, useMatches, useParams } from "@tanstack/react-router";
 import { createContext, useCallback, useContext, useEffect, useState } from "react";
 import type { Row } from "../protocol/home.ts";
 import {
   boxesFor,
+  captainsOf,
   childrenOf,
+  crewOf,
+  displayName,
   firstLine,
   groups,
   orphaned,
@@ -11,8 +14,11 @@ import {
 } from "../protocol/list.ts";
 import type { Boxes, Group, Rows } from "../protocol/list.ts";
 import { Ui } from "../session/state.ts";
+import { CaptainAvatar } from "./captain.tsx";
 import { CommandMenu } from "./command-menu.tsx";
-import { BrandMark, Icon, Spinner } from "./icon.tsx";
+import { BrandMark, DotGrid, Icon, Spinner } from "./icon.tsx";
+import { glide, usePresence, useReorder, useRevisions } from "./motion.tsx";
+import { usePopover } from "./popover.ts";
 import { ChecksDot, useKnownPr } from "./pr.tsx";
 import { seenRev, SessionsProvider, useSessions } from "./sessions.tsx";
 import { signedIn, useModels } from "./settings.tsx";
@@ -23,6 +29,15 @@ const SHOWN = 5;
 const TICK = 30_000;
 
 const SIDEBAR_KEY = "raiden:sidebar";
+
+const ROUTES = {
+  "/": "list",
+  "/new": "new",
+  "/s/$sessionId": "chat",
+  "/settings": "settings",
+} as const;
+
+const usePage = () => useMatches({ select: (matches) => matches.at(-1)?.fullPath }) ?? "/";
 
 type LayoutState = {
   readonly sidebar: boolean;
@@ -111,9 +126,7 @@ export const ago = (at: number, now: number) => {
 
   const days = Math.round(hours / 24);
 
-  return days < 7
-    ? `${days}d`
-    : new Date(at).toLocaleDateString(undefined, { month: "short", day: "numeric" });
+  return days < 7 ? `${days}d` : `${Math.round(days / 7)}w`;
 };
 
 export const markOf = (row: Row, current: boolean, now: number) =>
@@ -149,7 +162,7 @@ const slotToneOf = (row: Row, now: number) =>
     deleted: () => "quiet" as const,
   });
 
-const slotOf = (row: Row, now: number) =>
+export const slotOf = (row: Row, now: number) =>
   Ui.match(row.ui, {
     new: () => (orphaned(row, now) ? "Not started" : ago(row.updated, now)),
     cloning: () => "Cloning",
@@ -165,21 +178,8 @@ const slotOf = (row: Row, now: number) =>
     deleted: () => "Deleted",
   });
 
-const useChanges = (value: Mark) => {
-  const [last, setLast] = useState(value);
-
-  const [count, setCount] = useState(0);
-
-  if (last !== value) {
-    setLast(value);
-    setCount((changes) => changes + 1);
-  }
-
-  return count;
-};
-
 export const StatusMark = ({ mark }: { mark: Mark }) => {
-  const changed = useChanges(mark) > 0;
+  const changed = useRevisions(mark) > 0;
 
   return (
     <span
@@ -196,6 +196,23 @@ export const StatusMark = ({ mark }: { mark: Mark }) => {
 };
 
 const shortRepo = (repo: string) => repo.split("/").at(-1) ?? repo;
+
+const branched = (row: Row) => row.forkedFrom !== undefined && row.forkedFrom !== null;
+
+const rowData = (row: Row, mark: Mark) =>
+  ({
+    "data-mark": mark,
+    "data-session": row.id,
+    "data-rev": row.rev,
+    "data-fresh": row.rev === 0 || undefined,
+    "data-pulled": Ui.guards.pulled(row.ui) || undefined,
+    "data-captain": row.kind === "captain" || undefined,
+    "data-forked": branched(row) || undefined,
+    "data-tier": row.kind === "subagent" ? "subagent" : "thread",
+  }) as const;
+
+const useFlash = (mark: Mark) =>
+  (useRevisions(mark === "failed") > 0 && mark === "failed") || undefined;
 
 const SessionRow = ({
   row,
@@ -216,32 +233,32 @@ const SessionRow = ({
 
   const pr = Ui.guards.pr_open(row.ui) || known !== undefined;
 
-  const captain = row.kind === "captain";
+  const quiet = mark === "quiet";
 
-  const forked = row.forkedFrom !== undefined && row.forkedFrom !== null;
+  const flash = useFlash(mark);
 
   return (
     <Link
       to="/s/$sessionId"
       params={{ sessionId: row.id }}
+      data-flash={flash}
       className={nested === true ? "session-row session-child pressable" : "session-row pressable"}
-      data-mark={mark}
-      data-session={row.id}
-      data-rev={row.rev}
-      data-fresh={row.rev === 0 || undefined}
-      data-pulled={Ui.guards.pulled(row.ui) || undefined}
-      data-captain={captain || undefined}
-      data-forked={forked || undefined}
+      {...rowData(row, mark)}
     >
-      <StatusMark mark={mark} />
+      {quiet && nested === true ? (
+        <span className="tier-mark" aria-hidden="true">
+          <Icon name={row.kind === "subagent" ? "scout" : "thread"} size={13} />
+        </span>
+      ) : (
+        <StatusMark mark={mark} />
+      )}
       <span
         className="title"
         data-untitled={row.title === null || undefined}
         title={row.title ?? row.prompt}
       >
-        {captain ? <Icon name="bolt" size={11} className="captain-icon" /> : null}
-        {forked ? <Icon name="fork" size={11} label="Fork" className="fork-icon" /> : null}
-        {row.title ?? firstLine(row.prompt)}
+        {branched(row) ? <Icon name="fork" size={11} label="Fork" className="fork-icon" /> : null}
+        {displayName(row)}
       </span>
       <span className="slot" data-tone={tone} data-pr={known?.state}>
         {pr ? <Icon name="branch" size={11} /> : null}
@@ -249,6 +266,153 @@ const SessionRow = ({
         {known === undefined ? null : <ChecksDot rollup={known.checksRollup} />}
       </span>
     </Link>
+  );
+};
+
+const subtitleOf = (row: Row) => {
+  const said = firstLine(row.prompt) || "No messages yet";
+
+  return Ui.match(row.ui, {
+    new: () => said,
+    cloning: () => "Getting the repository",
+    ready: () => said,
+    running_turn: () => said,
+    running_command: (running) => running.command,
+    settled: () => said,
+    shipping: () => "Shipping",
+    pr_open: (open) => `Pull request #${open.number}`,
+    pulled: (pulled) => `Pulled to ${pulled.machine}`,
+    resuming: () => "Resuming",
+    error: (error) => FAILURES[error.cause],
+    deleted: () => said,
+  });
+};
+
+const CaptainSignal = ({
+  unseen,
+  mark,
+  active,
+}: {
+  unseen: number;
+  mark: Mark;
+  active: boolean;
+}) => {
+  const changed = useRevisions(unseen) > 0;
+
+  if (unseen > 0) {
+    return (
+      <span
+        key={unseen}
+        className="unread-pill tabular"
+        data-pop={changed || undefined}
+        aria-label={`${unseen} unseen`}
+        role="img"
+      >
+        {unseen}
+      </span>
+    );
+  }
+
+  if (mark === "failed") {
+    return <StatusMark mark={mark} />;
+  }
+
+  return active ? <DotGrid size={13} tone="working" /> : null;
+};
+
+const CaptainRow = ({
+  row,
+  crew,
+  current,
+  now,
+  travels,
+  onPick,
+}: {
+  row: Row;
+  crew: ReadonlyArray<Row>;
+  current: string | undefined;
+  now: number;
+  travels: boolean;
+  onPick: () => void;
+}) => {
+  const marks = [row, ...crew].flatMap((each) =>
+    each.settled === true ? [] : [markOf(each, each.id === current, now)],
+  );
+
+  const mark = markOf(row, row.id === current, now);
+
+  const flash = useFlash(mark);
+
+  return (
+    <Link
+      to="/s/$sessionId"
+      params={{ sessionId: row.id }}
+      className="session-row captain-row pressable"
+      data-flash={flash}
+      onClick={onPick}
+      {...rowData(row, mark)}
+    >
+      <CaptainAvatar id={row.id} travels={travels} />
+      <span className="captain-text">
+        <span className="captain-name">
+          <span
+            className="title"
+            data-untitled={row.title === null || undefined}
+            title={displayName(row)}
+          >
+            {displayName(row)}
+          </span>
+          <Icon name="chevronRight" size={11} className="captain-chevron" />
+        </span>
+        <span className="captain-sub">{subtitleOf(row)}</span>
+      </span>
+      <span className="captain-side">
+        <span className="captain-age tabular">{ago(row.updated, now)}</span>
+        <CaptainSignal
+          unseen={marks.filter((each) => each === "unseen").length}
+          mark={mark}
+          active={marks.includes("working")}
+        />
+      </span>
+    </Link>
+  );
+};
+
+const Children = ({
+  rows,
+  parent,
+  current,
+  now,
+}: {
+  rows: Rows;
+  parent: string;
+  current: string | undefined;
+  now: number;
+}) => {
+  const [all, setAll] = useState(false);
+
+  const kids = childrenOf(rows, parent);
+
+  if (kids.length === 0) {
+    return null;
+  }
+
+  const open = all || kids.slice(SHOWN).some((kid) => kid.id === current);
+
+  return (
+    <div className="session-children">
+      {(open ? kids : kids.slice(0, SHOWN)).map((kid) => (
+        <div key={kid.id} className="session-branch" data-tier={kid.kind}>
+          <SessionRow row={kid} current={kid.id === current} now={now} nested />
+          <Children rows={rows} parent={kid.id} current={current} now={now} />
+        </div>
+      ))}
+      {open || kids.length <= SHOWN ? null : (
+        <button className="show-more" type="button" onClick={() => setAll(true)}>
+          Show {kids.length - SHOWN} more
+        </button>
+      )}
+    </div>
   );
 };
 
@@ -312,28 +476,12 @@ const Fold = ({
             <span className="slot quiet tabular">:{box.port}</span>
           </Link>
         ))}
-        {shown.map((row) => {
-          const kids = childrenOf(rows, row.id);
-
-          return (
-            <div key={row.id} className="session-branch">
-              <SessionRow row={row} current={row.id === current} now={now} />
-              {kids.length > 0 ? (
-                <div className="session-children">
-                  {kids.map((child) => (
-                    <SessionRow
-                      key={child.id}
-                      row={child}
-                      current={child.id === current}
-                      now={now}
-                      nested
-                    />
-                  ))}
-                </div>
-              ) : null}
-            </div>
-          );
-        })}
+        {shown.map((row) => (
+          <div key={row.id} className="session-branch">
+            <SessionRow row={row} current={row.id === current} now={now} />
+            <Children rows={rows} parent={row.id} current={current} now={now} />
+          </div>
+        ))}
         {group.rows.length > SHOWN && !all ? (
           <button className="show-more" type="button" onClick={() => setAll(true)}>
             Show {group.rows.length - SHOWN} more
@@ -342,6 +490,108 @@ const Fold = ({
       </div>
     </details>
   );
+};
+
+const SidebarMenu = ({
+  onSearch,
+  onCollapse,
+}: {
+  onSearch: () => void;
+  onCollapse: () => void;
+}) => {
+  const { open, setOpen, rootRef, mounted, menu } = usePopover();
+
+  const { resolved, toggleTheme } = useTheme();
+
+  const pick = (run: () => void) => () => {
+    setOpen(false);
+    run();
+  };
+
+  return (
+    <div className="popover" ref={rootRef}>
+      <button
+        type="button"
+        className="round-button pressable"
+        aria-label="More"
+        aria-haspopup="menu"
+        aria-expanded={open}
+        onClick={() => setOpen((value) => !value)}
+      >
+        <Icon name="more" />
+      </button>
+      {mounted ? (
+        <div className="popover-menu" data-align="end" role="menu" {...menu}>
+          <button type="button" role="menuitem" className="popover-item" onClick={pick(onSearch)}>
+            <Icon name="search" size={15} />
+            <span>Search</span>
+            <kbd className="desktop-only">⌘K</kbd>
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            className="popover-item"
+            onClick={pick(() => glide("theme", toggleTheme))}
+          >
+            <Icon name={resolved === "dark" ? "sun" : "moon"} size={15} />
+            <span>{resolved === "dark" ? "Light mode" : "Dark mode"}</span>
+          </button>
+          <Link
+            to="/settings"
+            role="menuitem"
+            className="popover-item"
+            onClick={() => setOpen(false)}
+          >
+            <Icon name="settings" size={15} />
+            <span>Settings</span>
+          </Link>
+          <button
+            type="button"
+            role="menuitem"
+            className="popover-item desktop-only"
+            onClick={pick(onCollapse)}
+          >
+            <Icon name="sidebar" size={15} />
+            <span>Hide sidebar</span>
+            <kbd>⌘\</kbd>
+          </button>
+        </div>
+      ) : null}
+    </div>
+  );
+};
+
+const WAKING = [0, 1, 2] as const;
+
+const Waking = ({ lost }: { lost: boolean }) => (
+  <div className="waking" data-lost={lost || undefined}>
+    {WAKING.map((each) => (
+      <div key={each} className="waking-row" aria-hidden="true">
+        <span className="waking-avatar" />
+        <span className="waking-lines">
+          <span />
+          <span />
+        </span>
+      </div>
+    ))}
+    {lost ? <p className="waking-note">Can’t reach raiden. Retrying…</p> : null}
+  </div>
+);
+
+const useArriving = (loaded: boolean) => {
+  const [arriving, setArriving] = useState(!loaded);
+
+  useEffect(() => {
+    if (!loaded) {
+      return;
+    }
+
+    const timer = setTimeout(() => setArriving(false), 900);
+
+    return () => clearTimeout(timer);
+  }, [loaded]);
+
+  return arriving;
 };
 
 const Sidebar = ({
@@ -357,15 +607,29 @@ const Sidebar = ({
 }) => {
   const sessions = useSessions();
 
-  const folds = groups(sessions.rows, sessions.projects);
+  const arriving = useArriving(sessions.loaded);
+
+  const list = useReorder(sessions.rows);
+
+  const [traveler, setTraveler] = useState(current);
+
+  if (current !== undefined && current !== traveler) {
+    setTraveler(current);
+  }
+
+  const captains = captainsOf(sessions.rows);
+
+  const folds = groups(sessions.rows, sessions.projects).flatMap((group) => {
+    const threads = group.rows.filter((row) => row.kind !== "captain");
+
+    return group.rows.length > 0 && threads.length === 0 ? [] : [{ ...group, rows: threads }];
+  });
 
   const settled = settledRoots(sessions.rows);
 
-  const { pathname } = useLocation();
+  const page = usePage();
 
-  const models = useModels(pathname !== "/settings");
-
-  const { resolved, toggleTheme } = useTheme();
+  const models = useModels(page !== "/settings");
 
   const working = [...sessions.rows.values()].some(
     (row) => markOf(row, row.id === current, now) === "working",
@@ -376,51 +640,66 @@ const Sidebar = ({
   return (
     <aside className="sidebar" aria-label="Sessions">
       <div className="sidebar-top">
-        <Link to="/" className="brand">
-          <BrandMark working={working} />
-          <span>raiden</span>
-        </Link>
-        <span className="list-connection" data-state={sessions.connection} aria-live="polite">
-          {sessions.connection === "open" ? "" : sessions.connection}
+        <h2 className="sidebar-title">Captains</h2>
+        <span
+          className="list-connection"
+          data-state={sessions.connection}
+          title={sessions.connection === "open" ? undefined : "Reconnecting"}
+          aria-live="polite"
+        >
+          <span className="sr-only">
+            {sessions.connection === "open" ? "" : sessions.connection}
+          </span>
         </span>
-        <Link
-          to="/settings"
-          className="icon-button pressable mobile-only"
-          aria-label="Settings"
-          title="Settings"
-        >
-          <Icon name="settings" />
-        </Link>
-        <button
-          type="button"
-          className="icon-button pressable desktop-only"
-          aria-label="Hide sidebar"
-          title="Hide sidebar (⌘\)"
-          onClick={onCollapse}
-        >
-          <Icon name="sidebar" />
-        </button>
-      </div>
-      <nav className="sidebar-tools" aria-label="Session controls">
-        <div className="sidebar-field">
-          <button type="button" className="sidebar-search pressable" onClick={onSearch}>
-            <Icon name="search" size={14} />
-            <span>Search…</span>
-            <kbd>⌘K</kbd>
-          </button>
-        </div>
         <Link
           to="/new"
           search={{ repo: undefined }}
-          className="sidebar-new pressable"
+          className="sidebar-new round-button pressable"
           aria-label="New session"
           title="New session"
           activeProps={{ "aria-current": "page" }}
         >
-          <Icon name="plus" size={15} />
+          <Icon name="plus" />
         </Link>
-      </nav>
-      <nav className="session-groups" data-scroll aria-label="Session list">
+        <SidebarMenu onSearch={onSearch} onCollapse={onCollapse} />
+      </div>
+      <nav
+        className="session-groups"
+        data-scroll
+        data-arriving={arriving || undefined}
+        aria-label="Session list"
+        ref={list}
+      >
+        {sessions.loaded ? null : <Waking lost={sessions.connection === "reconnecting"} />}
+        {captains.length === 0 ? null : (
+          <div className="captain-list">
+            {captains.map((captain) => (
+              <div key={captain.id} className="session-branch" data-tier="captain">
+                <CaptainRow
+                  row={captain}
+                  crew={crewOf(sessions.rows, captain.id)}
+                  current={current}
+                  now={now}
+                  travels={captain.id === traveler}
+                  onPick={() => setTraveler(captain.id)}
+                />
+                <Children rows={sessions.rows} parent={captain.id} current={current} now={now} />
+              </div>
+            ))}
+          </div>
+        )}
+        {sessions.loaded && captains.length === 0 ? (
+          <Link to="/new" search={{ repo: undefined }} className="captain-empty pressable">
+            <span className="captain-empty-mark">
+              <Icon name="helm" size={18} />
+            </span>
+            <span className="captain-text">
+              <span className="captain-name">Add a Captain</span>
+              <span className="captain-sub">Runs a crew of threads for you</span>
+            </span>
+          </Link>
+        ) : null}
+        {folds.length === 0 ? null : <h3 className="sidebar-section">Threads</h3>}
         {folds.map((group) => (
           <Fold
             key={group.repo}
@@ -431,9 +710,6 @@ const Sidebar = ({
             now={now}
           />
         ))}
-        {sessions.loaded && folds.length === 0 && settled.length === 0 ? (
-          <p className="sidebar-empty">No sessions yet. Start one and it shows up here.</p>
-        ) : null}
         {settled.length > 0 ? (
           <details className="fold-group settled-group">
             <summary className="fold-toggle">
@@ -443,38 +719,34 @@ const Sidebar = ({
             </summary>
             <div className="fold-rows">
               {settled.map((row) => (
-                <SessionRow key={row.id} row={row} current={row.id === current} now={now} />
+                <div key={row.id} className="session-branch">
+                  <SessionRow row={row} current={row.id === current} now={now} />
+                </div>
               ))}
             </div>
           </details>
         ) : null}
       </nav>
       <div className="sidebar-foot">
-        <Link
-          to="/settings"
-          className="icon-button pressable"
-          aria-label="Settings"
-          title="Settings"
-          data-route-active={pathname === "/settings" || undefined}
-          activeProps={{ "aria-current": "page" }}
-        >
-          <Icon name="settings" size={15} />
+        <Link to="/" className="brand">
+          <BrandMark working={working} />
+          <span>raiden</span>
         </Link>
-        <button
-          type="button"
-          className="icon-button pressable"
-          aria-label={resolved === "dark" ? "Switch to light mode" : "Switch to dark mode"}
-          title={resolved === "dark" ? "Light mode" : "Dark mode"}
-          onClick={toggleTheme}
-        >
-          <Icon name={resolved === "dark" ? "sun" : "moon"} size={15} />
-        </button>
         {activeModels.length > 0 ? (
           <Link to="/settings" className="sidebar-models" title={activeModels.join(" · ")}>
             <span className="sidebar-models-dot" aria-hidden="true" />
             <span className="sidebar-models-text">{activeModels.join(" · ")}</span>
           </Link>
         ) : null}
+        <button
+          type="button"
+          className="round-button pressable"
+          aria-label="Search"
+          title="Search (⌘K)"
+          onClick={onSearch}
+        >
+          <Icon name="search" />
+        </button>
       </div>
     </aside>
   );
@@ -483,7 +755,7 @@ const Sidebar = ({
 const Shell = () => {
   const { sessionId } = useParams({ strict: false });
 
-  const { pathname } = useLocation();
+  const page = usePage();
 
   const { rows } = useSessions();
 
@@ -492,6 +764,8 @@ const Shell = () => {
   const [sidebar, setSidebar] = useState(storedSidebar);
 
   const [menu, setMenu] = useState(false);
+
+  const palette = usePresence(menu);
 
   useEffect(() => {
     try {
@@ -540,14 +814,7 @@ const Shell = () => {
 
   const formatAgo = useCallback((at: number) => ago(at, now), [now]);
 
-  const route =
-    sessionId === undefined
-      ? pathname === "/new"
-        ? "new"
-        : pathname === "/settings"
-          ? "settings"
-          : "list"
-      : "chat";
+  const route = ROUTES[page];
 
   return (
     <LayoutContext value={{ sidebar, showSidebar, toggleSidebar, search: openSearch }}>
@@ -562,8 +829,9 @@ const Shell = () => {
           <Outlet />
         </div>
       </div>
-      {menu ? (
+      {palette.mounted ? (
         <CommandMenu
+          state={palette.state}
           sidebar={sidebar}
           onToggleSidebar={toggleSidebar}
           onClose={closeMenu}

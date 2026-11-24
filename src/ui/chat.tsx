@@ -1,48 +1,55 @@
 import { Link, useNavigate } from "@tanstack/react-router";
 import { Option, Predicate } from "effect";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ClipboardEvent, KeyboardEvent } from "react";
 import type { Endpoint } from "../protocol/client.ts";
 import { forkSession, retryClone, settle, ship, submit } from "../protocol/client.ts";
 import type { Line, Transcript } from "../protocol/conversation.ts";
 import { transcript } from "../protocol/conversation.ts";
 import type { Row } from "../protocol/home.ts";
-import { childrenOf, firstLine } from "../protocol/list.ts";
+import { displayName } from "../protocol/list.ts";
+import type { Rows } from "../protocol/list.ts";
 import { Ui } from "../session/state.ts";
 import type { ShipAction } from "../session/state.ts";
+import { CaptainAvatar, TierBadge } from "./captain.tsx";
 import { Changes, useChanges } from "./changes.tsx";
+import { CrewBar, CrewEvent, reportOf } from "./crew.tsx";
 import { Icon, Spinner } from "./icon.tsx";
 import { markOf, SidebarButton, StatusMark, useNow } from "./layout.tsx";
 import { useLive } from "./live.ts";
 import { Markdown } from "./markdown.tsx";
 import { LostLogin, ModelPicker } from "./model-picker.tsx";
+import { glide, Reveal, still, usePresence } from "./motion.tsx";
 import { ChecksDot, PrPanel, PrPill, usePr } from "./pr.tsx";
 import { Preview } from "./preview.tsx";
 import { BoxesPanel } from "./box.tsx";
+import { Rail } from "./rail.tsx";
+import type { Panel } from "./rail.tsx";
 import { SandboxChip, useSandbox } from "./sandbox.tsx";
-import { markSeen, useSessions } from "./sessions.tsx";
+import { markSeen, markSeenLine, seenLine, seenRev, useSessions } from "./sessions.tsx";
 import type { Picked } from "./tiles.tsx";
 import { Lightbox, Strip, Tiles, useAttachments } from "./tiles.tsx";
 import { ToolRow } from "./tools.tsx";
+import { firstUnseen, workedLabel, workedOf } from "./turns.ts";
 
 type Pending = { readonly text: string; readonly files: string; readonly key: string };
 
 type Block =
-  | { readonly kind: "line"; readonly line: Line }
-  | { readonly kind: "work"; readonly lines: ReadonlyArray<Line> };
+  | { readonly kind: "line"; readonly line: Line; readonly index: number }
+  | { readonly kind: "work"; readonly lines: ReadonlyArray<Line>; readonly index: number };
 
-const blocksOf = (lines: ReadonlyArray<Line>) => {
+const blocksOf = (lines: ReadonlyArray<Line>, split: number) => {
   const blocks: Array<Block> = [];
 
-  for (const line of lines) {
+  for (const [index, line] of lines.entries()) {
     const last = blocks.at(-1);
 
     if (line.role !== "tool") {
-      blocks.push({ kind: "line", line });
-    } else if (last?.kind === "work") {
-      blocks[blocks.length - 1] = { kind: "work", lines: [...last.lines, line] };
+      blocks.push({ kind: "line", line, index });
+    } else if (last?.kind === "work" && index !== split) {
+      blocks[blocks.length - 1] = { ...last, lines: [...last.lines, line] };
     } else {
-      blocks.push({ kind: "work", lines: [line] });
+      blocks.push({ kind: "work", lines: [line], index });
     }
   }
 
@@ -66,24 +73,29 @@ const CopyButton = ({ text }: { text: string }) => {
     <button
       type="button"
       className="icon-button pressable"
+      data-copied={copied || undefined}
       aria-label={copied ? "Copied" : "Copy response"}
       title={copied ? "Copied" : "Copy"}
       onClick={() => {
         void navigator.clipboard.writeText(text).then(() => setCopied(true));
       }}
     >
-      <Icon name={copied ? "check" : "copy"} size={14} />
+      <Icon key={String(copied)} name={copied ? "check" : "copy"} size={14} />
     </button>
   );
 };
 
 const Said = ({
   line,
+  arrived,
   endpoint,
+  rows,
   onOpen,
 }: {
   line: Line;
+  arrived: boolean;
   endpoint: Endpoint;
+  rows: Rows;
   onOpen: (src: string) => void;
 }) => {
   const tiles =
@@ -91,8 +103,14 @@ const Said = ({
       <Tiles endpoint={endpoint} files={line.files} onOpen={onOpen} />
     );
 
+  const report = line.role === "user" ? reportOf(line.text) : undefined;
+
+  if (report !== undefined) {
+    return <CrewEvent report={report} rows={rows} arrived={arrived} />;
+  }
+
   return line.role === "user" ? (
-    <div className="user-turn">
+    <div className="user-turn" data-arrived={arrived || undefined}>
       {tiles}
       {line.text === "" ? null : <div className="user-message">{line.text}</div>}
     </div>
@@ -103,7 +121,7 @@ const Said = ({
         <Markdown text={line.text} />
       </div>
       {line.text.trim() === "" ? null : (
-        <div className="answer-actions">
+        <div className="answer-actions" data-arrived={arrived || undefined}>
           <CopyButton text={line.text} />
         </div>
       )}
@@ -114,54 +132,81 @@ const Said = ({
 const Thread = ({
   model,
   endpoint,
+  rows,
+  unseen,
   onOpen,
 }: {
   model: Transcript;
   endpoint: Endpoint;
+  rows: Rows;
+  unseen: number;
   onOpen: (src: string) => void;
-}) => (
-  <div className="thread-inner">
-    {blocksOf(model.lines).map((block, index) =>
-      block.kind === "line" ? (
-        <Said
-          key={`${block.line.id}-${index}`}
-          line={block.line}
-          endpoint={endpoint}
-          onOpen={onOpen}
-        />
-      ) : (
-        <div
-          className="worklog"
-          data-live={block.lines.some((line) => line.tool?.running === true) || undefined}
-          key={`work-${block.lines[0]?.tool?.call ?? index}`}
-        >
-          {block.lines.map((line) =>
-            line.tool === undefined ? null : (
-              <ToolRow key={line.tool.call} line={line} tool={line.tool} />
-            ),
-          )}
+}) => {
+  const worked = workedOf(model.lines, model.busy);
+
+  const [first] = useState(() => model.lines.length);
+
+  return (
+    <div className="thread-inner">
+      {blocksOf(model.lines, unseen).map((block) => {
+        const took = worked.get(block.index);
+
+        return (
+          <Fragment key={`${block.kind}-${block.index}`}>
+            {block.index === unseen ? (
+              <div className="new-divider" role="separator">
+                <span>New</span>
+              </div>
+            ) : null}
+            {took === undefined ? null : (
+              <div className="worked" data-arrived={block.index >= first || undefined}>
+                {workedLabel(took)}
+              </div>
+            )}
+            {block.kind === "line" ? (
+              <Said
+                line={block.line}
+                arrived={block.index >= first}
+                endpoint={endpoint}
+                rows={rows}
+                onOpen={onOpen}
+              />
+            ) : (
+              <div
+                className="worklog"
+                data-arrived={block.index >= first || undefined}
+                data-live={block.lines.some((line) => line.tool?.running === true) || undefined}
+              >
+                {block.lines.map((line) =>
+                  line.tool === undefined ? null : (
+                    <ToolRow key={line.tool.call} line={line} tool={line.tool} />
+                  ),
+                )}
+              </div>
+            )}
+          </Fragment>
+        );
+      })}
+      {model.busy && model.streaming !== "" ? (
+        <div className="answer" data-streaming="true">
+          <Markdown text={model.streaming} streaming />
         </div>
-      ),
-    )}
-    {model.busy && model.streaming !== "" ? (
-      <div className="answer" data-streaming="true">
-        <Markdown text={model.streaming} streaming />
-      </div>
-    ) : null}
-    {model.busy ? (
-      <div className="live">
-        <Spinner size={13} />
-        <span className="shimmer">Working</span>
-      </div>
-    ) : null}
-    {!model.busy && model.failure !== undefined ? (
-      <div className="notice" data-tone="error">
-        <Icon name="alert" size={14} />
-        <span>{cleanFailure(model.failure)}</span>
-      </div>
-    ) : null}
-  </div>
-);
+      ) : null}
+      {model.busy ? (
+        <div className="live">
+          <Spinner size={13} />
+          <span className="shimmer">Working</span>
+        </div>
+      ) : null}
+      {!model.busy && model.failure !== undefined ? (
+        <div className="notice" data-tone="error">
+          <Icon name="alert" size={14} />
+          <span>{cleanFailure(model.failure)}</span>
+        </div>
+      ) : null}
+    </div>
+  );
+};
 
 const cleanFailure = (detail: string) => {
   const lower = detail.toLowerCase();
@@ -262,7 +307,7 @@ const Failure = ({
   act,
 }: {
   row: Row;
-  cause: string;
+  cause: "ship" | "clone";
   detail: string;
   act: Act;
 }) => {
@@ -273,10 +318,6 @@ const Failure = ({
         <span>Ship failed: {detail}</span>
       </div>
     );
-  }
-
-  if (cause !== "clone") {
-    return null;
   }
 
   return (
@@ -299,6 +340,22 @@ const Failure = ({
     </div>
   );
 };
+
+const stated = (ui: Ui) =>
+  Ui.match(ui, {
+    new: () => false,
+    cloning: () => true,
+    ready: () => false,
+    running_turn: () => false,
+    running_command: () => true,
+    settled: () => false,
+    shipping: () => true,
+    pr_open: () => true,
+    pulled: () => false,
+    resuming: () => true,
+    deleted: () => false,
+    error: (error) => error.cause === "ship" || error.cause === "clone",
+  });
 
 const State = ({ row, act }: { row: Row; act: Act }) =>
   Ui.match(row.ui, {
@@ -349,8 +406,33 @@ const State = ({ row, act }: { row: Row; act: Act }) =>
       </div>
     ),
     deleted: () => null,
-    error: (error) => <Failure row={row} cause={error.cause} detail={error.detail} act={act} />,
+    error: (error) =>
+      error.cause === "ship" || error.cause === "clone" ? (
+        <Failure row={row} cause={error.cause} detail={error.detail} act={act} />
+      ) : null,
   });
+
+const useUnseen = (session: string, row: Row | undefined, model: Option.Option<Transcript>) => {
+  const [before] = useState(() => ({ rev: seenRev(session), line: seenLine(session) }));
+
+  const [unseen, setUnseen] = useState<number>();
+
+  const lines = Option.getOrUndefined(model)?.lines;
+
+  if (unseen === undefined && row !== undefined && lines !== undefined) {
+    setUnseen(before.rev > 0 && row.rev > before.rev ? firstUnseen(lines, before.line) : -1);
+  }
+
+  const lastLine = lines?.at(-1)?.id ?? 0;
+
+  useEffect(() => {
+    if (lastLine > 0) {
+      markSeenLine(session, lastLine);
+    }
+  }, [session, lastLine]);
+
+  return unseen ?? -1;
+};
 
 export const Chat = ({ session }: { session: string }) => {
   const endpoint = useMemo(
@@ -366,15 +448,19 @@ export const Chat = ({ session }: { session: string }) => {
 
   const now = useNow();
 
-  const children = useMemo(() => childrenOf(sessions.rows, session), [sessions.rows, session]);
-
   const parentRow =
     row?.parent !== undefined && row.parent !== null ? sessions.rows.get(row.parent) : undefined;
 
-  const forkedRow =
-    row?.forkedFrom !== undefined && row.forkedFrom !== null
-      ? sessions.rows.get(row.forkedFrom)
+  const forkedFrom = row?.forkedFrom ?? undefined;
+
+  const forkedRow = forkedFrom === undefined ? undefined : sessions.rows.get(forkedFrom);
+
+  const grandRow =
+    parentRow?.parent !== undefined && parentRow.parent !== null
+      ? sessions.rows.get(parentRow.parent)
       : undefined;
+
+  const captain = [row, parentRow, grandRow].find((each) => each?.kind === "captain");
 
   const navigate = useNavigate();
 
@@ -415,11 +501,17 @@ export const Chat = ({ session }: { session: string }) => {
 
   const [note, setNote] = useState<string>();
 
-  const [panel, setPanel] = useState<"changes" | "preview" | "pr" | "boxes">();
+  const [panel, setPanel] = useState<Panel>();
 
   const [expanded, setExpanded] = useState(false);
 
   const [away, setAway] = useState(false);
+
+  const jump = usePresence(away);
+
+  const pinned = useRef(true);
+
+  const gliding = useRef(false);
 
   const diffState = useChanges(endpoint, row?.rev);
 
@@ -504,6 +596,8 @@ export const Chat = ({ session }: { session: string }) => {
 
   const model = view === undefined ? Option.none() : transcript(view);
 
+  const unseen = useUnseen(session, row, model);
+
   const settled = Option.match(model, {
     onNone: () => 0,
     onSome: (value) => value.lines.filter((line) => line.tool?.running === false).length,
@@ -536,10 +630,20 @@ export const Chat = ({ session }: { session: string }) => {
     const element = thread.current;
 
     if (element !== null) {
-      element.scrollTo({ top: element.scrollHeight });
+      pinned.current = true;
+      gliding.current = !still();
+      element.scrollTo({ top: element.scrollHeight, behavior: still() ? "auto" : "smooth" });
       setAway(false);
     }
   }, []);
+
+  useEffect(() => {
+    const element = thread.current;
+
+    if (element !== null && pinned.current) {
+      element.scrollTo({ top: element.scrollHeight });
+    }
+  }, [view, forkedFrom]);
 
   useEffect(() => {
     const element = thread.current;
@@ -548,12 +652,22 @@ export const Chat = ({ session }: { session: string }) => {
       return;
     }
 
-    const nearBottom = element.scrollHeight - element.scrollTop - element.clientHeight < 120;
+    const observer = new ResizeObserver(() => {
+      if (pinned.current) {
+        element.scrollTo({ top: element.scrollHeight });
+      }
+    });
 
-    if (nearBottom) {
-      element.scrollTo({ top: element.scrollHeight });
+    observer.observe(element);
+
+    return () => observer.disconnect();
+  }, []);
+
+  useEffect(() => {
+    if (unseen >= 0) {
+      thread.current?.querySelector(".new-divider")?.scrollIntoView({ block: "nearest" });
     }
-  }, [view]);
+  }, [unseen]);
 
   const onScroll = () => {
     const element = thread.current;
@@ -562,7 +676,20 @@ export const Chat = ({ session }: { session: string }) => {
       return;
     }
 
-    setAway(element.scrollHeight - element.scrollTop - element.clientHeight > 160);
+    const below = element.scrollHeight - element.scrollTop - element.clientHeight;
+
+    if (gliding.current) {
+      gliding.current = below > 2;
+
+      return;
+    }
+
+    pinned.current = below < 120;
+    setAway(below > 160);
+  };
+
+  const stopGliding = () => {
+    gliding.current = false;
   };
 
   const send = async () => {
@@ -607,214 +734,148 @@ export const Chat = ({ session }: { session: string }) => {
     }
   };
 
-  const title = row === undefined ? session : (row.title ?? firstLine(row.prompt));
+  const title = row === undefined ? session : displayName(row);
+
+  const trouble = note ?? attachments.failure;
+
+  const openPanel = (next: Panel | undefined) => {
+    const update = () => {
+      setPanel(next);
+
+      if (next === undefined) {
+        setExpanded(false);
+      }
+    };
+
+    if (panel === undefined || next === undefined) {
+      glide(next === undefined ? "close" : "open", update);
+    } else {
+      update();
+    }
+  };
+
+  const togglePanel = (next: Panel) => openPanel(panel === next ? undefined : next);
+
+  const runShip = () => act("ship", async (key) => ship(endpoint, key));
+
+  const managed = row === undefined || row.kind === "subagent" ? undefined : row;
 
   return (
-    <main className="chat" data-ui={row?.ui._tag}>
-      <header className="header chat-header">
-        <Link to="/" className="back icon-button pressable mobile-only" aria-label="Sessions">
-          <Icon name="chevronLeft" />
-        </Link>
-        <SidebarButton />
-        <div className="header-title">
-          <h1 className="chat-title" title={title}>
-            {row?.kind === "captain" ? (
-              <span className="captain-badge">
-                <Icon name="bolt" size={11} />
-                <span>Captain</span>
-              </span>
-            ) : null}
-            <span>{title}</span>
-          </h1>
-          {row === undefined ? null : (
-            <div className="header-sub chat-repo">
-              {row.repo} · raiden/{session.slice(0, 8)}
-            </div>
-          )}
-        </div>
-        <div className="header-actions">
-          <span className="connection" data-state={connection}>
-            {connection}
-          </span>
-          {row === undefined || (pr !== undefined && Ui.guards.pr_open(row.ui)) ? null : (
-            <StatusPill row={row} />
-          )}
-          {pr === undefined ? null : <PrPill pr={pr} onOpen={() => setPanel("pr")} />}
-          {row === undefined ? null : (
-            <button
-              type="button"
-              className="header-button button pressable"
-              aria-label="Boxes"
-              aria-pressed={panel === "boxes"}
-              onClick={() => setPanel((open) => (open === "boxes" ? undefined : "boxes"))}
-            >
-              <Icon name="columns" size={14} />
-              <span>Boxes</span>
-            </button>
-          )}
-          <button
-            type="button"
-            className="header-button button pressable"
-            aria-label="Preview"
-            aria-pressed={panel === "preview"}
-            onClick={() => setPanel((open) => (open === "preview" ? undefined : "preview"))}
-          >
-            {serving ? (
-              <span className="preview-live-dot" aria-hidden="true" />
-            ) : (
-              <Icon name="globe" size={14} />
-            )}
-            <span>Preview</span>
-          </button>
-          <button
-            type="button"
-            className="header-button button pressable changes-button"
-            aria-label="Changes"
-            aria-pressed={panel === "changes"}
-            onClick={() => setPanel((open) => (open === "changes" ? undefined : "changes"))}
-          >
-            <Icon name="diff" size={14} />
-            {diffState.summary === undefined ? (
-              <span>Changes</span>
-            ) : (
-              <span className="diff-stat tabular">
-                {diffState.summary.additions > 0 ? (
-                  <span className="stat-add">+{diffState.summary.additions}</span>
-                ) : null}
-                {diffState.summary.deletions > 0 ? (
-                  <span className="stat-del">−{diffState.summary.deletions}</span>
-                ) : null}
-              </span>
-            )}
-          </button>
-          {row === undefined || row.kind === "subagent" ? null : (
-            <button
-              type="button"
-              className="header-button button pressable"
-              aria-label={row.settled === true ? "Unsettle" : "Settle"}
-              data-settled={row.settled === true || undefined}
-              disabled={busySettle}
-              title={
-                row.settled === true
-                  ? "Move back to active sessions"
-                  : "Settle session (archive to Settled; you can always unsettle)"
-              }
-              onClick={() => void toggleSettle()}
-            >
-              {busySettle ? (
-                <Spinner size={12} />
-              ) : (
-                <Icon name={row.settled === true ? "refresh" : "check"} size={14} />
-              )}
-              <span>{row.settled === true ? "Unsettle" : "Settle"}</span>
-            </button>
-          )}
-          {row === undefined || row.kind === "subagent" ? null : (
-            <button
-              type="button"
-              className="header-button button pressable"
-              aria-label="Fork"
-              data-fork
-              disabled={busyFork || !forkable(row)}
-              title="Fork this session: copy the conversation and the workspace into a new session"
-              onClick={() => void fork()}
-            >
-              {busyFork ? <Spinner size={12} /> : <Icon name="fork" size={14} />}
-              <span>Fork</span>
-            </button>
-          )}
-          {action === undefined ? null : (
-            <button
-              type="button"
-              className="header-button button pressable"
-              data-primary="true"
-              data-ship={action}
-              onClick={() => act("ship", async (key) => ship(endpoint, key))}
-            >
-              <Icon name="branch" size={14} />
-              <span>{SHIP_LABEL[action]}</span>
-            </button>
-          )}
-        </div>
-      </header>
+    <main className="chat" data-ui={row?.ui._tag} data-panel={panel}>
       <div className="chat-body workspace" data-panel={panel} data-expanded={expanded || undefined}>
         <div className="chat-column">
-          {parentRow === undefined ? null : (
-            <div className="parent-crumb">
-              <Link
-                to="/s/$sessionId"
-                params={{ sessionId: parentRow.id }}
-                className="parent-crumb-link pressable"
-              >
-                <Icon name="chevronLeft" size={13} />
-                <span>Back to {parentRow.title ?? firstLine(parentRow.prompt)}</span>
-              </Link>
+          <header className="header chat-header">
+            <div className="header-side">
+              <SidebarButton />
             </div>
-          )}
-          {row?.forkedFrom === undefined || row.forkedFrom === null ? null : (
-            <div className="parent-crumb" data-forked-from={row.forkedFrom}>
-              <Link
-                to="/s/$sessionId"
-                params={{ sessionId: row.forkedFrom }}
-                className="parent-crumb-link pressable"
-              >
-                <Icon name="fork" size={13} />
-                <span>
-                  Forked from{" "}
-                  {forkedRow === undefined
-                    ? row.forkedFrom.slice(0, 8)
-                    : (forkedRow.title ?? firstLine(forkedRow.prompt))}
+            <div className="title-pill">
+              {parentRow === undefined ? null : (
+                <Link
+                  to="/s/$sessionId"
+                  params={{ sessionId: parentRow.id }}
+                  className="title-parent pressable"
+                  aria-label={`Back to ${displayName(parentRow)}`}
+                  title={`Back to ${displayName(parentRow)}`}
+                >
+                  {parentRow.kind === "captain" ? (
+                    <CaptainAvatar id={parentRow.id} size={26} />
+                  ) : (
+                    <Icon name="thread" size={14} />
+                  )}
+                  <Icon name="chevronRight" size={11} />
+                </Link>
+              )}
+              {row?.kind === "captain" ? <CaptainAvatar id={row.id} size={28} travels /> : null}
+              <h1 className="chat-title" title={title}>
+                {title}
+              </h1>
+              {row === undefined || row.kind === "captain" ? null : <TierBadge kind={row.kind} />}
+              {row === undefined || markOf(row, true, now) === "quiet" ? null : (
+                <StatusMark mark={markOf(row, true, now)} />
+              )}
+            </div>
+            <div className="header-actions">
+              {connection === "reconnecting" ? (
+                <span className="title-note" role="status">
+                  Reconnecting…
                 </span>
-              </Link>
+              ) : null}
+              {action === undefined ? null : (
+                <button
+                  type="button"
+                  className="header-button button pressable"
+                  data-primary="true"
+                  data-ship={action}
+                  onClick={runShip}
+                >
+                  <span>{SHIP_LABEL[action]}</span>
+                </button>
+              )}
             </div>
-          )}
-          {children.length === 0 ? null : (
-            <div className="fleet-strip" aria-label="Subagents">
-              <span className="fleet-label">
-                Subagents <span className="tabular">{children.length}</span>
-              </span>
-              <div className="fleet-pills">
-                {children.map((child) => (
-                  <Link
-                    key={child.id}
-                    to="/s/$sessionId"
-                    params={{ sessionId: child.id }}
-                    className="fleet-pill pressable"
-                    title={child.title ?? child.prompt}
-                  >
-                    <StatusMark mark={markOf(child, false, now)} />
-                    <span className="fleet-pill-title">
-                      {child.title ?? firstLine(child.prompt)}
-                    </span>
-                  </Link>
-                ))}
+          </header>
+          <div
+            className="thread"
+            data-scroll
+            ref={thread}
+            onScroll={onScroll}
+            onWheel={stopGliding}
+            onTouchMove={stopGliding}
+          >
+            {forkedFrom === undefined ? null : (
+              <div className="fork-crumb" data-forked-from={forkedFrom}>
+                <Link
+                  to="/s/$sessionId"
+                  params={{ sessionId: forkedFrom }}
+                  className="fork-crumb-link pressable"
+                >
+                  <Icon name="fork" size={13} />
+                  <span>
+                    Forked from{" "}
+                    {forkedRow === undefined ? forkedFrom.slice(0, 8) : displayName(forkedRow)}
+                  </span>
+                </Link>
               </div>
-            </div>
-          )}
-          {row === undefined ? null : <State row={row} act={act} />}
-          <div className="thread" data-scroll ref={thread} onScroll={onScroll}>
+            )}
             {Option.match(model, {
               onNone: () => (
                 <div className="thread-inner quiet">
                   {view === undefined ? "Loading…" : "Unreadable view."}
                 </div>
               ),
-              onSome: (value) => <Thread model={value} endpoint={endpoint} onOpen={setOpened} />,
+              onSome: (value) => (
+                <Thread
+                  model={value}
+                  endpoint={endpoint}
+                  rows={sessions.rows}
+                  unseen={unseen}
+                  onOpen={setOpened}
+                />
+              ),
             })}
           </div>
-          {away ? (
-            <button type="button" className="jump pressable" onClick={scrollToBottom}>
-              <Icon name="arrowDown" size={13} />
-              <span>Latest</span>
-            </button>
-          ) : null}
           <div className="composer-wrap">
-            {(note ?? attachments.failure) === undefined ? null : (
+            {jump.mounted ? (
+              <button
+                type="button"
+                className="jump pressable"
+                data-state={jump.state}
+                inert={jump.state === "closing"}
+                onClick={scrollToBottom}
+              >
+                <Icon name="arrowDown" size={13} />
+                <span>Latest</span>
+              </button>
+            ) : null}
+            <Reveal open={row !== undefined && stated(row.ui)}>
+              {row === undefined ? null : <State row={row} act={act} />}
+            </Reveal>
+            <CrewBar rows={sessions.rows} session={session} now={now} />
+            <Reveal open={trouble !== undefined}>
               <div className="composer-note" data-tone="error" role="alert">
                 <Icon name="alert" size={13} />
-                <span>{note ?? attachments.failure}</span>
+                <span>{trouble}</span>
               </div>
-            )}
+            </Reveal>
             <LostLogin view={view} />
             <form
               className="composer"
@@ -840,7 +901,11 @@ export const Chat = ({ session }: { session: string }) => {
               <Strip held={attachments.held} onRemove={attachments.remove} />
               <textarea
                 aria-label="Message"
-                placeholder="Ask raiden…"
+                placeholder={
+                  Option.exists(model, (value) => value.lines.length > 0)
+                    ? "Reply"
+                    : "Ask anything…"
+                }
                 rows={1}
                 value={draft}
                 onChange={(event) => setDraft(event.target.value)}
@@ -885,7 +950,7 @@ export const Chat = ({ session }: { session: string }) => {
                   disabled={!sendable}
                   aria-label="Send"
                 >
-                  <Icon name="arrowUp" size={15} />
+                  <Icon name="arrowUp" size={16} />
                 </button>
               </div>
             </form>
@@ -947,7 +1012,7 @@ export const Chat = ({ session }: { session: string }) => {
                   className="icon-button pressable desktop-only"
                   aria-label={expanded ? "Dock side panel" : "Expand side panel"}
                   title={expanded ? "Dock side panel" : "Expand side panel"}
-                  onClick={() => setExpanded((value) => !value)}
+                  onClick={() => glide("panel", () => setExpanded((value) => !value))}
                 >
                   <Icon name={expanded ? "compress" : "expand"} size={14} />
                 </button>
@@ -955,10 +1020,7 @@ export const Chat = ({ session }: { session: string }) => {
                   type="button"
                   className="icon-button pressable"
                   aria-label="Close panel"
-                  onClick={() => {
-                    setPanel(undefined);
-                    setExpanded(false);
-                  }}
+                  onClick={() => openPanel(undefined)}
                 >
                   <Icon name="x" size={14} />
                 </button>
@@ -997,6 +1059,50 @@ export const Chat = ({ session }: { session: string }) => {
           </aside>
         )}
       </div>
+      <Rail
+        row={row}
+        session={session}
+        captain={captain}
+        panel={panel}
+        onPanel={togglePanel}
+        diff={(diffState.summary?.files ?? 0) > 0}
+        serving={serving}
+        pr={pr}
+        shipping={row !== undefined && Ui.guards.shipping(row.ui)}
+        actions={{
+          settle:
+            managed === undefined
+              ? undefined
+              : {
+                  label: managed.settled === true ? "Unsettle" : "Settle",
+                  settled: managed.settled === true,
+                  run: () => void toggleSettle(),
+                  disabled: busySettle,
+                },
+          fork:
+            managed === undefined
+              ? undefined
+              : {
+                  label: "Fork",
+                  run: () => void fork(),
+                  disabled: busyFork || !forkable(managed),
+                },
+          ship:
+            action === undefined
+              ? undefined
+              : { label: SHIP_LABEL[action], run: runShip, disabled: false },
+        }}
+        connection={connection}
+        sandbox={sandbox.status}
+        status={
+          <>
+            {row === undefined || (pr !== undefined && Ui.guards.pr_open(row.ui)) ? null : (
+              <StatusPill row={row} />
+            )}
+            {pr === undefined ? null : <PrPill pr={pr} onOpen={() => openPanel("pr")} />}
+          </>
+        }
+      />
       {opened === undefined ? null : <Lightbox src={opened} onClose={() => setOpened(undefined)} />}
     </main>
   );

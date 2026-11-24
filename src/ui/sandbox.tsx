@@ -1,8 +1,9 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import type { Endpoint } from "../protocol/client.ts";
 import { sandboxAction, sandboxStatus } from "../protocol/client.ts";
 import type { SandboxStatus } from "../protocol/session.ts";
 import { Icon, Spinner } from "./icon.tsx";
+import { usePopover } from "./popover.ts";
 
 type Chip = "off" | "on" | "changing";
 
@@ -47,37 +48,9 @@ export const SandboxChip = ({
   onStatus: (status: SandboxStatus) => void;
   onError: (message: string) => void;
 }) => {
-  const [open, setOpen] = useState(false);
+  const { open, setOpen, rootRef, mounted, menu } = usePopover();
 
   const [changing, setChanging] = useState(false);
-
-  const rootRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    if (!open) {
-      return;
-    }
-
-    const onPointerDown = (event: PointerEvent) => {
-      if (rootRef.current !== null && !event.composedPath().includes(rootRef.current)) {
-        setOpen(false);
-      }
-    };
-
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        setOpen(false);
-      }
-    };
-
-    window.addEventListener("pointerdown", onPointerDown);
-    window.addEventListener("keydown", onKeyDown);
-
-    return () => {
-      window.removeEventListener("pointerdown", onPointerDown);
-      window.removeEventListener("keydown", onKeyDown);
-    };
-  }, [open]);
 
   const awake = status?.running === true;
 
@@ -114,11 +87,10 @@ export const SandboxChip = ({
         ) : (
           <span className="sandbox-mark" aria-hidden="true" />
         )}
-        <span>{awake ? "Awake" : "Asleep"}</span>
-        <Icon name="chevronDown" size={11} />
+        <span className="chip-label">{awake ? "Awake" : "Asleep"}</span>
       </button>
-      {open ? (
-        <div className="model-menu" role="menu">
+      {mounted ? (
+        <div className="model-menu" role="menu" {...menu}>
           <div className="model-group-name">
             <span>
               {running ? "A command is running" : awake ? "Sandbox awake" : "Sandbox asleep"}

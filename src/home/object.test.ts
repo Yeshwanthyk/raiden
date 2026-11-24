@@ -6,7 +6,8 @@ import { decodeListFrame } from "../protocol/client.ts";
 import { ListFrame } from "../protocol/home.ts";
 import type { Listing, Refused, Row, ScanAnswer } from "../protocol/home.ts";
 import { Event, Ui } from "../session/state.ts";
-import { captainName, digest, LIST_READ_ONLY, OWNER } from "./object.ts";
+import { captainName } from "../protocol/list.ts";
+import { digest, LIST_READ_ONLY, OWNER } from "./object.ts";
 
 const ORIGIN = "https://raiden.test";
 
