@@ -1051,6 +1051,7 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
     model?: ModelChoice,
     runner?: string,
     kind?: SessionKind,
+    files: ReadonlyArray<string> = [],
   ) {
     await this.#lifecycle.start();
 
@@ -1085,7 +1086,7 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
       Command.cases.create.make({
         repo,
         branch: branchOf(id),
-        prompt: { text, operationId: key },
+        prompt: files.length === 0 ? { text, operationId: key } : { text, operationId: key, files },
         key,
       }),
       key,
@@ -1342,11 +1343,16 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
       );
       await this.#inspect();
     } else if (job === "drain" && Phase.guards.ready(phase) && phase.prompt !== undefined) {
-      const { operationId, text } = phase.prompt;
+      const { operationId, text, files = [] } = phase.prompt;
+
+      const found = files.length === 0 ? undefined : await originals(this.env.FILES, id, files);
+
+      const input =
+        found === undefined ? text : await userInput(text, found, this.#images).catch(() => text);
 
       await this.#mcp();
 
-      await this.#harness.session().submit(text, { operationId });
+      await this.#harness.session().submit(input, { operationId });
       this.#log.append([Event.cases.drained.make({ operationId })], "drain");
       this.#follow(operationId);
     } else if (job === "commit" && Phase.guards.ready(phase) && Lock.guards.commit(phase.lock)) {

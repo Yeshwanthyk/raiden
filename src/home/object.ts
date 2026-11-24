@@ -1,4 +1,5 @@
 import { DurableObject } from "cloudflare:workers";
+import { keyOf as fileKey } from "../files/store.ts";
 import { Effect, Layer, Option, Result, Schema } from "effect";
 import { openEdge } from "../core/edge.ts";
 import {
@@ -101,6 +102,7 @@ export const digest = async (
   text: string,
   model?: ModelChoice,
   placed: Placed = {},
+  files: ReadonlyArray<string> = [],
 ) => {
   const payload = [
     repo,
@@ -108,6 +110,7 @@ export const digest = async (
     ...(model === undefined ? [] : [model.provider, model.model]),
     ...(placed.title === undefined ? [] : [{ title: placed.title }]),
     ...(placed.parent === undefined || placed.parent === null ? [] : [{ parent: placed.parent }]),
+    ...(files.length === 0 ? [] : [{ files }]),
   ];
 
   const bytes = await crypto.subtle.digest(
@@ -436,7 +439,7 @@ export class Home extends DurableObject<Env> {
       return answer(new BadBody());
     }
 
-    const { id, repo, text, kind, title, parent, model, runner } = body.value;
+    const { id, repo, text, kind, title, parent, model, runner, files = [] } = body.value;
 
     if (runner !== undefined && runner !== null && !this.#runners.known(runner)) {
       return refuse(new NoRunner({ name: runner }));
@@ -452,7 +455,22 @@ export class Home extends DurableObject<Env> {
       }
     }
 
-    const hash = await digest(repo, text, model, { title, parent });
+    const hash = await digest(repo, text, model, { title, parent }, files);
+
+    if (
+      files.length > 0 &&
+      this.#createFor(id, key.value) === undefined &&
+      this.#row(id) === undefined
+    ) {
+      const found = await Promise.all(files.map((file) => this.env.FILES.head(fileKey(id, file))));
+
+      if (found.some((file) => file === null)) {
+        return Response.json(
+          { error: "A file isn't in this session; upload it again." },
+          { status: 400 },
+        );
+      }
+    }
 
     const stored = this.#createFor(id, key.value);
 
@@ -498,6 +516,7 @@ export class Home extends DurableObject<Env> {
       model,
       held?.runner ?? undefined,
       held?.kind,
+      files,
     );
 
     return Response.json({ id, accepted: receipt.accepted }, { status: 202 });

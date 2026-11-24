@@ -1,4 +1,10 @@
-import { createRootRoute, createRoute, createRouter, RouterProvider } from "@tanstack/react-router";
+import {
+  createRootRoute,
+  createRoute,
+  createRouter,
+  RouterProvider,
+  useNavigate,
+} from "@tanstack/react-router";
 import { Option, Schema } from "effect";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
@@ -14,6 +20,13 @@ const searchOf = Schema.decodeUnknownOption(
   Schema.Struct({ repo: Schema.optional(Schema.String) }),
 );
 
+const startSearchOf = Schema.decodeUnknownOption(
+  Schema.Struct({
+    repo: Schema.optional(Schema.String),
+    kind: Schema.optional(Schema.Literal("captain")),
+  }),
+);
+
 const root = createRootRoute({ component: Layout });
 
 const HomePage = () => <NewSession key="" preset={undefined} />;
@@ -25,15 +38,30 @@ const home = createRoute({
 });
 
 const StartPage = () => {
-  const { repo } = start.useSearch();
+  const { repo, kind } = start.useSearch();
+  const navigate = useNavigate();
 
-  return <NewSession key={repo ?? ""} preset={repo} />;
+  return (
+    <NewSession
+      key={repo ?? ""}
+      preset={repo}
+      startingKind={kind ?? "session"}
+      onKind={(next) => {
+        void navigate({
+          to: "/new",
+          search: { repo, kind: next === "captain" ? next : undefined },
+          replace: true,
+        });
+      }}
+    />
+  );
 };
 
 const start = createRoute({
   getParentRoute: () => root,
   path: "/new",
-  validateSearch: (search) => Option.getOrElse(searchOf(search), () => ({ repo: undefined })),
+  validateSearch: (search) =>
+    Option.getOrElse(startSearchOf(search), () => ({ repo: undefined, kind: undefined })),
   component: StartPage,
 });
 

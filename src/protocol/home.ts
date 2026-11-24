@@ -53,6 +53,7 @@ export const CreateSession = Schema.Struct({
   id: SessionId,
   repo: Repo,
   text: SubmitBody.fields.text.check(Schema.isNonEmpty()),
+  files: SubmitBody.fields.files,
   kind: Schema.optional(Schema.Literals(["session", "captain"])),
   title: Schema.optional(
     Schema.String.check(Schema.isTrimmed(), Schema.isNonEmpty(), Schema.isMaxLength(80)),

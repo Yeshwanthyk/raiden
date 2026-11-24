@@ -65,6 +65,7 @@ export type Attached = {
   readonly name: string;
   readonly kind: "image" | "video";
   readonly preview: string;
+  readonly blob: Blob;
   readonly file?: string;
   readonly failed?: string;
 };
@@ -102,6 +103,7 @@ export const useAttachments = (endpoint: Endpoint) => {
         name,
         kind: kindOf(blob.type) ?? "image",
         preview: URL.createObjectURL(blob),
+        blob,
       };
 
       return { each, blob };

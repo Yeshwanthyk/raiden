@@ -2,7 +2,7 @@ import { Link, useNavigate } from "@tanstack/react-router";
 import { Option, Schema } from "effect";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { ClipboardEvent, KeyboardEvent, PointerEvent } from "react";
-import { createSession } from "../protocol/client.ts";
+import { createSession, upload } from "../protocol/client.ts";
 import { Repo } from "../protocol/home.ts";
 import type { Row } from "../protocol/home.ts";
 import { captainName, displayName } from "../protocol/list.ts";
@@ -17,6 +17,8 @@ import { fromLink, RepoPicker } from "./repo-picker.tsx";
 import { PAGE, useSessions } from "./sessions.tsx";
 import { Reveal } from "./motion.tsx";
 import { useRunners } from "./settings.tsx";
+import { Strip, useAttachments } from "./tiles.tsx";
+import type { Picked } from "./tiles.tsx";
 
 const repoOf = Schema.decodeUnknownOption(Repo);
 
@@ -220,9 +222,19 @@ type Attempt = {
   readonly title: string | undefined;
   readonly runner: string | null;
   readonly model: ModelChoice;
+  readonly files: ReadonlyArray<string>;
+  readonly selection: string;
 };
 
-export const NewSession = ({ preset }: { preset: string | undefined }) => {
+export const NewSession = ({
+  preset,
+  startingKind,
+  onKind,
+}: {
+  preset: string | undefined;
+  startingKind?: Attempt["kind"];
+  onKind?: (kind: Attempt["kind"]) => void;
+}) => {
   const navigate = useNavigate();
 
   const { rows, projects, loaded } = useSessions();
@@ -231,7 +243,11 @@ export const NewSession = ({ preset }: { preset: string | undefined }) => {
 
   const [repo, setRepo] = useState(() => preset ?? readLastRepo());
 
-  const [kind, setKind] = useState<"session" | "captain">("session");
+  const [localKind, setLocalKind] = useState<Attempt["kind"]>("session");
+
+  const kind = startingKind ?? localKind;
+
+  const setKind = onKind ?? setLocalKind;
 
   const [name, setName] = useState("");
 
@@ -258,6 +274,17 @@ export const NewSession = ({ preset }: { preset: string | undefined }) => {
   const fieldRef = useRef<HTMLDivElement>(null);
 
   const failed = useRef<Attempt>(undefined);
+  const [session] = useState(() => crypto.randomUUID());
+
+  const attachments = useAttachments({ ...PAGE, session });
+
+  const sendable = draft.trim() !== "" && attachments.ready && !sending;
+
+  const attach = (picked: ReadonlyArray<Picked>) => {
+    if (!sending) {
+      setNote(attachments.add(picked));
+    }
+  };
 
   useEffect(() => () => clearTimeout(typingTimer.current), []);
 
@@ -301,6 +328,15 @@ export const NewSession = ({ preset }: { preset: string | undefined }) => {
   };
 
   const onPaste = (event: ClipboardEvent<HTMLTextAreaElement>) => {
+    const picked = Array.from(event.clipboardData.files);
+
+    if (picked.length > 0) {
+      event.preventDefault();
+      attach(picked.map((file) => ({ blob: file, name: file.name || "Pasted image" })));
+
+      return;
+    }
+
     const pasted = event.clipboardData.getData("text");
 
     const parsed = parseLink(pasted);
@@ -323,7 +359,7 @@ export const NewSession = ({ preset }: { preset: string | undefined }) => {
 
     const target = repoOf(repo.trim());
 
-    if (text === "" || sending) {
+    if (!sendable) {
       return;
     }
 
@@ -337,30 +373,49 @@ export const NewSession = ({ preset }: { preset: string | undefined }) => {
 
     const title = kind === "captain" && name.trim() !== "" ? name.trim() : undefined;
 
-    const attempt: Attempt =
+    const selection = attachments.files.join(",");
+
+    const retry =
       last !== undefined &&
       last.text === text &&
       last.repo === target.value &&
       last.kind === kind &&
       last.title === title &&
       last.runner === runner &&
-      last.model === model
+      last.model === model &&
+      last.selection === selection
         ? last
-        : {
-            id: crypto.randomUUID(),
-            key: crypto.randomUUID(),
-            repo: target.value,
-            text,
-            kind,
-            title,
-            runner,
-            model,
-          };
+        : undefined;
 
     setNote(undefined);
     setSending(true);
 
     try {
+      const id = last === undefined ? session : crypto.randomUUID();
+
+      const attempt: Attempt = retry ?? {
+        id,
+        key: crypto.randomUUID(),
+        repo: target.value,
+        text,
+        kind,
+        title,
+        runner,
+        model,
+        selection,
+        files:
+          id === session
+            ? attachments.files
+            : await Promise.all(
+                attachments.held.map(
+                  async ({ blob, name }) =>
+                    (await upload({ ...PAGE, session: id }, blob, name)).file,
+                ),
+              ),
+      };
+
+      failed.current = attempt;
+
       await createSession(
         PAGE,
         {
@@ -371,6 +426,7 @@ export const NewSession = ({ preset }: { preset: string | undefined }) => {
           runner: attempt.runner,
           title: attempt.title,
           model: attempt.model,
+          files: attempt.files,
         },
         attempt.key,
       );
@@ -379,7 +435,6 @@ export const NewSession = ({ preset }: { preset: string | undefined }) => {
       failed.current = undefined;
       await navigate({ to: "/s/$sessionId", params: { sessionId: attempt.id } });
     } catch (error) {
-      failed.current = attempt;
       setNote(error instanceof Error ? error.message : String(error));
     } finally {
       setSending(false);
@@ -403,6 +458,8 @@ export const NewSession = ({ preset }: { preset: string | undefined }) => {
       void send();
     }
   };
+
+  const problem = note ?? attachments.failure;
 
   const suggested = repo.trim() === "" ? "Platform" : captainName(repo.trim());
 
@@ -430,6 +487,19 @@ export const NewSession = ({ preset }: { preset: string | undefined }) => {
             className="composer"
             data-card="true"
             data-open="true"
+            onDragOver={(event) => {
+              if (event.dataTransfer.types.includes("Files")) {
+                event.preventDefault();
+              }
+            }}
+            onDrop={(event) => {
+              const dropped = Array.from(event.dataTransfer.files);
+
+              if (dropped.length > 0) {
+                event.preventDefault();
+                attach(dropped.map((file) => ({ blob: file, name: file.name })));
+              }
+            }}
             onSubmit={(event) => {
               event.preventDefault();
               void send();
@@ -450,6 +520,14 @@ export const NewSession = ({ preset }: { preset: string | undefined }) => {
                 <span className="captain-field-hint">Optional</span>
               </label>
             </Reveal>
+            <Strip
+              held={attachments.held}
+              onRemove={(id) => {
+                if (!sending) {
+                  attachments.remove(id);
+                }
+              }}
+            />
             <textarea
               aria-label="First message"
               placeholder={
@@ -473,6 +551,29 @@ export const NewSession = ({ preset }: { preset: string | undefined }) => {
                   setFilled("");
                 }}
               />
+              <label
+                className="composer-tool icon-button pressable"
+                aria-label="Attach"
+                title="Attach image or video"
+              >
+                <Icon name="plus" size={16} />
+                <input
+                  type="file"
+                  accept="image/*,video/*"
+                  multiple
+                  hidden
+                  disabled={sending}
+                  onChange={(event) => {
+                    attach(
+                      Array.from(event.target.files ?? [], (file) => ({
+                        blob: file,
+                        name: file.name,
+                      })),
+                    );
+                    event.target.value = "";
+                  }}
+                />
+              </label>
               <div className="segmented" role="radiogroup" aria-label="Thread mode">
                 <button
                   type="button"
@@ -520,7 +621,7 @@ export const NewSession = ({ preset }: { preset: string | undefined }) => {
               <button
                 className="send-button pressable"
                 type="submit"
-                disabled={draft.trim() === "" || sending}
+                disabled={!sendable}
                 aria-label="Start session"
               >
                 <Icon name="arrowUp" size={15} />
@@ -533,10 +634,10 @@ export const NewSession = ({ preset }: { preset: string | undefined }) => {
               <span>Repository set to {filled} from the link</span>
             </p>
           ) : null}
-          {note === undefined ? null : (
+          {problem === undefined ? null : (
             <p className="composer-note" data-tone="error" role="alert">
               <Icon name="alert" size={13} />
-              <span>{note}</span>
+              <span>{problem}</span>
             </p>
           )}
           {recent.length > 0 ? <PickUp items={recent} now={now} /> : null}

@@ -1,6 +1,9 @@
-import { SELF } from "cloudflare:test";
+import { evictDurableObject, runInDurableObject, SELF } from "cloudflare:test";
+import { env } from "cloudflare:workers";
+import { OWNER } from "../home/object.ts";
+import { Event } from "../session/state.ts";
 import { Schema } from "effect";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 const ORIGIN = "https://raiden.test";
 
@@ -29,10 +32,10 @@ const PNG = pngOf(640, 480);
 const upload = (session: string, body: Uint8Array<ArrayBuffer>, headers: Record<string, string>) =>
   SELF.fetch(`${ORIGIN}/api/sessions/${session}/files`, { method: "POST", headers, body });
 
-const stored = async (session: string) => {
-  const response = await upload(session, PNG, {
+const stored = async (session: string, bytes = PNG) => {
+  const response = await upload(session, bytes, {
     "content-type": "image/png",
-    "content-length": String(PNG.length),
+    "content-length": String(bytes.length),
     "x-file-name": encodeURIComponent("shot one.png"),
   });
 
@@ -132,5 +135,190 @@ describe("session files", () => {
     expect(huge.status).toBe(413);
     await text.body?.cancel();
     await huge.body?.cancel();
+  });
+});
+
+const create = (id: string, files?: ReadonlyArray<string>) =>
+  SELF.fetch(`${ORIGIN}/api/sessions`, {
+    method: "POST",
+    headers: { "idempotency-key": id },
+    body: JSON.stringify({ id, repo: "acme/web", text: "Fix the flaky test", files }),
+  });
+
+const crc32 = (bytes: Uint8Array) => {
+  let crc = 0xff_ff_ff_ff;
+
+  for (const byte of bytes) {
+    crc ^= byte;
+
+    for (let bit = 0; bit < 8; bit += 1) {
+      crc = crc & 1 ? 0xed_b8_83_20 ^ (crc >>> 1) : crc >>> 1;
+    }
+  }
+
+  return (crc ^ 0xff_ff_ff_ff) >>> 0;
+};
+
+const word = (value: number) => {
+  const bytes = new Uint8Array(4);
+
+  new DataView(bytes.buffer).setUint32(0, value);
+
+  return bytes;
+};
+
+const joined = (parts: ReadonlyArray<Uint8Array>) => {
+  const out = new Uint8Array(parts.reduce((total, part) => total + part.length, 0));
+
+  let at = 0;
+
+  for (const part of parts) {
+    out.set(part, at);
+    at += part.length;
+  }
+
+  return out;
+};
+
+const chunk = (type: string, data: Uint8Array) => {
+  const body = joined([new TextEncoder().encode(type), data]);
+
+  return joined([word(data.length), body, word(crc32(body))]);
+};
+
+const deflate = async (raw: Uint8Array<ArrayBuffer>) =>
+  new Uint8Array(
+    await new Response(
+      new Blob([raw]).stream().pipeThrough(new CompressionStream("deflate")),
+    ).arrayBuffer(),
+  );
+
+const smallPng = async () =>
+  joined([
+    Uint8Array.of(0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a),
+    chunk("IHDR", joined([word(1), word(1), Uint8Array.of(8, 2, 0, 0, 0)])),
+    chunk("IDAT", await deflate(Uint8Array.of(0, 255, 0, 0))),
+    chunk("IEND", new Uint8Array()),
+  ]);
+
+describe("first message files", () => {
+  it.each(["image", "missing"])("drains the first prompt with %s", async (kind) => {
+    const id = `first-${kind}`;
+    const file = await stored(id, await smallPng());
+    const response = await create(id, [file.file]);
+
+    expect(response.status).toBe(202);
+    await response.body?.cancel();
+
+    const session = env.Session.getByName(id);
+
+    const events = () =>
+      runInDurableObject(session, (_, state) =>
+        state.storage.sql
+          .exec("SELECT kind FROM events")
+          .toArray()
+          .map((row) => row.kind),
+      );
+
+    await vi.waitFor(async () => expect(await events()).toContain("clone_failed"), {
+      timeout: 8000,
+    });
+
+    if (kind === "missing") {
+      await env.FILES.delete(`sessions/${id}/${file.file}`);
+    }
+
+    await runInDurableObject(session, (_, state) => {
+      const cloned = Event.cases.cloned.make({ head: "0".repeat(40), defaultBranch: "main" });
+
+      state.storage.sql.exec("DELETE FROM events WHERE kind = 'clone_failed'");
+      state.storage.sql.exec(
+        "INSERT INTO events (at, src, kind, data) VALUES (?, 'seed', ?, ?)",
+        Date.now(),
+        cloned._tag,
+        JSON.stringify(cloned),
+      );
+    });
+    await evictDurableObject(session);
+
+    await vi.waitFor(
+      async () => {
+        const live = await session.fetch(`${ORIGIN}/live`, { headers: { Upgrade: "websocket" } });
+        const socket = live.webSocket;
+
+        if (socket === null) {
+          throw new Error("Session answered without a WebSocket.");
+        }
+
+        const frame = new Promise<string>((resolve) => {
+          socket.addEventListener("message", (event) => resolve(String(event.data)), {
+            once: true,
+          });
+        });
+
+        socket.accept();
+        const snapshot = await frame;
+        socket.close();
+        expect(snapshot).toContain("Fix the flaky test");
+
+        if (kind === "image") {
+          expect(snapshot).toContain(file.file);
+          expect(snapshot).toContain('"type":"image"');
+        } else {
+          expect(snapshot).not.toContain(file.file);
+          expect(snapshot).not.toContain('"type":"image"');
+        }
+
+        expect((await events()).filter((event) => event === "drained")).toEqual(["drained"]);
+      },
+      { timeout: 8000 },
+    );
+  });
+
+  it("rejects files uploaded to another session without writing a row or create key", async () => {
+    const file = await stored("first-other");
+    const id = "first-unknown";
+    const refused = await create(id, [file.file]);
+
+    expect(refused.status).toBe(400);
+    await refused.body?.cancel();
+    await runInDurableObject(env.Home.getByName(OWNER), (_, state) => {
+      expect(state.storage.sql.exec("SELECT id FROM sessions WHERE id = ?", id).toArray()).toEqual(
+        [],
+      );
+      expect(state.storage.sql.exec("SELECT id FROM creates WHERE id = ?", id).toArray()).toEqual(
+        [],
+      );
+    });
+  });
+
+  it("replays the same files and conflicts on different files", async () => {
+    const id = "first-retry";
+    const first = await stored(id);
+    const other = await stored(id);
+    const created = await create(id, [first.file]);
+    const replayed = await create(id, [first.file]);
+    const changed = await create(id, [other.file]);
+
+    expect(created.status).toBe(202);
+    expect(await created.json()).toEqual({ id, accepted: true });
+    expect(replayed.status).toBe(202);
+    expect(await replayed.json()).toEqual({ id, accepted: false });
+    expect(changed.status).toBe(409);
+    await changed.body?.cancel();
+  });
+
+  it("stores the legacy hash when no files are supplied", async () => {
+    const id = "first-legacy";
+    const response = await create(id);
+
+    expect(response.status).toBe(202);
+    await response.body?.cancel();
+
+    const row = await runInDurableObject(env.Home.getByName(OWNER), (_, state) =>
+      state.storage.sql.exec("SELECT body FROM creates WHERE id = ?", id).one(),
+    );
+
+    expect(row.body).toBe("ae4c2fc3a69a2f73617281fd4b2ec8a954801f97c33adf6b7367f57a5358596f");
   });
 });

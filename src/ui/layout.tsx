@@ -691,7 +691,11 @@ const Sidebar = ({
           </div>
         )}
         {sessions.loaded && captains.length === 0 ? (
-          <Link to="/new" search={{ repo: undefined }} className="captain-empty pressable">
+          <Link
+            to="/new"
+            search={{ repo: undefined, kind: "captain" }}
+            className="captain-empty pressable"
+          >
             <span className="captain-empty-mark">
               <Icon name="helm" size={18} />
             </span>

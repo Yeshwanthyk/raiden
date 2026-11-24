@@ -1,4 +1,5 @@
 import { Schema } from "effect";
+import { FILE, MAX_FILES } from "../files/media.ts";
 
 const Key = Schema.String;
 
@@ -29,7 +30,13 @@ export const Pr = Schema.Struct({
   head: Schema.String,
 });
 
-export const Prompt = Schema.Struct({ text: Schema.String, operationId: Key });
+export const Prompt = Schema.Struct({
+  text: Schema.String,
+  operationId: Key,
+  files: Schema.optionalKey(
+    Schema.Array(Schema.String.check(Schema.isPattern(FILE))).check(Schema.isMaxLength(MAX_FILES)),
+  ),
+});
 
 export const Import = Schema.Struct({ key: Key, hash: Schema.String });
 
