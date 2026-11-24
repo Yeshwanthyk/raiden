@@ -6,6 +6,7 @@ export const Lock = Schema.TaggedUnion({
   free: {},
   exec: { exec: Schema.String, command: Schema.String },
   commit: { ship: Key, machine: Schema.optional(Schema.String) },
+  fork: { fork: Schema.String },
 });
 
 export const ShipFailure = Schema.Literals([
@@ -100,6 +101,15 @@ export const Event = Schema.TaggedUnion({
   reclaimed: { key: Key },
   push_started: { key: Key, pull: Key, hash: Schema.String },
   pushed: { key: Key, head: Schema.String },
+  fork_started: { fork: Schema.String },
+  fork_ended: { fork: Schema.String },
+  forked: {
+    ...Bound,
+    defaultBranch: Schema.String,
+    base: Schema.String,
+    key: Key,
+    forkedFrom: Schema.String,
+  },
   woke: { busy: Schema.Boolean },
   recovered: {},
   deleted: { key: Key },
@@ -126,6 +136,7 @@ export const Command = Schema.TaggedUnion({
   reclaim: { key: Key },
   push: { key: Key, pull: Key, hash: Schema.String },
   delete: { key: Key },
+  fork: { fork: Schema.String },
 });
 
 export type Command = typeof Command.Type;

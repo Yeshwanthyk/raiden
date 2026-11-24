@@ -40,6 +40,7 @@ const PATHS = {
   play: "M5 3.5v9l7-4.5z",
   monitor: "M2.25 3.25h11.5v7.5H2.25zM5.5 13.25h5M8 10.75v2.5",
   phone: "M4.75 2.25h6.5v11.5h-6.5zM7.25 11.5h1.5",
+  fork: "M5 2.75v10.5M11 2.75v2a3 3 0 0 1-3 3H5",
 } as const;
 
 export type IconName = keyof typeof PATHS;

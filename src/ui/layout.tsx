@@ -208,6 +208,8 @@ const SessionRow = ({
 
   const captain = row.kind === "captain";
 
+  const forked = row.forkedFrom !== undefined && row.forkedFrom !== null;
+
   return (
     <Link
       to="/s/$sessionId"
@@ -219,6 +221,7 @@ const SessionRow = ({
       data-fresh={row.rev === 0 || undefined}
       data-pulled={Ui.guards.pulled(row.ui) || undefined}
       data-captain={captain || undefined}
+      data-forked={forked || undefined}
     >
       <StatusMark mark={mark} />
       <span
@@ -227,6 +230,7 @@ const SessionRow = ({
         title={row.title ?? row.prompt}
       >
         {captain ? <Icon name="bolt" size={11} className="captain-icon" /> : null}
+        {forked ? <Icon name="fork" size={11} label="Fork" className="fork-icon" /> : null}
         {row.title ?? firstLine(row.prompt)}
       </span>
       <span className="slot" data-tone={tone}>

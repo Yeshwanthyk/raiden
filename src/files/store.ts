@@ -282,3 +282,48 @@ export const saveScreenshot = async (
     customMetadata: { name: "screenshot.png" },
   });
 };
+
+export const copyFiles = async (bucket: R2Bucket, from: string, to: string) => {
+  const prefix = keyOf(from, "");
+
+  let cursor: string | undefined;
+
+  let copied = 0;
+
+  do {
+    const options: R2ListOptions = { prefix, include: ["httpMetadata", "customMetadata"] };
+
+    if (cursor !== undefined) {
+      options.cursor = cursor;
+    }
+
+    const listed = await bucket.list(options);
+
+    for (const listedObject of listed.objects) {
+      const object = await bucket.get(listedObject.key);
+
+      if (object !== null) {
+        const put: R2PutOptions = {};
+
+        if (object.httpMetadata !== undefined) {
+          put.httpMetadata = object.httpMetadata;
+        }
+
+        if (object.customMetadata !== undefined) {
+          put.customMetadata = object.customMetadata;
+        }
+
+        await bucket.put(
+          keyOf(to, listedObject.key.slice(prefix.length)),
+          await object.arrayBuffer(),
+          put,
+        );
+        copied += 1;
+      }
+    }
+
+    cursor = listed.truncated ? listed.cursor : undefined;
+  } while (cursor !== undefined);
+
+  return copied;
+};

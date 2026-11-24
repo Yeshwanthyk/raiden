@@ -3,7 +3,7 @@ import { devOnly, stageOf } from "./access/contract.ts";
 import { Access } from "./access/wiring.ts";
 import { files } from "./files/store.ts";
 import { OWNER } from "./home/object.ts";
-import { SECRETS_SCAN } from "./protocol/home.ts";
+import { FORK_PATH, SECRETS_SCAN } from "./protocol/home.ts";
 import type { Origin } from "./session/preview.ts";
 import { admit, onPreview, previewOrigin } from "./session/preview.ts";
 
@@ -29,6 +29,7 @@ const FILES_PATH = /^\/api\/sessions\/([A-Za-z0-9_-]{1,64})\/files(?:\/([0-9a-f]
 const HOME_PATHS = new Set([
   "/api/live",
   "/api/sessions",
+  FORK_PATH,
   "/api/vault",
   "/api/vault/github",
   "/api/repos",

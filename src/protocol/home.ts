@@ -24,6 +24,7 @@ export const Row = Schema.Struct({
   parent: Schema.optional(Schema.NullOr(Schema.String)),
   kind: Schema.optional(SessionKind),
   settled: Schema.optional(Schema.Boolean),
+  forkedFrom: Schema.optional(Schema.NullOr(Schema.String)),
 });
 
 export type Row = typeof Row.Type;
@@ -50,11 +51,21 @@ export const CreateSession = Schema.Struct({
   model: Schema.optional(ModelChoice),
 });
 
+export const ForkSession = Schema.Struct({
+  id: SessionId,
+  from: SessionId,
+  at: Schema.optional(Schema.Number.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(0))),
+});
+
+export type ForkSession = typeof ForkSession.Type;
+
+export const FORK_PATH = "/api/sessions/fork";
+
 export const Created = Schema.Struct({ id: Schema.String, accepted: Schema.Boolean });
 
 export const Refused = Schema.Struct({
   error: Schema.Struct({
-    _tag: Schema.Literals(["NoKey", "BadBody", "Conflict"]),
+    _tag: Schema.Literals(["NoKey", "BadBody", "Conflict", "Unforkable"]),
     message: Schema.String,
   }),
 });

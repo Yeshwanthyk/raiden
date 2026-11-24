@@ -11,7 +11,9 @@ export const REPLAY_SAFE = new Set(["read", "ls", "find", "grep", "write", "dele
 
 const WRITERS = new Set(["write", "edit", "delete"]);
 
-const LOCKED = [{ type: "text", text: "The workspace is locked while a ship commits." }] as const;
+const LOCKED = [
+  { type: "text", text: "The workspace is locked while a ship commits or a fork copies it." },
+] as const;
 
 export const openWorkspace = (
   storage: DurableObjectStorage,

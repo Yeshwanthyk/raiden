@@ -112,6 +112,17 @@ const reclaim = (key: string) => Command.cases.reclaim.make({ key });
 const woke = (running: boolean) => Event.cases.woke.make({ busy: running });
 const recovered = Event.cases.recovered.make({});
 const purged = Event.cases.purged.make({});
+const fork = (id: string) => Command.cases.fork.make({ fork: id });
+const forkEnded = (id: string) => Event.cases.fork_ended.make({ fork: id });
+
+const forked = Event.cases.forked.make({
+  repo: "acme/app",
+  branch: "raiden/f1",
+  defaultBranch: "main",
+  base: "h1",
+  key: "fork:f1",
+  forkedFrom: "parent",
+});
 
 const pullDown = (key: string, observed: Observed = idle) => [
   cmd(pull(key), "append", observed),
@@ -712,6 +723,66 @@ describe("session scenarios", () => {
     expect(reconcile(recommitted, "lost")).toEqual([recovered]);
   });
 
+  it("a fork holds the Workspace lock, so writes and execs wait until it ends", () => {
+    const forking = play(ready, [cmd(fork("f1"), "append", answered)]).state;
+
+    expect(Phase.guards.ready(forking.phase) && forking.phase.lock).toEqual(
+      Lock.cases.fork.make({ fork: "f1" }),
+    );
+    expect(label(decide(forking, answered, write))).toBe("wait");
+    expect(label(decide(forking, answered, exec("z")))).toBe("wait");
+    expect(label(decide(forking, changed, ship("s1")))).toBe("refuse:locked");
+    expect(label(decide(forking, answered, fork("f2")))).toBe("refuse:locked");
+    expect(owed(forking)).toEqual([]);
+    expect(fold(forking, forkEnded("f2"))).toEqual(forking);
+    expect(fold(forking, forkEnded("f1"))).toEqual(ready);
+  });
+
+  it("refuses a fork while the parent runs, is pulled, cloning, failed, locked or deleted", () => {
+    const prompted = play(initial, [cmd(createWithPrompt, "append"), on(cloned)]).state;
+    const cloning = play(initial, [cmd(create, "append")]).state;
+
+    const failedClone = fold(
+      cloning,
+      Event.cases.clone_failed.make({ reason: "x", retryable: true }),
+    );
+
+    const running = fold(ready, Event.cases.exec_started.make({ exec: "x", command: "npm test" }));
+
+    const deleted = fold(ready, Event.cases.deleted.make({ key: "d1" }));
+
+    expect(label(decide(ready, busy, fork("f1")))).toBe("refuse:busy");
+    expect(label(decide(prompted, idle, fork("f1")))).toBe("refuse:busy");
+    expect(label(decide(pulledDown, idle, fork("f1")))).toBe("refuse:pulled");
+    expect(label(decide(cloning, idle, fork("f1")))).toBe("refuse:not_ready");
+    expect(label(decide(failedClone, idle, fork("f1")))).toBe("refuse:not_ready");
+    expect(label(decide(initial, idle, fork("f1")))).toBe("refuse:not_ready");
+    expect(label(decide(running, idle, fork("f1")))).toBe("refuse:locked");
+    expect(label(decide(deleted, idle, fork("f1")))).toBe("refuse:deleted");
+    expect(label(decide(ready, changed, fork("f1")))).toBe("append");
+  });
+
+  it("a forked session opens ready on the parent's base without owing a clone", () => {
+    const state = fold(initial, forked);
+
+    expect(Phase.guards.ready(state.phase) && state.phase.base).toBe("h1");
+    expect(Phase.guards.ready(state.phase) && state.phase.branch).toBe("raiden/f1");
+    expect(state.keys).toEqual(["fork:f1"]);
+    expect(owed(state)).toEqual([]);
+    expect(fold(state, forked)).toEqual(state);
+    expect(
+      fold(state, Event.cases.created.make({ repo: "acme/app", branch: "raiden/f1", key: "a" })),
+    ).toEqual(state);
+  });
+
+  it("a restart while forking releases the fork lock on reconcile", () => {
+    const woken = fold(play(ready, [cmd(fork("f1"), "append")]).state, woke(false));
+
+    expect(owed(woken)).toEqual(["reconcile"]);
+    expect(reconcile(woken, "lost")).toEqual([forkEnded("f1"), recovered]);
+    expect(reconcile(woken, "lost").reduce(fold, woken)).toEqual(ready);
+  });
+
   it("owes a drain until pi takes the first prompt", () => {
     const steps = [cmd(createWithPrompt, "append"), on(cloned), on(drained("m0"))];
     const owing = steps.map((_, index) => owed(play(initial, steps.slice(0, index + 1)).state));
@@ -791,6 +862,12 @@ describe("out-of-phase events change nothing", () => {
     ["recovered while live", ready, recovered],
     ["woke while idle", ready, woke(false)],
     ["cloned before create", initial, cloned],
+    ["forked while ready", ready, forked],
+    ["forked while cloning", play(initial, [cmd(create, "append")]).state, forked],
+    ["fork_started while locked", locked, Event.cases.fork_started.make({ fork: "f1" })],
+    ["fork_ended with no lock", ready, forkEnded("f1")],
+    ["fork_ended for an exec lock", locked, forkEnded("x")],
+    ["fork_started while pulled", pulled, Event.cases.fork_started.make({ fork: "f1" })],
     ["purged before delete", ready, purged],
     ["purged twice", fold(deleted, purged), purged],
     ["deleted twice", deleted, Event.cases.deleted.make({ key: "d2" })],
@@ -866,6 +943,11 @@ const host: ReadonlyArray<Step> = [
   on(woke(true)),
   on(woke(false)),
   on(recovered),
+  cmd(fork("f1"), ""),
+  cmd(fork("f2"), ""),
+  on(forkEnded("f1")),
+  on(forkEnded("f2")),
+  on(forked),
   cmd(remove("d1"), ""),
   on(purged),
   see(idle),
@@ -914,7 +996,8 @@ const settled = (state: State) =>
     ready: (phase) =>
       phase.prompt === undefined &&
       !phase.recovering &&
-      Lock.guards.free(phase.lock) &&
+      !Lock.guards.exec(phase.lock) &&
+      !Lock.guards.commit(phase.lock) &&
       !Ship.guards.pushing(phase.ship),
   });
 
@@ -933,6 +1016,7 @@ const everyCommand: ReadonlyArray<Command> = [
   pull("p9"),
   reclaim("t9"),
   push("u9", "p9", "z"),
+  fork("f9"),
 ];
 
 const blockedPull = (ready: Phase) =>
@@ -961,6 +1045,7 @@ const check = (state: State, observed: Observed) => {
     expect(label(decide(state, observed, write))).toBe("wait");
     expect(label(decide(state, observed, exec("z")))).toBe("wait");
     expect(label(decide(state, idle, pull("p9")))).toBe(blockedPull(state.phase));
+    expect(label(decide(state, idle, fork("f9")))).toBe(blockedPull(state.phase));
   }
 
   if (Phase.guards.ready(state.phase) && Lock.guards.exec(state.phase.lock)) {
@@ -999,6 +1084,7 @@ const check = (state: State, observed: Observed) => {
   if (Phase.guards.pulled(state.phase)) {
     expect(label(decide(state, observed, submit("m9")))).toBe("refuse:pulled");
     expect(label(decide(state, observed, write))).toBe("refuse:pulled");
+    expect(label(decide(state, observed, fork("f9")))).toBe("refuse:pulled");
     expect(view(state, observed)._tag).toBe("pulled");
   }
 
@@ -1063,6 +1149,8 @@ it("the generated sequences reach every phase, lock, ship and pull placement", (
     "ready/turns",
     "ready/free/idle/live",
     "ready/exec/idle/live",
+    "ready/fork/idle/live",
+    "ready/fork/idle/recovering",
     "ready/commit/idle/live",
     "ready/free/pushing/live",
     "ready/free/failed/live",

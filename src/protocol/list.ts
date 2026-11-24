@@ -16,6 +16,7 @@ export const merge = (rows: Rows, row: Row) => {
     title: row.title ?? held?.title ?? null,
     parent: row.parent ?? held?.parent ?? null,
     kind: row.kind ?? held?.kind ?? "session",
+    forkedFrom: row.forkedFrom ?? held?.forkedFrom ?? null,
   });
 };
 

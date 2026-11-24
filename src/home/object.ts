@@ -3,6 +3,8 @@ import { Effect, Layer, Option, Result, Schema } from "effect";
 import { openEdge } from "../core/edge.ts";
 import {
   CreateSession,
+  ForkSession,
+  FORK_PATH,
   ListFrame,
   PageQuery,
   Row,
@@ -16,7 +18,7 @@ import { IdempotencyKey } from "../protocol/session.ts";
 import { keep } from "../session/fold.ts";
 import { Ui } from "../session/state.ts";
 import type { Published } from "../session/state.ts";
-import { answer, BadBody, Conflict, NoKey } from "./contract.ts";
+import { answer, BadBody, Conflict, NoKey, Unforkable } from "./contract.ts";
 import { testCall } from "../providers/catalog.ts";
 import {
   afterRenew,
@@ -88,6 +90,8 @@ const keyOf = Schema.decodeUnknownOption(IdempotencyKey);
 
 const sessionOf = Schema.decodeUnknownOption(Schema.fromJsonString(CreateSession));
 
+const forkOf = Schema.decodeUnknownOption(Schema.fromJsonString(ForkSession));
+
 const vaultOf = Schema.decodeUnknownOption(Schema.fromJsonString(VaultBody));
 
 const keyBodyOf = Schema.decodeUnknownOption(Schema.fromJsonString(KeyBody));
@@ -125,7 +129,7 @@ export class Home extends DurableObject<Env> {
     super(ctx, env);
     ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS projects (repo TEXT PRIMARY KEY)");
     ctx.storage.sql.exec(
-      "CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, repo TEXT NOT NULL, prompt TEXT NOT NULL, title TEXT, rev INTEGER NOT NULL, ui TEXT NOT NULL, updated INTEGER NOT NULL, parent TEXT, kind TEXT NOT NULL DEFAULT 'session', settled INTEGER NOT NULL DEFAULT 0)",
+      "CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, repo TEXT NOT NULL, prompt TEXT NOT NULL, title TEXT, rev INTEGER NOT NULL, ui TEXT NOT NULL, updated INTEGER NOT NULL, parent TEXT, kind TEXT NOT NULL DEFAULT 'session', settled INTEGER NOT NULL DEFAULT 0, forkedFrom TEXT)",
     );
     ctx.storage.sql.exec(
       "CREATE TABLE IF NOT EXISTS creates (id TEXT PRIMARY KEY, key TEXT NOT NULL UNIQUE, body TEXT NOT NULL)",
@@ -145,9 +149,12 @@ export class Home extends DurableObject<Env> {
     if (!cols.has("kind")) {
       ctx.storage.sql.exec("ALTER TABLE sessions ADD COLUMN kind TEXT NOT NULL DEFAULT 'session'");
     }
-
     if (!cols.has("settled")) {
       ctx.storage.sql.exec("ALTER TABLE sessions ADD COLUMN settled INTEGER NOT NULL DEFAULT 0");
+    }
+
+    if (!cols.has("forkedFrom")) {
+      ctx.storage.sql.exec("ALTER TABLE sessions ADD COLUMN forkedFrom TEXT");
     }
   }
 
@@ -162,7 +169,7 @@ export class Home extends DurableObject<Env> {
 
   #write(row: Row) {
     this.ctx.storage.sql.exec(
-      "INSERT OR REPLACE INTO sessions (id, repo, prompt, title, rev, ui, updated, parent, kind, settled) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      "INSERT OR REPLACE INTO sessions (id, repo, prompt, title, rev, ui, updated, parent, kind, settled, forkedFrom) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
       row.id,
       row.repo,
       row.prompt,
@@ -173,6 +180,7 @@ export class Home extends DurableObject<Env> {
       row.parent ?? null,
       row.kind ?? "session",
       row.settled === true ? 1 : 0,
+      row.forkedFrom ?? null,
     );
   }
 
@@ -278,6 +286,97 @@ export class Home extends DurableObject<Env> {
     );
 
     return Response.json({ id, accepted: receipt.accepted }, { status: 202 });
+  }
+
+  #unfork(id: string) {
+    this.ctx.storage.sql.exec("DELETE FROM sessions WHERE id = ?", id);
+    this.ctx.storage.sql.exec("DELETE FROM creates WHERE id = ?", id);
+
+    const frame = JSON.stringify(ListFrame.cases.removed.make({ id }));
+
+    for (const socket of this.ctx.getWebSockets()) {
+      if (socket.readyState === WebSocket.OPEN) {
+        socket.send(frame);
+      }
+    }
+  }
+
+  async #fork(request: Request) {
+    const key = keyOf(request.headers.get("Idempotency-Key"));
+
+    if (Option.isNone(key)) {
+      return answer(new NoKey());
+    }
+
+    const body = forkOf(await request.text());
+
+    if (Option.isNone(body)) {
+      return answer(new BadBody());
+    }
+
+    const { id, from, at } = body.value;
+
+    const parent = this.#row(from);
+
+    if (parent === undefined || Ui.guards.deleted(parent.ui)) {
+      return answer(new Unforkable({ id: from, reason: "not_found" }));
+    }
+
+    if (parent.kind === "subagent" || (parent.parent !== undefined && parent.parent !== null)) {
+      return answer(new Unforkable({ id: from, reason: "subagent" }));
+    }
+
+    const hash = await digest(parent.repo, JSON.stringify(["fork", from, at ?? null]));
+
+    const stored = this.#createFor(id, key.value);
+
+    const fresh = stored === undefined && this.#row(id) === undefined;
+
+    if (fresh) {
+      const row = {
+        id,
+        repo: parent.repo,
+        prompt: parent.prompt,
+        title: parent.title,
+        rev: 0,
+        ui: Ui.cases.new.make({}),
+        updated: Date.now(),
+        parent: null,
+        kind: "session",
+        forkedFrom: from,
+      } satisfies Row;
+
+      this.ctx.storage.sql.exec(
+        "INSERT INTO creates (id, key, body) VALUES (?, ?, ?)",
+        id,
+        key.value,
+        hash,
+      );
+      this.#write(row);
+      this.#broadcast(row);
+    } else if (stored?.id !== id || stored.key !== key.value || stored.body !== hash) {
+      return answer(new Conflict({ id }));
+    }
+
+    const held = this.#row(id);
+
+    if (!fresh && held !== undefined && !Ui.guards.new(held.ui)) {
+      return Response.json({ id, accepted: false }, { status: 202 });
+    }
+
+    const forked = await this.env.Session.getByName(from).fork(id, key.value, at);
+
+    if (!forked.ok) {
+      if (fresh) {
+        this.#unfork(id);
+      }
+
+      return forked.reason === "conflict"
+        ? answer(new Conflict({ id }))
+        : answer(new Unforkable({ id: from, reason: forked.reason }));
+    }
+
+    return Response.json({ id, accepted: forked.accepted }, { status: 202 });
   }
 
   async spawnChild(parentId: string, childId: string, key: string, title: string, text: string) {
@@ -778,6 +877,9 @@ export class Home extends DurableObject<Env> {
       return this.#settle(settleMatch[1] ?? "", settleMatch[2] === "settle");
     }
 
+    if (pathname === FORK_PATH && request.method === "POST") {
+      return this.#fork(request);
+    }
     return Response.json({ error: "Not found." }, { status: 404 });
   }
 
