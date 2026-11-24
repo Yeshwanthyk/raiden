@@ -840,6 +840,20 @@ describe("session scenarios", () => {
     expect(reconcile(woken, "lost").reduce(fold, woken)).toEqual(ready);
   });
 
+  it("counts a command's settles until it ends, and starts the next one at zero", () => {
+    const started = Event.cases.exec_started.make({ exec: "x", command: "npm test" });
+    const settling = Event.cases.exec_settling.make({ exec: "x" });
+    const locked = fold(ready, started);
+    const twice = [settling, woke(false), settling, woke(false)].reduce(fold, locked);
+
+    expect(Phase.guards.ready(twice.phase) && twice.phase.lock).toEqual(
+      Lock.cases.exec.make({ exec: "x", command: "npm test", settles: 2 }),
+    );
+    expect(owed(twice)).toEqual(["exec_deadline", "reconcile"]);
+    expect(reconcile(twice, "lost").reduce(fold, twice)).toEqual(ready);
+    expect(fold(reconcile(twice, "lost").reduce(fold, twice), started)).toEqual(locked);
+  });
+
   it("owes a drain until pi takes the first prompt", () => {
     const steps = [cmd(createWithPrompt, "append"), on(cloned), on(drained("m0"))];
     const owing = steps.map((_, index) => owed(play(initial, steps.slice(0, index + 1)).state));
@@ -881,6 +895,8 @@ describe("out-of-phase events change nothing", () => {
     ],
     ["exec_ended for another exec", locked, ended("y", "pulled")],
     ["exec_ended with no lock", ready, ended("x", "pulled")],
+    ["exec_settling for another exec", locked, Event.cases.exec_settling.make({ exec: "y" })],
+    ["exec_settling with no lock", ready, Event.cases.exec_settling.make({ exec: "x" })],
     ["ship_started while locked", locked, Event.cases.ship_started.make({ key: "s" })],
     ["ship_committed for another ship", committing, committed("s2")],
     ["ship_opened before commit", committing, opened("s1")],

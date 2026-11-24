@@ -27,12 +27,6 @@ export const clone = async (workspace: Workspace, repo: string, branch: string) 
   }
 };
 
-export const ahead = async (workspace: Workspace, base: string) =>
-  workspace.git.revParse({ dir: ROOT, ref: "HEAD" }).then(
-    (head) => head !== base,
-    () => false,
-  );
-
 export const inspect = async (workspace: Workspace, base: string) => {
   try {
     const status = await workspace.git.status({ dir: ROOT });

@@ -59,7 +59,7 @@ import { decide, fold, owed, publish, reconcile, view } from "./fold.ts";
 import { copyTree, importEntries, readEntries } from "./fork.ts";
 import { ROOT } from "./root.ts";
 import { CONTAINER, SETTLE, SHELL, boxOf, createExecTools, lockHost, runnerOf } from "./exec.ts";
-import { ahead, clone, commit, diff, inspect, push } from "./git.ts";
+import { clone, commit, diff, inspect, push } from "./git.ts";
 import { openLog } from "./log.ts";
 import { Command, Decision, Event, Lock, Phase, SandboxAction, Ship, Ui } from "./state.ts";
 import type { ExecOutcome, Observed, Published } from "./state.ts";
@@ -116,8 +116,6 @@ const RETRY_MOST = 60_000;
 
 export const retryAt = (job: LifecycleJob, now: number) =>
   now + Math.min(RETRY_MOST, Math.max(RETRY_FIRST, now - job.createdAt * 1000));
-
-const UNFINISHED_WALKS = 2;
 
 const IDLE = { busy: false, answered: false, changes: false, ahead: false } satisfies Observed;
 
@@ -177,8 +175,6 @@ type Forking = {
 const runnerRowOf = Schema.decodeUnknownOption(
   Schema.Struct({ runner: Schema.NullOr(Schema.String) }),
 );
-
-const inspectingRowOf = Schema.decodeUnknownOption(Schema.Struct({ unfinished: Schema.Number }));
 
 const childIdOf = async (parentId: string, callId: string, index: number) => {
   const bytes = await crypto.subtle.digest(
@@ -267,8 +263,6 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
   #model: Transcript | undefined;
 
   #git = { changes: false, ahead: false };
-
-  #unfinished = 0;
 
   #pushes = Promise.resolve();
 
@@ -372,11 +366,6 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
     ctx.storage.sql.exec(
       "CREATE TABLE IF NOT EXISTS fork (slot INTEGER PRIMARY KEY CHECK (slot = 0), origin TEXT NOT NULL, key TEXT NOT NULL)",
     );
-
-    ctx.storage.sql.exec(
-      "CREATE TABLE IF NOT EXISTS inspecting (slot INTEGER PRIMARY KEY CHECK (slot = 0), unfinished INTEGER NOT NULL)",
-    );
-    this.#unfinished = this.#unfinishedWalks();
 
     const metaCols = new Set(
       ctx.storage.sql
@@ -1264,42 +1253,12 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
     }
   }
 
-  #unfinishedWalks() {
-    const [row] = this.ctx.storage.sql
-      .exec("SELECT unfinished FROM inspecting WHERE slot = 0")
-      .toArray()
-      .flatMap((raw) => Option.toArray(inspectingRowOf(raw)));
-
-    return row?.unfinished ?? 0;
-  }
-
-  #recordWalks(unfinished: number) {
-    this.ctx.storage.sql.exec(
-      "INSERT INTO inspecting (slot, unfinished) VALUES (0, ?) ON CONFLICT (slot) DO UPDATE SET unfinished = excluded.unfinished",
-      unfinished,
-    );
-  }
-
   async #inspect() {
     const phase = this.#log.state().phase;
 
-    if (!Phase.guards.ready(phase)) {
-      this.#git = { changes: false, ahead: false };
-
-      return;
-    }
-
-    if (this.#unfinished >= UNFINISHED_WALKS) {
-      this.#git = { changes: true, ahead: await ahead(this.#workspace, phase.base) };
-
-      return;
-    }
-
-    this.#recordWalks(this.#unfinished + 1);
-    await this.ctx.storage.sync();
-    this.#git = await inspect(this.#workspace, phase.base);
-    this.#unfinished = 0;
-    this.#recordWalks(0);
+    this.#git = Phase.guards.ready(phase)
+      ? await inspect(this.#workspace, phase.base)
+      : { changes: false, ahead: false };
   }
 
   #seen(value: ConversationWatch["value"]) {
@@ -1413,7 +1372,12 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
 
       const lost: typeof ExecOutcome.Type = "lost";
 
-      const outcome = Option.isSome(container) ? await container.value.expire(exec) : lost;
+      this.#log.append([Event.cases.exec_settling.make({ exec })], "exec_deadline");
+      await this.ctx.storage.sync();
+
+      const outcome = Option.isSome(container)
+        ? await container.value.expire(exec, phase.lock.settles ?? 0)
+        : lost;
 
       this.#log.append(
         phase.recovering

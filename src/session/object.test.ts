@@ -100,26 +100,6 @@ const ship = (session: string, key: string) =>
     headers: { "idempotency-key": key },
   });
 
-const died = async (session: string, unfinished: number) => {
-  await ready(session, "clean");
-  await ping(session);
-  await runInDurableObject(env.Session.getByName(session), (_, state) => {
-    state.storage.sql.exec(
-      "INSERT INTO inspecting (slot, unfinished) VALUES (0, ?) ON CONFLICT (slot) DO UPDATE SET unfinished = excluded.unfinished",
-      unfinished,
-    );
-  });
-  await evictDurableObject(env.Session.getByName(session));
-
-  const shipped = await ship(session, `${session}-1`);
-
-  const [row] = await runInDurableObject(env.Session.getByName(session), (_, state) =>
-    state.storage.sql.exec("SELECT unfinished FROM inspecting").toArray(),
-  );
-
-  return { status: shipped.status, unfinished: row?.unfinished };
-};
-
 const said = async (response: Response) => ({
   status: response.status,
   body: await response.json(),
@@ -242,11 +222,6 @@ describe("Session", () => {
       status: 409,
       body: { error: "no_changes" },
     });
-  });
-
-  it("stops walking the tree after two walks that never finished", async () => {
-    expect(await died("walk-once", 1)).toStrictEqual({ status: 409, unfinished: 0 });
-    expect(await died("walk-twice", 2)).toStrictEqual({ status: 202, unfinished: 2 });
   });
 
   it("refuses a submit before the repository is cloned", async () => {

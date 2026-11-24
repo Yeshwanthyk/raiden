@@ -471,7 +471,7 @@ describe("deadline", () => {
       later + GRACE + 1 + 5000,
     );
 
-    expect(await at.sandbox.expire("e1")).toBe("pulled");
+    expect(await at.sandbox.expire("e1", 0)).toBe("pulled");
     expect(at.steps.slice(-3)).toEqual(["kill:e1", "pull", "destroy"]);
     at.lock.host.release("e1", "pulled");
 
@@ -485,6 +485,17 @@ describe("deadline", () => {
     expect(at.output.join("")).toContain("ran past its deadline");
     expect(at.steps.length).toBe(before);
     expect(Option.isNone(await at.sandbox.deadline("e1", later + GRACE + 2))).toBe(true);
+  });
+});
+
+describe("expire", () => {
+  it("drops the container without another pull after two settles that never finished", async () => {
+    const at = world();
+
+    expect(await at.sandbox.expire("e1", 1)).toBe("pulled");
+    expect(at.steps).toEqual(["kill:e1", "pull", "destroy"]);
+    expect(await at.sandbox.expire("e1", 2)).toBe("lost");
+    expect(at.steps.slice(3)).toEqual(["destroy"]);
   });
 });
 

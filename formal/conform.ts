@@ -320,7 +320,7 @@ const steps = {
   expire: async (action: "Expired" | "Reconcile") => {
     mode = action;
 
-    const outcome = tools.sandbox.expire(exec());
+    const outcome = tools.sandbox.expire(exec(), 0);
 
     await flush();
     mode = "Settle";

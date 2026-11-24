@@ -24,6 +24,8 @@ export const CHECK = 5000;
 
 export const SETTLE = 20_000;
 
+const UNFINISHED_SETTLES = 2;
+
 const TAIL = 40;
 
 const LINE = 400;
@@ -743,8 +745,10 @@ export const createExecTools = (
       return Option.none();
     };
 
-    const expire = async (exec: string) => {
-      const outcome = await settle(settled, exec, ms);
+    const expire = async (exec: string, unfinished: number) => {
+      const lost: typeof ExecOutcome.Type = "lost";
+
+      const outcome = unfinished < UNFINISHED_SETTLES ? await settle(settled, exec, ms) : lost;
 
       await destroy();
 

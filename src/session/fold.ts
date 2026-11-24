@@ -135,6 +135,18 @@ export const fold: (state: State, event: Event) => State = (state, event) => {
             }
           : undefined,
       ),
+    exec_settling: (settling) =>
+      inReady(state, (ready) =>
+        Lock.guards.exec(ready.lock) && ready.lock.exec === settling.exec
+          ? {
+              ...ready,
+              lock: Lock.cases.exec.make({
+                ...ready.lock,
+                settles: (ready.lock.settles ?? 0) + 1,
+              }),
+            }
+          : undefined,
+      ),
     exec_ended: (ended) =>
       inReady(state, (ready) =>
         Lock.guards.exec(ready.lock) && ready.lock.exec === ended.exec

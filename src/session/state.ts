@@ -5,7 +5,11 @@ const Key = Schema.String;
 
 export const Lock = Schema.TaggedUnion({
   free: {},
-  exec: { exec: Schema.String, command: Schema.String },
+  exec: {
+    exec: Schema.String,
+    command: Schema.String,
+    settles: Schema.optionalKey(Schema.Number),
+  },
   commit: { ship: Key, machine: Schema.optional(Schema.String) },
   fork: { fork: Schema.String },
 });
@@ -99,6 +103,7 @@ export const Event = Schema.TaggedUnion({
   submitted: { operationId: Key },
   turn_ended: { operationId: Key },
   exec_started: { exec: Schema.String, command: Schema.String },
+  exec_settling: { exec: Schema.String },
   exec_ended: { exec: Schema.String, outcome: ExecOutcome },
   ship_started: { key: Key, machine: Schema.optional(Schema.String) },
   ship_committed: { key: Key, head: Schema.String },
