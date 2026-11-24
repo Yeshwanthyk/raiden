@@ -32,6 +32,7 @@ import { providers } from "../providers/catalog.ts";
 import { chatgptFrom } from "../providers/egress.ts";
 import { DEFAULT_MODEL, ModelChoice, nameOf, offered, unlocked } from "../providers/contract.ts";
 import type { Changes, FrameOps, SandboxStatus, SessionDebug } from "../protocol/session.ts";
+import type { Down, ExecFrame } from "../runner/contract.ts";
 import { decide, fold, owed, publish, reconcile, view } from "./fold.ts";
 import { copyTree, importEntries, readEntries } from "./fork.ts";
 import { ROOT } from "./root.ts";
@@ -56,6 +57,7 @@ import type { SkillHost } from "./skills.ts";
 import { createSubagentTools } from "./subagents.ts";
 import type { SubagentSummary } from "./subagents.ts";
 import { createWorkspaceTools, openWorkspace } from "./workspace.ts";
+import { runnerBox } from "./runner.ts";
 
 const MODEL = DEFAULT_MODEL.id;
 
@@ -132,6 +134,9 @@ type Forking = {
   readonly base: string;
 };
 
+const runnerRowOf = Schema.decodeUnknownOption(
+  Schema.Struct({ runner: Schema.NullOr(Schema.String) }),
+);
 const childIdOf = async (parentId: string, callId: string, index: number) => {
   const bytes = await crypto.subtle.digest(
     "SHA-256",
@@ -261,14 +266,9 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
     }),
   );
 
-  #execs = createExecTools(this.#lock.host, {
-    shell: { description: this.#shell.description, exec: runnerOf(this.#workspace, SHELL) },
-    container: Option.zipWith(this.#container, this.#box, (backend, box) => ({
-      description: backend.description,
-      box,
-      settle: SETTLE,
-    })),
-  });
+  #execs = this.#execsFor(null);
+
+  #install = Option.none<() => void>();
 
   #harness = new PiHarness({
     harness: ({ storage, context, onWake }) => {
@@ -306,11 +306,28 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
       "CREATE TABLE IF NOT EXISTS pr_answers (key TEXT PRIMARY KEY, answer TEXT NOT NULL)",
     );
     ctx.storage.sql.exec(
-      "CREATE TABLE IF NOT EXISTS meta (slot INTEGER PRIMARY KEY CHECK (slot = 0), parent TEXT)",
+      "CREATE TABLE IF NOT EXISTS meta (slot INTEGER PRIMARY KEY CHECK (slot = 0), parent TEXT, runner TEXT)",
     );
     ctx.storage.sql.exec(
       "CREATE TABLE IF NOT EXISTS fork (slot INTEGER PRIMARY KEY CHECK (slot = 0), origin TEXT NOT NULL, key TEXT NOT NULL)",
     );
+
+    const metaCols = new Set(
+      ctx.storage.sql
+        .exec("PRAGMA table_info(meta)")
+        .toArray()
+        .map((col) => String(col.name)),
+    );
+
+    if (!metaCols.has("runner")) {
+      ctx.storage.sql.exec("ALTER TABLE meta ADD COLUMN runner TEXT");
+    }
+
+    const runner = this.#runner();
+
+    if (runner !== null) {
+      this.#execs = this.#execsFor(runner);
+    }
     const writable = () => Decision.guards.go(this.#decide(Command.cases.write.make({})));
 
     const skills = {
@@ -379,28 +396,32 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
       },
     });
 
-    this.#registry.install({
-      name: "raiden",
-      sections: [
-        { key: "preamble", render: () => PREAMBLE, tag: false },
-        ...createSkillSections(skills),
-      ],
-      tools: [
-        ...createWorkspaceTools(this.#workspace, writable),
-        createSkillTool(skills),
-        ...subagents,
-        createScreenshotTool({
-          browser: env.BROWSER,
-          target: publicTarget,
-          fileFor: async (callId) => screenshotFile(ctx.id.name ?? "", callId),
-          load: async (file) => readFile(env.FILES, ctx.id.name ?? "", file),
-          save: async (file, png) => saveScreenshot(env.FILES, ctx.id.name ?? "", file, png),
-          processor: this.#images,
-        }),
-        ...this.#execs.tools,
-        this.#attachTool(),
-      ],
-    });
+    const install = () =>
+      this.#registry.install({
+        name: "raiden",
+        sections: [
+          { key: "preamble", render: () => PREAMBLE, tag: false },
+          ...createSkillSections(skills),
+        ],
+        tools: [
+          ...createWorkspaceTools(this.#workspace, writable),
+          createSkillTool(skills),
+          ...subagents,
+          createScreenshotTool({
+            browser: env.BROWSER,
+            target: publicTarget,
+            fileFor: async (callId) => screenshotFile(ctx.id.name ?? "", callId),
+            load: async (file) => readFile(env.FILES, ctx.id.name ?? "", file),
+            save: async (file, png) => saveScreenshot(env.FILES, ctx.id.name ?? "", file, png),
+            processor: this.#images,
+          }),
+          ...this.#execs.tools,
+          this.#attachTool(),
+        ],
+      });
+
+    this.#install = Option.some(install);
+    install();
     this.#lifecycle.use(this.#harness);
   }
 
@@ -798,11 +819,67 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
     return { ok: true, accepted: true } as const;
   }
 
-  async begin(repo: string, text: string, key: string, parent?: string, model?: ModelChoice) {
+  #runner() {
+    const [row] = this.ctx.storage.sql
+      .exec("SELECT runner FROM meta WHERE slot = 0")
+      .toArray()
+      .flatMap((raw) => Option.toArray(runnerRowOf(raw)));
+
+    return row?.runner ?? null;
+  }
+
+  #execsFor(runner: string | null) {
+    const link = (name: string) => ({
+      exec: async (frame: ExecFrame) => this.env.Home.getByName(OWNER).runnerExec(name, frame),
+      send: async (frame: Down) => this.env.Home.getByName(OWNER).runnerSend(name, frame),
+    });
+
+    return createExecTools(this.#lock.host, {
+      shell: { description: this.#shell.description, exec: runnerOf(this.#workspace, SHELL) },
+      container:
+        runner === null
+          ? Option.zipWith(this.#container, this.#box, (backend, box) => ({
+              description: backend.description,
+              box,
+              settle: SETTLE,
+            }))
+          : Option.some({
+              description: `Runs a shell command on the user's own machine, the runner ${runner}, in a directory raiden keeps for this session.`,
+              box: runnerBox(this.#workspace, this.ctx.id.name ?? "", runner, link(runner)),
+              settle: SETTLE,
+              previews: false,
+            }),
+    });
+  }
+
+  async begin(
+    repo: string,
+    text: string,
+    key: string,
+    parent?: string,
+    model?: ModelChoice,
+    runner?: string,
+  ) {
     await this.#lifecycle.start();
 
-    if (parent !== undefined && parent !== "") {
-      this.ctx.storage.sql.exec("INSERT OR REPLACE INTO meta (slot, parent) VALUES (0, ?)", parent);
+    const parentId = parent === undefined || parent === "" ? null : parent;
+
+    const runnerName = runner === undefined || runner === "" ? null : runner;
+
+    if (parentId !== null || runnerName !== null) {
+      this.ctx.storage.sql.exec(
+        "INSERT OR REPLACE INTO meta (slot, parent, runner) VALUES (0, ?, ?)",
+        parentId,
+        runnerName,
+      );
+    }
+
+    if (runnerName !== null && this.#execs.container.pipe(Option.exists((each) => each.previews))) {
+      this.#execs = this.#execsFor(runnerName);
+
+      if (Option.isSome(this.#install)) {
+        this.#install.value();
+      }
     }
 
     if (model !== undefined && Phase.guards.new(this.#log.state().phase)) {
@@ -1536,6 +1613,10 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
 
     if (Option.isNone(container)) {
       return refuse("This stage has no containers.", 404);
+    }
+
+    if (!container.value.previews) {
+      return refuse("This session runs on a runner, which has no previews.", 404);
     }
 
     if (!Decision.guards.go(this.#decide(Command.cases.preview.make({})))) {

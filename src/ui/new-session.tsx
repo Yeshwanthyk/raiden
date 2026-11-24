@@ -11,6 +11,7 @@ import { Icon } from "./icon.tsx";
 import { ago, markOf, SidebarButton, StatusMark, useNow } from "./layout.tsx";
 import { fromLink, RepoPicker } from "./repo-picker.tsx";
 import { PAGE, useSessions } from "./sessions.tsx";
+import { useRunners } from "./settings.tsx";
 
 const repoOf = Schema.decodeUnknownOption(Repo);
 
@@ -187,6 +188,7 @@ type Attempt = {
   readonly key: string;
   readonly repo: string;
   readonly text: string;
+  readonly runner: string | null;
 };
 
 export const NewSession = ({ preset }: { preset: string | undefined }) => {
@@ -199,6 +201,12 @@ export const NewSession = ({ preset }: { preset: string | undefined }) => {
   const [repo, setRepo] = useState(() => preset ?? readLastRepo());
 
   const [kind, setKind] = useState<"session" | "captain">("session");
+
+  const { runners } = useRunners();
+
+  const [machine, setMachine] = useState("");
+
+  const runner = runners?.some((each) => each.name === machine) === true ? machine : null;
 
   const [draft, setDraft] = useState("");
 
@@ -293,9 +301,12 @@ export const NewSession = ({ preset }: { preset: string | undefined }) => {
     const last = failed.current;
 
     const attempt =
-      last !== undefined && last.text === text && last.repo === target.value
+      last !== undefined &&
+      last.text === text &&
+      last.repo === target.value &&
+      last.runner === runner
         ? last
-        : { id: crypto.randomUUID(), key: crypto.randomUUID(), repo: target.value, text };
+        : { id: crypto.randomUUID(), key: crypto.randomUUID(), repo: target.value, text, runner };
 
     setNote(undefined);
     setSending(true);
@@ -303,7 +314,13 @@ export const NewSession = ({ preset }: { preset: string | undefined }) => {
     try {
       await createSession(
         PAGE,
-        { id: attempt.id, repo: attempt.repo, text: attempt.text, kind },
+        {
+          id: attempt.id,
+          repo: attempt.repo,
+          text: attempt.text,
+          kind,
+          runner: attempt.runner,
+        },
         attempt.key,
       );
       rememberRepo(attempt.repo);
@@ -403,6 +420,24 @@ export const NewSession = ({ preset }: { preset: string | undefined }) => {
                   Captain
                 </button>
               </div>
+              {runners === undefined || runners.length === 0 ? null : (
+                <label className="runner-picker" data-runner={runner ?? "cloud"}>
+                  <Icon name="terminal" size={13} />
+                  <select
+                    aria-label="Run on"
+                    value={runner ?? ""}
+                    onChange={(event) => setMachine(event.target.value)}
+                  >
+                    <option value="">Cloud</option>
+                    {runners.map((each) => (
+                      <option key={each.name} value={each.name}>
+                        {each.name}
+                        {each.online ? "" : " (offline)"}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
               <button
                 className="send-button pressable"
                 type="submit"

@@ -1,8 +1,9 @@
-import { Option } from "effect";
-import { devOnly, stageOf } from "./access/contract.ts";
+import { Option, Schema } from "effect";
+import { AccessVars, devOnly, stageOf } from "./access/contract.ts";
 import { Access } from "./access/wiring.ts";
 import { files } from "./files/store.ts";
 import { OWNER } from "./home/object.ts";
+import { RUNNER_PATH, RUNNERS_PATH } from "./home/runners.ts";
 import { FORK_PATH, SECRETS_SCAN } from "./protocol/home.ts";
 import type { Origin } from "./session/preview.ts";
 import { admit, onPreview, previewOrigin } from "./session/preview.ts";
@@ -40,7 +41,22 @@ const HOME_PATHS = new Set([
   "/api/skills",
   "/api/skills/sync",
   "/api/instructions",
+  "/api/runners",
+  "/api/runners/codes",
+  "/api/runners/pair",
 ]);
+
+const PAIR_PATH = "/api/runners/pair";
+
+const runnerEntry = (pathname: string) => pathname === PAIR_PATH || RUNNER_PATH.test(pathname);
+
+const accessVarsOf = Schema.decodeUnknownOption(AccessVars);
+
+const devWithAccess = (env: Env) =>
+  Option.match(accessVarsOf(env), {
+    onNone: () => true,
+    onSome: (vars) => vars.RAIDEN_DEV === "1" && Boolean(vars.ACCESS_AUD),
+  });
 
 const CROSS = new Set(["same-site", "cross-site"]);
 
@@ -70,6 +86,8 @@ const route = (request: Request, env: Env, url: URL) => {
   if (
     HOME_PATHS.has(url.pathname) ||
     HOME_SESSION_PATH.test(url.pathname) ||
+    RUNNER_PATH.test(url.pathname) ||
+    RUNNERS_PATH.test(url.pathname) ||
     (url.pathname === SECRETS_SCAN && Option.exists(stageOf(env), devOnly))
   ) {
     return env.Home.getByName(OWNER).fetch(request);
@@ -112,6 +130,10 @@ export const worker = (access: Access) =>
 
         if (Option.isSome(origin) && onPreview(origin.value, url.hostname)) {
           return await previewRoute(request, env, origin.value);
+        }
+
+        if (runnerEntry(url.pathname) && !devWithAccess(env)) {
+          return await env.Home.getByName(OWNER).fetch(request);
         }
 
         const refused = await access.refuse(request, env);

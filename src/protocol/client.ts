@@ -14,6 +14,7 @@ import {
   VaultStatus,
 } from "./home.ts";
 import type { CreateSession, ForkSession } from "./home.ts";
+import { NewCode, RunnerList } from "../runner/contract.ts";
 import { Instructions, SkillsStatus } from "./skills.ts";
 import type { SkillSource } from "./skills.ts";
 import {
@@ -75,6 +76,14 @@ const saidOf = Schema.decodeUnknownOption(
   Schema.fromJsonString(Schema.Struct({ error: Schema.String })),
 );
 
+const toldOf = Schema.decodeUnknownOption(
+  Schema.fromJsonString(Schema.Struct({ error: Schema.Struct({ message: Schema.String }) })),
+);
+
+const runnersOf = Schema.decodeUnknownOption(Schema.fromJsonString(RunnerList));
+
+const codeOf = Schema.decodeUnknownOption(Schema.fromJsonString(NewCode));
+
 const reposOf = Schema.decodeUnknownOption(Schema.fromJsonString(RepoPage));
 
 const modelsOf = Schema.decodeUnknownOption(Schema.fromJsonString(ModelsStatus));
@@ -127,14 +136,18 @@ const answered = async <A>(
 
   const said = saidOf(body);
 
+  const told = toldOf(body);
+
   throw Option.isSome(refused)
     ? new RequestFailed(refused.value.error.message, response.status, refused.value.error._tag)
     : Option.isSome(said)
       ? new RequestFailed(said.value.error, response.status)
-      : new RequestFailed(
-          `${action} failed (${response.status}): ${body.slice(0, 200)}`,
-          response.status,
-        );
+      : Option.isSome(told)
+        ? new RequestFailed(told.value.error.message, response.status)
+        : new RequestFailed(
+            `${action} failed (${response.status}): ${body.slice(0, 200)}`,
+            response.status,
+          );
 };
 
 const command = async <A>(
@@ -388,4 +401,21 @@ export const saveInstructions = async (origin: Origin, text: string) =>
     await call(origin, new URL("/api/instructions", origin.base), "PUT", JSON.stringify({ text })),
     instructionsOf,
     "Instructions",
+  );
+
+export const listRunners = async (origin: Origin) =>
+  answered(await call(origin, new URL("/api/runners", origin.base), "GET"), runnersOf, "Runners");
+
+export const newRunnerCode = async (origin: Origin) =>
+  answered(
+    await call(origin, new URL("/api/runners/codes", origin.base), "POST", "{}"),
+    codeOf,
+    "Pair runner",
+  );
+
+export const revokeRunner = async (origin: Origin, name: string) =>
+  answered(
+    await call(origin, new URL(`/api/runners/${encodeURIComponent(name)}`, origin.base), "DELETE"),
+    () => Option.some(true),
+    "Revoke runner",
   );

@@ -44,6 +44,9 @@ import { checkToken, openVault } from "./vault.ts";
 import { listRepos } from "../github/repos.ts";
 import { Instructions, SkillSource } from "../protocol/skills.ts";
 import { openSkills, syncSkills } from "./skills.ts";
+import { openRunners } from "./runners.ts";
+import type { Down, ExecFrame } from "../runner/contract.ts";
+import { NoRunner, refuse } from "../runner/contract.ts";
 
 export const OWNER = "owner";
 
@@ -125,6 +128,8 @@ export class Home extends DurableObject<Env> {
 
   #syncing = false;
 
+  #runners = openRunners(this.ctx);
+
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS projects (repo TEXT PRIMARY KEY)");
@@ -149,13 +154,16 @@ export class Home extends DurableObject<Env> {
     if (!cols.has("kind")) {
       ctx.storage.sql.exec("ALTER TABLE sessions ADD COLUMN kind TEXT NOT NULL DEFAULT 'session'");
     }
-
     if (!cols.has("settled")) {
       ctx.storage.sql.exec("ALTER TABLE sessions ADD COLUMN settled INTEGER NOT NULL DEFAULT 0");
     }
 
     if (!cols.has("forkedFrom")) {
       ctx.storage.sql.exec("ALTER TABLE sessions ADD COLUMN forkedFrom TEXT");
+    }
+
+    if (!cols.has("runner")) {
+      ctx.storage.sql.exec("ALTER TABLE sessions ADD COLUMN runner TEXT");
     }
   }
 
@@ -170,7 +178,7 @@ export class Home extends DurableObject<Env> {
 
   #write(row: Row) {
     this.ctx.storage.sql.exec(
-      "INSERT OR REPLACE INTO sessions (id, repo, prompt, title, rev, ui, updated, parent, kind, settled, forkedFrom) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      "INSERT OR REPLACE INTO sessions (id, repo, prompt, title, rev, ui, updated, parent, kind, settled, forkedFrom, runner) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
       row.id,
       row.repo,
       row.prompt,
@@ -182,6 +190,7 @@ export class Home extends DurableObject<Env> {
       row.kind ?? "session",
       row.settled === true ? 1 : 0,
       row.forkedFrom ?? null,
+      row.runner ?? null,
     );
   }
 
@@ -189,7 +198,7 @@ export class Home extends DurableObject<Env> {
     const frame = JSON.stringify(ListFrame.cases.row.make({ row }));
 
     for (const socket of this.ctx.getWebSockets()) {
-      if (socket.readyState === WebSocket.OPEN) {
+      if (socket.readyState === WebSocket.OPEN && !this.#runners.owns(socket)) {
         socket.send(frame);
       }
     }
@@ -232,7 +241,11 @@ export class Home extends DurableObject<Env> {
       return answer(new BadBody());
     }
 
-    const { id, repo, text, kind, model } = body.value;
+    const { id, repo, text, kind, model, runner } = body.value;
+
+    if (runner !== undefined && runner !== null && !this.#runners.known(runner)) {
+      return refuse(new NoRunner({ name: runner }));
+    }
 
     if (model !== undefined) {
       if (!offered(model.provider, model.model)) {
@@ -263,6 +276,7 @@ export class Home extends DurableObject<Env> {
         parent: null,
         kind: kind ?? "session",
         settled: false,
+        runner: runner ?? null,
       } satisfies Row;
 
       this.ctx.storage.sql.exec("INSERT OR IGNORE INTO projects (repo) VALUES (?)", repo);
@@ -284,6 +298,7 @@ export class Home extends DurableObject<Env> {
       key.value,
       undefined,
       model,
+      this.#row(id)?.runner ?? undefined,
     );
 
     return Response.json({ id, accepted: receipt.accepted }, { status: 202 });
@@ -406,6 +421,7 @@ export class Home extends DurableObject<Env> {
         updated: Date.now(),
         parent: parentId,
         kind: "subagent" as const,
+        runner: parent.runner ?? null,
       } satisfies Row;
 
       this.ctx.storage.sql.exec(
@@ -425,6 +441,7 @@ export class Home extends DurableObject<Env> {
       text,
       key,
       parentId,
+      this.#row(childId)?.runner ?? undefined,
     );
 
     return { ok: true, id: childId, accepted: receipt.accepted } as const;
@@ -807,8 +824,21 @@ export class Home extends DurableObject<Env> {
     return Response.json(row);
   }
 
+  runnerExec(name: string, frame: ExecFrame) {
+    return this.#runners.exec(name, frame);
+  }
+
+  runnerSend(name: string, frame: Down) {
+    return this.#runners.send(name, frame);
+  }
   override async fetch(request: Request) {
     const { pathname } = new URL(request.url);
+
+    const runner = await this.#runners.route(request, pathname);
+
+    if (runner !== undefined) {
+      return runner;
+    }
 
     if (pathname === "/api/live") {
       return this.#live(request);
@@ -885,11 +915,27 @@ export class Home extends DurableObject<Env> {
     return Response.json({ error: "Not found." }, { status: 404 });
   }
 
-  override webSocketMessage(socket: WebSocket) {
+  override webSocketMessage(socket: WebSocket, data: string | ArrayBuffer) {
+    if (this.#runners.owns(socket)) {
+      this.#runners.message(socket, data);
+
+      return;
+    }
+
     socket.close(1008, LIST_READ_ONLY);
   }
 
+  override webSocketError(socket: WebSocket) {
+    if (this.#runners.owns(socket)) {
+      this.#runners.closed(socket);
+    }
+  }
+
   override webSocketClose(socket: WebSocket, code: number, reason: string) {
+    if (this.#runners.owns(socket)) {
+      this.#runners.closed(socket);
+    }
+
     if (socket.readyState !== WebSocket.CLOSED && code !== 1005 && code !== 1006) {
       socket.close(code, reason);
     }

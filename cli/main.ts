@@ -26,6 +26,7 @@ import {
   watch,
 } from "./sessions.ts";
 import { doctor, login } from "./setup.ts";
+import { runner } from "./runner.ts";
 import { skills } from "./skills.ts";
 
 const overview = `${bold("raiden")} — your own coding agent on your Cloudflare account
@@ -37,6 +38,8 @@ ${bold("Setup")}
   login chatgpt             Sign in to ChatGPT with a device code
   doctor                    Check Access, the Worker, Home, GitHub and models
   skills sync               Pull the skills repo into raiden (--repo, --branch, --folder)
+  runner pair <code>        Pair this machine as a runner (--name, --url)
+  runner start              Connect a paired runner and run session commands here (--name)
   destroy --name <name>     Remove what init made (--force: not made from this machine)
 
 ${bold("Sessions")}
@@ -105,6 +108,15 @@ UI state, sandbox status, dev server tails, and SQLite event log.`,
 Pulls the branch head of the skills repo with your stored GitHub token and makes its skills
 live in every chat. Flags you leave out keep the last synced value (first time:
 Yeshwanthyk/agent-skills, main, skills/). A failed sync leaves the previous skills live.`,
+  ],
+  [
+    "runner",
+    `Usage: raiden runner pair <code> [--name <name>] [--url <url>] | raiden runner start [--name <name>]
+pair    Trades a one-time code from Settings, Runners for a runner token, saved 0600 beside
+        config.json. --name defaults to this host name; --url to the saved raiden.
+start   Connects over a WebSocket, reconnects with backoff, and runs session commands in
+        $RAIDEN_RUNNER_HOME (default ~/.local/state/raiden/runner). raiden keeps the files;
+        this machine never sees GitHub or model tokens and never pushes.`,
   ],
   [
     "destroy",
@@ -206,6 +218,7 @@ const root = Command.make("raiden").pipe(
     logs,
     debug,
     skills,
+    runner,
     destroy,
     create,
     ls,

@@ -2,6 +2,7 @@ import { Schema } from "effect";
 import { ModelChoice } from "../providers/contract.ts";
 import { Ui } from "../session/state.ts";
 import { SubmitBody } from "./session.ts";
+import { RunnerName } from "../runner/contract.ts";
 
 export const SessionId = Schema.String.check(Schema.isPattern(/^[A-Za-z0-9_-]{1,64}$/u));
 
@@ -25,6 +26,7 @@ export const Row = Schema.Struct({
   kind: Schema.optional(SessionKind),
   settled: Schema.optional(Schema.Boolean),
   forkedFrom: Schema.optional(Schema.NullOr(Schema.String)),
+  runner: Schema.optional(Schema.NullOr(Schema.String)),
 });
 
 export type Row = typeof Row.Type;
@@ -49,6 +51,7 @@ export const CreateSession = Schema.Struct({
   text: SubmitBody.fields.text.check(Schema.isNonEmpty()),
   kind: Schema.optional(Schema.Literals(["session", "captain"])),
   model: Schema.optional(ModelChoice),
+  runner: Schema.optional(Schema.NullOr(RunnerName)),
 });
 
 export const ForkSession = Schema.Struct({

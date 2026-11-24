@@ -368,6 +368,7 @@ export const createExecTools = (
       readonly description: string;
       readonly box: Box;
       readonly settle: number;
+      readonly previews?: boolean;
     }>;
   },
 ) => {
@@ -627,6 +628,7 @@ export const createExecTools = (
 
   const container = Option.map(backends.container, (each) => ({
     description: each.description,
+    previews: each.previews ?? true,
     ...sandbox(each.box, each.settle),
   }));
 
@@ -646,6 +648,21 @@ export const createExecTools = (
   const containerRegistrations = Option.match(container, {
     onNone: () => [],
     onSome: (each) => {
+      const serving: ReadonlyArray<ToolRegistration> = [
+        {
+          name: "serve",
+          description: `Start a long-running dev server in the container, after npm install has run there with the container tool. It returns once started and reports its last output lines when the port does not answer; run any command that finishes, such as curl, with the container tool. Serving again on a port stops the server already there. Each preview has its own origin and serves from the root, which is in $PREVIEW_BASE, for Vite: npx vite --host 0.0.0.0 --port ${PREVIEW_PORT} --strictPort --base $PREVIEW_BASE. ${KEPT}`,
+          parameters: SERVE_PARAMETERS,
+          replay: "unsafe",
+          executionMode: "sequential",
+          execute: async (args) =>
+            Option.match(argsOf(args), {
+              onNone: async () => refusal("Pass a command."),
+              onSome: async (call) => each.serve(call),
+            }),
+        },
+      ];
+
       const registrations: ReadonlyArray<ToolRegistration> = [
         {
           name: "container",
@@ -660,18 +677,7 @@ export const createExecTools = (
               onSome: async (call) => each.run(call, api.callId, api, context.abortSignal),
             }),
         },
-        {
-          name: "serve",
-          description: `Start a long-running dev server in the container, after npm install has run there with the container tool. It returns once started and reports its last output lines when the port does not answer; run any command that finishes, such as curl, with the container tool. Serving again on a port stops the server already there. Each preview has its own origin and serves from the root, which is in $PREVIEW_BASE, for Vite: npx vite --host 0.0.0.0 --port ${PREVIEW_PORT} --strictPort --base $PREVIEW_BASE. ${KEPT}`,
-          parameters: SERVE_PARAMETERS,
-          replay: "unsafe",
-          executionMode: "sequential",
-          execute: async (args) =>
-            Option.match(argsOf(args), {
-              onNone: async () => refusal("Pass a command."),
-              onSome: async (call) => each.serve(call),
-            }),
-        },
+        ...(each.previews ? serving : []),
       ];
 
       return registrations;

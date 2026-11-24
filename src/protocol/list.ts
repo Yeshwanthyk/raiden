@@ -27,6 +27,7 @@ export const merge = (rows: Rows, row: Row) => {
     kind: row.kind ?? held?.kind ?? "session",
     forkedFrom: row.forkedFrom ?? held?.forkedFrom ?? null,
     settled: row.settled ?? held?.settled ?? false,
+    runner: row.runner ?? held?.runner ?? null,
   });
 };
 
