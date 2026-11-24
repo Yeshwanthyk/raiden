@@ -2,7 +2,7 @@ import { createCloudflarePhotonImages } from "@earendil-works/pi-durable/images/
 import { env } from "cloudflare:workers";
 import { Option } from "effect";
 import { describe, expect, it } from "vitest";
-import { keyOf, readFile, saveScreenshot, screenshotFile } from "../files/store.ts";
+import { keyOf, readFile, saveScreenshot, callFile } from "../files/store.ts";
 import { publicTarget, screenshot } from "./screenshot.ts";
 import type { Shooter } from "./screenshot.ts";
 
@@ -10,7 +10,7 @@ const shooterFor = (session: string) =>
   ({
     browser: env.BROWSER,
     target: publicTarget,
-    fileFor: async (callId) => screenshotFile(session, callId),
+    fileFor: async (callId) => callFile(session, callId),
     load: async (file) => readFile(env.FILES, session, file),
     save: async (file, png) => saveScreenshot(env.FILES, session, file, png),
     processor: createCloudflarePhotonImages(),
@@ -18,16 +18,16 @@ const shooterFor = (session: string) =>
 
 describe("screenshot tool", () => {
   it("names a call's screenshot by its call, per session", async () => {
-    const first = await screenshotFile("shots-a", "call-1");
+    const first = await callFile("shots-a", "call-1");
 
     expect(first).toMatch(/^[0-9a-f]{32}$/u);
-    expect(await screenshotFile("shots-a", "call-1")).toBe(first);
-    expect(await screenshotFile("shots-a", "call-2")).not.toBe(first);
-    expect(await screenshotFile("shots-b", "call-1")).not.toBe(first);
+    expect(await callFile("shots-a", "call-1")).toBe(first);
+    expect(await callFile("shots-a", "call-2")).not.toBe(first);
+    expect(await callFile("shots-b", "call-1")).not.toBe(first);
   });
 
   it("reuses the saved shot when a replayed call runs again", async () => {
-    const file = await screenshotFile("shots-c", "call-1");
+    const file = await callFile("shots-c", "call-1");
 
     await env.FILES.put(keyOf("shots-c", file), new Uint8Array([1, 2, 3]), {
       httpMetadata: { contentType: "image/png" },

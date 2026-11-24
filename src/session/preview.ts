@@ -94,8 +94,14 @@ const placeOf = (origin: Origin, hostname: string) =>
     ),
   );
 
-export const previewLink = async (origin: Origin, session: string, port: number, now: number) => {
-  const url = new URL(PREVIEW_BASE, `https://${await previewHost(origin, session, port)}`);
+export const previewLink = async (
+  origin: Origin,
+  session: string,
+  port: number,
+  now: number,
+  path = PREVIEW_BASE,
+) => {
+  const url = new URL(path, `https://${await previewHost(origin, session, port)}`);
 
   const nonce = hex(crypto.getRandomValues(new Uint8Array(16)));
 
