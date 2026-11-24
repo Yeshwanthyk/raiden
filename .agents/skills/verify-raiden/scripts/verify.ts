@@ -1520,7 +1520,6 @@ const modelSteps = async (
       if (response.request().resourceType() === "fetch") {
         void response.text().then(
           (text) => traffic.push(text),
-          // The page navigated before the body was read; nothing to scan.
           () => 0,
         );
       }

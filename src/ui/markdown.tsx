@@ -100,7 +100,6 @@ const drawn = components(true);
 
 const typed = components(false);
 
-/** Renders a reply as GitHub Markdown without raw HTML; ```mermaid blocks are drawn by pele once the reply stops streaming. */
 export const Markdown = ({ text, streaming = false }: { text: string; streaming?: boolean }) => (
   <ReactMarkdown remarkPlugins={[remarkGfm]} components={streaming ? typed : drawn}>
     {text}

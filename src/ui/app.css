@@ -233,8 +233,6 @@ kbd {
   background: var(--sunken);
 }
 
-/* ---------- Buttons & Pills ---------- */
-
 .icon-button {
   width: 28px;
   height: 28px;
@@ -340,8 +338,6 @@ kbd {
   }
 }
 
-/* ---------- App layout ---------- */
-
 .app {
   height: 100dvh;
   display: grid;
@@ -401,8 +397,6 @@ kbd {
     display: none !important;
   }
 }
-
-/* ---------- Sidebar ---------- */
 
 .sidebar {
   --radius-sm: 8px;
@@ -953,8 +947,6 @@ kbd {
   }
 }
 
-/* ---------- Header ---------- */
-
 .header {
   height: 48px;
   flex: none;
@@ -1014,8 +1006,6 @@ kbd {
 .connection[data-state="open"] {
   display: none;
 }
-
-/* ---------- New session (Home) ---------- */
 
 .new-session {
   position: relative;
@@ -1136,8 +1126,6 @@ kbd {
   box-shadow: 0 0 0 0 var(--send-fill);
   transition-duration: 80ms;
 }
-
-/* Pick up where you left off */
 
 .pickup {
   margin-top: 24px;
@@ -1280,8 +1268,6 @@ kbd {
   }
 }
 
-/* First-run card */
-
 .first-run {
   margin-top: 12px;
   border: 1px solid var(--line);
@@ -1336,8 +1322,6 @@ kbd {
     background: var(--hover);
   }
 }
-
-/* ---------- Repo picker ---------- */
 
 .repo-picker {
   position: relative;
@@ -1441,8 +1425,6 @@ kbd {
     transform: scale(0.95);
   }
 }
-
-/* ---------- Chat workspace & thread ---------- */
 
 .chat {
   height: 100%;
@@ -1745,8 +1727,6 @@ kbd {
   margin: 0;
 }
 
-/* Worklog & tool rows */
-
 .worklog {
   display: flex;
   flex-direction: column;
@@ -1976,8 +1956,6 @@ kbd {
   font-weight: 500;
 }
 
-/* ---------- Composer ---------- */
-
 .composer-wrap {
   flex: none;
   padding: 0 20px 16px;
@@ -2101,8 +2079,6 @@ kbd {
     opacity: 0.86;
   }
 }
-
-/* Model & sandbox chips */
 
 .model-picker {
   position: relative;
@@ -2239,8 +2215,6 @@ kbd {
     background: var(--hover);
   }
 }
-
-/* ---------- Side panel ---------- */
 
 .panel {
   min-width: 0;
@@ -2789,8 +2763,6 @@ kbd {
   white-space: pre-wrap;
 }
 
-/* ---------- Command menu ---------- */
-
 .overlay {
   position: fixed;
   inset: 0;
@@ -2896,8 +2868,6 @@ kbd {
   text-align: center;
   color: var(--quiet);
 }
-
-/* ---------- Settings ---------- */
 
 .settings {
   flex: 1;
@@ -3175,8 +3145,6 @@ kbd {
 .instructions-count[data-over] {
   color: var(--danger);
 }
-
-/* ---------- Phone ---------- */
 
 @media (max-width: 767px) {
   body {

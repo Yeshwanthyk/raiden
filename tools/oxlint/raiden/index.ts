@@ -229,9 +229,58 @@ const noProxyToken = rule("Only the GitHub proxy reads the vault token", (contex
   };
 });
 
+const SUPPRESSION =
+  /^(?:(?:eslint|oxlint)-(?:disable|enable)(?:-next-line|-line)?(?:\s|$)|@ts-(?:expect-error|ignore|nocheck)(?:\s|$)|(?:c8|v8|istanbul)\s+ignore\b|nosemgrep(?:\s|:|$))/iu;
+
+const KEEP_COMMENT = [
+  /^(?:SPDX-License-Identifier:|@license\b)/mu,
+  /^(?:prettier|oxfmt)-ignore(?:-start|-end)?(?:\s|$)/u,
+  /^(?:@|#)__(?:PURE|NO_SIDE_EFFECTS|INLINE|NOINLINE)__$/u,
+  /^@vite-ignore$/u,
+  /^(?:@jsx|@jsxFrag|@jsxImportSource|@jsxRuntime)\s+\S/u,
+  /^\/\s*<(?:reference|amd-module|amd-dependency)\s/u,
+  /^#\s*source(?:Mapping)?URL=/u,
+  /^https?:\/\/\S+$/u,
+];
+
+const noComments = rule("No prose comments or lint/type suppressions", (context) => ({
+  Program() {
+    for (const comment of context.sourceCode.getAllComments()) {
+      if (comment.type === "Shebang") {
+        continue;
+      }
+
+      const value = comment.value
+        .replace(/^!/u, "")
+        .replaceAll(/^\s*\*\s?/gmu, "")
+        .trim();
+
+      if (SUPPRESSION.test(value)) {
+        context.report({
+          loc: comment.loc,
+          message:
+            "Suppression comments hide bugs instead of fixing them. Fix the underlying code or types instead.",
+        });
+        continue;
+      }
+
+      if (KEEP_COMMENT.some((pattern) => pattern.test(value))) {
+        continue;
+      }
+
+      context.report({
+        loc: comment.loc,
+        message:
+          "No comments in source code. Rename, extract, or type the code so it explains itself; put rationale in docs/ or the PR.",
+      });
+    }
+  },
+}));
+
 export default {
   meta: { name: "raiden" },
   rules: {
+    "no-comments": noComments,
     "no-effect-run": noEffectRun,
     "no-json-parse": noJsonParse,
     "no-type-assertion": noTypeAssertion,

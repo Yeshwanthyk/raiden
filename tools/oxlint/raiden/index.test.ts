@@ -9,6 +9,31 @@ RuleTester.it = it;
 const tester = new RuleTester({ languageOptions: { parserOptions: { lang: "ts" } } });
 const { rules } = plugin;
 
+tester.run("no-comments", rules["no-comments"], {
+  valid: [
+    "#!/usr/bin/env node\nexport const x = 1;",
+    "// SPDX-License-Identifier: MIT\nexport const x = 1;",
+    "// prettier-ignore\nconst a = [1, 2];",
+    "// oxfmt-ignore\nconst a = [1, 2];",
+    "import(/* @vite-ignore */ path);",
+    "/*#__PURE__*/ make();",
+    '/// <reference types="node" />\nexport const x = 1;',
+    "// https://github.com/Yeshwanthyk/raiden/issues/42\nexport const x = 1;",
+  ],
+  invalid: [
+    { code: "// narrating what the next line does\nconst x = 1;", errors: 1 },
+    { code: "/* ---------- Section banner ---------- */\nconst x = 1;", errors: 1 },
+    { code: "/** JSDoc narration */\nexport const x = 1;", errors: 1 },
+    { code: "// IMPORTANT: do not remove this\nconst x = 1;", errors: 1 },
+    { code: "// eslint-disable-next-line no-console\nconsole.log(1);", errors: 1 },
+    { code: "// oxlint-disable-next-line raiden/no-type-assertion\nconst x = 1;", errors: 1 },
+    { code: "// @ts-ignore\nconst x: number = 1;", errors: 1 },
+    { code: "// @ts-expect-error\nconst x: number = 1;", errors: 1 },
+    { code: "// @ts-nocheck\nconst x = 1;", errors: 1 },
+    { code: "/* v8 ignore next */\nconst x = 1;", errors: 1 },
+  ],
+});
+
 tester.run("no-effect-run", rules["no-effect-run"], {
   valid: ["export const program = Effect.succeed(1).pipe(Effect.map((n) => n + 1));"],
   invalid: [
