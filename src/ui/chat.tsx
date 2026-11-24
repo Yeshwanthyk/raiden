@@ -35,6 +35,10 @@ import { firstUnseen, workedLabel, workedOf } from "./turns.ts";
 
 const OPEN_TURNS = 3;
 
+const EARLIER_AT_ONCE = 12;
+
+const EARLIER_STEP = 10;
+
 const NO_CREW: ReadonlyArray<Row> = [];
 
 type Pending = { readonly text: string; readonly files: string; readonly key: string };
@@ -66,14 +70,18 @@ const asksOf = (lines: ReadonlyArray<Line>) =>
     line.role === "user" && reportOf(line.text) === undefined ? [index] : [],
   );
 
-const earlierOf = (lines: ReadonlyArray<Line>, unseen: number) => {
+const earlierOf = (lines: ReadonlyArray<Line>, unseen: number, reached: number | undefined) => {
   const asks = asksOf(lines);
 
-  const from = asks.length > OPEN_TURNS ? (asks.at(-OPEN_TURNS) ?? 0) : 0;
+  const folded = Math.max(0, asks.length - OPEN_TURNS);
+
+  const hidden = Math.min(folded, reached ?? folded);
+
+  const from = hidden === 0 ? 0 : (asks[hidden] ?? 0);
 
   return from === 0 || (unseen >= 0 && unseen < from)
-    ? { from: 0, turns: 0 }
-    : { from, turns: asks.length - OPEN_TURNS };
+    ? { from: 0, hidden: 0, step: 0 }
+    : { from, hidden, step: hidden > EARLIER_AT_ONCE ? EARLIER_STEP : hidden };
 };
 
 const ChangesRow = ({ summary, onOpen }: { summary: PatchSummary; onOpen: () => void }) => (
@@ -259,11 +267,9 @@ const Thread = ({
 
   const [first] = useState(() => model.lines.length);
 
-  const [all, setAll] = useState(false);
+  const [reached, setReached] = useState<number>();
 
-  const earlier = earlierOf(model.lines, unseen);
-
-  const from = all ? 0 : earlier.from;
+  const { from, hidden, step } = earlierOf(model.lines, unseen, reached);
 
   const blocks = blocksOf(model.lines, unseen).filter((block) => block.index >= from);
 
@@ -274,11 +280,12 @@ const Thread = ({
           type="button"
           className="earlier pressable"
           aria-expanded={false}
-          onClick={() => setAll(true)}
+          onClick={() => setReached(hidden - step)}
         >
           <Icon name="chevronDown" size={14} />
           <span>
-            Show {earlier.turns} earlier {earlier.turns === 1 ? "turn" : "turns"}
+            Show {step} earlier {step === 1 ? "turn" : "turns"}
+            {step < hidden ? ` (${hidden} hidden)` : null}
           </span>
         </button>
       )}

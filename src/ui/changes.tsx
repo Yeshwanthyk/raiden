@@ -23,6 +23,11 @@ const LOADING: Held = { loaded: { state: "loading" }, summary: undefined };
 
 const NONE: ReadonlyMap<string, Held> = new Map();
 
+const heldFor = (held: ReadonlyMap<string, Held>, ids: ReadonlySet<string>) =>
+  [...held.keys()].every((id) => ids.has(id))
+    ? held
+    : new Map([...held].filter(([id]) => ids.has(id)));
+
 export const useChanges = (endpoint: Endpoint, rev: number | undefined) => {
   const [loaded, setLoaded] = useState<LoadedChanges>({ state: "loading" });
 
@@ -64,7 +69,33 @@ export const useCrewChanges = (
 ) => {
   const [held, setHeld] = useState(NONE);
 
+  const ids = useMemo(() => new Set(children.map((child) => child.id)), [children]);
+
+  const kept = heldFor(held, ids);
+
+  if (kept !== held) {
+    setHeld(kept);
+  }
+
   const asked = useRef(new Map<string, number>());
+
+  const alive = useRef(false);
+
+  useEffect(() => {
+    alive.current = true;
+
+    return () => {
+      alive.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    for (const id of asked.current.keys()) {
+      if (!ids.has(id)) {
+        asked.current.delete(id);
+      }
+    }
+  }, [ids]);
 
   useEffect(() => {
     if (!open) {
@@ -73,7 +104,7 @@ export const useCrewChanges = (
 
     const load = async ({ id, rev }: Row) => {
       const keep = (next: Held) => {
-        if (asked.current.get(id) === rev) {
+        if (alive.current && asked.current.get(id) === rev) {
           setHeld((all) => new Map(all).set(id, next));
         }
       };
@@ -103,8 +134,8 @@ export const useCrewChanges = (
   }, [base, headers, children, open]);
 
   return useMemo(
-    () => children.map((row) => ({ row, ...(held.get(row.id) ?? LOADING) }) satisfies CrewChange),
-    [children, held],
+    () => children.map((row) => ({ row, ...(kept.get(row.id) ?? LOADING) }) satisfies CrewChange),
+    [children, kept],
   );
 };
 

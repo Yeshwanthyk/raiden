@@ -175,7 +175,7 @@ const mainOf = (name: string | undefined, args: Arguments) => {
 
   const box = argOf(args, "box");
 
-  return key === "sql" && box !== "" ? `${box} · ${argOf(args, key)}` : argOf(args, key);
+  return key === "sql" && box !== "" ? `${argOf(args, key)} · ${box}` : argOf(args, key);
 };
 
 const PATCH_CHARS = 100_000;

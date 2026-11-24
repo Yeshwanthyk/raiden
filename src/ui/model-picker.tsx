@@ -1,6 +1,6 @@
 import { Link } from "@tanstack/react-router";
 import { Option } from "effect";
-import { useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import type { Endpoint } from "../protocol/client.ts";
 import { setModel } from "../protocol/client.ts";
 import type { View } from "../protocol/session.ts";
@@ -18,6 +18,25 @@ export const currentModel = (view: View | undefined) =>
 
 const short = (id: string) => id.split("/").at(-1) ?? id;
 
+const MENU_GAP = 8;
+
+const VIEWPORT_EDGE = 12;
+
+export const roomAbove = (
+  chip: { readonly top: number; readonly bottom: number },
+  menuHeight: number,
+  ceiling: number,
+  viewportHeight: number,
+) => {
+  const above = chip.top - ceiling;
+
+  const clips = chip.bottom + MENU_GAP + menuHeight > viewportHeight - VIEWPORT_EDGE;
+
+  return clips && above > viewportHeight - chip.bottom
+    ? above - MENU_GAP - VIEWPORT_EDGE
+    : undefined;
+};
+
 export const ModelMenu = ({
   value,
   saving,
@@ -33,6 +52,27 @@ export const ModelMenu = ({
 
   const { status } = useModels(open);
 
+  const menuRef = useRef<HTMLDivElement>(null);
+
+  const [room, setRoom] = useState<number>();
+
+  useLayoutEffect(() => {
+    const root = rootRef.current;
+
+    if (!open || !below || root === null || menuRef.current === null) {
+      return;
+    }
+
+    setRoom(
+      roomAbove(
+        root.getBoundingClientRect(),
+        menuRef.current.offsetHeight,
+        Math.max(0, root.closest("[data-scroll]")?.getBoundingClientRect().top ?? 0),
+        window.innerHeight,
+      ),
+    );
+  }, [open, below, rootRef]);
+
   return (
     <div className="model-picker" ref={rootRef}>
       <button
@@ -42,14 +82,27 @@ export const ModelMenu = ({
         aria-expanded={open}
         aria-busy={saving}
         data-model={value}
-        onClick={() => setOpen((shown) => !shown)}
+        onClick={() => {
+          if (!open) {
+            setRoom(undefined);
+          }
+
+          setOpen(!open);
+        }}
       >
         <Icon name="sparkles" size={13} />
         <span className="chip-label">{short(value)}</span>
         <Icon name="chevronDown" size={11} />
       </button>
       {mounted ? (
-        <div className="model-menu" role="menu" data-below={below || undefined} {...menu}>
+        <div
+          className="model-menu"
+          role="menu"
+          data-below={(below && room === undefined) || undefined}
+          ref={menuRef}
+          style={room === undefined ? undefined : { maxHeight: `min(60dvh, ${room}px)` }}
+          {...menu}
+        >
           {OFFER.map((group) => {
             const locked = status !== undefined && !unlocked(status, group.provider);
 
