@@ -25,7 +25,7 @@ import {
 import { branchOf } from "../github/proxy.ts";
 import type { Answered } from "../github/pull.ts";
 import { OWNER } from "../home/object.ts";
-import { PARENT_TAG, transcript } from "../protocol/conversation.ts";
+import { fromOwner, PARENT_TAG, transcript } from "../protocol/conversation.ts";
 import type { Transcript } from "../protocol/conversation.ts";
 import { SessionKind } from "../protocol/home.ts";
 import {
@@ -133,12 +133,7 @@ export const observe = (model: Transcript) => {
     : ({ ...seen, failure: model.failure } satisfies Observed);
 };
 
-const PARENT_PREFIX = PARENT_TAG.trim();
-
 const fromParent = (text: string) => (text.startsWith(PARENT_TAG) ? text : `${PARENT_TAG}${text}`);
-
-const fromOwner = (text: string) =>
-  text.trimStart().startsWith(PARENT_PREFIX) ? `\u200B${text}` : text;
 
 const clip = (text: string) =>
   text.length > TITLE_CHARS ? `${text.slice(0, TITLE_CHARS - 1)}…` : text;

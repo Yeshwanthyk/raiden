@@ -1,7 +1,7 @@
 import { Option } from "effect";
 import { describe, expect, it } from "vitest";
 import { Ui } from "../session/state.ts";
-import { PARENT_TAG, transcript } from "./conversation.ts";
+import { fromOwner, PARENT_TAG, transcript } from "./conversation.ts";
 import {
   captainSubtitle,
   captainsOf,
@@ -233,5 +233,42 @@ describe("the parent marker", () => {
     expect(said("pi.assistant", `${PARENT_TAG}Done`)).toStrictEqual([
       { text: `${PARENT_TAG}Done`, origin: undefined },
     ]);
+  });
+
+  it("never lets generated owner text read as parent, with or without file blocks or tags", () => {
+    const fileTag = `<raiden-file kind="image" file="${"0".repeat(32)}" type="image/png" name="a.png"/>`;
+
+    const appended = `<raiden-files>\n${fileTag}\n</raiden-files>`;
+
+    const pieces = [
+      "",
+      " ",
+      "\n",
+      "<raiden-files>",
+      "<raiden-files></raiden-files>",
+      "<raiden-files>note</raiden-files>\n",
+      `${fileTag}\n`,
+      "<raiden-parent/>",
+      PARENT_TAG,
+      "<raiden-pa",
+      "rent/>\n",
+      "hi",
+    ];
+
+    for (const head of pieces) {
+      for (const middle of pieces) {
+        for (const tail of ["", PARENT_TAG, "rent/>\nhi", "hi"]) {
+          const text = `${head}${middle}${tail}`;
+
+          const written = fromOwner(text);
+
+          for (const candidate of [written, `${written.trim()}\n\n${appended}`]) {
+            for (const line of said("pi.user", candidate)) {
+              expect(line.origin).not.toBe("parent");
+            }
+          }
+        }
+      }
+    }
   });
 });

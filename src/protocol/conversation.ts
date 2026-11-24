@@ -63,6 +63,20 @@ export const PARENT_TAG = "<raiden-parent/>\n";
 
 const PARENT = /^<raiden-parent\/>\n?/u;
 
+const readUser = (raw: string) => {
+  const read = readFiles(raw.trim());
+
+  const parent = PARENT.test(read.text);
+
+  return {
+    tiles: read.tiles,
+    parent,
+    text: parent ? read.text.replace(PARENT, "") : read.text,
+  };
+};
+
+export const fromOwner = (text: string) => (readUser(text).parent ? `\u200B${text}` : text);
+
 const ROLES = {
   "pi.user": "user",
   "pi.assistant": "assistant",
@@ -251,17 +265,15 @@ const linesOf = (
       ? ROLES[entry.kind]
       : undefined;
 
-  const read = readFiles(
-    (entry.model ?? [])
-      .map((message) => textOf(message.content))
-      .join("")
-      .trim(),
-  );
+  const raw = (entry.model ?? []).map((message) => textOf(message.content)).join("");
 
-  const parent = role === "user" && PARENT.test(read.text);
+  const user = role === "user" ? readUser(raw) : undefined;
 
-  const text =
-    entry.kind === "pi.tool-result" ? "" : parent ? read.text.replace(PARENT, "") : read.text;
+  const read = user ?? readFiles(raw.trim());
+
+  const parent = user?.parent ?? false;
+
+  const text = entry.kind === "pi.tool-result" ? "" : read.text;
 
   const said =
     role === undefined || (text === "" && read.tiles.length === 0)
