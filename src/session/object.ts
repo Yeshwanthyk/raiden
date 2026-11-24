@@ -20,7 +20,7 @@ import type { Transcript } from "../protocol/conversation.ts";
 import { IdempotencyKey, SubmitBody } from "../protocol/session.ts";
 import { providers } from "../providers/catalog.ts";
 import { DEFAULT_MODEL, ModelChoice, nameOf, offered, unlocked } from "../providers/contract.ts";
-import type { Changes, FrameOps, SandboxStatus } from "../protocol/session.ts";
+import type { Changes, FrameOps, SandboxStatus, SessionDebug } from "../protocol/session.ts";
 import { decide, fold, owed, publish, reconcile, view } from "./fold.ts";
 import { CONTAINER, SETTLE, SHELL, boxOf, createExecTools, lockHost, runnerOf } from "./exec.ts";
 import { clone, commit, diff, inspect, push } from "./git.ts";
@@ -40,12 +40,14 @@ import {
 } from "./preview.ts";
 import { createSkillSections, createSkillTool } from "./skills.ts";
 import type { SkillHost } from "./skills.ts";
+import { createSubagentTools } from "./subagents.ts";
+import type { SubagentSummary } from "./subagents.ts";
 import { createWorkspaceTools, openWorkspace } from "./workspace.ts";
 
 const MODEL = DEFAULT_MODEL.id;
 
 const PREAMBLE =
-  "You are raiden, a coding assistant. The user's repository is checked out at /workspace. Use the tools to read and change its files and to run commands there, then answer plainly and briefly. Each tool's description says what it can run: npm, node, tests and builds need the container tool, and a dev server needs serve; when neither is offered, say this session cannot run them. The user ships your changes as a pull request.";
+  "You are raiden, a coding assistant. The user's repository is checked out at /workspace. Use the tools to read and change its files and to run commands there, then answer plainly and briefly. Each tool's description says what it can run: npm, node, tests and builds need the container tool, and a dev server needs serve; when neither is offered, say this session cannot run them. You can also spawn parallel subagents on isolated branches with subagent_spawn when a task splits cleanly; they report back automatically when done. The user ships your changes as a pull request.";
 
 const TITLE_PROMPT =
   "You name things for a list. Reply with a title of two to six words for the text the user sends: what it is about, in sentence case, with no quotes and no final period. Reply with the title alone.";
@@ -102,6 +104,21 @@ const cleanTitle = (reply: string) => {
 const publishedOf = Schema.decodeUnknownOption(
   Schema.Struct({ rev: Schema.Number, ui: Schema.fromJsonString(Ui), acked: Schema.Number }),
 );
+
+const parentOf = Schema.decodeUnknownOption(
+  Schema.Struct({ parent: Schema.NullOr(Schema.String) }),
+);
+
+const childIdOf = async (parentId: string, callId: string, index: number) => {
+  const bytes = await crypto.subtle.digest(
+    "SHA-256",
+    new TextEncoder().encode(JSON.stringify([parentId, callId, index])),
+  );
+
+  const hex = [...new Uint8Array(bytes)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+
+  return `sub_${hex.slice(0, 20)}`;
+};
 
 const countOf = Schema.decodeUnknownOption(Schema.Struct({ count: Schema.Number }));
 
@@ -246,6 +263,9 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
     ctx.storage.sql.exec(
       "CREATE TABLE IF NOT EXISTS published (slot INTEGER PRIMARY KEY CHECK (slot = 0), rev INTEGER NOT NULL, ui TEXT NOT NULL, acked INTEGER NOT NULL)",
     );
+    ctx.storage.sql.exec(
+      "CREATE TABLE IF NOT EXISTS meta (slot INTEGER PRIMARY KEY CHECK (slot = 0), parent TEXT)",
+    );
     const writable = () => Decision.guards.go(this.#decide(Command.cases.write.make({})));
 
     const skills = {
@@ -254,6 +274,65 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
       workspace: this.#workspace,
       writable,
     } satisfies SkillHost;
+
+    const subagents = createSubagentTools({
+      isSubagent: () => this.#parent() !== null,
+      spawn: async (callId, tasks) => {
+        const parentId = this.ctx.id.name ?? "";
+
+        const results: Array<{
+          readonly id: string;
+          readonly title: string;
+          readonly accepted: boolean;
+        }> = [];
+
+        for (const [index, task] of tasks.entries()) {
+          const childId = await childIdOf(parentId, callId, index);
+
+          const answer = await env.Home.getByName(OWNER).spawnChild(
+            parentId,
+            childId,
+            `spawn:${callId}:${index}`,
+            task.title,
+            task.prompt,
+          );
+
+          if (answer.ok) {
+            results.push({ id: answer.id, title: task.title, accepted: answer.accepted });
+          }
+        }
+
+        return results;
+      },
+      children: async () => env.Home.getByName(OWNER).children(this.ctx.id.name ?? ""),
+      inspect: async (childId) => {
+        const meta = await env.Home.getByName(OWNER).childMeta(this.ctx.id.name ?? "", childId);
+
+        if (meta === null) {
+          return null;
+        }
+
+        return env.Session.getByName(childId).summary(meta.title ?? meta.prompt);
+      },
+      send: async (childId, message, key) => {
+        const meta = await env.Home.getByName(OWNER).childMeta(this.ctx.id.name ?? "", childId);
+
+        if (meta === null) {
+          return { ok: false, detail: `No direct subagent found with id ${childId}.` };
+        }
+
+        return env.Session.getByName(childId).deliver(message, key);
+      },
+      cancel: async (childId) => {
+        const meta = await env.Home.getByName(OWNER).childMeta(this.ctx.id.name ?? "", childId);
+
+        if (meta === null) {
+          return { ok: false, detail: `No direct subagent found with id ${childId}.` };
+        }
+
+        return env.Session.getByName(childId).cancelChild();
+      },
+    });
 
     this.#registry.install({
       name: "raiden",
@@ -264,6 +343,7 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
       tools: [
         ...createWorkspaceTools(this.#workspace, writable),
         createSkillTool(skills),
+        ...subagents,
         createScreenshotTool({
           browser: env.BROWSER,
           target: publicTarget,
@@ -362,8 +442,21 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
     return decision;
   }
 
-  async begin(repo: string, text: string, key: string) {
+  #parent() {
+    const [row] = this.ctx.storage.sql
+      .exec("SELECT parent FROM meta WHERE slot = 0")
+      .toArray()
+      .flatMap((raw) => Option.toArray(parentOf(raw)));
+
+    return row?.parent ?? null;
+  }
+
+  async begin(repo: string, text: string, key: string, parent?: string) {
     await this.#lifecycle.start();
+
+    if (parent !== undefined && parent !== "") {
+      this.ctx.storage.sql.exec("INSERT OR REPLACE INTO meta (slot, parent) VALUES (0, ?)", parent);
+    }
 
     const id = this.ctx.id.name ?? "";
 
@@ -378,6 +471,114 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
     );
 
     return { operationId: key, accepted: Decision.guards.append(decision) };
+  }
+
+  async summary(fallbackTitle: string) {
+    await this.#lifecycle.start();
+
+    const state = view(this.#log.state(), this.#observed());
+
+    const last = this.#model?.lines.findLast((line) => line.role === "assistant")?.text ?? "";
+
+    const excerpt = last.length > 2000 ? `${last.slice(0, 1999)}…` : last;
+
+    return {
+      id: this.ctx.id.name ?? "",
+      title: fallbackTitle,
+      state: state._tag,
+      excerpt: this.#model?.failure ?? excerpt,
+    } satisfies SubagentSummary;
+  }
+
+  async deliver(text: string, key: string) {
+    await this.#lifecycle.start();
+
+    const decision = this.#decide(Command.cases.submit.make({ key }));
+
+    if (Decision.guards.refuse(decision)) {
+      return { ok: false, detail: `Refused: ${decision.reason}` };
+    }
+
+    if (Decision.guards.append(decision)) {
+      this.#log.append(decision.events, "user", key);
+      this.#publish();
+    }
+
+    const submitted = await this.#harness
+      .session()
+      .submit(text, { operationId: key })
+      .finally(() => this.#follow(key));
+
+    return {
+      ok: true,
+      detail: submitted.accepted ? `Sent to ${this.ctx.id.name ?? ""}.` : "Already sent.",
+    };
+  }
+
+  async cancelChild() {
+    await this.#lifecycle.start();
+    await this.#harness
+      .session()
+      .abort()
+      .catch(() => undefined);
+
+    if (Option.isSome(this.#box)) {
+      await this.#box.value.destroy().catch(() => undefined);
+    }
+
+    return { ok: true, detail: `Stopped ${this.ctx.id.name ?? ""}.` };
+  }
+
+  async childReport(childId: string, opId: string, excerpt: string) {
+    await this.#lifecycle.start();
+
+    const parentId = this.ctx.id.name ?? "";
+
+    const meta = await this.env.Home.getByName(OWNER).childMeta(parentId, childId);
+
+    if (meta === null) {
+      return { accepted: false };
+    }
+
+    const key = `subagent-report:${childId}:${opId}`;
+
+    const label = meta.title ?? meta.prompt;
+
+    const note = `[subagent ${label} (${childId.slice(0, 10)})]\n${excerpt || "Finished with no text output."}`;
+
+    const decision = this.#decide(Command.cases.submit.make({ key }));
+
+    if (Decision.guards.append(decision)) {
+      this.#log.append(decision.events, "user", key);
+      this.#publish();
+    }
+
+    if (Decision.guards.refuse(decision)) {
+      return { accepted: false };
+    }
+
+    const submitted = await this.#harness
+      .session()
+      .submit(note, { operationId: key })
+      .finally(() => this.#follow(key));
+
+    return { accepted: submitted.accepted };
+  }
+
+  async #notifyParent(operationId: string) {
+    const parent = this.#parent();
+
+    if (parent === null) {
+      return;
+    }
+
+    const last = this.#model?.lines.findLast((line) => line.role === "assistant")?.text ?? "";
+
+    const excerpt = this.#model?.failure ?? (last.length > 2000 ? `${last.slice(0, 1999)}…` : last);
+
+    await this.env.Session.getByName(parent)
+      .childReport(this.ctx.id.name ?? "", operationId, excerpt)
+      .catch(() => undefined);
   }
 
   async __getWorkspaceStub() {
@@ -431,6 +632,10 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
     }
 
     this.#publish();
+
+    if (this.#parent() !== null) {
+      this.ctx.waitUntil(this.#notifyParent(operationId));
+    }
   }
 
   async #inspect() {
@@ -1046,6 +1251,20 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
     } satisfies SandboxStatus;
   }
 
+  #debug() {
+    const state = this.#log.state();
+
+    return Response.json({
+      session: this.ctx.id.name ?? "",
+      parent: this.#parent(),
+      rev: this.#published()?.rev ?? 0,
+      ui: view(state, this.#observed()),
+      phase: state.phase,
+      sandbox: this.#sandboxStatus(),
+      events: this.#log.recent(100),
+    } satisfies SessionDebug);
+  }
+
   override async fetch(request: Request) {
     const url = new URL(request.url);
 
@@ -1103,6 +1322,10 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
 
     if (url.pathname.endsWith("/ping") && post) {
       return Response.json(this.#pong());
+    }
+
+    if (url.pathname.endsWith("/debug") && request.method === "GET") {
+      return this.#debug();
     }
 
     return new Response("Not found.", { status: 404 });

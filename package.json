@@ -5,8 +5,12 @@
   "type": "module",
   "scripts": {
     "dev": "vite dev",
+    "dev:setup": "node --experimental-strip-types --no-warnings scripts/dev-setup.ts",
+    "dev:reset": "node --experimental-strip-types --no-warnings scripts/dev-reset.ts",
     "build": "vite build",
     "raiden": "node --experimental-strip-types --no-warnings cli/main.ts",
+    "logs": "pnpm -s raiden logs",
+    "debug": "pnpm -s raiden debug",
     "deploy:dev": "pnpm -s raiden init --env dev --name raiden-dev",
     "deploy:prod": "CLOUDFLARE_ENV=prod vite build && wrangler deploy",
     "types": "wrangler types env.d.ts --include-runtime false --env-file /dev/null > /dev/null",
@@ -16,6 +20,8 @@
     "vendor:check": "node --experimental-strip-types --no-warnings scripts/check-vendor.ts",
     "typecheck": "pnpm -s types && tsc -p tsconfig.json && tsc -p .agents/skills/verify-raiden/scripts && tsc -p deploy && tsc -p cli && tsc -p formal",
     "verify": "node --experimental-strip-types --no-warnings .agents/skills/verify-raiden/scripts/verify.ts",
+    "verify:smoke": "pnpm -s verify --only smoke",
+    "verify:dev": "pnpm -s verify --stage dev",
     "test": "vitest run",
     "check": "pnpm -s fmt:check && pnpm -s lint && pnpm -s typecheck && pnpm -s test"
   },

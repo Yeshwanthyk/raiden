@@ -1,5 +1,6 @@
 import { useState } from "react";
 import type { Line, Tool } from "../protocol/conversation.ts";
+import { Icon, Spinner } from "./icon.tsx";
 
 const COMMANDS = new Set(["shell", "container", "serve"]);
 
@@ -27,8 +28,11 @@ const phrase = (tool: Tool) => {
 
 const Output = ({ text, running }: { text: string; running: boolean }) => {
   const [all, setAll] = useState(false);
+
   const lines = text.split("\n");
+
   const cut = !all && lines.length > SHOWN + 2;
+
   const shown = running ? lines.slice(-SHOWN) : lines.slice(0, SHOWN);
 
   return (
@@ -45,9 +49,13 @@ const Output = ({ text, running }: { text: string; running: boolean }) => {
 
 export const ToolRow = ({ line, tool }: { line: Line; tool: Tool }) => {
   const [open, setOpen] = useState(false);
+
   const command = COMMANDS.has(tool.name);
+
   const output = tool.output.replace(/^\n+/u, "").trimEnd();
+
   const failed = tool.failed || (tool.exit !== undefined && tool.exit !== 0);
+
   const shown = open || (tool.running && command);
 
   return (
@@ -66,7 +74,7 @@ export const ToolRow = ({ line, tool }: { line: Line; tool: Tool }) => {
         title={line.text}
       >
         <span className="tool-mark">
-          {tool.running ? <span className="spinner" /> : <span className="dot" />}
+          {tool.running ? <Spinner size={12} /> : <span className="dot" />}
         </span>
         <span className="verb">{phrase(tool)}</span>
         <span className={command ? "target mono" : "target"}>{line.text || tool.name}</span>
@@ -77,6 +85,7 @@ export const ToolRow = ({ line, tool }: { line: Line; tool: Tool }) => {
           {tool.exit !== undefined && tool.exit !== 0 ? (
             <span className="tabular exit">exit {tool.exit}</span>
           ) : null}
+          {output === "" ? null : <Icon name="chevronRight" size={12} className="chevron" />}
         </span>
       </button>
       {shown && output !== "" ? (

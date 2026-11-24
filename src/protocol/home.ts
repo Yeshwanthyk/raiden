@@ -8,6 +8,10 @@ export const Repo = Schema.String.check(
   Schema.isPattern(/^(?!\.+\/)[A-Za-z0-9_.-]{1,100}\/(?!\.+$)[A-Za-z0-9_.-]{1,100}$/u),
 );
 
+export const SessionKind = Schema.Literals(["session", "captain", "subagent"]);
+
+export type SessionKind = typeof SessionKind.Type;
+
 export const Row = Schema.Struct({
   id: Schema.String,
   repo: Schema.String,
@@ -16,6 +20,8 @@ export const Row = Schema.Struct({
   rev: Schema.Number,
   ui: Ui,
   updated: Schema.Number,
+  parent: Schema.optional(Schema.NullOr(Schema.String)),
+  kind: Schema.optional(SessionKind),
 });
 
 export type Row = typeof Row.Type;
@@ -38,6 +44,7 @@ export const CreateSession = Schema.Struct({
   id: SessionId,
   repo: Repo,
   text: SubmitBody.fields.text.check(Schema.isNonEmpty()),
+  kind: Schema.optional(Schema.Literals(["session", "captain"])),
 });
 
 export const Created = Schema.Struct({ id: Schema.String, accepted: Schema.Boolean });

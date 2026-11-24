@@ -13,35 +13,63 @@ WebSocket endpoints with `scripts/verify.ts`. What local cannot show is the gap 
 
 ## Launch
 
+First-time local bootstrap (creates `.dev.vars` from `git config user.email` and checks `gh`, `wrangler`, `cloudflared`, and keychain readiness):
+
+```sh
+pnpm dev:setup
+```
+
 Local (no Access token; Workers AI is a remote binding even under `pnpm dev`, so it needs the
 `wrangler login` session and network; the repo steps need `gh auth login` with access to
 `<login>/raiden-fixture`, whose token the run writes to the local Home vault without printing it):
 
 ```sh
-pnpm verify
+pnpm verify:smoke                          # fast ~5s smoke check (health, UI shell, ping, live WS, debug)
+pnpm verify --only chat,subagents          # run specific suites (comma-separated)
+pnpm verify --url http://localhost:5173 --only smoke  # attach to an already-running pnpm dev
+pnpm verify                                # full local suite
 ```
 
-The script picks a free port, starts `pnpm dev --port <port> --strictPort` as its own process
+Valid `--only` suites: `smoke`, `chat`, `sidebar`, `edit`, `sandbox`, `subagents`, `skills`, `models`, `media`, `picker`, `restart`, `redeploy`.
+
+When `--url` is omitted, the script picks a free port, starts `pnpm dev --port <port> --strictPort` as its own process
 group, and waits up to 60 s for `GET /api/health` to answer 200. Dev admission comes from
 `.dev.vars` (`RAIDEN_DEV=1`, `RAIDEN_DEV_EMAIL`, `ACCESS_EMAILS`); when the file is missing the
 script copies `.dev.vars.example` as scaffolding and deletes it at cleanup. An existing
 `.dev.vars` is used as is and never touched.
 
+To reset local sessions/projects/Session DOs/R2 files while preserving Home vault/settings/skills:
+
+```sh
+pnpm dev:reset
+```
+
 Stage (`raiden-dev`, set up with `pnpm deploy:dev`, see `docs/setup.md`):
 
 ```sh
-cloudflared access login https://raiden-dev.yeshyendamuri.dev
-. work/dev-env.sh
-CLOUDFLARE_API_TOKEN=$(security find-generic-password -s scotty-cloudflare -w) pnpm verify --stage dev
+pnpm verify:dev --only smoke               # reads URL & accountId from ~/.config/raiden/config.json
+pnpm verify:dev --only sandbox             # test containers, sleep/resume, and preview on raiden-dev
+pnpm verify:dev --no-redeploy              # full cloud suite without triggering a redeploy
+pnpm verify:dev                            # full cloud suite including redeploy-mid-turn
 ```
 
-It reads the owner's Access token with `cloudflared access token -app=$RAIDEN_URL` and sends it
-as the `cf-access-token` header (fetch and WebSocket) and the `CF_Authorization` cookie
-(Chromium). Without `RAIDEN_URL`, the Cloudflare token and account id, or an Access token, it
-exits 3 and drives nothing; with no Access token the message is
-`run cloudflared access login <url>`. The `redeploy-mid-turn` step runs `wrangler deploy` of the
-checked-out branch to `raiden-dev`, and refuses unless the build names `raiden-dev`. Never
-`--stage prod`; the script refuses any stage but `dev`.
+`--stage dev` reads `url` and `accountId` from `~/.config/raiden/config.json` (overridable with `RAIDEN_URL` / `CLOUDFLARE_ACCOUNT_ID`), resolves `CLOUDFLARE_API_TOKEN` from env or macOS keychain (`scotty-cloudflare`), and reads the owner's Access token with `cloudflared access token -app=<url>`. It sends the Access token as the `cf-access-token` header (fetch and WebSocket) and the `CF_Authorization` cookie (Chromium). Without an Access token it exits 3 with `run cloudflared access login <url>`. Every `--stage dev` run streams live `wrangler tail raiden-dev --format json` into `stage-tail.log` (pass `--no-tail` to disable). The `redeploy-mid-turn` step runs `wrangler deploy` of the checked-out branch to `raiden-dev`, and refuses unless the build names `raiden-dev`. Never `--stage prod`; the script refuses any stage but `dev`.
+
+## Logs and Diagnostics
+
+- Live Cloudflare Worker + Durable Object logs:
+  ```sh
+  pnpm logs                          # pretty-printed live tail of raiden-dev
+  pnpm logs --session <id>           # filter to one session
+  pnpm logs --errors                 # only errors / 4xx / 5xx / exceptions
+  pnpm logs --raw                    # raw NDJSON for jq
+  ```
+- Inspect any Session DO's SQLite event log, phase, UI state, and sandbox server tails (dev/stage only, 404 in prod):
+  ```sh
+  pnpm debug <session-id>                              # against raiden-dev
+  pnpm debug <session-id> --local http://localhost:5173 # against local pnpm dev
+  ```
+- Every `pnpm verify` run captures `browser-errors.log` (Playwright `console.error` and `pageerror`), `dev.log` (local) or `stage-tail.log` (cloud), and automatically dumps `debug-<session>.json` whenever a step with a session fails.
 
 ## Doctor
 

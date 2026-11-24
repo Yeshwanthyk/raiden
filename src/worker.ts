@@ -18,6 +18,8 @@ export { WorkspaceProxy, WorkspaceServiceProxy } from "@cloudflare/computer";
 const SESSION_PATH =
   /^\/api\/sessions\/([A-Za-z0-9_-]{1,64})\/(?:ping|live|messages|changes|ship|retry|model|sandbox|preview-link\/\d{1,5})$/u;
 
+const SESSION_DEBUG_PATH = /^\/api\/sessions\/([A-Za-z0-9_-]{1,64})\/debug$/u;
+
 const FILES_PATH = /^\/api\/sessions\/([A-Za-z0-9_-]{1,64})\/files(?:\/([0-9a-f]{32}))?$/u;
 
 const HOME_PATHS = new Set([
@@ -77,6 +79,14 @@ const route = (request: Request, env: Env, url: URL) => {
 
   if (session !== undefined) {
     return env.Session.getByName(session).fetch(request);
+  }
+
+  const debugSession = Option.exists(stageOf(env), devOnly)
+    ? SESSION_DEBUG_PATH.exec(url.pathname)?.[1]
+    : undefined;
+
+  if (debugSession !== undefined) {
+    return env.Session.getByName(debugSession).fetch(request);
   }
 
   if (url.pathname.startsWith("/api/")) {

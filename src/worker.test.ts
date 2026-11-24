@@ -148,4 +148,19 @@ describe("Access", () => {
 
     expect(response.status).toBe(403);
   });
+
+  it("exposes session debug only on dev stages", async () => {
+    const response = await SELF.fetch(`${ORIGIN}/api/sessions/debug-check/debug`);
+
+    expect(response.status).toBe(200);
+
+    const body = await response.json();
+
+    expect(body).toMatchObject({
+      session: "debug-check",
+      parent: null,
+      sandbox: { running: false, servers: [] },
+      events: [],
+    });
+  });
 });

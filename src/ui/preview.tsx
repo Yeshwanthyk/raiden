@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import type { Endpoint } from "../protocol/client.ts";
 import { previewLink } from "../protocol/client.ts";
 import type { Server as ServerSchema } from "../protocol/session.ts";
+import { Icon, Spinner } from "./icon.tsx";
 
 type Server = typeof ServerSchema.Type;
 
@@ -12,9 +13,23 @@ type Link =
 
 const SANDBOX = "allow-scripts allow-same-origin allow-forms allow-modals allow-popups";
 
-const Stopped = ({ server }: { server: Server | undefined }) => (
+const Stopped = ({
+  server,
+  onStartServer,
+}: {
+  server: Server | undefined;
+  onStartServer?: (() => void) | undefined;
+}) => (
   <div className="preview-stopped" data-state="stopped">
     <div className="notice">Dev server stopped; ask raiden to restart it.</div>
+    {onStartServer === undefined ? null : (
+      <div>
+        <button type="button" className="button pressable" onClick={onStartServer}>
+          <Icon name="play" size={12} />
+          <span>Ask raiden to restart dev server</span>
+        </button>
+      </div>
+    )}
     {server === undefined || server.tail.length === 0 ? null : <pre>{server.tail.join("\n")}</pre>}
   </div>
 );
@@ -22,20 +37,36 @@ const Stopped = ({ server }: { server: Server | undefined }) => (
 export const Preview = ({
   endpoint,
   servers,
+  onStartServer,
 }: {
   endpoint: Endpoint;
   servers: ReadonlyArray<Server> | undefined;
+  onStartServer?: (() => void) | undefined;
 }) => {
-  const [port, setPort] = useState("5173");
-  const [asked, setAsked] = useState({ port: "5173", reload: 0 });
+  const detectedPort =
+    servers?.find((each) => each.state === "serving")?.port ?? servers?.[0]?.port;
+
+  const [editedPort, setEditedPort] = useState<string>();
+
+  const [asked, setAsked] = useState<{
+    readonly port: string | undefined;
+    readonly reload: number;
+  }>({ port: undefined, reload: 0 });
+
+  const [device, setDevice] = useState<"desktop" | "phone">("desktop");
+
   const [link, setLink] = useState<Link>({ state: "loading" });
+
+  const activePort = asked.port ?? (detectedPort === undefined ? "5173" : String(detectedPort));
+
+  const port = editedPort ?? activePort;
 
   useEffect(() => {
     let current = true;
 
     void (async () => {
       try {
-        const answer = await previewLink(endpoint, asked.port);
+        const answer = await previewLink(endpoint, activePort);
 
         if (current) {
           setLink({ state: "ready", url: answer.url, server: answer.server });
@@ -53,11 +84,11 @@ export const Preview = ({
     return () => {
       current = false;
     };
-  }, [endpoint, asked]);
+  }, [endpoint, activePort, asked.reload]);
 
   const server =
     link.state === "ready"
-      ? (servers?.find((each) => String(each.port) === asked.port) ?? link.server)
+      ? (servers?.find((each) => String(each.port) === activePort) ?? link.server)
       : undefined;
 
   const state = server?.state;
@@ -72,14 +103,19 @@ export const Preview = ({
     was.current = state;
   }, [state]);
 
+  const openPort = (next: string) => {
+    setEditedPort(next);
+    setLink({ state: "loading" });
+    setAsked((last) => ({ port: next, reload: last.reload + 1 }));
+  };
+
   return (
-    <div className="changes preview" data-state={link.state}>
+    <div className="changes preview" data-state={link.state} data-device={device}>
       <form
         className="preview-bar"
         onSubmit={(event) => {
           event.preventDefault();
-          setLink({ state: "loading" });
-          setAsked((last) => ({ port, reload: last.reload + 1 }));
+          openPort(port);
         }}
       >
         <div className="address">
@@ -89,38 +125,104 @@ export const Preview = ({
             inputMode="numeric"
             value={port}
             aria-label="Port"
-            onChange={(event) => setPort(event.target.value.replaceAll(/\D/gu, ""))}
+            onChange={(event) => setEditedPort(event.target.value.replaceAll(/\D/gu, ""))}
           />
-          <button type="submit" className="address-go" aria-label="Reload" disabled={port === ""}>
-            ↻
+          <button
+            type="submit"
+            className="address-go pressable"
+            aria-label="Reload"
+            disabled={port === ""}
+          >
+            <Icon name="refresh" size={13} />
+          </button>
+        </div>
+        <div className="preview-device">
+          <button
+            type="button"
+            className="icon-button pressable"
+            aria-label="Desktop preview"
+            title="Desktop width"
+            aria-pressed={device === "desktop"}
+            onClick={() => setDevice("desktop")}
+          >
+            <Icon name="monitor" size={14} />
+          </button>
+          <button
+            type="button"
+            className="icon-button pressable"
+            aria-label="Phone preview"
+            title="Phone width (390px)"
+            aria-pressed={device === "phone"}
+            onClick={() => setDevice("phone")}
+          >
+            <Icon name="phone" size={14} />
           </button>
         </div>
         {link.state === "ready" ? (
           <a
-            className="address-go"
+            className="address-go pressable"
             href={link.url}
             target="_blank"
             rel="noreferrer"
             aria-label="Open in a new tab"
+            title="Open in a new tab"
           >
-            ↗
+            <Icon name="external" size={13} />
           </a>
         ) : null}
       </form>
-      {link.state === "failed" ? (
-        <div className="notice" data-tone="error">
-          {link.detail}
+      {servers !== undefined && servers.length > 0 ? (
+        <div className="preview-ports">
+          {servers.map((each) => (
+            <button
+              key={each.port}
+              type="button"
+              className="preview-port-pill pressable"
+              aria-pressed={String(each.port) === activePort}
+              data-serving={each.state === "serving" || undefined}
+              onClick={() => openPort(String(each.port))}
+            >
+              <span className="preview-port-dot" aria-hidden="true" />
+              <span className="tabular">:{each.port}</span>
+            </button>
+          ))}
         </div>
       ) : null}
-      {link.state === "ready" && server?.state === "stopped" ? <Stopped server={server} /> : null}
+      {link.state === "loading" ? (
+        <div className="preview-empty quiet">
+          <Spinner size={14} />
+          <span>Connecting to preview…</span>
+        </div>
+      ) : null}
+      {link.state === "failed" ? (
+        <div className="preview-stopped">
+          <div className="notice" data-tone="error">
+            <Icon name="alert" size={14} />
+            <span>{link.detail}</span>
+          </div>
+          {onStartServer === undefined ? null : (
+            <div>
+              <button type="button" className="button pressable" onClick={onStartServer}>
+                <Icon name="play" size={12} />
+                <span>Ask raiden to start dev server</span>
+              </button>
+            </div>
+          )}
+        </div>
+      ) : null}
+      {link.state === "ready" && server?.state === "stopped" ? (
+        <Stopped server={server} onStartServer={onStartServer} />
+      ) : null}
       {link.state === "ready" && server?.state !== "stopped" ? (
-        <iframe
-          key={link.url}
-          className="preview-frame"
-          src={link.url}
-          sandbox={SANDBOX}
-          title="Preview"
-        />
+        <div className="preview-stage">
+          <iframe
+            key={link.url}
+            className="preview-frame"
+            src={link.url}
+            sandbox={SANDBOX}
+            title="Preview"
+          />
+        </div>
       ) : null}
     </div>
   );

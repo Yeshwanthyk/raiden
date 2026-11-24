@@ -6,6 +6,7 @@ import { failure } from "./client.ts";
 import type { CliFailure } from "./client.ts";
 import { bold, dim, json, red } from "./common.ts";
 import { destroy, init } from "./init.ts";
+import { debug, logs } from "./logs.ts";
 import { doctor, login } from "./setup.ts";
 import { skills } from "./skills.ts";
 
@@ -16,6 +17,8 @@ const overview = `${bold("raiden")} — your own coding agent on your Cloudflare
   login github              Save your gh token in raiden (--stdin reads a piped token)
   login chatgpt             Sign in to ChatGPT with a device code
   doctor                    Check Access, the Worker, Home, GitHub and models
+  logs                      Tail live Cloudflare Worker and Durable Object logs
+  debug <session>           Inspect a session's phase, sandbox, and SQLite event log
   skills sync               Pull the skills repo into raiden (--repo, --branch, --folder)
   destroy --name <name>     Remove what init made (--force: not made from this machine)
 
@@ -45,6 +48,18 @@ chatgpt   Prints a device code, opens the page, and waits until you enter it.`,
 Checks each part of the setup and prints the fix for each problem. Exits 3 when one fails.`,
   ],
   [
+    "logs",
+    `Usage: raiden logs [--worker <name>] [--session <id>] [--errors] [--raw]
+Streams live Cloudflare Worker and Durable Object logs via wrangler tail.
+Defaults to the worker in ~/.config/raiden/config.json (or raiden-dev).`,
+  ],
+  [
+    "debug",
+    `Usage: raiden debug <session> [--local <url>]
+Fetches GET /api/sessions/<session>/debug (dev/stage only) and prints the session's phase,
+UI state, sandbox status, dev server tails, and SQLite event log.`,
+  ],
+  [
     "skills",
     `Usage: raiden skills sync [--repo <owner>/<name>] [--branch <branch>] [--folder <path>]
 Pulls the branch head of the skills repo with your stored GitHub token and makes its skills
@@ -61,7 +76,7 @@ up; --force removes one set up elsewhere, or a same-named Worker that is not rai
 ]);
 
 const root = Command.make("raiden").pipe(
-  Command.withSubcommands([init, login, doctor, skills, destroy]),
+  Command.withSubcommands([init, login, doctor, logs, debug, skills, destroy]),
 );
 
 const report = (error: CliFailure) =>

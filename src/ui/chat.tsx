@@ -1,25 +1,27 @@
 import { Link } from "@tanstack/react-router";
 import { Option, Predicate } from "effect";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ClipboardEvent, KeyboardEvent } from "react";
 import type { Endpoint } from "../protocol/client.ts";
 import { retryClone, ship, submit } from "../protocol/client.ts";
-import type { Row } from "../protocol/home.ts";
-import { Ui } from "../session/state.ts";
-import type { ShipAction } from "../session/state.ts";
-import { Changes } from "./changes.tsx";
-import { Markdown } from "./markdown.tsx";
-import { Preview } from "./preview.tsx";
-import { SandboxChip, useSandbox } from "./sandbox.tsx";
-import { ToolRow } from "./tools.tsx";
-import { useLive } from "./live.ts";
-import { LostLogin, ModelPicker } from "./model-picker.tsx";
-import { markSeen, useSessions } from "./sessions.tsx";
 import type { Line, Transcript } from "../protocol/conversation.ts";
 import { transcript } from "../protocol/conversation.ts";
-import { firstLine } from "../protocol/list.ts";
+import type { Row } from "../protocol/home.ts";
+import { childrenOf, firstLine } from "../protocol/list.ts";
+import { Ui } from "../session/state.ts";
+import type { ShipAction } from "../session/state.ts";
+import { Changes, useChanges } from "./changes.tsx";
+import { Icon, Spinner } from "./icon.tsx";
+import { markOf, SidebarButton, StatusMark, useNow } from "./layout.tsx";
+import { useLive } from "./live.ts";
+import { Markdown } from "./markdown.tsx";
+import { LostLogin, ModelPicker } from "./model-picker.tsx";
+import { Preview } from "./preview.tsx";
+import { SandboxChip, useSandbox } from "./sandbox.tsx";
+import { markSeen, useSessions } from "./sessions.tsx";
 import type { Picked } from "./tiles.tsx";
 import { Lightbox, Strip, Tiles, useAttachments, useRecorder } from "./tiles.tsx";
+import { ToolRow } from "./tools.tsx";
 
 type Pending = { readonly text: string; readonly files: string; readonly key: string };
 
@@ -45,6 +47,34 @@ const blocksOf = (lines: ReadonlyArray<Line>) => {
   return blocks;
 };
 
+const CopyButton = ({ text }: { text: string }) => {
+  const [copied, setCopied] = useState(false);
+
+  useEffect(() => {
+    if (!copied) {
+      return;
+    }
+
+    const timer = setTimeout(() => setCopied(false), 1600);
+
+    return () => clearTimeout(timer);
+  }, [copied]);
+
+  return (
+    <button
+      type="button"
+      className="icon-button pressable"
+      aria-label={copied ? "Copied" : "Copy response"}
+      title={copied ? "Copied" : "Copy"}
+      onClick={() => {
+        void navigator.clipboard.writeText(text).then(() => setCopied(true));
+      }}
+    >
+      <Icon name={copied ? "check" : "copy"} size={14} />
+    </button>
+  );
+};
+
 const Said = ({
   line,
   endpoint,
@@ -65,9 +95,16 @@ const Said = ({
       {line.text === "" ? null : <div className="user-message">{line.text}</div>}
     </div>
   ) : (
-    <div className="answer" data-role="assistant">
-      {tiles}
-      <Markdown text={line.text} />
+    <div className="assistant-turn">
+      <div className="answer" data-role="assistant">
+        {tiles}
+        <Markdown text={line.text} />
+      </div>
+      {line.text.trim() === "" ? null : (
+        <div className="answer-actions">
+          <CopyButton text={line.text} />
+        </div>
+      )}
     </div>
   );
 };
@@ -91,7 +128,11 @@ const Thread = ({
           onOpen={onOpen}
         />
       ) : (
-        <div className="worklog" key={`work-${block.lines[0]?.tool?.call ?? index}`}>
+        <div
+          className="worklog"
+          data-live={block.lines.some((line) => line.tool?.running === true) || undefined}
+          key={`work-${block.lines[0]?.tool?.call ?? index}`}
+        >
           {block.lines.map((line) =>
             line.tool === undefined ? null : (
               <ToolRow key={line.tool.call} line={line} tool={line.tool} />
@@ -107,12 +148,14 @@ const Thread = ({
     ) : null}
     {model.busy ? (
       <div className="live">
+        <Spinner size={13} />
         <span className="shimmer">Working</span>
       </div>
     ) : null}
     {!model.busy && model.failure !== undefined ? (
       <div className="notice" data-tone="error">
-        {model.failure}
+        <Icon name="alert" size={14} />
+        <span>{model.failure}</span>
       </div>
     ) : null}
   </div>
@@ -126,6 +169,72 @@ const SHIP_LABEL = { ship: "Ship", update: "Push update" } satisfies Record<
 const offered = (ui: Ui) => ("ship" in ui ? ui.ship : undefined);
 
 type Act = (action: string, run: (key: string) => ReturnType<typeof ship>) => void;
+
+const StatusPill = ({ row }: { row: Row }) =>
+  Ui.match(row.ui, {
+    new: () => (
+      <span className="pill" data-status="working">
+        <Spinner size={11} />
+        <span>Starting</span>
+      </span>
+    ),
+    cloning: () => (
+      <span className="pill" data-status="working">
+        <Spinner size={11} />
+        <span>Cloning</span>
+      </span>
+    ),
+    ready: () => null,
+    running_turn: () => (
+      <span className="pill" data-status="working">
+        <Spinner size={11} />
+        <span>Working</span>
+      </span>
+    ),
+    running_command: (running) => (
+      <span className="pill" data-status="working" title={running.command}>
+        <Spinner size={11} />
+        <span className="pill-text">Running {running.command}</span>
+      </span>
+    ),
+    settled: () => null,
+    shipping: () => (
+      <span className="pill" data-status="working">
+        <Spinner size={11} />
+        <span>Shipping</span>
+      </span>
+    ),
+    pr_open: (open) => (
+      <a
+        className="pill pressable"
+        data-status="unseen"
+        href={`https://github.com/${row.repo}/pull/${open.number}`}
+        target="_blank"
+        rel="noreferrer"
+      >
+        <Icon name="branch" size={11} />
+        <span>PR #{open.number}</span>
+      </a>
+    ),
+    pulled: (pulled) => (
+      <span className="pill" data-status="asleep">
+        Pulled · {pulled.machine}
+      </span>
+    ),
+    resuming: () => (
+      <span className="pill" data-status="working">
+        <Spinner size={11} />
+        <span>Resuming</span>
+      </span>
+    ),
+    deleted: () => null,
+    error: () => (
+      <span className="pill" data-status="failed">
+        <span className="dot" />
+        <span>Failed</span>
+      </span>
+    ),
+  });
 
 const Failure = ({
   row,
@@ -141,7 +250,8 @@ const Failure = ({
   if (cause === "ship") {
     return (
       <div className="session-state" data-state="ship_failed" data-tone="error">
-        Ship failed: {detail}
+        <Icon name="alert" size={14} />
+        <span>Ship failed: {detail}</span>
       </div>
     );
   }
@@ -152,12 +262,13 @@ const Failure = ({
 
   return (
     <div className="session-state" data-state="clone_failed" data-tone="error">
+      <Icon name="alert" size={14} />
       <span>
         Couldn’t clone {row.repo}: {detail}
       </span>
       <button
         type="button"
-        className="state-button"
+        className="state-button pressable"
         onClick={() =>
           act("retry", async (key) =>
             retryClone({ base: window.location.origin, session: row.id, headers: {} }, key),
@@ -173,12 +284,17 @@ const Failure = ({
 const State = ({ row, act }: { row: Row; act: Act }) =>
   Ui.match(row.ui, {
     new: () => null,
-    cloning: () => <div className="session-state">Cloning {row.repo}…</div>,
+    cloning: () => (
+      <div className="session-state">
+        <Spinner size={13} />
+        <span>Cloning {row.repo}…</span>
+      </div>
+    ),
     ready: () => null,
     running_turn: () => null,
     running_command: (running) => (
       <div className="session-state" data-state="running_command">
-        <span className="spinner" />
+        <Spinner size={13} />
         <span>
           Running <code>{running.command}</code>
         </span>
@@ -187,23 +303,32 @@ const State = ({ row, act }: { row: Row; act: Act }) =>
     settled: () => null,
     shipping: () => (
       <div className="session-state" data-state="shipping">
-        Committing, pushing and opening a pull request…
+        <Spinner size={13} />
+        <span>Committing, pushing and opening a pull request…</span>
       </div>
     ),
     pr_open: (open) => (
       <div className="session-state" data-state="pr_open">
-        <a
-          href={`https://github.com/${row.repo}/pull/${open.number}`}
-          target="_blank"
-          rel="noreferrer"
-        >
-          Pull request #{open.number}
-        </a>{" "}
-        is open on {row.repo}.
+        <Icon name="branch" size={13} />
+        <span>
+          <a
+            href={`https://github.com/${row.repo}/pull/${open.number}`}
+            target="_blank"
+            rel="noreferrer"
+          >
+            Pull request #{open.number}
+          </a>{" "}
+          is open on {row.repo}.
+        </span>
       </div>
     ),
     pulled: () => null,
-    resuming: () => <div className="session-state">Resuming…</div>,
+    resuming: () => (
+      <div className="session-state">
+        <Spinner size={13} />
+        <span>Resuming…</span>
+      </div>
+    ),
     deleted: () => null,
     error: (error) => <Failure row={row} cause={error.cause} detail={error.detail} act={act} />,
   });
@@ -216,7 +341,16 @@ export const Chat = ({ session }: { session: string }) => {
 
   const { view, connection } = useLive(endpoint);
 
-  const row = useSessions().rows.get(session);
+  const sessions = useSessions();
+
+  const row = sessions.rows.get(session);
+
+  const now = useNow();
+
+  const children = useMemo(() => childrenOf(sessions.rows, session), [sessions.rows, session]);
+
+  const parentRow =
+    row?.parent !== undefined && row.parent !== null ? sessions.rows.get(row.parent) : undefined;
 
   const seen = row?.rev;
 
@@ -234,20 +368,35 @@ export const Chat = ({ session }: { session: string }) => {
 
   const [panel, setPanel] = useState<"changes" | "preview">();
 
+  const [expanded, setExpanded] = useState(false);
+
+  const [away, setAway] = useState(false);
+
+  const diffState = useChanges(endpoint, row?.rev);
+
+  const sendFeedback = async (message: string) => {
+    try {
+      await submit(endpoint, message, crypto.randomUUID(), []);
+    } catch (error) {
+      setNote(String(error));
+      throw error;
+    }
+  };
+
   const keys = useRef(new Map<string, string>());
 
-  const act: Act = (action, run) => {
-    const key = keys.current.get(action) ?? crypto.randomUUID();
+  const act: Act = (name, run) => {
+    const key = keys.current.get(name) ?? crypto.randomUUID();
 
-    keys.current.set(action, key);
+    keys.current.set(name, key);
     setNote(undefined);
     void (async () => {
       try {
         await run(key);
-        keys.current.delete(action);
+        keys.current.delete(name);
       } catch (error) {
         if (Predicate.hasProperty(error, "status")) {
-          keys.current.delete(action);
+          keys.current.delete(name);
         }
 
         setNote(String(error));
@@ -297,9 +446,38 @@ export const Chat = ({ session }: { session: string }) => {
       value.lines.some((line) => line.tool?.name === "serve" && !line.tool.failed),
     );
 
+  const scrollToBottom = useCallback(() => {
+    const element = thread.current;
+
+    if (element !== null) {
+      element.scrollTo({ top: element.scrollHeight });
+      setAway(false);
+    }
+  }, []);
+
   useEffect(() => {
-    thread.current?.scrollTo({ top: thread.current.scrollHeight });
+    const element = thread.current;
+
+    if (element === null) {
+      return;
+    }
+
+    const nearBottom = element.scrollHeight - element.scrollTop - element.clientHeight < 120;
+
+    if (nearBottom) {
+      element.scrollTo({ top: element.scrollHeight });
+    }
   }, [view]);
+
+  const onScroll = () => {
+    const element = thread.current;
+
+    if (element === null) {
+      return;
+    }
+
+    setAway(element.scrollHeight - element.scrollTop - element.clientHeight > 160);
+  };
 
   const send = async () => {
     const text = draft.trim();
@@ -337,149 +515,319 @@ export const Chat = ({ session }: { session: string }) => {
   };
 
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (event.key === "Enter" && !event.shiftKey) {
+    if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
       event.preventDefault();
       void send();
     }
   };
 
+  const title = row === undefined ? session : (row.title ?? firstLine(row.prompt));
+
   return (
     <main className="chat" data-ui={row?.ui._tag}>
-      <header className="chat-header">
-        <Link to="/" className="back" aria-label="Sessions">
-          ‹
+      <header className="header chat-header">
+        <Link to="/" className="back icon-button pressable mobile-only" aria-label="Sessions">
+          <Icon name="chevronLeft" />
         </Link>
-        <span className="chat-title">
-          {row === undefined ? session : (row.title ?? firstLine(row.prompt))}
-        </span>
-        {row === undefined ? null : <span className="quiet chat-repo">{row.repo}</span>}
-        <span className="connection" data-state={connection}>
-          {connection}
-        </span>
-        {serving ? (
+        <SidebarButton />
+        <div className="header-title">
+          <h1 className="chat-title" title={title}>
+            {row?.kind === "captain" ? (
+              <span className="captain-badge">
+                <Icon name="bolt" size={11} />
+                <span>Captain</span>
+              </span>
+            ) : null}
+            <span>{title}</span>
+          </h1>
+          {row === undefined ? null : (
+            <div className="header-sub chat-repo">
+              {row.repo} · raiden/{session.slice(0, 8)}
+            </div>
+          )}
+        </div>
+        <div className="header-actions">
+          <span className="connection" data-state={connection}>
+            {connection}
+          </span>
+          {row === undefined ? null : <StatusPill row={row} />}
           <button
             type="button"
-            className="header-button"
+            className="header-button button pressable"
+            aria-label="Preview"
             aria-pressed={panel === "preview"}
             onClick={() => setPanel((open) => (open === "preview" ? undefined : "preview"))}
           >
-            Preview
+            {serving ? (
+              <span className="preview-live-dot" aria-hidden="true" />
+            ) : (
+              <Icon name="globe" size={14} />
+            )}
+            <span>Preview</span>
           </button>
-        ) : null}
-        <button
-          type="button"
-          className="header-button"
-          aria-pressed={panel === "changes"}
-          onClick={() => setPanel((open) => (open === "changes" ? undefined : "changes"))}
-        >
-          Changes
-        </button>
-        {action === undefined ? null : (
           <button
             type="button"
-            className="header-button"
-            data-primary="true"
-            data-ship={action}
-            onClick={() => act("ship", async (key) => ship(endpoint, key))}
+            className="header-button button pressable changes-button"
+            aria-label="Changes"
+            aria-pressed={panel === "changes"}
+            onClick={() => setPanel((open) => (open === "changes" ? undefined : "changes"))}
           >
-            {SHIP_LABEL[action]}
+            <Icon name="diff" size={14} />
+            {diffState.summary === undefined ? (
+              <span>Changes</span>
+            ) : (
+              <span className="diff-stat tabular">
+                {diffState.summary.additions > 0 ? (
+                  <span className="stat-add">+{diffState.summary.additions}</span>
+                ) : null}
+                {diffState.summary.deletions > 0 ? (
+                  <span className="stat-del">−{diffState.summary.deletions}</span>
+                ) : null}
+              </span>
+            )}
           </button>
-        )}
-      </header>
-      {row === undefined ? null : <State row={row} act={act} />}
-      <div className="chat-body" data-panel={panel}>
-        <div className="thread" ref={thread}>
-          {Option.match(model, {
-            onNone: () => (
-              <div className="thread-inner quiet">
-                {view === undefined ? "Loading…" : "Unreadable view."}
-              </div>
-            ),
-            onSome: (value) => <Thread model={value} endpoint={endpoint} onOpen={setOpened} />,
-          })}
-        </div>
-        {panel === "changes" ? <Changes endpoint={endpoint} rev={row?.rev} /> : null}
-        {panel === "preview" ? (
-          <Preview endpoint={endpoint} servers={sandbox.status?.servers} />
-        ) : null}
-      </div>
-      <div className="composer-wrap">
-        {(note ?? attachments.failure) === undefined ? null : (
-          <div className="composer-note">{note ?? attachments.failure}</div>
-        )}
-        <LostLogin view={view} />
-        <Strip held={attachments.held} onRemove={attachments.remove} />
-        <form
-          className="composer"
-          onSubmit={(event) => {
-            event.preventDefault();
-            void send();
-          }}
-        >
-          <textarea
-            aria-label="Message"
-            placeholder="Ask raiden"
-            rows={1}
-            value={draft}
-            onChange={(event) => setDraft(event.target.value)}
-            onKeyDown={onKeyDown}
-            onPaste={onPaste}
-          />
-          <div className="composer-bar">
-            <ModelPicker endpoint={endpoint} view={view} onError={setNote} />
-            <SandboxChip
-              endpoint={endpoint}
-              status={sandbox.status}
-              running={row?.ui._tag === "running_command"}
-              onStatus={sandbox.setStatus}
-              onError={setNote}
-            />
-            <label className="composer-tool" aria-label="Attach">
-              +
-              <input
-                type="file"
-                accept="image/*,video/*"
-                multiple
-                hidden
-                onChange={(event) => {
-                  attach(
-                    Array.from(event.target.files ?? [], (file) => ({
-                      blob: file,
-                      name: file.name,
-                    })),
-                  );
-                  event.target.value = "";
-                }}
-              />
-            </label>
+          {action === undefined ? null : (
             <button
-              className="composer-tool"
               type="button"
-              aria-label={recorder.recording ? "Stop recording" : "Record"}
-              aria-pressed={recorder.recording}
-              onClick={() => {
-                if (recorder.recording) {
-                  recorder.stop();
-
-                  return;
+              className="header-button button pressable"
+              data-primary="true"
+              data-ship={action}
+              onClick={() => act("ship", async (key) => ship(endpoint, key))}
+            >
+              <Icon name="branch" size={14} />
+              <span>{SHIP_LABEL[action]}</span>
+            </button>
+          )}
+        </div>
+      </header>
+      <div className="chat-body workspace" data-panel={panel} data-expanded={expanded || undefined}>
+        <div className="chat-column">
+          {parentRow === undefined ? null : (
+            <div className="parent-crumb">
+              <Link
+                to="/s/$sessionId"
+                params={{ sessionId: parentRow.id }}
+                className="parent-crumb-link pressable"
+              >
+                <Icon name="chevronLeft" size={13} />
+                <span>Back to {parentRow.title ?? firstLine(parentRow.prompt)}</span>
+              </Link>
+            </div>
+          )}
+          {children.length === 0 ? null : (
+            <div className="fleet-strip" aria-label="Subagents">
+              <span className="fleet-label">
+                Subagents <span className="tabular">{children.length}</span>
+              </span>
+              <div className="fleet-pills">
+                {children.map((child) => (
+                  <Link
+                    key={child.id}
+                    to="/s/$sessionId"
+                    params={{ sessionId: child.id }}
+                    className="fleet-pill pressable"
+                    title={child.title ?? child.prompt}
+                  >
+                    <StatusMark mark={markOf(child, false, now)} />
+                    <span className="fleet-pill-title">
+                      {child.title ?? firstLine(child.prompt)}
+                    </span>
+                  </Link>
+                ))}
+              </div>
+            </div>
+          )}
+          {row === undefined ? null : <State row={row} act={act} />}
+          <div className="thread" data-scroll ref={thread} onScroll={onScroll}>
+            {Option.match(model, {
+              onNone: () => (
+                <div className="thread-inner quiet">
+                  {view === undefined ? "Loading…" : "Unreadable view."}
+                </div>
+              ),
+              onSome: (value) => <Thread model={value} endpoint={endpoint} onOpen={setOpened} />,
+            })}
+          </div>
+          {away ? (
+            <button type="button" className="jump pressable" onClick={scrollToBottom}>
+              <Icon name="arrowDown" size={13} />
+              <span>Latest</span>
+            </button>
+          ) : null}
+          <div className="composer-wrap">
+            {(note ?? attachments.failure) === undefined ? null : (
+              <div className="composer-note" data-tone="error" role="alert">
+                <Icon name="alert" size={13} />
+                <span>{note ?? attachments.failure}</span>
+              </div>
+            )}
+            <LostLogin view={view} />
+            <form
+              className="composer"
+              data-open="true"
+              onDragOver={(event) => {
+                if (event.dataTransfer.types.includes("Files")) {
+                  event.preventDefault();
                 }
+              }}
+              onDrop={(event) => {
+                const dropped = Array.from(event.dataTransfer.files);
 
-                void (async () => {
-                  try {
-                    await recorder.start();
-                  } catch (error) {
-                    setNote(String(error));
-                  }
-                })();
+                if (dropped.length > 0) {
+                  event.preventDefault();
+                  attach(dropped.map((file) => ({ blob: file, name: file.name })));
+                }
+              }}
+              onSubmit={(event) => {
+                event.preventDefault();
+                void send();
               }}
             >
-              {recorder.recording ? "■" : "●"}
-            </button>
-            <button className="send-button" type="submit" disabled={!sendable} aria-label="Send">
-              ↑
-            </button>
+              <Strip held={attachments.held} onRemove={attachments.remove} />
+              <textarea
+                aria-label="Message"
+                placeholder="Ask raiden…"
+                rows={1}
+                value={draft}
+                onChange={(event) => setDraft(event.target.value)}
+                onKeyDown={onKeyDown}
+                onPaste={onPaste}
+              />
+              <div className="composer-bar">
+                <label
+                  className="composer-tool icon-button pressable"
+                  aria-label="Attach"
+                  title="Attach image or video"
+                >
+                  <Icon name="plus" size={16} />
+                  <input
+                    type="file"
+                    accept="image/*,video/*"
+                    multiple
+                    hidden
+                    onChange={(event) => {
+                      attach(
+                        Array.from(event.target.files ?? [], (file) => ({
+                          blob: file,
+                          name: file.name,
+                        })),
+                      );
+                      event.target.value = "";
+                    }}
+                  />
+                </label>
+                <button
+                  className="composer-tool icon-button pressable"
+                  type="button"
+                  aria-label={recorder.recording ? "Stop recording" : "Record"}
+                  title={recorder.recording ? "Stop recording" : "Record screen"}
+                  aria-pressed={recorder.recording}
+                  onClick={() => {
+                    if (recorder.recording) {
+                      recorder.stop();
+
+                      return;
+                    }
+
+                    void (async () => {
+                      try {
+                        await recorder.start();
+                      } catch (error) {
+                        setNote(String(error));
+                      }
+                    })();
+                  }}
+                >
+                  <Icon name={recorder.recording ? "stop" : "video"} size={15} />
+                </button>
+                <ModelPicker endpoint={endpoint} view={view} onError={setNote} />
+                <SandboxChip
+                  endpoint={endpoint}
+                  status={sandbox.status}
+                  running={row?.ui._tag === "running_command"}
+                  onStatus={sandbox.setStatus}
+                  onError={setNote}
+                />
+                <button
+                  className="send-button pressable"
+                  type="submit"
+                  disabled={!sendable}
+                  aria-label="Send"
+                >
+                  <Icon name="arrowUp" size={15} />
+                </button>
+              </div>
+            </form>
           </div>
-        </form>
+        </div>
+        {panel === undefined ? null : (
+          <aside className="panel">
+            <div className="panel-tabs" role="tablist">
+              <button
+                type="button"
+                role="tab"
+                className="tab"
+                aria-selected={panel === "changes"}
+                onClick={() => setPanel("changes")}
+              >
+                <span>Changes</span>
+                {diffState.summary === undefined ? null : (
+                  <span className="tab-count tabular">{diffState.summary.files}</span>
+                )}
+              </button>
+              <button
+                type="button"
+                role="tab"
+                className="tab"
+                aria-selected={panel === "preview"}
+                onClick={() => setPanel("preview")}
+              >
+                {serving ? <span className="preview-live-dot" aria-hidden="true" /> : null}
+                <span>Preview</span>
+              </button>
+              <div className="panel-actions">
+                <button
+                  type="button"
+                  className="icon-button pressable desktop-only"
+                  aria-label={expanded ? "Dock side panel" : "Expand side panel"}
+                  title={expanded ? "Dock side panel" : "Expand side panel"}
+                  onClick={() => setExpanded((value) => !value)}
+                >
+                  <Icon name={expanded ? "compress" : "expand"} size={14} />
+                </button>
+                <button
+                  type="button"
+                  className="icon-button pressable"
+                  aria-label="Close panel"
+                  onClick={() => {
+                    setPanel(undefined);
+                    setExpanded(false);
+                  }}
+                >
+                  <Icon name="x" size={14} />
+                </button>
+              </div>
+            </div>
+            <div className="panel-body" data-scroll>
+              {panel === "changes" ? (
+                <Changes
+                  endpoint={endpoint}
+                  loaded={diffState.loaded}
+                  onSendFeedback={sendFeedback}
+                />
+              ) : null}
+              {panel === "preview" ? (
+                <Preview
+                  endpoint={endpoint}
+                  servers={sandbox.status?.servers}
+                  onStartServer={() =>
+                    void sendFeedback("Start the dev server and serve it for live preview.")
+                  }
+                />
+              ) : null}
+            </div>
+          </aside>
+        )}
       </div>
       {opened === undefined ? null : <Lightbox src={opened} onClose={() => setOpened(undefined)} />}
     </main>

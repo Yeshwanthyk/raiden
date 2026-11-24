@@ -1,5 +1,6 @@
 import { execFile, spawn } from "node:child_process";
 import {
+  appendFileSync,
   copyFileSync,
   createWriteStream,
   existsSync,
@@ -10,6 +11,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { createServer, connect } from "node:net";
+import { homedir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
 import { parseArgs } from "node:util";
@@ -34,6 +36,7 @@ import {
   saveInstructions,
   sandboxStatus,
   scanSecrets,
+  sessionDebug,
   setModel,
   storeGithubToken,
   storeKey,
@@ -70,11 +73,104 @@ const evidence = join(root, "work", "verify", `${stamp}-${process.pid}`);
 
 const session = `verify-${stamp.toLowerCase()}-${process.pid}`;
 
+const SUITES = new Set([
+  "smoke",
+  "chat",
+  "sidebar",
+  "edit",
+  "sandbox",
+  "subagents",
+  "skills",
+  "models",
+  "media",
+  "picker",
+  "restart",
+  "redeploy",
+]);
+
 const { values } = parseArgs({
-  options: { stage: { type: "string" }, only: { type: "string" } },
+  options: {
+    stage: { type: "string" },
+    only: { type: "string" },
+    url: { type: "string" },
+    "no-redeploy": { type: "boolean", default: false },
+    "no-tail": { type: "boolean", default: false },
+  },
 });
 
-const everything = values.only === undefined;
+const selected = new Set(
+  (values.only ?? "")
+    .split(",")
+    .map((part) => part.trim())
+    .filter((part) => part !== ""),
+);
+
+const unknownSuites = [...selected].filter((name) => !SUITES.has(name));
+
+if (unknownSuites.length > 0) {
+  console.error(
+    `Unknown --only suite(s): ${unknownSuites.join(", ")}. Valid suites: ${[...SUITES].join(", ")}`,
+  );
+  process.exit(2);
+}
+
+const everything = selected.size === 0;
+
+const want = (suite: string) => everything || selected.has(suite);
+
+const browserErrors: Array<string> = [];
+
+let activeOrigin: Origin | undefined;
+
+const watchBrowser = (page: Page, label: string) => {
+  const logError = (line: string) => {
+    const entry = `${new Date().toISOString()} [${label}] ${line}`;
+
+    browserErrors.push(entry);
+    appendFileSync(join(evidence, "browser-errors.log"), `${entry}\n`);
+  };
+
+  page.on("pageerror", (error) => {
+    logError(`pageerror: ${error.stack ?? error.message}`);
+  });
+  page.on("console", (message) => {
+    if (message.type() === "error") {
+      logError(`console.error: ${message.text()}`);
+    }
+  });
+};
+
+const RaidenConfig = Schema.fromJsonString(
+  Schema.Struct({
+    name: Schema.String,
+    accountId: Schema.String,
+    url: Schema.String,
+  }),
+);
+
+const readRaidenConfig = () => {
+  const path =
+    process.env["RAIDEN_CONFIG"] ??
+    join(process.env["XDG_CONFIG_HOME"] ?? join(homedir(), ".config"), "raiden", "config.json");
+
+  return existsSync(path)
+    ? Option.getOrUndefined(Schema.decodeUnknownOption(RaidenConfig)(readFileSync(path, "utf8")))
+    : undefined;
+};
+
+const readKeychain = (service: string) =>
+  new Promise<string | undefined>((resolve) => {
+    execFile(
+      "security",
+      ["find-generic-password", "-s", service, "-w"],
+      { timeout: 10_000 },
+      (error, stdout) => {
+        const value = stdout.trim();
+
+        resolve(error === null && value !== "" ? value : undefined);
+      },
+    );
+  });
 
 const Health = Schema.Struct({
   name: Schema.Literal("raiden"),
@@ -189,11 +285,40 @@ const skip = (name: string, reason: string) => {
   console.log(`unrun ${name}: ${reason}`);
 };
 
+const dumpDebug = async (detail: Detail) => {
+  if (activeOrigin === undefined) {
+    return;
+  }
+
+  const candidate =
+    typeof detail["session"] === "string"
+      ? detail["session"]
+      : typeof detail["id"] === "string"
+        ? detail["id"]
+        : undefined;
+
+  if (candidate === undefined || candidate === "") {
+    return;
+  }
+
+  try {
+    const info = await sessionDebug({ ...activeOrigin, session: candidate });
+
+    writeFileSync(join(evidence, `debug-${candidate}.json`), `${JSON.stringify(info, null, 2)}\n`);
+  } catch {
+    return;
+  }
+};
+
 const check = async (name: string, run: () => Promise<{ ok: boolean; detail: Detail }>) => {
   try {
     const { ok, detail } = await run();
 
     record(name, ok, detail);
+
+    if (!ok) {
+      await dumpDebug(detail);
+    }
   } catch (error) {
     record(name, false, { error: String(error) });
   }
@@ -495,6 +620,8 @@ const chatSteps = async (
     await context.addCookies([...cookies]);
 
     const page = await context.newPage();
+
+    watchBrowser(page, "chat");
     let answer = "";
 
     await check("chat-streams", async () => {
@@ -555,6 +682,12 @@ const chatSteps = async (
       await settledIn(page, 1);
 
       const answer = answers(page).last();
+
+      await answer
+        .locator(".diagram svg, .diagram[data-failed]")
+        .first()
+        .waitFor({ timeout: 30_000 });
+
       const shapes = await answer.locator(".diagram svg").count();
       const failed = await answer.locator(".diagram[data-failed]").count();
       const labels = (await answer.locator(".diagram svg").textContent()) ?? "";
@@ -1373,7 +1506,6 @@ const modelSteps = async (
 
   try {
     const context = await browser.newContext({
-      extraHTTPHeaders: headers,
       viewport: { width: 1100, height: 760 },
     });
 
@@ -1685,12 +1817,50 @@ const pickerSteps = async (
   }
 };
 
-const drive = async (
-  base: string,
-  headers: Record<string, string>,
-  cookies: ReadonlyArray<Cookie>,
-  fixture: string,
-) => {
+const subagentSteps = async (base: string, headers: Record<string, string>, fixture: string) => {
+  const origin = { base, headers } satisfies Origin;
+  const endpoint = { base, session: `${session}-captain`, headers };
+  const view = watchView(endpoint);
+
+  try {
+    await check("subagent-spawn", async () => {
+      const prompt =
+        'Use the subagent_spawn tool to spawn one subagent with title "Check README" and prompt "Read README.md and reply with its first line." Then tell me you spawned it.';
+
+      await createSession(
+        origin,
+        { id: endpoint.session, repo: fixture, text: prompt },
+        `verify-subagent-${process.pid}`,
+      );
+
+      const model = await view.until("the captain turn to settle", settled, TURN);
+      const spawned = ranIn(model, "subagent_spawn");
+      const listing = await listSessions(origin);
+      const children = listing.sessions.filter(
+        (each) => each.parent === endpoint.session && each.kind === "subagent",
+      );
+
+      return {
+        ok: spawned.length > 0 && children.length > 0,
+        detail: {
+          session: endpoint.session,
+          spawned,
+          children: children.map((each) => ({
+            id: each.id,
+            title: each.title,
+            parent: each.parent ?? null,
+            kind: each.kind ?? null,
+            ui: each.ui._tag,
+          })),
+        },
+      };
+    });
+  } finally {
+    view.close();
+  }
+};
+
+const smokeSteps = async (base: string, headers: Record<string, string>) => {
   const ping = async () => {
     const response = await fetch(`${base}/api/sessions/${session}/ping`, {
       method: "POST",
@@ -1755,51 +1925,121 @@ const drive = async (
     return { ok: response.status === 403, detail: { status: response.status } };
   });
 
-  const token = await vaultWrite(base, headers);
+  await check("session-debug", async () => {
+    const info = await sessionDebug({ base, session, headers });
 
-  await skillSteps(base, headers, cookies, fixture, token);
-  await pickerSteps(base, headers, cookies, fixture, token);
-  await chatSteps(base, headers, cookies, fixture);
-
-  await check("submit-idempotent", async () => {
-    const endpoint = { base, session: `${session}-once`, headers };
-    const key = `verify-${process.pid}`;
-    const view = watchView(endpoint);
-
-    try {
-      await createSession(
-        { base, headers },
-        { id: endpoint.session, repo: fixture, text: PROMPTS.alpha },
-        `verify-once-create-${process.pid}`,
-      );
-      await view.until("the first turn to settle", settled);
-
-      const first = await submit(endpoint, PROMPTS.once, key);
-      const retried = await submit(endpoint, PROMPTS.once, key);
-      const model = await view.until(
-        "the turn to settle",
-        (each) => settled(each) && usersSaying(each, PROMPTS.once) > 0,
-      );
-      const late = await submit(endpoint, PROMPTS.once, key);
-      const users = usersSaying(model, PROMPTS.once);
-      const at = model.lines.findIndex(
-        (line) => line.role === "user" && line.text === PROMPTS.once,
-      );
-      const replies = model.lines.slice(at + 1).filter((line) => line.role === "assistant").length;
-
-      return {
-        ok: first.accepted && !retried.accepted && !late.accepted && users === 1 && replies === 1,
-        detail: { first, retried, late, users, replies, answer: answerAfter(model, PROMPTS.once) },
-      };
-    } finally {
-      view.close();
-    }
+    return {
+      ok: info.session === session && info.phase._tag === "new" && info.parent === null,
+      detail: {
+        session: info.session,
+        phase: info.phase._tag,
+        ui: info.ui._tag,
+        rev: info.rev,
+        events: info.events.length,
+      },
+    };
   });
+};
 
-  await sidebarSteps(base, headers, cookies, fixture);
-  await repoSteps(base, headers, cookies, fixture, token);
-  await mediaSteps({ base, headers, cookies, fixture, evidence, check, turn: TURN });
-  await modelSteps(base, headers, cookies, fixture, token);
+const drive = async (
+  base: string,
+  headers: Record<string, string>,
+  cookies: ReadonlyArray<Cookie>,
+  fixture: string,
+) => {
+  if (want("smoke")) {
+    await smokeSteps(base, headers);
+  }
+
+  const needsVault =
+    want("skills") ||
+    want("picker") ||
+    want("chat") ||
+    want("sidebar") ||
+    want("edit") ||
+    want("media") ||
+    want("models") ||
+    want("subagents") ||
+    want("sandbox");
+
+  const token = needsVault ? await vaultWrite(base, headers) : undefined;
+
+  if (want("skills")) {
+    await skillSteps(base, headers, cookies, fixture, token);
+  }
+
+  if (want("picker")) {
+    await pickerSteps(base, headers, cookies, fixture, token);
+  }
+
+  if (want("chat")) {
+    await chatSteps(base, headers, cookies, fixture);
+
+    await check("submit-idempotent", async () => {
+      const endpoint = { base, session: `${session}-once`, headers };
+      const key = `verify-${process.pid}`;
+      const view = watchView(endpoint);
+
+      try {
+        await createSession(
+          { base, headers },
+          { id: endpoint.session, repo: fixture, text: PROMPTS.alpha },
+          `verify-once-create-${process.pid}`,
+        );
+        await view.until("the first turn to settle", settled);
+
+        const first = await submit(endpoint, PROMPTS.once, key);
+        const retried = await submit(endpoint, PROMPTS.once, key);
+        const model = await view.until(
+          "the turn to settle",
+          (each) => settled(each) && usersSaying(each, PROMPTS.once) > 0,
+        );
+        const late = await submit(endpoint, PROMPTS.once, key);
+        const users = usersSaying(model, PROMPTS.once);
+        const at = model.lines.findIndex(
+          (line) => line.role === "user" && line.text === PROMPTS.once,
+        );
+        const replies = model.lines
+          .slice(at + 1)
+          .filter((line) => line.role === "assistant").length;
+
+        return {
+          ok: first.accepted && !retried.accepted && !late.accepted && users === 1 && replies === 1,
+          detail: {
+            session: endpoint.session,
+            first,
+            retried,
+            late,
+            users,
+            replies,
+            answer: answerAfter(model, PROMPTS.once),
+          },
+        };
+      } finally {
+        view.close();
+      }
+    });
+  }
+
+  if (want("sidebar")) {
+    await sidebarSteps(base, headers, cookies, fixture);
+  }
+
+  if (want("edit")) {
+    await repoSteps(base, headers, cookies, fixture, token);
+  }
+
+  if (want("subagents")) {
+    await subagentSteps(base, headers, fixture);
+  }
+
+  if (want("media")) {
+    await mediaSteps({ base, headers, cookies, fixture, evidence, check, turn: TURN });
+  }
+
+  if (want("models")) {
+    await modelSteps(base, headers, cookies, fixture, token);
+  }
 };
 
 const ranIn = (model: Transcript, name: string) =>
@@ -1996,10 +2236,19 @@ const isolated = async (page: Page, base: string, endpoint: Endpoint) => {
   const origin = new URL(src).origin;
   const home = `${base}/s/${endpoint.session}`;
   const seen: Array<{ url: string; status: number }> = [];
+  const blocked: Array<{ url: string; error: string }> = [];
 
   page.on("response", (response) => {
     if (response.url().startsWith(`${base}/api/`) && response.frame() !== page.mainFrame()) {
       seen.push({ url: response.url().slice(base.length), status: response.status() });
+    }
+  });
+  page.on("requestfailed", (request) => {
+    if (request.url().startsWith(`${base}/api/`) && request.frame() !== page.mainFrame()) {
+      blocked.push({
+        url: request.url().slice(base.length),
+        error: request.failure()?.errorText ?? "failed",
+      });
     }
   });
 
@@ -2037,14 +2286,24 @@ const isolated = async (page: Page, base: string, endpoint: Endpoint) => {
       () => false,
     );
   const appFromPreview = (await fetch(`${origin}/api/vault`)).status;
+  const vaultFromPreview = (
+    await fetch(`${base}/api/vault`, {
+      redirect: "manual",
+      headers: { ...endpoint.headers, origin, "sec-fetch-site": "same-site" },
+    })
+  ).status;
   const statuses = new Map(seen.map((each) => [each.url.split("?")[0] ?? "", each.status]));
+  const vaultBlocked =
+    statuses.get("/api/vault") === 403 ||
+    blocked.some((each) => each.url.split("?")[0] === "/api/vault");
 
   return {
     ok:
       Option.isSome(said) &&
       said.value.vault.startsWith("refused") &&
       !said.value.cookie.includes("raiden_preview") &&
-      statuses.get("/api/vault") === 403 &&
+      vaultBlocked &&
+      vaultFromPreview === 403 &&
       statuses.get(`/api/sessions/${endpoint.session}/ping`) === 403 &&
       !escaped &&
       stayed &&
@@ -2053,11 +2312,13 @@ const isolated = async (page: Page, base: string, endpoint: Endpoint) => {
     detail: {
       said: Option.getOrNull(said),
       seen,
+      blocked,
       escaped,
       stayed,
       url: page.url().slice(base.length),
       rendered,
       appFromPreview,
+      vaultFromPreview,
       previewOrigin: origin === new URL(base).origin ? "same as the app" : "separate",
     },
   };
@@ -2172,7 +2433,6 @@ const containerSteps = async (
 
   try {
     const context = await browser.newContext({
-      extraHTTPHeaders: headers,
       viewport: { width: 1280, height: 800 },
     });
 
@@ -2720,6 +2980,26 @@ const stop = async ({ child, log }: Launched, signal: NodeJS.Signals) => {
 const local = async () => {
   mkdirSync(evidence, { recursive: true });
 
+  if (values.url !== undefined) {
+    const base = new URL(values.url).origin;
+
+    activeOrigin = { base, headers: {} };
+
+    const fixture = await fixtureRepo();
+
+    await drive(base, {}, [], fixture);
+
+    if (want("sandbox")) {
+      await shellSteps(base, fixture);
+    }
+
+    if (want("restart")) {
+      skip("restart-mid-turn", "attached to an external --url server");
+    }
+
+    return;
+  }
+
   const vars = join(root, ".dev.vars");
   const scaffolded = !existsSync(vars);
 
@@ -2731,6 +3011,8 @@ const local = async () => {
   const base = `http://localhost:${port}`;
   const pids: Array<number | null> = [];
   let current = launch(port, "dev.log");
+
+  activeOrigin = { base, headers: {} };
 
   const own = () => {
     pids.push(current.child.pid ?? null);
@@ -2760,22 +3042,17 @@ const local = async () => {
     if (await ready(base, current)) {
       const fixture = await fixtureRepo();
 
-      if (everything) {
-        await drive(base, {}, [], fixture);
-      } else {
-        const token = await vaultWrite(base, {});
+      await drive(base, {}, [], fixture);
 
-        if (values.only === "skills") {
-          await skillSteps(base, {}, [], fixture, token);
-        }
-      }
-
-      if (values.only !== "skills") {
+      if (want("sandbox")) {
         await shellSteps(base, fixture);
       }
 
-      if (everything) {
+      if (want("restart")) {
         await restartMidTurn(base, fixture, restart);
+      }
+
+      if (everything) {
         skip("redeploy-mid-turn", "only a stage is redeployed");
       }
     } else {
@@ -2795,20 +3072,38 @@ const local = async () => {
 };
 
 const staged = async (stage: string) => {
-  const url = process.env["RAIDEN_URL"];
+  const config = readRaidenConfig();
+  const url = process.env["RAIDEN_URL"] ?? config?.url;
 
   if (stage !== "dev" || !url) {
     console.error(
-      "--stage dev needs RAIDEN_URL=https://raiden-dev.yeshyendamuri.dev; see docs/setup.md.",
+      "--stage dev needs RAIDEN_URL or ~/.config/raiden/config.json; see docs/setup.md.",
     );
     process.exitCode = 3;
 
     return;
   }
 
-  if (!process.env["CLOUDFLARE_API_TOKEN"] || !process.env["CLOUDFLARE_ACCOUNT_ID"]) {
+  const willRedeploy = want("redeploy") && !values["no-redeploy"];
+
+  if (!process.env["CLOUDFLARE_ACCOUNT_ID"] && config?.accountId !== undefined) {
+    process.env["CLOUDFLARE_ACCOUNT_ID"] = config.accountId;
+  }
+
+  if (!process.env["CLOUDFLARE_API_TOKEN"]) {
+    const tokenFromKeychain = await readKeychain("scotty-cloudflare");
+
+    if (tokenFromKeychain !== undefined) {
+      process.env["CLOUDFLARE_API_TOKEN"] = tokenFromKeychain;
+    }
+  }
+
+  if (
+    willRedeploy &&
+    (!process.env["CLOUDFLARE_API_TOKEN"] || !process.env["CLOUDFLARE_ACCOUNT_ID"])
+  ) {
     console.error(
-      "--stage dev redeploys raiden-dev mid-turn, so it needs CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID; see docs/setup.md.",
+      "--stage dev redeploys raiden-dev mid-turn, so it needs CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID (or pass --no-redeploy); see docs/setup.md.",
     );
     process.exitCode = 3;
 
@@ -2827,37 +3122,48 @@ const staged = async (stage: string) => {
 
   mkdirSync(evidence, { recursive: true });
 
-  await check("access-refuses-anonymous", async () => {
-    const response = await fetch(`${base}/api/health`, { redirect: "manual" });
-    const location = response.headers.get("location");
-    const login = location === null ? null : new URL(location).host;
+  const headers = { "cf-access-token": token };
+  const cookies = [{ name: "CF_Authorization", value: token, url: base }];
 
-    return {
-      ok: response.status !== 200 && login?.endsWith(".cloudflareaccess.com") === true,
-      detail: { status: response.status, login },
-    };
-  });
+  activeOrigin = { base, headers };
 
-  const fixture = await fixtureRepo();
+  const liveTail = !values["no-tail"] ? tail("stage-tail.log") : undefined;
 
-  if (everything) {
-    await drive(
-      base,
-      { "cf-access-token": token },
-      [{ name: "CF_Authorization", value: token, url: base }],
-      fixture,
-    );
+  try {
+    if (want("smoke")) {
+      await check("access-refuses-anonymous", async () => {
+        const response = await fetch(`${base}/api/health`, { redirect: "manual" });
+        const location = response.headers.get("location");
+        const login = location === null ? null : new URL(location).host;
+
+        return {
+          ok: response.status !== 200 && login?.endsWith(".cloudflareaccess.com") === true,
+          detail: { status: response.status, login },
+        };
+      });
+    }
+
+    const fixture = await fixtureRepo();
+
+    await drive(base, headers, cookies, fixture);
+
+    if (want("sandbox")) {
+      await containerSteps(base, headers, cookies, fixture);
+    }
+
+    if (everything) {
+      skip("restart-mid-turn", "a stage cannot be killed from here; redeploy-mid-turn covers it");
+    }
+  } finally {
+    if (liveTail !== undefined) {
+      await liveTail.stop();
+    }
   }
 
-  await containerSteps(
-    base,
-    { "cf-access-token": token },
-    [{ name: "CF_Authorization", value: token, url: base }],
-    fixture,
-  );
-  if (everything) {
-    skip("restart-mid-turn", "a stage cannot be killed from here; redeploy-mid-turn covers it");
-    await redeployMidTurn(base, { "cf-access-token": token }, fixture);
+  if (willRedeploy) {
+    await redeployMidTurn(base, headers, await fixtureRepo());
+  } else if (everything && values["no-redeploy"]) {
+    skip("redeploy-mid-turn", "skipped by --no-redeploy");
   }
 };
 
@@ -2872,10 +3178,10 @@ if (steps.length > 0) {
 
   writeFileSync(
     join(evidence, "summary.json"),
-    `${JSON.stringify({ session, failed, unrun, steps }, null, 2)}\n`,
+    `${JSON.stringify({ session, failed, unrun, browserErrors: browserErrors.length, steps }, null, 2)}\n`,
   );
   console.log(
-    `${failed.length === 0 ? "passed" : `failed: ${failed.join(", ")}`}${unrun.length === 0 ? "" : ` · unrun: ${unrun.join(", ")}`} · evidence ${evidence}`,
+    `${failed.length === 0 ? "passed" : `failed: ${failed.join(", ")}`}${unrun.length === 0 ? "" : ` · unrun: ${unrun.join(", ")}`}${browserErrors.length === 0 ? "" : ` · browserErrors: ${browserErrors.length}`} · evidence ${evidence}`,
   );
   process.exitCode = failed.length === 0 ? 0 : 1;
 }

@@ -3,6 +3,7 @@ import { Option, Predicate, Schema } from "effect";
 import { useEffect, useId, useState } from "react";
 import { listRepos } from "../protocol/client.ts";
 import { Repo } from "../protocol/home.ts";
+import { Icon } from "./icon.tsx";
 import { PAGE } from "./sessions.tsx";
 
 const repoOf = Schema.decodeUnknownOption(Repo);
@@ -129,6 +130,7 @@ export const RepoPicker = ({
         }
       }}
     >
+      <Icon name="repo" size={14} />
       <input
         className="repo-field"
         role="combobox"
@@ -145,6 +147,7 @@ export const RepoPicker = ({
         autoCapitalize="off"
         autoCorrect="off"
         spellCheck={false}
+        style={{ width: `${Math.max(17, value.length + 1)}ch` }}
         onFocus={() => {
           setQuery("");
           setActive(-1);
@@ -193,6 +196,7 @@ export const RepoPicker = ({
           }
         }}
       />
+      <Icon name="chevronDown" size={12} />
       {open ? (
         <div className="repo-options">
           <div className="repo-status" role="status">

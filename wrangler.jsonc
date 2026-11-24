@@ -21,10 +21,11 @@
   "worker_loaders": [{ "binding": "LOADER" }],
   "browser": { "binding": "BROWSER", "remote": true },
   "r2_buckets": [{ "binding": "FILES", "bucket_name": "raiden-files" }],
-  "observability": { "enabled": true },
+  "observability": { "enabled": true, "logs": { "enabled": true, "invocation_logs": true } },
   "env": {
     "dev": {
       "name": "raiden-dev",
+      "observability": { "enabled": true, "logs": { "enabled": true, "invocation_logs": true } },
       "routes": [
         { "pattern": "raiden-dev.yeshyendamuri.dev", "custom_domain": true },
         { "pattern": "raiden-dev.yeshyendamuri.dev/*", "zone_name": "yeshyendamuri.dev" },

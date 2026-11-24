@@ -1,8 +1,20 @@
 import { Option, Schema } from "effect";
+import type { SessionEvent } from "../protocol/session.ts";
 import { fold } from "./fold.ts";
 import { Event, initial } from "./state.ts";
 
 const rowOf = Schema.decodeUnknownOption(Schema.Struct({ data: Schema.fromJsonString(Event) }));
+
+const eventRowOf = Schema.decodeUnknownOption(
+  Schema.Struct({
+    seq: Schema.Number,
+    at: Schema.Number,
+    src: Schema.String,
+    kind: Schema.String,
+    op: Schema.NullOr(Schema.String),
+    data: Schema.fromJsonString(Event),
+  }),
+);
 
 export const openLog = (sql: SqlStorage) => {
   sql.exec(
@@ -22,6 +34,15 @@ export const openLog = (sql: SqlStorage) => {
 
   return {
     state: () => state,
+    recent: (limit = 100) =>
+      sql
+        .exec(
+          "SELECT seq, at, src, kind, op, data FROM events ORDER BY seq DESC LIMIT ?",
+          Math.max(1, Math.min(limit, 500)),
+        )
+        .toArray()
+        .flatMap((raw) => Option.toArray(eventRowOf(raw)))
+        .toReversed() satisfies ReadonlyArray<SessionEvent>,
     append: (events: ReadonlyArray<Event>, src: string, op?: string) => {
       const at = Date.now();
 

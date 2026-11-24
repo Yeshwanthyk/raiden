@@ -14,7 +14,15 @@ import {
 import type { CreateSession } from "./home.ts";
 import { Instructions, SkillsStatus } from "./skills.ts";
 import type { SkillSource } from "./skills.ts";
-import { Changes, LiveFrame, PreviewLink, Receipt, SandboxStatus, Uploaded } from "./session.ts";
+import {
+  Changes,
+  LiveFrame,
+  PreviewLink,
+  Receipt,
+  SandboxStatus,
+  SessionDebug,
+  Uploaded,
+} from "./session.ts";
 
 export type Origin = {
   readonly base: string;
@@ -46,6 +54,8 @@ const changesOf = Schema.decodeUnknownOption(Schema.fromJsonString(Changes));
 const previewLinkOf = Schema.decodeUnknownOption(Schema.fromJsonString(PreviewLink));
 
 const sandboxOf = Schema.decodeUnknownOption(Schema.fromJsonString(SandboxStatus));
+
+const debugOf = Schema.decodeUnknownOption(Schema.fromJsonString(SessionDebug));
 
 const vaultOf = Schema.decodeUnknownOption(Schema.fromJsonString(VaultStatus));
 
@@ -223,6 +233,16 @@ export const sandboxAction = async (endpoint: Endpoint, action: "stop" | "restar
   });
 
   return answered(response, sandboxOf, "Sandbox");
+};
+
+export const sessionDebug = async (endpoint: Endpoint) => {
+  const response = await fetch(sessionUrl(endpoint, "debug"), {
+    headers: { ...endpoint.headers, accept: "application/json" },
+    credentials: "same-origin",
+    cache: "no-store",
+  });
+
+  return answered(response, debugOf, "Debug");
 };
 
 export const createSession = (origin: Origin, request: typeof CreateSession.Type, key: string) =>

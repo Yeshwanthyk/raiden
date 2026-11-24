@@ -124,13 +124,27 @@ An Access app that guards another Worker is never removed.
 ```sh
 pnpm install
 git submodule update --init
-cp .dev.vars.example .dev.vars   # set RAIDEN_DEV_EMAIL and ACCESS_EMAILS to your email
+pnpm dev:setup                   # creates .dev.vars from git email & checks auth readiness
 pnpm dev
 ```
 
 Workers AI is a remote binding even under `pnpm dev`, so `pnpm dev` and `pnpm verify` need a
-`wrangler login` session. `pnpm verify` runs the verifier against a fresh `pnpm dev`
-(`.agents/skills/verify-raiden/SKILL.md`).
+`wrangler login` session. Use `pnpm dev:reset` to clear local sessions/projects/Session DOs/R2
+files while keeping your Home vault, settings, instructions, and skills intact.
+
+### E2E verification & logs
+
+```sh
+pnpm verify:smoke                              # fast ~5s local E2E smoke test
+pnpm verify --only chat,subagents              # targeted local suites
+pnpm verify --url http://localhost:5173 --only smoke  # run against an already-running pnpm dev
+pnpm verify:dev --only smoke                   # fast cloud E2E against raiden-dev (auto-reads config)
+pnpm verify:dev --no-redeploy                  # full cloud E2E without redeploying
+pnpm logs [--session <id>] [--errors]          # live Cloudflare Worker + DO logs
+pnpm debug <session-id> [--local <url>]        # inspect Session DO phase, sandbox & SQLite events
+```
+
+See `.agents/skills/verify-raiden/SKILL.md` for the full suite list and evidence layout.
 
 ## raiden-dev (maintainer)
 

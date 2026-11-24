@@ -3,6 +3,7 @@ import type { Tile } from "../files/media.ts";
 import { baseType, kindOf, MAX_FILES, MAX_IMAGES } from "../files/media.ts";
 import type { Endpoint } from "../protocol/client.ts";
 import { fileUrl, upload } from "../protocol/client.ts";
+import { Icon } from "./icon.tsx";
 import "./tiles.css";
 
 export const Tiles = ({
@@ -160,10 +161,11 @@ export const Strip = ({
           )}
           <button
             type="button"
+            className="pressable"
             aria-label={`Remove ${each.name}`}
             onClick={() => onRemove(each.id)}
           >
-            ×
+            <Icon name="x" size={11} />
           </button>
         </figure>
       ))}

@@ -99,11 +99,26 @@ export class Home extends DurableObject<Env> {
     super(ctx, env);
     ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS projects (repo TEXT PRIMARY KEY)");
     ctx.storage.sql.exec(
-      "CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, repo TEXT NOT NULL, prompt TEXT NOT NULL, title TEXT, rev INTEGER NOT NULL, ui TEXT NOT NULL, updated INTEGER NOT NULL)",
+      "CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, repo TEXT NOT NULL, prompt TEXT NOT NULL, title TEXT, rev INTEGER NOT NULL, ui TEXT NOT NULL, updated INTEGER NOT NULL, parent TEXT, kind TEXT NOT NULL DEFAULT 'session')",
     );
     ctx.storage.sql.exec(
       "CREATE TABLE IF NOT EXISTS creates (id TEXT PRIMARY KEY, key TEXT NOT NULL UNIQUE, body TEXT NOT NULL)",
     );
+
+    const cols = new Set(
+      ctx.storage.sql
+        .exec("PRAGMA table_info(sessions)")
+        .toArray()
+        .map((col) => String(col.name)),
+    );
+
+    if (!cols.has("parent")) {
+      ctx.storage.sql.exec("ALTER TABLE sessions ADD COLUMN parent TEXT");
+    }
+
+    if (!cols.has("kind")) {
+      ctx.storage.sql.exec("ALTER TABLE sessions ADD COLUMN kind TEXT NOT NULL DEFAULT 'session'");
+    }
   }
 
   #row(id: string) {
@@ -117,7 +132,7 @@ export class Home extends DurableObject<Env> {
 
   #write(row: Row) {
     this.ctx.storage.sql.exec(
-      "INSERT OR REPLACE INTO sessions (id, repo, prompt, title, rev, ui, updated) VALUES (?, ?, ?, ?, ?, ?, ?)",
+      "INSERT OR REPLACE INTO sessions (id, repo, prompt, title, rev, ui, updated, parent, kind) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
       row.id,
       row.repo,
       row.prompt,
@@ -125,6 +140,8 @@ export class Home extends DurableObject<Env> {
       row.rev,
       JSON.stringify(row.ui),
       row.updated,
+      row.parent ?? null,
+      row.kind ?? "session",
     );
   }
 
@@ -175,7 +192,7 @@ export class Home extends DurableObject<Env> {
       return answer(new BadBody());
     }
 
-    const { id, repo, text } = body.value;
+    const { id, repo, text, kind } = body.value;
 
     const hash = await digest(repo, text);
 
@@ -190,6 +207,8 @@ export class Home extends DurableObject<Env> {
         rev: 0,
         ui: Ui.cases.new.make({}),
         updated: Date.now(),
+        parent: null,
+        kind: kind ?? "session",
       } satisfies Row;
 
       this.ctx.storage.sql.exec("INSERT OR IGNORE INTO projects (repo) VALUES (?)", repo);
@@ -208,6 +227,69 @@ export class Home extends DurableObject<Env> {
     const receipt = await this.env.Session.getByName(id).begin(repo, text, key.value);
 
     return Response.json({ id, accepted: receipt.accepted }, { status: 202 });
+  }
+
+  async spawnChild(parentId: string, childId: string, key: string, title: string, text: string) {
+    const parent = this.#row(parentId);
+
+    if (parent === undefined) {
+      return { ok: false, reason: "Parent session not found." } as const;
+    }
+
+    if (parent.kind === "subagent" || (parent.parent !== undefined && parent.parent !== null)) {
+      return { ok: false, reason: "Subagents cannot spawn further subagents." } as const;
+    }
+
+    const hash = await digest(parent.repo, text);
+
+    const stored = this.#createFor(childId, key);
+
+    if (stored === undefined && this.#row(childId) === undefined) {
+      const row = {
+        id: childId,
+        repo: parent.repo,
+        prompt: firstLine(text).slice(0, PROMPT_CHARS),
+        title: title.trim() === "" ? null : title.trim().slice(0, 60),
+        rev: 0,
+        ui: Ui.cases.new.make({}),
+        updated: Date.now(),
+        parent: parentId,
+        kind: "subagent" as const,
+      } satisfies Row;
+
+      this.ctx.storage.sql.exec(
+        "INSERT INTO creates (id, key, body) VALUES (?, ?, ?)",
+        childId,
+        key,
+        hash,
+      );
+      this.#write(row);
+      this.#broadcast(row);
+    } else if (stored?.id !== childId || stored.key !== key || stored.body !== hash) {
+      return { ok: false, reason: "Conflicting subagent id or key." } as const;
+    }
+
+    const receipt = await this.env.Session.getByName(childId).begin(
+      parent.repo,
+      text,
+      key,
+      parentId,
+    );
+
+    return { ok: true, id: childId, accepted: receipt.accepted } as const;
+  }
+
+  children(parentId: string) {
+    return this.ctx.storage.sql
+      .exec("SELECT * FROM sessions WHERE parent = ? ORDER BY updated DESC", parentId)
+      .toArray()
+      .flatMap((raw) => Option.toArray(rowOf(raw)));
+  }
+
+  childMeta(parentId: string, childId: string) {
+    const row = this.#row(childId);
+
+    return row !== undefined && row.parent === parentId ? row : null;
   }
 
   #live(request: Request) {

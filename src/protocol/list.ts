@@ -11,7 +11,12 @@ export const merge = (rows: Rows, row: Row) => {
     return rows;
   }
 
-  return new Map(rows).set(row.id, { ...row, title: row.title ?? held?.title ?? null });
+  return new Map(rows).set(row.id, {
+    ...row,
+    title: row.title ?? held?.title ?? null,
+    parent: row.parent ?? held?.parent ?? null,
+    kind: row.kind ?? held?.kind ?? "session",
+  });
 };
 
 export const fold = (rows: Rows, frame: ListFrame) =>
@@ -25,15 +30,30 @@ export const firstLine = (text: string) =>
 
 export type Group = { readonly repo: string; readonly rows: ReadonlyArray<Row> };
 
-export const groups = (rows: Rows, projects: ReadonlyArray<string>) => {
-  const sorted = [...rows.values()].toSorted((a, b) => b.updated - a.updated);
+const isRoot = (row: Row) => row.parent === undefined || row.parent === null;
 
-  const repos = [...new Set([...sorted.map((row) => row.repo), ...projects])];
+const orderRow = (a: Row, b: Row) => {
+  const captainA = a.kind === "captain" ? 0 : 1;
+
+  const captainB = b.kind === "captain" ? 0 : 1;
+
+  return captainA - captainB || b.updated - a.updated;
+};
+
+export const groups = (rows: Rows, projects: ReadonlyArray<string>) => {
+  const roots = [...rows.values()].filter(isRoot).toSorted(orderRow);
+
+  const repos = [...new Set([...roots.map((row) => row.repo), ...projects])];
 
   return repos.map(
-    (repo) => ({ repo, rows: sorted.filter((row) => row.repo === repo) }) satisfies Group,
+    (repo) => ({ repo, rows: roots.filter((row) => row.repo === repo) }) satisfies Group,
   );
 };
+
+export const childrenOf = (rows: Rows, parentId: string) =>
+  [...rows.values()]
+    .filter((row) => row.parent === parentId && !Ui.guards.deleted(row.ui))
+    .toSorted((a, b) => b.updated - a.updated);
 
 export const ORPHANED_AFTER = 60_000;
 

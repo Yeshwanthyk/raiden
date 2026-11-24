@@ -9,7 +9,10 @@ import type { Rows } from "../protocol/list.ts";
 import { keepOpen } from "./live.ts";
 import type { Connection } from "./live.ts";
 
-export const PAGE = { base: window.location.origin, headers: {} } satisfies Origin;
+export const PAGE = {
+  base: typeof window === "undefined" ? "" : window.location.origin,
+  headers: {},
+} satisfies Origin;
 
 export type Sessions = {
   readonly rows: Rows;

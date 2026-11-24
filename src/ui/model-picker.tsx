@@ -1,10 +1,11 @@
 import { Link } from "@tanstack/react-router";
 import { Option, Schema } from "effect";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { Endpoint } from "../protocol/client.ts";
 import { setModel } from "../protocol/client.ts";
 import type { View } from "../protocol/session.ts";
 import { AgentDoc, DEFAULT_MODEL, OFFER, unlocked } from "../providers/contract.ts";
+import { Icon } from "./icon.tsx";
 import { useModels } from "./settings.tsx";
 
 const agentOf = Schema.decodeUnknownOption(
@@ -32,9 +33,37 @@ export const ModelPicker = ({
 }) => {
   const [open, setOpen] = useState(false);
 
+  const rootRef = useRef<HTMLDivElement>(null);
+
   const { status } = useModels(open);
 
   const current = currentModel(view);
+
+  useEffect(() => {
+    if (!open) {
+      return;
+    }
+
+    const onPointerDown = (event: PointerEvent) => {
+      if (rootRef.current !== null && !event.composedPath().includes(rootRef.current)) {
+        setOpen(false);
+      }
+    };
+
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setOpen(false);
+      }
+    };
+
+    window.addEventListener("pointerdown", onPointerDown);
+    window.addEventListener("keydown", onKeyDown);
+
+    return () => {
+      window.removeEventListener("pointerdown", onPointerDown);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [open]);
 
   const choose = async (provider: (typeof OFFER)[number]["provider"], model: string) => {
     setOpen(false);
@@ -47,16 +76,18 @@ export const ModelPicker = ({
   };
 
   return (
-    <div className="model-picker">
+    <div className="model-picker" ref={rootRef}>
       <button
         type="button"
-        className="model-chip"
+        className="model-chip pressable"
         aria-haspopup="menu"
         aria-expanded={open}
         data-model={`${current.provider}/${current.modelId}`}
         onClick={() => setOpen((shown) => !shown)}
       >
-        {short(current.modelId)}
+        <Icon name="sparkles" size={13} />
+        <span className="chip-label">{short(current.modelId)}</span>
+        <Icon name="chevronDown" size={11} />
       </button>
       {open ? (
         <div className="model-menu" role="menu">
@@ -69,20 +100,25 @@ export const ModelPicker = ({
                   <span>{group.name}</span>
                   {locked ? <Link to="/settings">Sign in</Link> : null}
                 </div>
-                {group.models.map((model) => (
-                  <button
-                    type="button"
-                    role="menuitemradio"
-                    key={model}
-                    className="model-option"
-                    data-model={`${group.provider}/${model}`}
-                    aria-checked={current.provider === group.provider && current.modelId === model}
-                    disabled={locked || status === undefined}
-                    onClick={() => void choose(group.provider, model)}
-                  >
-                    {short(model)}
-                  </button>
-                ))}
+                {group.models.map((model) => {
+                  const selected = current.provider === group.provider && current.modelId === model;
+
+                  return (
+                    <button
+                      type="button"
+                      role="menuitemradio"
+                      key={model}
+                      className="model-option"
+                      data-model={`${group.provider}/${model}`}
+                      aria-checked={selected}
+                      disabled={locked || status === undefined}
+                      onClick={() => void choose(group.provider, model)}
+                    >
+                      <Icon name="check" size={13} className="model-check" />
+                      <span>{short(model)}</span>
+                    </button>
+                  );
+                })}
               </div>
             );
           })}
@@ -101,7 +137,10 @@ export const LostLogin = ({ view }: { view: View | undefined }) => {
 
   return group === undefined || status === undefined || unlocked(status, group.provider) ? null : (
     <div className="composer-note" data-state="lost-login">
-      {group.name} isn’t signed in. <Link to="/settings">Sign in again</Link>
+      <Icon name="alert" size={13} />
+      <span>
+        {group.name} isn’t signed in. <Link to="/settings">Sign in again</Link>
+      </span>
     </div>
   );
 };

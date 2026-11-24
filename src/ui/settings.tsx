@@ -16,6 +16,10 @@ import { INSTRUCTIONS_BYTES } from "../protocol/skills.ts";
 import type { SkillSource, SkillsStatus } from "../protocol/skills.ts";
 import { Login, OFFER, unlocked } from "../providers/contract.ts";
 import type { ModelsStatus, Vendor } from "../providers/contract.ts";
+import { Icon, Spinner } from "./icon.tsx";
+import { SidebarButton } from "./layout.tsx";
+import { useTheme } from "./theme.ts";
+import type { Appearance } from "./theme.ts";
 
 const WAIT = 2000;
 
@@ -72,10 +76,21 @@ export const useModels = (live: boolean) => {
   return { status, error, run };
 };
 
-export const signedIn = (status: ModelsStatus | undefined) =>
-  status === undefined
-    ? []
-    : OFFER.filter(({ provider }) => unlocked(status, provider)).map(({ name }) => name);
+export const signedIn = (status: ModelsStatus | undefined) => {
+  if (status === undefined) {
+    return [];
+  }
+
+  const names: Array<string> = [];
+
+  for (const entry of OFFER) {
+    if (unlocked(status, entry.provider)) {
+      names.push(entry.name);
+    }
+  }
+
+  return names;
+};
 
 const Row = ({
   title,
@@ -85,7 +100,7 @@ const Row = ({
 }: {
   title: string;
   detail: string;
-  provider: string;
+  provider?: string;
   children?: React.ReactNode;
 }) => (
   <div className="settings-row" data-provider={provider}>
@@ -119,7 +134,7 @@ const Chatgpt = ({
         signed_out: () => (
           <button
             type="button"
-            className="state-button"
+            className="state-button pressable"
             onClick={() => void run(beginChatgpt(origin()))}
           >
             Sign in
@@ -128,7 +143,7 @@ const Chatgpt = ({
         pending: () => (
           <button
             type="button"
-            className="state-button"
+            className="state-button pressable"
             onClick={() => void run(forgetChatgpt(origin()))}
           >
             Cancel
@@ -137,7 +152,7 @@ const Chatgpt = ({
         active: () => (
           <button
             type="button"
-            className="state-button"
+            className="state-button pressable"
             onClick={() => void run(forgetChatgpt(origin()))}
           >
             Sign out
@@ -146,7 +161,7 @@ const Chatgpt = ({
         needs_login: () => (
           <button
             type="button"
-            className="state-button"
+            className="state-button pressable"
             onClick={() => void run(beginChatgpt(origin()))}
           >
             Sign in again
@@ -159,18 +174,18 @@ const Chatgpt = ({
         <span className="quiet">Open the link and enter this code</span>
         <code className="device-user-code">{login.userCode}</code>
         <div className="device-actions">
-          <a className="state-button" href={login.url} target="_blank" rel="noreferrer">
+          <a className="state-button pressable" href={login.url} target="_blank" rel="noreferrer">
             Open ChatGPT
           </a>
           <button
             type="button"
-            className="state-button"
+            className="state-button pressable"
             onClick={() => void navigator.clipboard.writeText(login.userCode)}
           >
             Copy code
           </button>
           <span className="quiet device-wait">
-            <span className="spinner" />
+            <Spinner size={12} />
             Waiting
           </span>
         </div>
@@ -224,7 +239,7 @@ const KeyRow = ({
       {active ? (
         <button
           type="button"
-          className="state-button"
+          className="state-button pressable"
           onClick={() => void run(dropKey(origin(), vendor))}
         >
           Remove
@@ -246,8 +261,12 @@ const KeyRow = ({
             value={key}
             onChange={(event) => setKey(event.target.value)}
           />
-          <button type="submit" className="state-button" disabled={testing || key.trim() === ""}>
-            {testing ? <span className="spinner" /> : null}
+          <button
+            type="submit"
+            className="state-button pressable"
+            disabled={testing || key.trim() === ""}
+          >
+            {testing ? <Spinner size={12} /> : null}
             {testing ? "Testing" : "Save"}
           </button>
         </form>
@@ -366,62 +385,67 @@ const Skills = ({
       <h2 className="settings-heading">Skills</h2>
       {status.error === null ? null : (
         <div className="notice" data-tone="error" data-skills-error>
-          {status.error.message}{" "}
-          {status.sha === null ? "Nothing was synced." : "Your previous skills stay live."}
+          <Icon name="alert" size={14} />
+          <span>
+            {status.error.message}{" "}
+            {status.sha === null ? "Nothing was synced." : "Your previous skills stay live."}
+          </span>
         </div>
       )}
-      <div className="settings-row skills-source">
-        <div className="settings-text">
-          <span className="settings-title">GitHub repo</span>
-          <Synced status={status} now={now} />
-        </div>
-        <form
-          className="key-form skills-form"
-          onSubmit={(event) => {
-            event.preventDefault();
-            setRunning(true);
-            void sync({
-              repo: source.repo.trim(),
-              branch: source.branch.trim(),
-              folder: source.folder.trim(),
-            }).finally(() => setRunning(false));
-          }}
-        >
-          <input
-            className="skills-repo"
-            aria-label="Skills repo"
-            placeholder="owner/repo"
-            spellCheck={false}
-            autoCapitalize="off"
-            value={source.repo}
-            onChange={(event) => setSource({ ...source, repo: event.target.value })}
-          />
-          <input
-            aria-label="Branch"
-            placeholder="main"
-            spellCheck={false}
-            autoCapitalize="off"
-            value={source.branch}
-            onChange={(event) => setSource({ ...source, branch: event.target.value })}
-          />
-          <input
-            aria-label="Folder"
-            placeholder="skills/"
-            spellCheck={false}
-            autoCapitalize="off"
-            value={source.folder}
-            onChange={(event) => setSource({ ...source, folder: event.target.value })}
-          />
-          <button
-            type="submit"
-            className="state-button"
-            data-sync
-            disabled={busy || source.repo.trim() === ""}
+      <div className="settings-card">
+        <div className="settings-row skills-source">
+          <div className="settings-text">
+            <span className="settings-title">GitHub repo</span>
+            <Synced status={status} now={now} />
+          </div>
+          <form
+            className="key-form skills-form"
+            onSubmit={(event) => {
+              event.preventDefault();
+              setRunning(true);
+              void sync({
+                repo: source.repo.trim(),
+                branch: source.branch.trim(),
+                folder: source.folder.trim(),
+              }).finally(() => setRunning(false));
+            }}
           >
-            {busy ? <span className="spinner" /> : null}
-            {busy ? "Syncing" : "Sync"}
-          </button>
-        </form>
+            <input
+              className="skills-repo"
+              aria-label="Skills repo"
+              placeholder="owner/repo"
+              spellCheck={false}
+              autoCapitalize="off"
+              value={source.repo}
+              onChange={(event) => setSource({ ...source, repo: event.target.value })}
+            />
+            <input
+              aria-label="Branch"
+              placeholder="main"
+              spellCheck={false}
+              autoCapitalize="off"
+              value={source.branch}
+              onChange={(event) => setSource({ ...source, branch: event.target.value })}
+            />
+            <input
+              aria-label="Folder"
+              placeholder="skills/"
+              spellCheck={false}
+              autoCapitalize="off"
+              value={source.folder}
+              onChange={(event) => setSource({ ...source, folder: event.target.value })}
+            />
+            <button
+              type="submit"
+              className="state-button pressable"
+              data-sync
+              disabled={busy || source.repo.trim() === ""}
+            >
+              {busy ? <Spinner size={12} /> : null}
+              {busy ? "Syncing" : "Sync"}
+            </button>
+          </form>
+        </div>
       </div>
       <SkillList status={status} />
     </section>
@@ -468,7 +492,8 @@ const Instructions = ({
       <h2 className="settings-heading">Instructions</h2>
       {refused === undefined ? null : (
         <div className="notice" data-tone="error">
-          {refused}
+          <Icon name="alert" size={14} />
+          <span>{refused}</span>
         </div>
       )}
       <form
@@ -502,8 +527,13 @@ const Instructions = ({
               {kib(bytes)} / {INSTRUCTIONS_BYTES / 1024} KiB
             </span>
           ) : null}
-          <button type="submit" className="state-button" data-save disabled={state !== "dirty"}>
-            {saving ? <span className="spinner" /> : null}
+          <button
+            type="submit"
+            className="state-button pressable"
+            data-save
+            disabled={state !== "dirty"}
+          >
+            {saving ? <Spinner size={12} /> : null}
             {SAVE_LABEL[state]}
           </button>
         </div>
@@ -579,58 +609,98 @@ const useSkills = () => {
   return { status, instructions, error, sync, save };
 };
 
+const APPEARANCES: ReadonlyArray<{ readonly id: Appearance; readonly label: string }> = [
+  { id: "system", label: "System" },
+  { id: "light", label: "Light" },
+  { id: "dark", label: "Dark" },
+];
+
 export const Settings = () => {
   const { status, error, run } = useModels(true);
 
   const skills = useSkills();
 
+  const { appearance, setAppearance } = useTheme();
+
   return (
-    <main className="settings">
-      <header className="chat-header">
-        <Link to="/" className="back" aria-label="Sessions">
-          ‹
+    <div className="page">
+      <header className="header">
+        <Link to="/" className="back icon-button pressable mobile-only" aria-label="Sessions">
+          <Icon name="chevronLeft" />
         </Link>
-        <span className="chat-title">Settings</span>
+        <SidebarButton />
+        <div className="header-title">
+          <h1>Settings</h1>
+        </div>
       </header>
-      <section className="settings-section" aria-label="Models">
-        <h2 className="settings-heading">Models</h2>
-        {error === undefined ? null : (
-          <div className="notice" data-tone="error">
-            {error}
-          </div>
-        )}
-        <Row title="Workers AI" provider="cloudflare" detail="Always on. No key needed." />
-        {status === undefined ? (
-          <div className="quiet">Loading…</div>
-        ) : (
-          <>
-            <Chatgpt login={status.chatgpt} run={run} />
-            <KeyRow
-              vendor="opencode-go"
-              name="OpenCode Go"
-              active={status["opencode-go"] === "active"}
-              run={run}
-            />
-            <KeyRow
-              vendor="anthropic"
-              name="Anthropic"
-              active={status.anthropic === "active"}
-              run={run}
-            />
-          </>
-        )}
-      </section>
-      {skills.error === undefined ? null : (
-        <section className="settings-section" aria-label="Skills and instructions">
-          <div className="notice" data-tone="error">
-            {skills.error}
+      <main className="settings" data-scroll>
+        <section className="settings-section" aria-label="Appearance">
+          <h2 className="settings-heading">Appearance</h2>
+          <div className="settings-card">
+            <Row title="Theme" detail="Follow your system or pin light or dark.">
+              <div className="segmented" role="radiogroup" aria-label="Theme">
+                {APPEARANCES.map((option) => (
+                  <button
+                    key={option.id}
+                    type="button"
+                    role="radio"
+                    aria-checked={appearance === option.id}
+                    className="segmented-option pressable"
+                    onClick={() => setAppearance(option.id)}
+                  >
+                    {option.label}
+                  </button>
+                ))}
+              </div>
+            </Row>
           </div>
         </section>
-      )}
-      {skills.status === undefined ? null : <Skills status={skills.status} sync={skills.sync} />}
-      {skills.instructions === undefined ? null : (
-        <Instructions saved={skills.instructions} save={skills.save} />
-      )}
-    </main>
+        <section className="settings-section" aria-label="Models">
+          <h2 className="settings-heading">Models</h2>
+          {error === undefined ? null : (
+            <div className="notice" data-tone="error">
+              <Icon name="alert" size={14} />
+              <span>{error}</span>
+            </div>
+          )}
+          <div className="settings-card">
+            <Row title="Workers AI" provider="cloudflare" detail="Always on. No key needed." />
+            {status === undefined ? (
+              <div className="settings-row">
+                <span className="quiet">Loading…</span>
+              </div>
+            ) : (
+              <>
+                <Chatgpt login={status.chatgpt} run={run} />
+                <KeyRow
+                  vendor="opencode-go"
+                  name="OpenCode Go"
+                  active={status["opencode-go"] === "active"}
+                  run={run}
+                />
+                <KeyRow
+                  vendor="anthropic"
+                  name="Anthropic"
+                  active={status.anthropic === "active"}
+                  run={run}
+                />
+              </>
+            )}
+          </div>
+        </section>
+        {skills.error === undefined ? null : (
+          <section className="settings-section" aria-label="Skills and instructions">
+            <div className="notice" data-tone="error">
+              <Icon name="alert" size={14} />
+              <span>{skills.error}</span>
+            </div>
+          </section>
+        )}
+        {skills.status === undefined ? null : <Skills status={skills.status} sync={skills.sync} />}
+        {skills.instructions === undefined ? null : (
+          <Instructions saved={skills.instructions} save={skills.save} />
+        )}
+      </main>
+    </div>
   );
 };

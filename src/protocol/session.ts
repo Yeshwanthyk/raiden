@@ -1,5 +1,6 @@
 import { Schema } from "effect";
 import { FILE, MAX_FILES, MAX_TEXT_CHARS } from "../files/media.ts";
+import { Event, Phase, Ui } from "../session/state.ts";
 
 export const IdempotencyKey = Schema.String.check(
   Schema.isTrimmed(),
@@ -84,3 +85,26 @@ export type SandboxStatus = typeof SandboxStatus.Type;
 export const PreviewLink = Schema.Struct({ url: Schema.String, server: Schema.optional(Server) });
 
 export type Changes = typeof Changes.Type;
+
+export const SessionEvent = Schema.Struct({
+  seq: Schema.Number,
+  at: Schema.Number,
+  src: Schema.String,
+  kind: Schema.String,
+  op: Schema.NullOr(Schema.String),
+  data: Event,
+});
+
+export type SessionEvent = typeof SessionEvent.Type;
+
+export const SessionDebug = Schema.Struct({
+  session: Schema.String,
+  parent: Schema.NullOr(Schema.String),
+  rev: Schema.Number,
+  ui: Ui,
+  phase: Phase,
+  sandbox: SandboxStatus,
+  events: Schema.Array(SessionEvent),
+});
+
+export type SessionDebug = typeof SessionDebug.Type;
