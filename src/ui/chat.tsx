@@ -16,6 +16,7 @@ import { markOf, SidebarButton, StatusMark, useNow } from "./layout.tsx";
 import { useLive } from "./live.ts";
 import { Markdown } from "./markdown.tsx";
 import { LostLogin, ModelPicker } from "./model-picker.tsx";
+import { ChecksDot, PrPanel, PrPill, usePr } from "./pr.tsx";
 import { Preview } from "./preview.tsx";
 import { SandboxChip, useSandbox } from "./sandbox.tsx";
 import { markSeen, useSessions } from "./sessions.tsx";
@@ -366,7 +367,7 @@ export const Chat = ({ session }: { session: string }) => {
 
   const [note, setNote] = useState<string>();
 
-  const [panel, setPanel] = useState<"changes" | "preview">();
+  const [panel, setPanel] = useState<"changes" | "preview" | "pr">();
 
   const [expanded, setExpanded] = useState(false);
 
@@ -439,6 +440,19 @@ export const Chat = ({ session }: { session: string }) => {
   const moment = `${settled}:${row?.ui._tag ?? ""}:${row?.rev ?? ""}`;
 
   const sandbox = useSandbox(endpoint, moment);
+
+  const prState = usePr(endpoint, moment);
+
+  const pr = prState.loaded.state === "loaded" ? prState.loaded.pr : undefined;
+
+  const media = useMemo(
+    () =>
+      Option.match(model, {
+        onNone: () => [],
+        onSome: (value) => value.lines.flatMap((line) => line.files),
+      }),
+    [model],
+  );
 
   const serving =
     (sandbox.status?.servers.length ?? 0) > 0 ||
@@ -550,7 +564,10 @@ export const Chat = ({ session }: { session: string }) => {
           <span className="connection" data-state={connection}>
             {connection}
           </span>
-          {row === undefined ? null : <StatusPill row={row} />}
+          {row === undefined || (pr !== undefined && Ui.guards.pr_open(row.ui)) ? null : (
+            <StatusPill row={row} />
+          )}
+          {pr === undefined ? null : <PrPill pr={pr} onOpen={() => setPanel("pr")} />}
           <button
             type="button"
             className="header-button button pressable"
@@ -785,6 +802,19 @@ export const Chat = ({ session }: { session: string }) => {
                 {serving ? <span className="preview-live-dot" aria-hidden="true" /> : null}
                 <span>Preview</span>
               </button>
+              {prState.loaded.state === "none" ? null : (
+                <button
+                  type="button"
+                  role="tab"
+                  className="tab"
+                  aria-selected={panel === "pr"}
+                  onClick={() => setPanel("pr")}
+                >
+                  <Icon name="branch" size={12} />
+                  <span>{pr === undefined ? "PR" : `PR #${pr.number}`}</span>
+                  {pr === undefined ? null : <ChecksDot rollup={pr.checksRollup} />}
+                </button>
+              )}
               <div className="panel-actions">
                 <button
                   type="button"
@@ -814,6 +844,16 @@ export const Chat = ({ session }: { session: string }) => {
                   endpoint={endpoint}
                   loaded={diffState.loaded}
                   onSendFeedback={sendFeedback}
+                />
+              ) : null}
+              {panel === "pr" ? (
+                <PrPanel
+                  endpoint={endpoint}
+                  loaded={prState.loaded}
+                  media={media}
+                  onRefresh={prState.refresh}
+                  onAnswer={prState.accept}
+                  onSend={sendFeedback}
                 />
               ) : null}
               {panel === "preview" ? (

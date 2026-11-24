@@ -96,6 +96,7 @@ export const Event = Schema.TaggedUnion({
   ship_committed: { key: Key, head: Schema.String },
   ship_opened: { key: Key, pr: Pr },
   ship_failed: { key: Key, reason: ShipFailure },
+  pr_linked: { key: Key, pr: Pr },
   pulled: { key: Key, head: Schema.String },
   reclaimed: { key: Key },
   push_started: { key: Key, pull: Key, hash: Schema.String },
@@ -122,6 +123,8 @@ export const Command = Schema.TaggedUnion({
   preview: {},
   sandbox: { action: SandboxAction },
   ship: { key: Key },
+  link_pr: { key: Key, pr: Pr },
+  pr: {},
   pull: { key: Key, machine: Schema.String },
   reclaim: { key: Key },
   push: { key: Key, pull: Key, hash: Schema.String },
@@ -152,6 +155,7 @@ export const Refusal = Schema.Literals([
   "already_pulled",
   "stale",
   "deleted",
+  "no_pr",
 ]);
 
 export const Decision = Schema.TaggedUnion({

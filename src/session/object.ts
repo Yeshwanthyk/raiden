@@ -4,20 +4,29 @@ import { WorkerShellBackend } from "@cloudflare/computer/backends/worker-shell";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { createRegistry, Harness } from "@earendil-works/pi-durable";
 import { createCloudflarePhotonImages } from "@earendil-works/pi-durable/images/cloudflare";
-import type { ConversationWatch } from "@earendil-works/pi-durable";
+import type { ConversationWatch, ToolRegistration } from "@earendil-works/pi-durable";
 import { PiHarness } from "agents/harness/pi";
 import { Lifecycle } from "agents/lifecycle";
 import type { LifecycleJob, LifecycleJobContext } from "agents/lifecycle";
 import { createAI } from "agents/models/pi-ai";
-import { Data, Option, Schema } from "effect";
+import { Data, Match, Option, Schema } from "effect";
 import { createScreenshotTool, publicTarget } from "../browse/screenshot.ts";
 import { userInput } from "../files/fit.ts";
 import { originals, readFile, saveScreenshot, screenshotFile } from "../files/store.ts";
 import { branchOf } from "../github/proxy.ts";
+import type { Answered } from "../github/pull.ts";
 import { OWNER } from "../home/object.ts";
 import { transcript } from "../protocol/conversation.ts";
 import type { Transcript } from "../protocol/conversation.ts";
-import { IdempotencyKey, SubmitBody } from "../protocol/session.ts";
+import {
+  AttachRequest,
+  IdempotencyKey,
+  MAX_ATTACH_COMMENT,
+  MAX_ATTACH_FILES,
+  PrAction,
+  PrAnswer,
+  SubmitBody,
+} from "../protocol/session.ts";
 import { providers } from "../providers/catalog.ts";
 import { DEFAULT_MODEL, ModelChoice, nameOf, offered, unlocked } from "../providers/contract.ts";
 import type { Changes, FrameOps, SandboxStatus, SessionDebug } from "../protocol/session.ts";
@@ -47,7 +56,7 @@ import { createWorkspaceTools, openWorkspace } from "./workspace.ts";
 const MODEL = DEFAULT_MODEL.id;
 
 const PREAMBLE =
-  "You are raiden, a coding assistant. The user's repository is checked out at /workspace. Use the tools to read and change its files and to run commands there, then answer plainly and briefly. Each tool's description says what it can run: npm, node, tests and builds need the container tool, and a dev server needs serve; when neither is offered, say this session cannot run them. You can also spawn parallel subagents on isolated branches with subagent_spawn when a task splits cleanly; they report back automatically when done. The user ships your changes as a pull request.";
+  "You are raiden, a coding assistant. The user's repository is checked out at /workspace. Use the tools to read and change its files and to run commands there, then answer plainly and briefly. Each tool's description says what it can run: npm, node, tests and builds need the container tool, and a dev server needs serve; when neither is offered, say this session cannot run them. You can also spawn parallel subagents on isolated branches with subagent_spawn when a task splits cleanly; they report back automatically when done. The user ships your changes as a pull request; once it exists, attach_to_pr posts session screenshots or videos to it.";
 
 const TITLE_PROMPT =
   "You name things for a list. Reply with a title of two to six words for the text the user sends: what it is about, in sentence case, with no quotes and no final period. Reply with the title alone.";
@@ -129,6 +138,17 @@ const bodyOf = Schema.decodeUnknownOption(Schema.fromJsonString(SubmitBody));
 const sandboxOf = Schema.decodeUnknownOption(
   Schema.fromJsonString(Schema.Struct({ action: SandboxAction })),
 );
+
+const prActionOf = Schema.decodeUnknownOption(Schema.fromJsonString(PrAction));
+
+const attachOf = Schema.decodeUnknownOption(AttachRequest);
+
+const prAnswerOf = Schema.decodeUnknownOption(Schema.fromJsonString(PrAnswer));
+
+const answerRowOf = Schema.decodeUnknownOption(Schema.Struct({ answer: Schema.String }));
+
+const PR_ACTION =
+  'The body must be {"action": "ready"}, {"action": "merge", "confirm": true, "head": <sha>}, {"action": "link", "number": <n>} or {"action": "attach", "files": [<file id>], "comment"?, "place"?}.';
 
 const PREVIEW_LINK = /\/preview-link\/(\d{1,5})$/u;
 
@@ -264,6 +284,9 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
       "CREATE TABLE IF NOT EXISTS published (slot INTEGER PRIMARY KEY CHECK (slot = 0), rev INTEGER NOT NULL, ui TEXT NOT NULL, acked INTEGER NOT NULL)",
     );
     ctx.storage.sql.exec(
+      "CREATE TABLE IF NOT EXISTS pr_answers (key TEXT PRIMARY KEY, answer TEXT NOT NULL)",
+    );
+    ctx.storage.sql.exec(
       "CREATE TABLE IF NOT EXISTS meta (slot INTEGER PRIMARY KEY CHECK (slot = 0), parent TEXT)",
     );
     const writable = () => Decision.guards.go(this.#decide(Command.cases.write.make({})));
@@ -353,6 +376,7 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
           processor: this.#images,
         }),
         ...this.#execs.tools,
+        this.#attachTool(),
       ],
     });
     this.#lifecycle.use(this.#harness);
@@ -424,6 +448,182 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
     const seen = this.#model === undefined ? IDLE : observe(this.#model);
 
     return { ...seen, ...this.#git } satisfies Observed;
+  }
+
+  #pr() {
+    const phase = this.#log.state().phase;
+
+    return Phase.guards.ready(phase) ? phase.pr : undefined;
+  }
+
+  #proxy() {
+    return this.ctx.exports.GithubProxy({ props: { session: this.ctx.id.name ?? "" } });
+  }
+
+  async #prStatus() {
+    const pr = this.#pr();
+
+    if (pr === undefined) {
+      return Response.json({ pr: null } satisfies PrAnswer);
+    }
+
+    const answer = await this.#proxy().pullStatus(pr.number);
+
+    return answer.ok ? Response.json(answer.answer) : refuse(answer.message, answer.status);
+  }
+
+  #remembered(key: string) {
+    const [row] = this.ctx.storage.sql
+      .exec("SELECT answer FROM pr_answers WHERE key = ?", key)
+      .toArray()
+      .flatMap((raw) => Option.toArray(answerRowOf(raw)));
+
+    return row === undefined ? undefined : Option.getOrUndefined(prAnswerOf(row.answer));
+  }
+
+  async #once(key: string, run: (number: number) => Promise<Answered>) {
+    const stored = this.#remembered(key);
+
+    if (stored !== undefined) {
+      return { ok: true, answer: stored } satisfies Answered;
+    }
+
+    const decision = this.#decide(Command.cases.pr.make({}));
+
+    const pr = this.#pr();
+
+    if (Decision.guards.refuse(decision) || pr === undefined) {
+      return {
+        ok: false,
+        status: 409,
+        message: Decision.guards.refuse(decision) ? decision.reason : "no_pr",
+      } satisfies Answered;
+    }
+
+    const answer = await run(pr.number);
+
+    if (answer.ok) {
+      this.ctx.storage.sql.exec(
+        "INSERT OR IGNORE INTO pr_answers (key, answer) VALUES (?, ?)",
+        key,
+        JSON.stringify(answer.answer),
+      );
+    }
+
+    return answer;
+  }
+
+  async #link(key: string, number: number) {
+    const answer = await this.#proxy().pullStatus(number);
+
+    if (!answer.ok || answer.answer.pr === null) {
+      return answer.ok ? refuse("not_found", 404) : refuse(answer.message, answer.status);
+    }
+
+    const { pr } = answer.answer;
+
+    const decision = await this.#apply(
+      Command.cases.link_pr.make({ key, pr: { number: pr.number, url: pr.url, head: pr.headSha } }),
+      key,
+    );
+
+    return Decision.guards.refuse(decision)
+      ? refuse(decision.reason, 409)
+      : Response.json(answer.answer);
+  }
+
+  async #prAction(request: Request) {
+    const key = keyOf(request.headers.get("Idempotency-Key"));
+
+    if (Option.isNone(key)) {
+      return refuse("Idempotency-Key must be non-blank and at most 256 characters.", 400);
+    }
+
+    const action = Option.getOrUndefined(prActionOf(await request.text()));
+
+    if (action === undefined) {
+      return refuse(PR_ACTION, 400);
+    }
+
+    if (action.action === "link") {
+      return this.#link(key.value, action.number);
+    }
+
+    const proxy = this.#proxy();
+
+    const answer = await this.#once(key.value, async (number) =>
+      Match.value(action).pipe(
+        Match.discriminatorsExhaustive("action")({
+          ready: async () => proxy.markReady(number),
+          merge: async (merge) => proxy.mergePull(number, merge.head),
+          attach: async (attach) => proxy.attach(number, attach),
+        }),
+      ),
+    );
+
+    return answer.ok ? Response.json(answer.answer) : refuse(answer.message, answer.status);
+  }
+
+  #attachTool() {
+    const registration: ToolRegistration = {
+      name: "attach_to_pr",
+      description:
+        "Attach images or videos from this session (file ids from <raiden-file> tags, such as screenshots) to the session's pull request, as a new PR comment by default or appended to the PR body. Works only once the session has a PR, and not while it is shipping.",
+      parameters: {
+        type: "object",
+        properties: {
+          files: {
+            type: "array",
+            items: { type: "string", pattern: "^[0-9a-f]{32}$" },
+            minItems: 1,
+            maxItems: MAX_ATTACH_FILES,
+            description: "Session file ids to attach.",
+          },
+          comment: {
+            type: "string",
+            maxLength: MAX_ATTACH_COMMENT,
+            description: "Markdown placed above the media.",
+          },
+          place: {
+            type: "string",
+            enum: ["comment", "body"],
+            description: "comment posts a new PR comment; body appends to the PR description.",
+          },
+        },
+        required: ["files"],
+        additionalProperties: false,
+      },
+      execute: async (args, api) => {
+        const request = Option.getOrUndefined(attachOf(args));
+
+        if (request === undefined) {
+          return {
+            output: [{ type: "text", text: "files must be 1 to 10 session file ids." } as const],
+            isError: true,
+          };
+        }
+
+        const proxy = this.#proxy();
+
+        const answer = await this.#once(`attach:${api.callId}`, async (number) =>
+          proxy.attach(number, request),
+        );
+
+        return {
+          output: [
+            {
+              type: "text",
+              text: answer.ok
+                ? `${answer.answer.note ?? "Attached"}: ${answer.answer.pr?.url ?? ""}`
+                : answer.message,
+            } as const,
+          ],
+          isError: !answer.ok,
+        };
+      },
+    };
+
+    return registration;
   }
 
   #decide(command: Command) {
@@ -1310,6 +1510,14 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
 
     if (url.pathname.endsWith("/retry") && post) {
       return this.#command(request, (key) => Command.cases.retry_clone.make({ key }));
+    }
+
+    if (url.pathname.endsWith("/pr") && request.method === "GET") {
+      return this.#prStatus();
+    }
+
+    if (url.pathname.endsWith("/pr") && post) {
+      return this.#prAction(request);
     }
 
     if (url.pathname.endsWith("/model") && request.method === "PUT") {

@@ -17,12 +17,14 @@ import type { SkillSource } from "./skills.ts";
 import {
   Changes,
   LiveFrame,
+  PrAnswer,
   PreviewLink,
   Receipt,
   SandboxStatus,
   SessionDebug,
   Uploaded,
 } from "./session.ts";
+import type { AttachRequest, PrAction } from "./session.ts";
 
 export type Origin = {
   readonly base: string;
@@ -54,6 +56,8 @@ const changesOf = Schema.decodeUnknownOption(Schema.fromJsonString(Changes));
 const previewLinkOf = Schema.decodeUnknownOption(Schema.fromJsonString(PreviewLink));
 
 const sandboxOf = Schema.decodeUnknownOption(Schema.fromJsonString(SandboxStatus));
+
+const prAnswerOf = Schema.decodeUnknownOption(Schema.fromJsonString(PrAnswer));
 
 const debugOf = Schema.decodeUnknownOption(Schema.fromJsonString(SessionDebug));
 
@@ -234,6 +238,22 @@ export const sandboxAction = async (endpoint: Endpoint, action: "stop" | "restar
 
   return answered(response, sandboxOf, "Sandbox");
 };
+
+export const prStatus = async (endpoint: Endpoint) => {
+  const response = await fetch(sessionUrl(endpoint, "pr"), {
+    headers: { ...endpoint.headers, accept: "application/json" },
+    credentials: "same-origin",
+    cache: "no-store",
+  });
+
+  return answered(response, prAnswerOf, "PR");
+};
+
+export const prAction = (endpoint: Endpoint, action: PrAction, key: string) =>
+  command(endpoint, sessionUrl(endpoint, "pr"), key, JSON.stringify(action), prAnswerOf);
+
+export const attachToPr = (endpoint: Endpoint, request: AttachRequest, key: string) =>
+  prAction(endpoint, { action: "attach", ...request }, key);
 
 export const sessionDebug = async (endpoint: Endpoint) => {
   const response = await fetch(sessionUrl(endpoint, "debug"), {

@@ -108,3 +108,83 @@ export const SessionDebug = Schema.Struct({
 });
 
 export type SessionDebug = typeof SessionDebug.Type;
+
+export const PrState = Schema.Literals(["open", "draft", "merged", "closed"]);
+
+export const Mergeable = Schema.Literals(["mergeable", "conflicting", "unknown"]);
+
+export const ChecksRollup = Schema.Literals(["success", "pending", "failure", "none"]);
+
+export const PrCheck = Schema.Struct({
+  name: Schema.String,
+  status: Schema.String,
+  conclusion: Schema.NullOr(Schema.String),
+  url: Schema.NullOr(Schema.String),
+});
+
+export type PrCheck = typeof PrCheck.Type;
+
+export const PrThread = Schema.Struct({
+  id: Schema.String,
+  path: Schema.String,
+  line: Schema.NullOr(Schema.Number),
+  author: Schema.String,
+  body: Schema.String,
+  url: Schema.String,
+});
+
+export type PrThread = typeof PrThread.Type;
+
+export const PrStatus = Schema.Struct({
+  number: Schema.Number,
+  url: Schema.String,
+  title: Schema.String,
+  state: PrState,
+  headSha: Schema.String,
+  mergeable: Mergeable,
+  mergeStateStatus: Schema.String,
+  reviewDecision: Schema.NullOr(Schema.String),
+  checks: Schema.Array(PrCheck),
+  checksRollup: ChecksRollup,
+  threads: Schema.Array(PrThread),
+  updatedAt: Schema.String,
+});
+
+export type PrStatus = typeof PrStatus.Type;
+
+export const PrAnswer = Schema.Struct({
+  pr: Schema.NullOr(PrStatus),
+  note: Schema.optional(Schema.String),
+});
+
+export type PrAnswer = typeof PrAnswer.Type;
+
+export const AttachPlace = Schema.Literals(["comment", "body"]);
+
+export const MAX_ATTACH_FILES = 10;
+
+export const MAX_ATTACH_COMMENT = 10_000;
+
+export const AttachRequest = Schema.Struct({
+  files: Schema.Array(FileId).check(Schema.isMinLength(1), Schema.isMaxLength(MAX_ATTACH_FILES)),
+  comment: Schema.optional(Schema.String.check(Schema.isMaxLength(MAX_ATTACH_COMMENT))),
+  place: Schema.optional(AttachPlace),
+});
+
+export type AttachRequest = typeof AttachRequest.Type;
+
+export const PrAction = Schema.Union([
+  Schema.Struct({ action: Schema.Literal("ready") }),
+  Schema.Struct({
+    action: Schema.Literal("merge"),
+    confirm: Schema.Literal(true),
+    head: Schema.String.check(Schema.isPattern(/^[0-9a-f]{40}$/u)),
+  }),
+  Schema.Struct({
+    action: Schema.Literal("link"),
+    number: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 2_147_483_647 })),
+  }),
+  Schema.Struct({ action: Schema.Literal("attach"), ...AttachRequest.fields }),
+]);
+
+export type PrAction = typeof PrAction.Type;

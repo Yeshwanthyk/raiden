@@ -239,6 +239,33 @@ describe("GithubProxy", () => {
     expect([afterOld, await vault()]).toStrictEqual([["active"], ["refused"]]);
   });
 
+  it("answers PR calls without a token or a known session as 401, before any network", async () => {
+    await seed("proxy-pr-tokenless", null);
+
+    const answers = await Promise.all(
+      ["proxy-pr-tokenless", "proxy-pr-unknown"].map(async (session) =>
+        runInDurableObject(env.Session.getByName(session), async (_, state) => {
+          const proxy = state.exports.GithubProxy({ props: { session } });
+
+          return [
+            await proxy.pullStatus(7),
+            await proxy.markReady(7),
+            await proxy.mergePull(7, ONE),
+            await proxy.attach(7, { files: ["f1"] }),
+          ];
+        }),
+      ),
+    );
+
+    expect(answers.flat()).toStrictEqual(
+      Array.from({ length: 8 }, () => ({
+        ok: false,
+        status: 401,
+        message: "No GitHub token is set",
+      })),
+    );
+  });
+
   it("refuses a session Home doesn't know", async () => {
     const session = "proxy-unknown";
 

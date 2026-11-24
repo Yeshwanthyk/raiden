@@ -16,7 +16,7 @@ export { GithubProxy } from "./github/proxy.ts";
 export { WorkspaceProxy, WorkspaceServiceProxy } from "@cloudflare/computer";
 
 const SESSION_PATH =
-  /^\/api\/sessions\/([A-Za-z0-9_-]{1,64})\/(?:ping|live|messages|changes|ship|retry|model|sandbox|preview-link\/\d{1,5})$/u;
+  /^\/api\/sessions\/([A-Za-z0-9_-]{1,64})\/(?:ping|live|messages|changes|ship|pr|retry|model|sandbox|preview-link\/\d{1,5})$/u;
 
 const SESSION_DEBUG_PATH = /^\/api\/sessions\/([A-Za-z0-9_-]{1,64})\/debug$/u;
 

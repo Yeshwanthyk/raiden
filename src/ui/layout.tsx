@@ -6,6 +6,7 @@ import type { Group, Rows } from "../protocol/list.ts";
 import { Ui } from "../session/state.ts";
 import { CommandMenu } from "./command-menu.tsx";
 import { BrandMark, Icon, Spinner } from "./icon.tsx";
+import { ChecksDot, useKnownPr } from "./pr.tsx";
 import { seenRev, SessionsProvider, useSessions } from "./sessions.tsx";
 import { signedIn, useModels } from "./settings.tsx";
 import { useTheme } from "./theme.ts";
@@ -204,7 +205,9 @@ const SessionRow = ({
 
   const tone = slotToneOf(row, now);
 
-  const pr = Ui.guards.pr_open(row.ui);
+  const known = useKnownPr(row.id);
+
+  const pr = Ui.guards.pr_open(row.ui) || known !== undefined;
 
   const captain = row.kind === "captain";
 
@@ -229,9 +232,10 @@ const SessionRow = ({
         {captain ? <Icon name="bolt" size={11} className="captain-icon" /> : null}
         {row.title ?? firstLine(row.prompt)}
       </span>
-      <span className="slot" data-tone={tone}>
+      <span className="slot" data-tone={tone} data-pr={known?.state}>
         {pr ? <Icon name="branch" size={11} /> : null}
         {slotOf(row, now)}
+        {known === undefined ? null : <ChecksDot rollup={known.checksRollup} />}
       </span>
     </Link>
   );
