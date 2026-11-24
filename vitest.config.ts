@@ -39,6 +39,7 @@ export default defineConfig({
           name: "contract",
           setupFiles: ["src/session/git.setup.ts"],
           fsModuleCache: false,
+          setupFiles: ["./src/session/git.setup.ts"],
           include: ["src/**/*.test.ts"],
           exclude: ["src/**/fold*.test.ts", "src/session/exec.test.ts"],
         },

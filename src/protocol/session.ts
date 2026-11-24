@@ -108,7 +108,6 @@ export const SessionDebug = Schema.Struct({
 });
 
 export type SessionDebug = typeof SessionDebug.Type;
-
 export const PrState = Schema.Literals(["open", "draft", "merged", "closed"]);
 
 export const Mergeable = Schema.Literals(["mergeable", "conflicting", "unknown"]);
@@ -188,3 +187,21 @@ export const PrAction = Schema.Union([
 ]);
 
 export type PrAction = typeof PrAction.Type;
+
+export const SnapshotLine = Schema.Struct({
+  role: Schema.Literals(["user", "assistant", "tool"]),
+  text: Schema.String,
+  tool: Schema.optional(Schema.String),
+  output: Schema.optional(Schema.String),
+});
+
+export const Snapshot = Schema.Struct({
+  session: Schema.String,
+  ui: Ui,
+  busy: Schema.Boolean,
+  streaming: Schema.String,
+  failure: Schema.NullOr(Schema.String),
+  lines: Schema.Array(SnapshotLine),
+});
+
+export type Snapshot = typeof Snapshot.Type;

@@ -140,6 +140,20 @@ describe("Access", () => {
     }
   });
 
+  it("refuses an MCP request with no JWT and a cross-site one", async () => {
+    const vars = { ...PROD, MCP_ACCESS_AUD: "fedcba9876543210" };
+
+    expect((await fetchWith(vars, "/mcp", { method: "POST", body: "{}" })).status).toBe(401);
+
+    const response = await SELF.fetch(`${ORIGIN}/mcp`, {
+      method: "POST",
+      headers: { "Sec-Fetch-Site": "cross-site" },
+      body: "{}",
+    });
+
+    expect(response.status).toBe(403);
+  });
+
   it("refuses a cross-site write to the API", async () => {
     const response = await SELF.fetch(`${ORIGIN}/api/sessions/a/ping`, {
       method: "POST",

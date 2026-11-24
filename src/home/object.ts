@@ -47,6 +47,16 @@ import { openSkills, syncSkills } from "./skills.ts";
 import { openRunners } from "./runners.ts";
 import type { Down, ExecFrame } from "../runner/contract.ts";
 import { NoRunner, refuse } from "../runner/contract.ts";
+import {
+  addServer,
+  listServers,
+  openMcp,
+  removeServer,
+  sessionTools,
+  syncServer,
+  targetFor,
+} from "./mcp.ts";
+import { MCP_SERVERS_PATH } from "../protocol/mcp.ts";
 
 export const OWNER = "owner";
 
@@ -130,6 +140,7 @@ export class Home extends DurableObject<Env> {
 
   #runners = openRunners(this.ctx);
 
+  #mcp = openMcp(this.ctx.storage.sql);
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS projects (repo TEXT PRIMARY KEY)");
@@ -795,6 +806,34 @@ export class Home extends DurableObject<Env> {
     return Response.json({ text: this.#skills.instructions() });
   }
 
+  mcpTools() {
+    return sessionTools(this.#mcp);
+  }
+
+  mcpForProxy(server: string, tool: string) {
+    return targetFor(this.#mcp, this.#vault, server, tool);
+  }
+
+  async #mcpServers(request: Request, name: string | undefined, sync: boolean) {
+    if (name === undefined && request.method === "GET") {
+      return Response.json(listServers(this.#mcp, this.#vault));
+    }
+
+    if (name === undefined && request.method === "POST") {
+      return addServer(network, this.#mcp, this.#vault, await request.text());
+    }
+
+    if (name !== undefined && sync && request.method === "POST") {
+      return syncServer(network, this.#mcp, this.#vault, name);
+    }
+
+    if (name !== undefined && !sync && request.method === "DELETE") {
+      return removeServer(this.#mcp, this.#vault, name);
+    }
+
+    return Response.json({ error: "Not found." }, { status: 404 });
+  }
+
   title(id: string, title: string) {
     const written = this.ctx.storage.sql.exec(
       "UPDATE sessions SET title = ? WHERE id = ? AND title IS NULL",
@@ -890,6 +929,12 @@ export class Home extends DurableObject<Env> {
 
     if (pathname === "/api/instructions" && request.method === "PUT") {
       return this.#saveInstructions(request);
+    }
+
+    const mcpServers = MCP_SERVERS_PATH.exec(pathname);
+
+    if (mcpServers !== null) {
+      return this.#mcpServers(request, mcpServers[1], mcpServers[2] !== undefined);
     }
 
     if (pathname === SECRETS_SCAN && request.method === "POST") {

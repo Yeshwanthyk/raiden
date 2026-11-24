@@ -6,12 +6,15 @@ export const ASSERTION = "Cf-Access-Jwt-Assertion";
 export const AccessVars = Schema.Struct({
   ACCESS_TEAM_DOMAIN: Schema.optionalKey(Schema.String),
   ACCESS_AUD: Schema.optionalKey(Schema.String),
+  MCP_ACCESS_AUD: Schema.optionalKey(Schema.String),
   ACCESS_EMAILS: Schema.optionalKey(Schema.String),
   RAIDEN_DEV: Schema.optionalKey(Schema.String),
   RAIDEN_DEV_EMAIL: Schema.optionalKey(Schema.String),
 });
 
 export type AccessVars = typeof AccessVars.Type;
+
+export const MCP_PATH = "/mcp";
 
 export const StageVars = Schema.Struct({
   RAIDEN_DEV: Schema.optionalKey(Schema.String),

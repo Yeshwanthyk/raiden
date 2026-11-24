@@ -1,21 +1,27 @@
 import { Link } from "@tanstack/react-router";
-import { Predicate } from "effect";
+import { Option, Predicate, Schema } from "effect";
 import { useCallback, useEffect, useState } from "react";
 import type { Origin } from "../protocol/client.ts";
 import {
+  addMcpServer,
   beginChatgpt,
   dropKey,
   forgetChatgpt,
   listRunners,
+  mcpServers,
   modelsStatus,
   newRunnerCode,
   readInstructions,
   revokeRunner,
+  removeMcpServer,
   saveInstructions,
   skillsStatus,
   storeKey,
+  syncMcpServer,
   syncSkills,
 } from "../protocol/client.ts";
+import { McpServerName, serverUrl } from "../protocol/mcp.ts";
+import type { McpServer, McpServers } from "../protocol/mcp.ts";
 import { INSTRUCTIONS_BYTES } from "../protocol/skills.ts";
 import type { NewCode, RunnerView } from "../runner/contract.ts";
 import type { SkillSource, SkillsStatus } from "../protocol/skills.ts";
@@ -838,6 +844,215 @@ const Runners = () => {
   );
 };
 
+const isName = Schema.is(McpServerName);
+
+const messageOf = Schema.decodeUnknownOption(Schema.Struct({ message: Schema.String }));
+
+const reasonOf = <E,>(error: E) =>
+  Option.match(messageOf(error), { onNone: () => String(error), onSome: (said) => said.message });
+
+export const mcpDetail = (server: McpServer) =>
+  [
+    `${server.tools.length} ${server.tools.length === 1 ? "tool" : "tools"}`,
+    server.hasToken ? "token saved" : "no token",
+    server.url,
+  ].join(" · ");
+
+export const mcpReady = (name: string, url: string) =>
+  isName(name.trim()) && Option.isSome(serverUrl(url.trim()));
+
+const useMcp = () => {
+  const [status, setStatus] = useState<McpServers>();
+
+  const [error, setError] = useState<string>();
+
+  const run = useCallback(async (request: Promise<McpServers>) => {
+    try {
+      setStatus(await request);
+      setError(undefined);
+    } catch (error_) {
+      setError(reasonOf(error_));
+    }
+  }, []);
+
+  useEffect(() => {
+    let current = true;
+
+    const load = async () => {
+      try {
+        const next = await mcpServers(origin());
+
+        if (current) {
+          setStatus(next);
+        }
+      } catch (error_) {
+        if (current) {
+          setError(reasonOf(error_));
+        }
+      }
+    };
+
+    void load();
+
+    return () => {
+      current = false;
+    };
+  }, []);
+
+  return { status, error, run };
+};
+
+const McpRow = ({
+  server,
+  run,
+}: {
+  server: McpServer;
+  run: (request: Promise<McpServers>) => Promise<void>;
+}) => {
+  const [busy, setBusy] = useState(false);
+
+  const act = (request: () => Promise<McpServers>) => {
+    setBusy(true);
+    void run(request()).finally(() => setBusy(false));
+  };
+
+  return (
+    <div className="settings-row" data-mcp-server={server.name}>
+      <div className="settings-text">
+        <span className="settings-title">{server.name}</span>
+        <span className="quiet">{mcpDetail(server)}</span>
+        {server.error === null ? null : (
+          <span className="quiet mcp-error" data-mcp-error>
+            {server.error}
+          </span>
+        )}
+      </div>
+      <div className="settings-control mcp-actions">
+        <button
+          type="button"
+          className="state-button pressable"
+          disabled={busy}
+          onClick={() => act(async () => syncMcpServer(origin(), server.name))}
+        >
+          {busy ? <Spinner size={12} /> : null}
+          Refresh
+        </button>
+        <button
+          type="button"
+          className="state-button pressable"
+          disabled={busy}
+          onClick={() => act(async () => removeMcpServer(origin(), server.name))}
+        >
+          Remove
+        </button>
+      </div>
+    </div>
+  );
+};
+
+const McpAdd = ({ run }: { run: (request: Promise<McpServers>) => Promise<void> }) => {
+  const [name, setName] = useState("");
+
+  const [url, setUrl] = useState("");
+
+  const [token, setToken] = useState("");
+
+  const [adding, setAdding] = useState(false);
+
+  return (
+    <div className="settings-row skills-source">
+      <div className="settings-text">
+        <span className="settings-title">Add a server</span>
+        <span className="quiet">
+          raiden lists its tools before saving. Sessions see them as mcp__name__tool.
+        </span>
+      </div>
+      <form
+        className="key-form skills-form"
+        onSubmit={(event) => {
+          event.preventDefault();
+          setAdding(true);
+
+          const trimmed = token.trim();
+
+          void run(
+            addMcpServer(origin(), {
+              name: name.trim(),
+              url: url.trim(),
+              token: trimmed === "" ? undefined : trimmed,
+            }),
+          )
+            .then(() => {
+              setToken("");
+            })
+            .finally(() => setAdding(false));
+        }}
+      >
+        <input
+          aria-label="MCP server name"
+          placeholder="name"
+          spellCheck={false}
+          autoCapitalize="off"
+          value={name}
+          onChange={(event) => setName(event.target.value)}
+        />
+        <input
+          className="skills-repo"
+          aria-label="MCP server URL"
+          placeholder="https://example.com/mcp"
+          spellCheck={false}
+          autoCapitalize="off"
+          value={url}
+          onChange={(event) => setUrl(event.target.value)}
+        />
+        <input
+          type="password"
+          aria-label="MCP server token"
+          placeholder="Token (optional)"
+          autoComplete="off"
+          value={token}
+          onChange={(event) => setToken(event.target.value)}
+        />
+        <button
+          type="submit"
+          className="state-button pressable"
+          data-mcp-add
+          disabled={adding || !mcpReady(name, url)}
+        >
+          {adding ? <Spinner size={12} /> : null}
+          {adding ? "Connecting" : "Add"}
+        </button>
+      </form>
+    </div>
+  );
+};
+
+const Mcp = () => {
+  const { status, error, run } = useMcp();
+
+  return (
+    <section className="settings-section" aria-label="MCP servers">
+      <h2 className="settings-heading">MCP servers</h2>
+      {error === undefined ? null : (
+        <div className="notice" data-tone="error" data-mcp-refused>
+          <Icon name="alert" size={14} />
+          <span>{error}</span>
+        </div>
+      )}
+      <div className="settings-card">
+        {status === undefined ? (
+          <div className="settings-row">
+            <span className="quiet">Loading…</span>
+          </div>
+        ) : (
+          status.servers.map((server) => <McpRow key={server.name} server={server} run={run} />)
+        )}
+        <McpAdd run={run} />
+      </div>
+    </section>
+  );
+};
+
 const APPEARANCES: ReadonlyArray<{ readonly id: Appearance; readonly label: string }> = [
   { id: "system", label: "System" },
   { id: "light", label: "Light" },
@@ -930,6 +1145,7 @@ export const Settings = () => {
         {skills.instructions === undefined ? null : (
           <Instructions saved={skills.instructions} save={skills.save} />
         )}
+        <Mcp />
       </main>
     </div>
   );

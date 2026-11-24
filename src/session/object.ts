@@ -39,7 +39,13 @@ import {
 import { providers } from "../providers/catalog.ts";
 import { chatgptFrom } from "../providers/egress.ts";
 import { DEFAULT_MODEL, ModelChoice, nameOf, offered, unlocked } from "../providers/contract.ts";
-import type { Changes, FrameOps, SandboxStatus, SessionDebug } from "../protocol/session.ts";
+import type {
+  Changes,
+  FrameOps,
+  SandboxStatus,
+  SessionDebug,
+  Snapshot,
+} from "../protocol/session.ts";
 import type { Down, ExecFrame } from "../runner/contract.ts";
 import { decide, fold, owed, publish, reconcile, view } from "./fold.ts";
 import { copyTree, importEntries, readEntries } from "./fork.ts";
@@ -63,6 +69,7 @@ import {
 import { createSkillSections, createSkillTool } from "./skills.ts";
 import type { SkillHost } from "./skills.ts";
 import { createSubagentTools } from "./subagents.ts";
+import { createMcpTools } from "./mcp.ts";
 import type { SubagentSummary } from "./subagents.ts";
 import { createWorkspaceTools, openWorkspace } from "./workspace.ts";
 import { runnerBox } from "./runner.ts";
@@ -204,6 +211,8 @@ const receipt = (key: string, decision: Decision) =>
       );
 
 type Live = { readonly watch: ConversationWatch; rev: number };
+
+const OUTPUT_CLIP = 2000;
 
 export class Session extends withWorkspaceContainer(class extends DurableObject<Env> {}) {
   #ai = createAI({ binding: this.env.AI });
@@ -442,7 +451,28 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
     this.#lifecycle.use(this.#harness);
   }
 
+  async #mcp() {
+    const session = this.ctx.id.name ?? "";
+
+    const tools = await this.env.Home.getByName(OWNER)
+      .mcpTools()
+      .catch(() => null);
+
+    if (tools === null) {
+      return;
+    }
+
+    this.#registry.install({
+      name: "mcp",
+      tools: createMcpTools(tools, async (server, tool, args) =>
+        this.ctx.exports.McpProxy({ props: { session } }).call(server, tool, args),
+      ),
+    });
+  }
+
   async onStart() {
+    await this.#mcp();
+
     for (const socket of this.ctx.getWebSockets()) {
       if (!this.#views.has(socket)) {
         this.#attach(socket, await this.#harness.session().watch());
@@ -949,6 +979,8 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
       this.#publish();
     }
 
+    await this.#mcp();
+
     const submitted = await this.#harness
       .session()
       .submit(text, { operationId: key })
@@ -1001,6 +1033,8 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
     if (Decision.guards.refuse(decision)) {
       return { accepted: false };
     }
+
+    await this.#mcp();
 
     const submitted = await this.#harness
       .session()
@@ -1132,6 +1166,8 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
       await this.#inspect();
     } else if (job === "drain" && Phase.guards.ready(phase) && phase.prompt !== undefined) {
       const { operationId, text } = phase.prompt;
+
+      await this.#mcp();
 
       await this.#harness.session().submit(text, { operationId });
       this.#log.append([Event.cases.drained.make({ operationId })], "drain");
@@ -1433,6 +1469,8 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
       return refuse(input.reason, input.status);
     }
 
+    await this.#mcp();
+
     const submitted = await this.#harness
       .session()
       .submit(input.input, { operationId: key.value })
@@ -1717,6 +1755,32 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
     return Response.json({ ok: true });
   }
 
+  async #snapshot() {
+    const model =
+      this.#model ??
+      (await (async () => {
+        const watch = await this.#harness.session().watch();
+
+        await watch.stop();
+
+        return Option.getOrUndefined(transcript(watch.value));
+      })());
+
+    return Response.json({
+      session: this.ctx.id.name ?? "",
+      ui: view(this.#log.state(), this.#observed()),
+      busy: model?.busy ?? false,
+      streaming: model?.streaming ?? "",
+      failure: model?.failure ?? null,
+      lines: (model?.lines ?? []).map((line) => ({
+        role: line.role,
+        text: line.text,
+        tool: line.tool?.name,
+        output: line.tool?.output.slice(0, OUTPUT_CLIP),
+      })),
+    } satisfies Snapshot);
+  }
+
   #debug() {
     const state = this.#log.state();
 
@@ -1796,6 +1860,10 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
 
     if (url.pathname.endsWith("/changes") && request.method === "GET") {
       return this.#changes();
+    }
+
+    if (url.pathname.endsWith("/snapshot") && request.method === "GET") {
+      return this.#snapshot();
     }
 
     if (url.pathname.endsWith("/ping") && post) {

@@ -3444,7 +3444,6 @@ kbd {
     translate: none !important;
   }
 }
-
 .pr-pill[data-pr="open"] {
   color: var(--done);
   background: color-mix(in srgb, var(--done) 12%, transparent);
@@ -3774,4 +3773,12 @@ kbd {
   align-items: center;
   gap: 8px;
   font-size: 12.5px;
+}
+
+.mcp-actions {
+  gap: 6px;
+}
+
+.mcp-error {
+  color: var(--danger);
 }

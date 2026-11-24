@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { DEFAULT_SOURCE, INSTRUCTIONS_BYTES } from "../protocol/skills.ts";
 import type { SkillsStatus } from "../protocol/skills.ts";
-import { ago, instructionsState, skillsState } from "./settings.tsx";
+import { ago, instructionsState, mcpDetail, mcpReady, skillsState } from "./settings.tsx";
 
 const NOW = Date.UTC(2026, 0, 2, 12);
 
@@ -40,5 +40,32 @@ describe("instructions section state", () => {
     expect(instructionsState("new", "old", true)).toBe("saving");
     expect(instructionsState("é".repeat(INSTRUCTIONS_BYTES / 2 + 1), "", false)).toBe("over");
     expect(instructionsState("é".repeat(INSTRUCTIONS_BYTES / 2), "", false)).toBe("dirty");
+  });
+});
+
+describe("MCP servers section", () => {
+  it("summarises a server's tools and token", () => {
+    const server = {
+      name: "docs",
+      url: "https://docs.example/mcp",
+      tools: [{ name: "search", description: "Search the docs." }],
+      error: null,
+      updated: NOW,
+      hasToken: true,
+    };
+
+    expect(mcpDetail(server)).toBe("1 tool · token saved · https://docs.example/mcp");
+    expect(mcpDetail({ ...server, tools: [], hasToken: false })).toBe(
+      "0 tools · no token · https://docs.example/mcp",
+    );
+  });
+
+  it("is ready to add only with a valid name and a safe URL", () => {
+    expect(mcpReady("docs", "https://docs.example/mcp")).toBe(true);
+    expect(mcpReady("local", "http://localhost:8787/mcp")).toBe(true);
+    expect(mcpReady("Docs", "https://docs.example/mcp")).toBe(false);
+    expect(mcpReady("docs", "http://docs.example/mcp")).toBe(false);
+    expect(mcpReady("docs", "https://user:pass@docs.example/mcp")).toBe(false);
+    expect(mcpReady("", "https://docs.example/mcp")).toBe(false);
   });
 });

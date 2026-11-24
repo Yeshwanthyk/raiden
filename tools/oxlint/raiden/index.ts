@@ -195,39 +195,46 @@ const pureFold = rule("The fold is pure", (context) => {
   };
 });
 
-const PROXY_TOKEN = "tokenForProxy";
+const PROXY_TOKENS = new Map([
+  [
+    "tokenForProxy",
+    "tokenForProxy hands out the GitHub token. Only src/github/proxy.ts calls it; a Session reaches GitHub through the GithubProxy binding.",
+  ],
+  [
+    "mcpForProxy",
+    "mcpForProxy hands out an MCP server's token. Only src/mcp/proxy.ts calls it; a Session reaches MCP servers through the McpProxy binding.",
+  ],
+]);
 
-const noProxyToken = rule("Only the GitHub proxy reads the vault token", (context) => {
-  const message = `${PROXY_TOKEN} hands out the GitHub token. Only src/github/proxy.ts calls it; a Session reaches GitHub through the GithubProxy binding.`;
+const noProxyToken = rule("Only the proxies read vault tokens", (context) => ({
+  MemberExpression(node) {
+    const name = node.computed
+      ? node.property.type === "Literal"
+        ? String(node.property.value)
+        : undefined
+      : node.property.type === "Identifier"
+        ? node.property.name
+        : undefined;
 
-  return {
-    MemberExpression(node) {
-      const name = node.computed
-        ? node.property.type === "Literal"
-          ? node.property.value
-          : undefined
-        : node.property.type === "Identifier"
-          ? node.property.name
+    const message = name === undefined ? undefined : PROXY_TOKENS.get(name);
+
+    if (message !== undefined) {
+      context.report({ node, message });
+    }
+  },
+  ObjectPattern(node) {
+    for (const property of node.properties) {
+      const message =
+        property.type === "Property" && !property.computed && property.key.type === "Identifier"
+          ? PROXY_TOKENS.get(property.key.name)
           : undefined;
 
-      if (name === PROXY_TOKEN) {
-        context.report({ node, message });
+      if (message !== undefined) {
+        context.report({ node: property, message });
       }
-    },
-    ObjectPattern(node) {
-      for (const property of node.properties) {
-        if (
-          property.type === "Property" &&
-          !property.computed &&
-          property.key.type === "Identifier" &&
-          property.key.name === PROXY_TOKEN
-        ) {
-          context.report({ node: property, message });
-        }
-      }
-    },
-  };
-});
+    }
+  },
+}));
 
 const SUPPRESSION =
   /^(?:(?:eslint|oxlint)-(?:disable|enable)(?:-next-line|-line)?(?:\s|$)|@ts-(?:expect-error|ignore|nocheck)(?:\s|$)|(?:c8|v8|istanbul)\s+ignore\b|nosemgrep(?:\s|:|$))/iu;
