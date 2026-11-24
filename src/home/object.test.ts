@@ -550,6 +550,27 @@ describe("Home", () => {
     await home().publish("settle-1", { rev: 1, ui: Ui.cases.running_turn.make({}) });
     expect((await rowIn("settle-1"))?.settled).toBe(false);
 
+    const resettled = await SELF.fetch(`${ORIGIN}/api/sessions/settle-1/settle`, {
+      method: "POST",
+    });
+
+    expect(resettled.status).toBe(200);
+    expect((await rowIn("settle-1"))?.settled).toBe(true);
+
+    const unsettled = await SELF.fetch(`${ORIGIN}/api/sessions/settle-1/unsettle`, {
+      method: "POST",
+    });
+
+    expect(unsettled.status).toBe(200);
+    expect((await rowIn("settle-1"))?.settled).toBe(false);
+
+    const crossSite = await SELF.fetch(`${ORIGIN}/api/sessions/settle-1/settle`, {
+      method: "POST",
+      headers: { "Sec-Fetch-Site": "cross-site" },
+    });
+
+    expect(crossSite.status).toBe(403);
+
     const missing = await SELF.fetch(`${ORIGIN}/api/sessions/missing-session/settle`, {
       method: "POST",
     });

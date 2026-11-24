@@ -4,6 +4,9 @@ import { Option } from "effect";
 import { describe, expect, it } from "vitest";
 import { decodeFrame } from "../protocol/client.ts";
 import { READ_ONLY } from "./object.ts";
+import { AgentDoc } from "../providers/contract.ts";
+import { decodeFrame } from "../protocol/client.ts";
+import { LiveFrame } from "../protocol/session.ts";
 import { Event } from "./state.ts";
 import { openWorkspace, ROOT } from "./workspace.ts";
 
@@ -256,5 +259,163 @@ describe("Session", () => {
     const response = await SELF.fetch(`${ORIGIN}/api/sessions/delta/live`);
 
     expect(response.status).toBe(426);
+  });
+
+  it("applies the initial model on begin and never overwrites a later model change on retry", async () => {
+    const first = await env.Session.getByName("model-init").begin(
+      "acme/web",
+      "Hello",
+      "init-key-1",
+      undefined,
+      { provider: "cloudflare", model: "@cf/zai-org/glm-5.3" },
+    );
+
+    expect(first.accepted).toBe(true);
+
+    const readModel = async (id: string) => {
+      const response = await SELF.fetch(`${ORIGIN}/api/sessions/${id}/live`, {
+        headers: { Upgrade: "websocket" },
+      });
+
+      const socket = response.webSocket;
+
+      expect(response.status).toBe(101);
+
+      if (!socket) {
+        throw new Error("Session answered without a WebSocket.");
+      }
+
+      const firstFrame = new Promise<string>((resolve) => {
+        socket.addEventListener("message", (event) => resolve(String(event.data)), { once: true });
+      });
+
+      socket.accept();
+
+      const raw = await firstFrame;
+
+      socket.close();
+
+      const frame = decodeFrame(raw);
+
+      if (Option.isNone(frame) || !LiveFrame.guards.snapshot(frame.value)) {
+        return undefined;
+      }
+
+      const docs = Schema.decodeUnknownOption(
+        Schema.Struct({ docs: Schema.Struct({ "pi.agent": Schema.optional(AgentDoc) }) }),
+      )(frame.value.view);
+
+      return Option.isSome(docs) ? docs.value.docs["pi.agent"]?.model : undefined;
+    };
+
+    expect(await readModel("model-init")).toStrictEqual({
+      provider: "cloudflare",
+      modelId: "@cf/zai-org/glm-5.3",
+    });
+
+    const switched = await SELF.fetch(`${ORIGIN}/api/sessions/model-init/model`, {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ provider: "cloudflare", model: "@cf/qwen/qwen3.8-27b" }),
+    });
+
+    expect(switched.status).toBe(200);
+
+    const retry = await env.Session.getByName("model-init").begin(
+      "acme/web",
+      "Hello",
+      "init-key-1",
+      undefined,
+      { provider: "cloudflare", model: "@cf/zai-org/glm-5.3" },
+    );
+
+    expect(retry.accepted).toBe(false);
+    expect(await readModel("model-init")).toStrictEqual({
+      provider: "cloudflare",
+      modelId: "@cf/qwen/qwen3.8-27b",
+    });
+  });
+
+  it("accepts POST /interrupt cleanly on a session", async () => {
+    await ready("interrupt-1");
+
+    const response = await SELF.fetch(`${ORIGIN}/api/sessions/interrupt-1/interrupt`, {
+      method: "POST",
+    });
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toStrictEqual({ ok: true });
+  });
+});
+
+type PrBody = Readonly<Record<string, string | number | boolean | ReadonlyArray<string>>>;
+
+const prRoute = (session: string, init?: RequestInit) =>
+  SELF.fetch(`${ORIGIN}/api/sessions/${session}/pr`, init);
+
+const act = (session: string, body: PrBody, key?: string) =>
+  prRoute(session, {
+    method: "POST",
+    headers: key === undefined ? {} : { "idempotency-key": key },
+    body: JSON.stringify(body),
+  });
+
+describe("Session PR routes", () => {
+  it("answers no PR for a ready session that has not linked one", async () => {
+    await ready("pr-none");
+
+    expect(await said(await prRoute("pr-none"))).toStrictEqual({ status: 200, body: { pr: null } });
+  });
+
+  it("refuses an action without a key or with a malformed body", async () => {
+    await ready("pr-malformed");
+
+    const keyless = await act("pr-malformed", { action: "ready" });
+    const unconfirmed = await act("pr-malformed", { action: "merge", head: "a".repeat(40) }, "m1");
+
+    const shortHead = await act(
+      "pr-malformed",
+      { action: "merge", confirm: true, head: "abc" },
+      "m2",
+    );
+
+    const tooMany = await act(
+      "pr-malformed",
+      {
+        action: "attach",
+        files: Array.from({ length: 11 }, (_, index) => index.toString(16).repeat(32)),
+      },
+      "a1",
+    );
+
+    expect([keyless, unconfirmed, shortHead, tooMany].map((answer) => answer.status)).toStrictEqual(
+      [400, 400, 400, 400],
+    );
+  });
+
+  it("refuses ready, merge and attach until a PR is linked", async () => {
+    await ready("pr-unlinked");
+
+    const answers = [
+      await act("pr-unlinked", { action: "ready" }, "r1"),
+      await act("pr-unlinked", { action: "merge", confirm: true, head: "a".repeat(40) }, "m1"),
+      await act("pr-unlinked", { action: "attach", files: ["0".repeat(32)] }, "a1"),
+    ];
+
+    for (const answer of answers) {
+      expect(await said(answer)).toStrictEqual({ status: 409, body: { error: "no_pr" } });
+    }
+  });
+
+  it("links nothing when GitHub can't be reached with a token", async () => {
+    await ready("pr-tokenless");
+
+    const linked = await act("pr-tokenless", { action: "link", number: 7 }, "l1");
+
+    expect(linked.status).toBe(401);
+    expect(await said(await prRoute("pr-tokenless"))).toStrictEqual({
+      status: 200,
+      body: { pr: null },
+    });
   });
 });

@@ -101,6 +101,20 @@ const ship = (key: string) => Command.cases.ship.make({ key });
 const committed = (key: string) => Event.cases.ship_committed.make({ key, head: "h2" });
 const pr = { number: 12, url: "https://github.com/acme/app/pull/12", head: "h2" };
 const opened = (key: string) => Event.cases.ship_opened.make({ key, pr });
+
+const linkedPr = (number: number) => ({
+  number,
+  url: `https://github.com/acme/app/pull/${number}`,
+  head: "h3",
+});
+
+const link = (key: string, number = 34) =>
+  Command.cases.link_pr.make({ key, pr: linkedPr(number) });
+
+const linked = (key: string, number = 34) =>
+  Event.cases.pr_linked.make({ key, pr: linkedPr(number) });
+
+const prAction = Command.cases.pr.make({});
 const pull = (key: string) => Command.cases.pull.make({ key, machine: "mbp" });
 const pulledAt = (key: string) => Event.cases.pulled.make({ key, head: "h2" });
 
@@ -714,6 +728,25 @@ describe("session scenarios", () => {
     );
   });
 
+  it("links a PR once, never while a ship holds the lock, and gates PR actions on it", () => {
+    const { state, uis } = play(ready, [
+      cmd(prAction, "refuse:no_pr", answered),
+      cmd(link("l1"), "append", answered),
+      cmd(link("l1"), "duplicate", answered),
+      cmd(link("l2"), "duplicate", answered),
+      cmd(prAction, "go", answered),
+      cmd(ship("s1"), "append", changed),
+      cmd(link("l3", 35), "refuse:locked", changed),
+      cmd(prAction, "refuse:locked", changed),
+    ]);
+
+    expect(uis[1]).toStrictEqual(Ui.cases.pr_open.make({ number: 34 }));
+    expect(Phase.guards.ready(state.phase) && state.phase.pr?.number).toBe(34);
+    expect(decide(initial, idle, link("l4"))).toStrictEqual(
+      decide(initial, idle, Command.cases.ship.make({ key: "l4" })),
+    );
+  });
+
   it("reruns a commit found locked on wake before it reconciles", () => {
     const woken = play(ready, [cmd(ship("s1"), "append", changed), on(woke(false), changed)]).state;
     const recommitted = fold(woken, committed("s1"));
@@ -834,6 +867,15 @@ describe("out-of-phase events change nothing", () => {
       Event.cases.ship_failed.make({ key: "s2", reason: "error" }),
     ],
     ["pulled while locked", locked, pulledAt("p")],
+    ["pr_linked while committing", committing, linked("l9")],
+    ["pr_linked while pushing", pushing, linked("l9")],
+    ["pr_linked before clone", initial, linked("l9")],
+    ["pr_linked for the linked PR", fold(ready, linked("l1")), linked("l2")],
+    [
+      "pr_linked replayed after a relink",
+      fold(fold(ready, linked("l1")), linked("l2", 35)),
+      linked("l1"),
+    ],
     ["pulled while committing the pull", pulling, pulledAt("p1")],
     ["pulled for a PR ship", pushing, pulledAt("s1")],
     ["pulled for another pull", pullPushing, pulledAt("p2")],
@@ -926,6 +968,9 @@ const host: ReadonlyArray<Step> = [
   on(opened("s2")),
   on(Event.cases.ship_failed.make({ key: "s1", reason: "refused" })),
   on(Event.cases.ship_failed.make({ key: "s2", reason: "interrupted" })),
+  cmd(link("l1"), ""),
+  on(linked("l7", 36)),
+  cmd(prAction, ""),
   cmd(pull("p1"), ""),
   cmd(pull("p2"), ""),
   on(committed("p1")),

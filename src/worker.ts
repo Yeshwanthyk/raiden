@@ -18,7 +18,7 @@ export { Egress } from "./providers/egress.ts";
 export { WorkspaceProxy, WorkspaceServiceProxy } from "@cloudflare/computer";
 
 const SESSION_PATH =
-  /^\/api\/sessions\/([A-Za-z0-9_-]{1,64})\/(?:ping|live|messages|changes|ship|retry|model|sandbox|interrupt|preview-link\/\d{1,5})$/u;
+  /^\/api\/sessions\/([A-Za-z0-9_-]{1,64})\/(?:ping|live|messages|changes|ship|pr|retry|model|sandbox|interrupt|preview-link\/\d{1,5})$/u;
 
 const HOME_SESSION_PATH = /^\/api\/sessions\/([A-Za-z0-9_-]{1,64})\/(?:settle|unsettle)$/u;
 

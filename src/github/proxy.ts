@@ -2,7 +2,10 @@ import { WorkerEntrypoint } from "cloudflare:workers";
 import { Option, Schema } from "effect";
 import { OWNER } from "../home/object.ts";
 import { checkToken } from "../home/vault.ts";
+import type { AttachRequest } from "../protocol/session.ts";
 import type { ShipFailure } from "../session/state.ts";
+import { attach, markReady, mergePull, pullStatus } from "./pull.ts";
+import type { Failed, Target } from "./pull.ts";
 
 export type Login = { readonly repo: string | null; readonly token: string | null };
 
@@ -240,6 +243,8 @@ export const openPull = async (session: string, login: Login, request: PullReque
   });
 };
 
+const unbound = { ok: false, status: 404, message: "Not found" } satisfies Failed;
+
 export class GithubProxy extends WorkerEntrypoint<Env, Partial<{ session: string }>> {
   async #login(session: string) {
     return this.env.Home.getByName(OWNER).tokenForProxy(session);
@@ -271,5 +276,47 @@ export class GithubProxy extends WorkerEntrypoint<Env, Partial<{ session: string
     }
 
     return openPull(session, await this.#login(session), request);
+  }
+
+  async #target() {
+    const { session } = this.ctx.props;
+
+    if (session === undefined) {
+      return undefined;
+    }
+
+    const target = {
+      fetch: async (input, init) => fetch(input, init),
+      login: await this.#login(session),
+      branch: branchOf(session),
+    } satisfies Target;
+
+    return { session, target };
+  }
+
+  async pullStatus(number: number) {
+    const bound = await this.#target();
+
+    return bound === undefined ? unbound : pullStatus(bound.target, number);
+  }
+
+  async markReady(number: number) {
+    const bound = await this.#target();
+
+    return bound === undefined ? unbound : markReady(bound.target, number);
+  }
+
+  async mergePull(number: number, head: string) {
+    const bound = await this.#target();
+
+    return bound === undefined ? unbound : mergePull(bound.target, number, head);
+  }
+
+  async attach(number: number, request: AttachRequest) {
+    const bound = await this.#target();
+
+    return bound === undefined
+      ? unbound
+      : attach(bound.target, this.env.FILES, bound.session, number, request);
   }
 }
