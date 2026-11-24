@@ -2,10 +2,23 @@ import { useEffect, useState } from "react";
 import type { Endpoint } from "../protocol/client.ts";
 import { sandboxAction, sandboxStatus } from "../protocol/client.ts";
 import type { SandboxStatus } from "../protocol/session.ts";
-import { Icon, Spinner } from "./icon.tsx";
-import { usePopover } from "./popover.ts";
 
-type Chip = "off" | "on" | "changing";
+export type SandboxAction = "restart" | "stop";
+
+export type SandboxState = "running" | "on" | "off";
+
+export type SandboxControls = {
+  readonly state: SandboxState;
+  readonly changing: SandboxAction | undefined;
+  readonly disabled: boolean;
+  readonly act: (action: SandboxAction) => void;
+};
+
+export const SANDBOX_LABEL = {
+  running: "Command running",
+  on: "Awake",
+  off: "Asleep",
+} satisfies Record<SandboxState, string>;
 
 export const useSandbox = (endpoint: Endpoint, moment: string) => {
   const [status, setStatus] = useState<SandboxStatus>();
@@ -35,83 +48,44 @@ export const useSandbox = (endpoint: Endpoint, moment: string) => {
   return { status, setStatus };
 };
 
-export const SandboxChip = ({
+export const useSandboxActions = ({
   endpoint,
   status,
   running,
   onStatus,
-  onError,
+  onNote,
 }: {
   endpoint: Endpoint;
   status: SandboxStatus | undefined;
   running: boolean;
   onStatus: (status: SandboxStatus) => void;
-  onError: (message: string) => void;
+  onNote: (message: string | undefined) => void;
 }) => {
-  const { open, setOpen, rootRef, mounted, menu } = usePopover();
+  const [changing, setChanging] = useState<SandboxAction>();
 
-  const [changing, setChanging] = useState(false);
+  const disabled = running || changing !== undefined || status === undefined;
 
-  const awake = status?.running === true;
-
-  const chip: Chip = changing ? "changing" : awake ? "on" : "off";
-
-  const act = async (action: "stop" | "restart") => {
-    setOpen(false);
-    setChanging(true);
+  const change = async (action: SandboxAction) => {
+    setChanging(action);
+    onNote(undefined);
 
     try {
       onStatus(await sandboxAction(endpoint, action));
     } catch (error) {
-      onError(error instanceof Error ? error.message : String(error));
+      onNote(error instanceof Error ? error.message : String(error));
     } finally {
-      setChanging(false);
+      setChanging(undefined);
     }
   };
 
-  return (
-    <div className="model-picker" ref={rootRef}>
-      <button
-        type="button"
-        className="sandbox-chip pressable"
-        aria-haspopup="menu"
-        aria-expanded={open}
-        data-sandbox={chip}
-        title={
-          awake ? "Sandbox awake — click to sleep or restart" : "Sandbox asleep — click to resume"
-        }
-        onClick={() => setOpen((shown) => !shown)}
-      >
-        {chip === "changing" ? (
-          <Spinner size={11} />
-        ) : (
-          <span className="sandbox-mark" aria-hidden="true" />
-        )}
-        <span className="chip-label">{awake ? "Awake" : "Asleep"}</span>
-      </button>
-      {mounted ? (
-        <div className="model-menu" role="menu" {...menu}>
-          <div className="model-group-name">
-            <span>
-              {running ? "A command is running" : awake ? "Sandbox awake" : "Sandbox asleep"}
-            </span>
-          </div>
-          {(["restart", "stop"] as const).map((action) => (
-            <button
-              type="button"
-              role="menuitem"
-              key={action}
-              className="model-option"
-              data-action={action}
-              disabled={running || status === undefined}
-              onClick={() => void act(action)}
-            >
-              <Icon name={action === "restart" ? "refresh" : "stop"} size={13} />
-              <span>{action === "restart" ? "Restart" : "Stop"}</span>
-            </button>
-          ))}
-        </div>
-      ) : null}
-    </div>
-  );
+  return {
+    state: running ? "running" : status?.running === true ? "on" : "off",
+    changing,
+    disabled,
+    act: (action) => {
+      if (!disabled) {
+        void change(action);
+      }
+    },
+  } satisfies SandboxControls;
 };

@@ -2,21 +2,20 @@ import { Link, Outlet, useMatches, useParams } from "@tanstack/react-router";
 import { createContext, useCallback, useContext, useEffect, useState } from "react";
 import type { Row } from "../protocol/home.ts";
 import {
-  boxesFor,
+  captainSubtitle,
   captainsOf,
   childrenOf,
   crewOf,
   displayName,
-  firstLine,
   groups,
   orphaned,
   settledRoots,
 } from "../protocol/list.ts";
 import type { Boxes, Group, Rows } from "../protocol/list.ts";
 import { Ui } from "../session/state.ts";
-import { CaptainAvatar } from "./captain.tsx";
+import { CaptainAvatar, CaptainIdentityMenu } from "./captain.tsx";
 import { CommandMenu } from "./command-menu.tsx";
-import { BrandMark, DotGrid, Icon, Spinner } from "./icon.tsx";
+import { BrandMark, DotGrid, Icon } from "./icon.tsx";
 import { glide, usePresence, useReorder, useRevisions } from "./motion.tsx";
 import { usePopover } from "./popover.ts";
 import { ChecksDot, useKnownPr } from "./pr.tsx";
@@ -191,7 +190,7 @@ export const StatusMark = ({ mark }: { mark: Mark }) => {
       aria-label={mark}
       role="img"
     >
-      {mark === "working" ? <Spinner key="spin" size={13} /> : null}
+      {mark === "working" ? <DotGrid key="dots" size={12} tone="working" /> : null}
       {mark === "failed" || mark === "unseen" ? <span key={mark} className="dot" /> : null}
     </span>
   );
@@ -271,22 +270,22 @@ const SessionRow = ({
   );
 };
 
-const subtitleOf = (row: Row) => {
-  const said = firstLine(row.prompt) || "No messages yet";
+const subtitleOf = (row: Row, crew: ReadonlyArray<Row>, now: number) => {
+  const topic = captainSubtitle(row, crew) || "No messages yet";
 
   return Ui.match(row.ui, {
-    new: () => said,
-    cloning: () => "Getting the repository",
-    ready: () => said,
-    running_turn: () => said,
-    running_command: (running) => running.command,
-    settled: () => said,
+    new: () => (orphaned(row, now) ? "Not started" : topic),
+    cloning: () => "Cloning",
+    ready: () => topic,
+    running_turn: () => topic,
+    running_command: () => topic,
+    settled: () => topic,
     shipping: () => "Shipping",
     pr_open: (open) => `Pull request #${open.number}`,
     pulled: (pulled) => `Pulled to ${pulled.machine}`,
     resuming: () => "Resuming",
     error: (error) => FAILURES[error.cause],
-    deleted: () => said,
+    deleted: () => topic,
   });
 };
 
@@ -319,7 +318,7 @@ const CaptainSignal = ({
     return <StatusMark mark={mark} />;
   }
 
-  return active ? <DotGrid size={13} tone="working" /> : null;
+  return active ? <DotGrid size={12} tone="working" /> : null;
 };
 
 const CaptainRow = ({
@@ -354,7 +353,7 @@ const CaptainRow = ({
       onClick={onPick}
       {...rowData(row, mark)}
     >
-      <CaptainAvatar id={row.id} travels={travels} />
+      <CaptainAvatar id={row.id} avatar={row.avatar} travels={travels} />
       <span className="captain-text">
         <span className="captain-name">
           <span
@@ -366,7 +365,9 @@ const CaptainRow = ({
           </span>
           <Icon name="chevronRight" size={11} className="captain-chevron" />
         </span>
-        <span className="captain-sub">{subtitleOf(row)}</span>
+        <span className="captain-sub" title={captainSubtitle(row, crew)}>
+          {subtitleOf(row, crew, now)}
+        </span>
       </span>
       <span className="captain-side">
         <span className="captain-age tabular">{ago(row.updated, now)}</span>
@@ -421,13 +422,11 @@ const Children = ({
 const Fold = ({
   group,
   rows,
-  boxes,
   current,
   now,
 }: {
   group: Group;
   rows: Rows;
-  boxes: Boxes;
   current: string | undefined;
   now: number;
 }) => {
@@ -435,24 +434,12 @@ const Fold = ({
 
   const shown = all ? group.rows : group.rows.slice(0, SHOWN);
 
-  const projectBoxes = boxesFor(boxes, group.repo);
-
   return (
     <details className="fold-group" open data-repo={group.repo}>
       <summary className="fold-toggle" title={group.repo}>
         <Icon name="chevronRight" size={12} className="fold-chevron" />
         <span className="fold-name">{shortRepo(group.repo)}</span>
         <span className="fold-count">{group.rows.length}</span>
-        <Link
-          to="/b/new"
-          search={{ repo: group.repo }}
-          className="fold-new pressable"
-          aria-label={`New Box in ${group.repo}`}
-          title={`New shared Box in ${group.repo}`}
-          onClick={(event) => event.stopPropagation()}
-        >
-          <Icon name="columns" size={12} />
-        </Link>
         <Link
           to="/new"
           search={{ repo: group.repo }}
@@ -465,19 +452,6 @@ const Fold = ({
         </Link>
       </summary>
       <div className="fold-rows">
-        {projectBoxes.map((box) => (
-          <Link
-            key={box.id}
-            to="/b/$boxId"
-            params={{ boxId: box.id }}
-            className="session-row box-row pressable"
-            title={box.description || `${box.name} (${box.id})`}
-          >
-            <Icon name="columns" size={12} className="box-row-icon" />
-            <span className="title mono">{box.name}</span>
-            <span className="slot quiet tabular">:{box.port}</span>
-          </Link>
-        ))}
         {shown.map((row) => (
           <div key={row.id} className="session-branch">
             <SessionRow row={row} current={row.id === current} now={now} />
@@ -560,6 +534,39 @@ const SidebarMenu = ({
         </div>
       ) : null}
     </div>
+  );
+};
+
+const BoxesFold = ({ boxes }: { boxes: Boxes }) => {
+  const shown = [...boxes.values()].toSorted(
+    (a, b) => a.repo.localeCompare(b.repo) || a.name.localeCompare(b.name),
+  );
+
+  return (
+    <details className="fold-group boxes-group">
+      <summary className="fold-toggle">
+        <Icon name="chevronRight" size={12} className="fold-chevron" />
+        <span className="fold-name">Boxes</span>
+        <span className="fold-count">{shown.length}</span>
+      </summary>
+      <div className="fold-rows">
+        {shown.map((box) => (
+          <Link
+            key={box.id}
+            to="/b/$boxId"
+            params={{ boxId: box.id }}
+            className="session-row box-row pressable"
+            title={box.description || `${box.name} (${box.repo})`}
+          >
+            <Icon name="box" size={13} className="box-row-icon" />
+            <span className="title mono">{box.name}</span>
+            <span className="slot" title={box.repo}>
+              {shortRepo(box.repo)}
+            </span>
+          </Link>
+        ))}
+      </div>
+    </details>
   );
 };
 
@@ -677,14 +684,19 @@ const Sidebar = ({
           <div className="captain-list">
             {captains.map((captain) => (
               <div key={captain.id} className="session-branch" data-tier="captain">
-                <CaptainRow
-                  row={captain}
-                  crew={crewOf(sessions.rows, captain.id)}
-                  current={current}
-                  now={now}
-                  travels={captain.id === traveler}
-                  onPick={() => setTraveler(captain.id)}
-                />
+                <div className="captain-branch-head">
+                  <CaptainRow
+                    row={captain}
+                    crew={crewOf(sessions.rows, captain.id)}
+                    current={current}
+                    now={now}
+                    travels={captain.id === traveler}
+                    onPick={() => setTraveler(captain.id)}
+                  />
+                  <div className="captain-branch-edit desktop-only">
+                    <CaptainIdentityMenu row={captain} />
+                  </div>
+                </div>
                 <Children rows={sessions.rows} parent={captain.id} current={current} now={now} />
               </div>
             ))}
@@ -707,15 +719,9 @@ const Sidebar = ({
         ) : null}
         {folds.length === 0 ? null : <h3 className="sidebar-section">Threads</h3>}
         {folds.map((group) => (
-          <Fold
-            key={group.repo}
-            group={group}
-            rows={sessions.rows}
-            boxes={sessions.boxes}
-            current={current}
-            now={now}
-          />
+          <Fold key={group.repo} group={group} rows={sessions.rows} current={current} now={now} />
         ))}
+        {sessions.boxes.size > 0 ? <BoxesFold boxes={sessions.boxes} /> : null}
         {settled.length > 0 ? (
           <details className="fold-group settled-group">
             <summary className="fold-toggle">
@@ -738,21 +744,28 @@ const Sidebar = ({
           <BrandMark working={working} />
           <span>raiden</span>
         </Link>
-        {activeModels.length > 0 ? (
-          <Link to="/settings" className="sidebar-models" title={activeModels.join(" · ")}>
-            <span className="sidebar-models-dot" aria-hidden="true" />
-            <span className="sidebar-models-text">{activeModels.join(" · ")}</span>
+        <div className="sidebar-foot-actions">
+          <Link
+            to="/settings"
+            className="round-button sidebar-settings pressable"
+            aria-label="Settings"
+            title={activeModels.length > 0 ? `Settings · ${activeModels.join(" · ")}` : "Settings"}
+          >
+            <Icon name="settings" />
+            {activeModels.length > 0 ? (
+              <span className="sidebar-models-dot" aria-hidden="true" />
+            ) : null}
           </Link>
-        ) : null}
-        <button
-          type="button"
-          className="round-button pressable"
-          aria-label="Search"
-          title="Search (⌘K)"
-          onClick={onSearch}
-        >
-          <Icon name="search" />
-        </button>
+          <button
+            type="button"
+            className="round-button pressable"
+            aria-label="Search"
+            title="Search (⌘K)"
+            onClick={onSearch}
+          >
+            <Icon name="search" />
+          </button>
+        </div>
       </div>
     </aside>
   );

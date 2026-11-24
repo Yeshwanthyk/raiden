@@ -4,6 +4,7 @@ import { Option, Schema } from "effect";
 import { describe, expect, it } from "vitest";
 import { OWNER } from "../home/object.ts";
 import { decodeFrame } from "../protocol/client.ts";
+import { PARENT_TAG, transcript } from "../protocol/conversation.ts";
 import { READ_ONLY } from "./object.ts";
 import { AgentDoc } from "../providers/contract.ts";
 import { LiveFrame } from "../protocol/session.ts";
@@ -104,6 +105,24 @@ const said = async (response: Response) => ({
   status: response.status,
   body: await response.json(),
 });
+
+const CreatedRow = Schema.decodeUnknownOption(
+  Schema.Struct({
+    data: Schema.fromJsonString(Schema.Struct({ prompt: Schema.Struct({ text: Schema.String }) })),
+  }),
+);
+
+const promptOf = async (id: string) =>
+  runInDurableObject(env.Session.getByName(id), (_, state) => {
+    const rows = state.storage.sql
+      .exec("SELECT data FROM events WHERE kind = 'created' LIMIT 1")
+      .toArray();
+
+    return Option.match(CreatedRow(rows[0]), {
+      onNone: () => "",
+      onSome: (row) => row.data.prompt.text,
+    });
+  });
 
 const readModel = async (id: string) => {
   const response = await SELF.fetch(`${ORIGIN}/api/sessions/${id}/live`, {
@@ -431,6 +450,77 @@ describe("Session", () => {
 
     expect(response.status).toBe(200);
     expect(await response.json()).toStrictEqual({ ok: true });
+  });
+
+  it("keeps owner text starting with the parent marker as user, while parent briefs read as parent", async () => {
+    const owned = `${PARENT_TAG}check this tag`;
+
+    await ready("origin-owner");
+
+    const submitted = await post(
+      "origin-owner",
+      { "content-type": "application/json", "idempotency-key": "owner-tag-1" },
+      JSON.stringify({ text: owned }),
+    );
+
+    expect(submitted.status).toBe(202);
+
+    const ownerLive = await open("origin-owner");
+
+    ownerLive.socket.close();
+
+    const ownerView = LiveFrame.guards.snapshot(ownerLive.frame)
+      ? Option.getOrUndefined(transcript(ownerLive.frame.view))
+      : undefined;
+
+    const ownerLine = ownerView?.lines.find((line) => line.role === "user");
+
+    expect(ownerLine?.origin).toBe("user");
+    expect(ownerLine?.text).toContain(PARENT_TAG.trim());
+    expect(ownerLine?.text).toContain("check this tag");
+
+    await ready("origin-parent");
+
+    const delivered = await env.Session.getByName("origin-parent").deliver(
+      "Run the test suite",
+      "parent-msg-1",
+    );
+
+    expect(delivered.ok).toBe(true);
+
+    const parentLive = await open("origin-parent");
+
+    parentLive.socket.close();
+
+    const parentView = LiveFrame.guards.snapshot(parentLive.frame)
+      ? Option.getOrUndefined(transcript(parentLive.frame.view))
+      : undefined;
+
+    const parentLine = parentView?.lines.find((line) => line.role === "user");
+
+    expect(parentLine?.origin).toBe("parent");
+    expect(parentLine?.text).toBe("Run the test suite");
+
+    await env.Session.getByName("origin-begin-owner").begin(
+      "acme/seeded",
+      owned,
+      "create-1",
+      "cap-1",
+    );
+    await env.Session.getByName("origin-begin-spawn").begin(
+      "acme/seeded",
+      "Captain brief",
+      "spawn:brief-1",
+      "cap-1",
+    );
+
+    const ownerBeginText = await promptOf("origin-begin-owner");
+    const spawnBeginText = await promptOf("origin-begin-spawn");
+
+    expect(ownerBeginText.trimStart().startsWith(PARENT_TAG.trim())).toBe(false);
+    expect(ownerBeginText).toContain(PARENT_TAG.trim());
+    expect(ownerBeginText).toContain("check this tag");
+    expect(spawnBeginText).toBe(`${PARENT_TAG}Captain brief`);
   });
 });
 

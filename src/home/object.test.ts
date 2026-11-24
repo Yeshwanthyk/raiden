@@ -52,6 +52,9 @@ const listing = async () => {
   return body;
 };
 
+const patchIdentity = (id: string, body: { title?: string; avatar?: string | null }) =>
+  SELF.fetch(`${ORIGIN}/api/sessions/${id}`, { method: "PATCH", body: JSON.stringify(body) });
+
 const refusal = async (response: Response) => {
   const body: Refused = await response.json();
 
@@ -60,8 +63,8 @@ const refusal = async (response: Response) => {
 
 const rowIn = async (id: string) => (await listing()).sessions.find((row) => row.id === id);
 
-const seed = (id: string) =>
-  runInDurableObject(home(), (_, state) => {
+const seed = (id: string, stub = home()) =>
+  runInDurableObject(stub, (_, state) => {
     state.storage.sql.exec(
       "INSERT INTO sessions (id, repo, prompt, title, rev, ui, updated) VALUES (?, 'acme/seeded', 'Seeded', NULL, 0, ?, 0)",
       id,
@@ -261,6 +264,77 @@ describe("Home", () => {
       await home().publish("title-1", { rev: 1, ui: Ui.cases.settled.make({}) }),
     ).toMatchObject({ titled: true });
     list.socket.close();
+  });
+
+  it("broadcasts a rename that survives a late auto-title", async () => {
+    await seed("renamed");
+    const list = await listen();
+
+    expect((await patchIdentity("renamed", { title: "My name", avatar: "owl" })).status).toBe(200);
+    expect(await list.row((row) => row.id === "renamed")).toMatchObject({
+      title: "My name",
+      avatar: "owl",
+    });
+    expect(await home().title("renamed", "Late auto-title")).toBe(false);
+    expect(await rowIn("renamed")).toMatchObject({ title: "My name" });
+    list.socket.close();
+  });
+
+  it("refuses an avatar outside the portrait catalog", async () => {
+    await seed("invalid-avatar");
+
+    expect((await patchIdentity("invalid-avatar", { avatar: "unknown" })).status).toBe(400);
+    expect(await rowIn("invalid-avatar")).toMatchObject({ avatar: null });
+  });
+
+  it("loads a row from before summary and avatar existed", async () => {
+    const stub = env.Home.getByName("identity-legacy");
+
+    await seed("identity-legacy", stub);
+
+    await runInDurableObject(stub, (_, state) => {
+      state.storage.sql.exec("ALTER TABLE sessions DROP COLUMN summary");
+      state.storage.sql.exec("ALTER TABLE sessions DROP COLUMN avatar");
+    });
+    await evictDurableObject(stub);
+
+    const body: Listing = await (await stub.fetch(`${ORIGIN}/api/sessions`)).json();
+
+    expect(body.sessions.find((row) => row.id === "identity-legacy")).toMatchObject({
+      title: null,
+      summary: null,
+      avatar: null,
+    });
+  });
+
+  it("round-trips model preferences and refuses an unknown model", async () => {
+    const url = `${ORIGIN}/api/preferences`;
+    const put = (body: string) => SELF.fetch(url, { method: "PUT", body });
+
+    const prefs = {
+      captain: { provider: "chatgpt", model: "gpt-6.2-astra" },
+      thread: { provider: "anthropic", model: "claude-sonnet-5-5" },
+    };
+
+    expect((await put(JSON.stringify(prefs))).status).toBe(200);
+    expect(
+      (await put(JSON.stringify({ ...prefs, thread: { ...prefs.thread, model: "unknown" } })))
+        .status,
+    ).toBe(400);
+    expect(await (await SELF.fetch(url)).json()).toStrictEqual(prefs);
+  });
+
+  it("keeps the first settled Captain summary separate from the title", async () => {
+    await place("captain-summary", { kind: "captain", title: "My Captain" });
+    const id = "captain-summary";
+    const settled = Ui.cases.settled.make({});
+
+    expect(await rowIn(id)).toMatchObject({ title: "My Captain", summary: null });
+    await home().publish(id, { rev: 50, ui: Ui.cases.running_turn.make({}) }, "Not settled");
+    expect(await rowIn(id)).toMatchObject({ summary: null });
+    await home().publish(id, { rev: 51, ui: settled }, "First settled reply");
+    await home().publish(id, { rev: 52, ui: settled }, "Later reply");
+    expect(await rowIn(id)).toMatchObject({ title: "My Captain", summary: "First settled reply" });
   });
 
   it("pushes a new row to the list socket when a session is created", async () => {

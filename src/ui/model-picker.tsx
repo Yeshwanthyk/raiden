@@ -21,10 +21,12 @@ const short = (id: string) => id.split("/").at(-1) ?? id;
 export const ModelMenu = ({
   value,
   saving,
+  below = false,
   onChoose,
 }: {
   value: string;
   saving: boolean;
+  below?: boolean;
   onChoose: (choice: ModelChoice) => void;
 }) => {
   const { open, setOpen, rootRef, mounted, menu } = usePopover();
@@ -47,7 +49,7 @@ export const ModelMenu = ({
         <Icon name="chevronDown" size={11} />
       </button>
       {mounted ? (
-        <div className="model-menu" role="menu" {...menu}>
+        <div className="model-menu" role="menu" data-below={below || undefined} {...menu}>
           {OFFER.map((group) => {
             const locked = status !== undefined && !unlocked(status, group.provider);
 

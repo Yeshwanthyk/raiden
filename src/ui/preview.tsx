@@ -3,6 +3,7 @@ import type { Endpoint } from "../protocol/client.ts";
 import { previewLink, startPreview, stopPreview } from "../protocol/client.ts";
 import type { SandboxStatus, Server as ServerSchema } from "../protocol/session.ts";
 import { Icon, Spinner } from "./icon.tsx";
+import { Reveal } from "./motion.tsx";
 
 type Server = typeof ServerSchema.Type;
 
@@ -13,51 +14,138 @@ type Link =
 
 const SANDBOX = "allow-scripts allow-same-origin allow-forms allow-modals allow-popups";
 
-const Stopped = ({
-  server,
+const EXAMPLE = "pnpm dev --host 0.0.0.0 --port 5173";
+
+const servable = (port: string) =>
+  Number(port) >= 1024 && Number(port) <= 65_535 && Number(port) !== 8080;
+
+type Command = { readonly command: string; readonly port: number };
+
+type Custom = { readonly command: string; readonly port: string | undefined };
+
+const StartControls = ({
   starting,
-  onStartBox,
-  onStartServer,
+  defaultPort,
+  onStart,
 }: {
-  server: Server | undefined;
   starting: boolean;
-  onStartBox: () => void;
-  onStartServer?: (() => void) | undefined;
-}) => (
-  <div className="preview-stopped" data-state="stopped">
-    <div className="notice">Dev server stopped. Start the Box directly or ask raiden.</div>
-    <div className="preview-stopped-actions">
-      <button
-        type="button"
-        className="button pressable"
-        data-primary="true"
-        disabled={starting}
-        onClick={onStartBox}
-      >
-        {starting ? <Spinner size={12} /> : <Icon name="play" size={12} />}
-        <span>{starting ? "Starting Box…" : "Start Box"}</span>
-      </button>
-      {onStartServer === undefined ? null : (
-        <button type="button" className="button pressable" onClick={onStartServer}>
-          <Icon name="sparkles" size={12} />
-          <span>Ask raiden</span>
+  defaultPort: string;
+  onStart: (input?: Command) => void;
+}) => {
+  const [open, setOpen] = useState(false);
+
+  const [custom, setCustom] = useState<Custom>({ command: "", port: undefined });
+
+  const command = custom.command.trim();
+
+  const customPort = custom.port ?? defaultPort;
+
+  const runnable = !starting && command !== "" && servable(customPort);
+
+  return (
+    <>
+      <div className="preview-stopped-actions">
+        <button
+          type="button"
+          className="button pressable"
+          data-primary="true"
+          disabled={starting}
+          onClick={() => onStart()}
+        >
+          {starting ? <Spinner size={12} /> : <Icon name="play" size={12} />}
+          <span>{starting ? "Starting dev server…" : "Start dev server"}</span>
         </button>
-      )}
-    </div>
-    {server === undefined || server.tail.length === 0 ? null : <pre>{server.tail.join("\n")}</pre>}
-  </div>
-);
+        <button
+          type="button"
+          className="button pressable"
+          aria-expanded={open}
+          onClick={() => setOpen((shown) => !shown)}
+        >
+          <Icon name="terminal" size={12} />
+          <span>Custom command</span>
+        </button>
+      </div>
+      <Reveal open={open}>
+        <form
+          className="board-form preview-custom"
+          aria-label="Custom command"
+          onSubmit={(event) => {
+            event.preventDefault();
+
+            if (runnable) {
+              onStart({ command, port: Number(customPort) });
+            }
+          }}
+        >
+          <input
+            className="mono"
+            value={custom.command}
+            aria-label="Command"
+            placeholder={EXAMPLE}
+            maxLength={500}
+            autoComplete="off"
+            autoCapitalize="off"
+            spellCheck={false}
+            onChange={(event) => setCustom({ ...custom, command: event.target.value })}
+          />
+          <input
+            className="mono tabular"
+            inputMode="numeric"
+            value={customPort}
+            aria-label="Command port"
+            aria-invalid={!servable(customPort) || undefined}
+            title="A port from 1024 to 65535 other than 8080"
+            placeholder="5173"
+            onChange={(event) =>
+              setCustom({ ...custom, port: event.target.value.replaceAll(/\D/gu, "") })
+            }
+          />
+          <div className="board-form-actions">
+            <button
+              type="submit"
+              className="button pressable"
+              data-primary="true"
+              disabled={!runnable}
+            >
+              {starting ? <Spinner size={12} /> : <Icon name="play" size={12} />}
+              <span>Run</span>
+            </button>
+          </div>
+        </form>
+      </Reveal>
+    </>
+  );
+};
+
+type Idle = {
+  readonly state: "failed" | "stopped" | "none";
+  readonly text: string;
+  readonly tail: ReadonlyArray<string>;
+};
+
+const idleOf = (link: Link, server: Server | undefined, port: string) => {
+  if (link.state === "loading" || server?.state === "serving") {
+    return undefined;
+  }
+
+  const idle: Idle =
+    link.state === "failed"
+      ? { state: "failed", text: link.detail, tail: [] }
+      : server === undefined
+        ? { state: "none", text: `No server running on port ${port} yet.`, tail: [] }
+        : { state: "stopped", text: "Dev server stopped.", tail: server.tail };
+
+  return idle;
+};
 
 export const Preview = ({
   endpoint,
   servers,
   onSandboxChange,
-  onStartServer,
 }: {
   endpoint: Endpoint;
   servers: ReadonlyArray<Server> | undefined;
   onSandboxChange?: ((status: SandboxStatus) => void) | undefined;
-  onStartServer?: (() => void) | undefined;
 }) => {
   const detectedPort =
     servers?.find((each) => each.state === "serving")?.port ?? servers?.[0]?.port;
@@ -133,14 +221,14 @@ export const Preview = ({
     setAsked((last) => ({ port: next, reload: last.reload + 1 }));
   };
 
-  const launchBox = async () => {
+  const launch = async (input?: Command) => {
     setStarting(true);
     setSavedNotice(undefined);
 
     try {
-      const answer = await startPreview(endpoint);
+      const answer = await startPreview(endpoint, input);
 
-      const startedPort = answer.server?.port;
+      const startedPort = answer.server?.port ?? input?.port;
 
       if (startedPort !== undefined) {
         setEditedPort(String(startedPort));
@@ -158,7 +246,7 @@ export const Preview = ({
     }
   };
 
-  const stopBox = async () => {
+  const stop = async () => {
     if (server === undefined) {
       return;
     }
@@ -183,7 +271,7 @@ export const Preview = ({
     });
   };
 
-  const noServer = server === undefined;
+  const idle = idleOf(link, server, activePort);
 
   return (
     <div className="changes preview" data-state={link.state} data-device={device}>
@@ -215,10 +303,10 @@ export const Preview = ({
         <button
           type="button"
           className="icon-button pressable"
-          aria-label="Start Box"
-          title="Start or restart Box preview"
+          aria-label="Start dev server"
+          title="Start or restart dev server"
           disabled={starting}
-          onClick={() => void launchBox()}
+          onClick={() => void launch()}
         >
           {starting ? <Spinner size={13} /> : <Icon name="play" size={13} />}
         </button>
@@ -228,7 +316,7 @@ export const Preview = ({
             className="icon-button pressable"
             aria-label="Stop server"
             title="Stop server on this port"
-            onClick={() => void stopBox()}
+            onClick={() => void stop()}
           >
             <Icon name="stop" size={12} />
           </button>
@@ -325,63 +413,20 @@ export const Preview = ({
           <span>Connecting to preview…</span>
         </div>
       ) : null}
-      {link.state === "failed" ? (
-        <div className="preview-stopped">
-          <div className="notice" data-tone="error">
-            <Icon name="alert" size={14} />
-            <span>{link.detail}</span>
+      {idle === undefined ? null : (
+        <div className="preview-stopped" data-state={idle.state}>
+          <div className="notice" data-tone={idle.state === "failed" ? "error" : undefined}>
+            {idle.state === "failed" ? <Icon name="alert" size={14} /> : null}
+            <span>{idle.text}</span>
           </div>
-          <div className="preview-stopped-actions">
-            <button
-              type="button"
-              className="button pressable"
-              data-primary="true"
-              disabled={starting}
-              onClick={() => void launchBox()}
-            >
-              {starting ? <Spinner size={12} /> : <Icon name="play" size={12} />}
-              <span>{starting ? "Starting Box…" : "Start Box"}</span>
-            </button>
-            {onStartServer === undefined ? null : (
-              <button type="button" className="button pressable" onClick={onStartServer}>
-                <Icon name="sparkles" size={12} />
-                <span>Ask raiden to start dev server</span>
-              </button>
-            )}
-          </div>
+          <StartControls
+            starting={starting}
+            defaultPort={activePort}
+            onStart={(input) => void launch(input)}
+          />
+          {idle.tail.length === 0 ? null : <pre>{idle.tail.join("\n")}</pre>}
         </div>
-      ) : null}
-      {link.state === "ready" && server?.state === "stopped" ? (
-        <Stopped
-          server={server}
-          starting={starting}
-          onStartBox={() => void launchBox()}
-          onStartServer={onStartServer}
-        />
-      ) : null}
-      {link.state === "ready" && noServer ? (
-        <div className="preview-stopped">
-          <div className="notice">No server running on port {activePort} yet.</div>
-          <div className="preview-stopped-actions">
-            <button
-              type="button"
-              className="button pressable"
-              data-primary="true"
-              disabled={starting}
-              onClick={() => void launchBox()}
-            >
-              {starting ? <Spinner size={12} /> : <Icon name="play" size={12} />}
-              <span>{starting ? "Starting Box…" : "Start Box"}</span>
-            </button>
-            {onStartServer === undefined ? null : (
-              <button type="button" className="button pressable" onClick={onStartServer}>
-                <Icon name="sparkles" size={12} />
-                <span>Ask raiden</span>
-              </button>
-            )}
-          </div>
-        </div>
-      ) : null}
+      )}
       {link.state === "ready" && server?.state === "serving" ? (
         <div className="preview-stage">
           <iframe

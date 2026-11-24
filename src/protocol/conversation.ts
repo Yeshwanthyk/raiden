@@ -9,12 +9,7 @@ const Part = Schema.Struct({
   text: Schema.optional(Schema.String),
   id: Schema.optional(Schema.String),
   name: Schema.optional(Schema.String),
-  arguments: Schema.optional(
-    Schema.Struct({
-      command: Schema.optional(Schema.String),
-      path: Schema.optional(Schema.String),
-    }),
-  ),
+  arguments: Schema.optional(Schema.Record(Schema.String, Schema.Unknown)),
 });
 
 const Content = Schema.Union([Schema.String, Schema.Array(Part)]);
@@ -29,6 +24,7 @@ const Message = Schema.Struct({
     Schema.Struct({
       exit: Schema.optional(Schema.Number),
       backend: Schema.optional(Schema.String),
+      patch: Schema.optional(Schema.String),
     }),
   ),
 });
@@ -63,6 +59,10 @@ const Conversation = Schema.Struct({
 
 const conversationOf = Schema.decodeUnknownOption(Conversation);
 
+export const PARENT_TAG = "<raiden-parent/>\n";
+
+const PARENT = /^<raiden-parent\/>\n?/u;
+
 const ROLES = {
   "pi.user": "user",
   "pi.assistant": "assistant",
@@ -77,12 +77,14 @@ export type Tool = {
   readonly failed: boolean;
   readonly exit: number | undefined;
   readonly backend: string | undefined;
+  readonly patch?: string | undefined;
 };
 
 export type Line = {
   readonly id: number;
   readonly role: "user" | "assistant" | "tool";
   readonly text: string;
+  readonly origin?: "parent" | "user" | undefined;
   readonly tool?: Tool;
   readonly files: ReadonlyArray<Tile>;
   readonly at?: number | undefined;
@@ -100,6 +102,110 @@ const textOf = (content: typeof Content.Type) =>
         .join("");
 
 const partsOf = (content: typeof Content.Type) => (Predicate.isString(content) ? [] : content);
+
+type Arguments = typeof Part.Type.arguments;
+
+const Port = Schema.Struct({ port: Schema.Number, path: Schema.optional(Schema.String) });
+
+const portOf = Schema.decodeUnknownOption(Port);
+
+const tasksOf = Schema.decodeUnknownOption(Schema.Array(Schema.Struct({ title: Schema.String })));
+
+const MAIN = [
+  "command",
+  "path",
+  "sql",
+  "url",
+  "target",
+  "pattern",
+  "query",
+  "title",
+  "tasks",
+  "message",
+  "text",
+  "name",
+  "box",
+  "repo",
+] as const;
+
+const argOf = (args: Arguments, key: string) => {
+  const value = args?.[key];
+
+  if (Predicate.isString(value)) {
+    return value.trim();
+  }
+
+  if (key === "tasks") {
+    return Option.match(tasksOf(value), {
+      onNone: () => "",
+      onSome: (tasks) => tasks.map((task) => task.title.trim()).join(", "),
+    });
+  }
+
+  return key === "target"
+    ? Option.match(portOf(value), {
+        onNone: () => "",
+        onSome: ({ port, path }) => `preview :${port}${path ?? "/"}`,
+      })
+    : "";
+};
+
+const mainOf = (name: string | undefined, args: Arguments) => {
+  if (args === undefined) {
+    return "";
+  }
+
+  if (name === "grep" || name === "find") {
+    const pattern = argOf(args, "pattern");
+
+    const path = argOf(args, "path");
+
+    if (pattern !== "") {
+      return path === "" ? pattern : `${pattern} in ${path}`;
+    }
+  }
+
+  const key =
+    MAIN.find((each) => argOf(args, each) !== "") ??
+    Object.keys(args).find((each) => argOf(args, each) !== "");
+
+  if (key === undefined) {
+    return "";
+  }
+
+  const box = argOf(args, "box");
+
+  return key === "sql" && box !== "" ? `${box} · ${argOf(args, key)}` : argOf(args, key);
+};
+
+const PATCH_CHARS = 100_000;
+
+const editedOf = Schema.decodeUnknownOption(
+  Schema.fromJsonString(
+    Schema.Struct({ patch: Schema.String, diffTruncated: Schema.optional(Schema.Boolean) }),
+  ),
+);
+
+const sized = (patch: string | undefined) =>
+  patch === undefined || patch === "" || patch.length > PATCH_CHARS ? undefined : patch;
+
+export type Edited = Pick<Tool, "name" | "output" | "patch" | "failed" | "running">;
+
+export const patchOf = (tool: Edited) => {
+  if (tool.name !== "edit" || tool.failed || tool.running) {
+    return undefined;
+  }
+
+  if (tool.patch !== undefined || !tool.output.startsWith("{")) {
+    return tool.patch;
+  }
+
+  return Option.getOrUndefined(
+    Option.map(editedOf(tool.output), (edited) =>
+      edited.diffTruncated === true ? undefined : sized(edited.patch),
+    ),
+  );
+};
 
 const toolLine = (
   id: number,
@@ -123,12 +229,13 @@ const toolLine = (
     failed: result?.isError === true,
     exit: result?.details?.exit,
     backend: result?.details?.backend,
+    patch: sized(result?.details?.patch),
   };
 
   return {
     id,
     role: "tool",
-    text: part.arguments?.command ?? part.arguments?.path ?? "",
+    text: mainOf(part.name, part.arguments),
     tool,
     files: [],
   } satisfies Line;
@@ -151,7 +258,10 @@ const linesOf = (
       .trim(),
   );
 
-  const text = entry.kind === "pi.tool-result" ? "" : read.text;
+  const parent = role === "user" && PARENT.test(read.text);
+
+  const text =
+    entry.kind === "pi.tool-result" ? "" : parent ? read.text.replace(PARENT, "") : read.text;
 
   const said =
     role === undefined || (text === "" && read.tiles.length === 0)
@@ -161,6 +271,7 @@ const linesOf = (
             id: entry.id,
             role,
             text,
+            origin: role === "user" ? (parent ? "parent" : "user") : undefined,
             files: read.tiles,
             at: entry.model?.[0]?.timestamp,
           } satisfies Line,

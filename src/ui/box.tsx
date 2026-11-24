@@ -97,7 +97,7 @@ export const BoxesPanel = ({ repo }: { repo: string }) => {
               className="board-row pressable"
             >
               <div className="board-row-top">
-                <Icon name="columns" size={12} />
+                <Icon name="box" size={12} />
                 <span className="board-row-title mono">{box.name}</span>
                 <span className="board-badge tabular">:{box.port}</span>
               </div>

@@ -1,5 +1,5 @@
 import { Schema } from "effect";
-import { ModelChoice } from "../providers/contract.ts";
+import { ModelChoice, offered } from "../providers/contract.ts";
 import { Ui } from "../session/state.ts";
 import { BoxRow } from "./box.ts";
 import { SubmitBody } from "./session.ts";
@@ -15,11 +15,49 @@ export const SessionKind = Schema.Literals(["session", "captain", "subagent"]);
 
 export type SessionKind = typeof SessionKind.Type;
 
+export const PORTRAITS = [
+  "cyan",
+  "amber",
+  "emerald",
+  "valkyrie",
+  "blaze",
+  "kitsune",
+  "owl",
+  "wolf",
+  "panther",
+  "ronin",
+  "tiger",
+  "falcon",
+  "capy",
+  "witch",
+  "panda",
+  "mecha",
+] as const;
+
+export const Avatar = Schema.Literals(PORTRAITS);
+
+const Title = Schema.String.check(Schema.isTrimmed(), Schema.isNonEmpty(), Schema.isMaxLength(80));
+
+export const SessionIdentity = Schema.Struct({
+  title: Schema.optional(Title),
+  avatar: Schema.optional(Schema.NullOr(Avatar)),
+});
+
+const DefaultModel = ModelChoice.check(
+  Schema.makeFilter(({ provider, model }) => offered(provider, model), {
+    expected: "an offered model",
+  }),
+);
+
+export const Preferences = Schema.Struct({ captain: DefaultModel, thread: DefaultModel });
+
 export const Row = Schema.Struct({
   id: Schema.String,
   repo: Schema.String,
   prompt: Schema.String,
   title: Schema.NullOr(Schema.String),
+  summary: Schema.optional(Schema.NullOr(Schema.String)),
+  avatar: Schema.optional(Schema.NullOr(Avatar)),
   rev: Schema.Number,
   ui: Ui,
   updated: Schema.Number,
@@ -55,9 +93,7 @@ export const CreateSession = Schema.Struct({
   text: SubmitBody.fields.text.check(Schema.isNonEmpty()),
   files: SubmitBody.fields.files,
   kind: Schema.optional(Schema.Literals(["session", "captain"])),
-  title: Schema.optional(
-    Schema.String.check(Schema.isTrimmed(), Schema.isNonEmpty(), Schema.isMaxLength(80)),
-  ),
+  title: Schema.optional(Title),
   parent: Schema.optional(Schema.NullOr(SessionId)),
   model: Schema.optional(ModelChoice),
   runner: Schema.optional(Schema.NullOr(RunnerName)),

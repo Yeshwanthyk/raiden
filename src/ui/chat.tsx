@@ -1,20 +1,20 @@
 import { Link, useNavigate } from "@tanstack/react-router";
 import { Option, Predicate } from "effect";
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { ClipboardEvent, KeyboardEvent } from "react";
+import type { ClipboardEvent, KeyboardEvent, ReactNode } from "react";
 import type { Endpoint } from "../protocol/client.ts";
 import { forkSession, rerun, retryClone, settle, ship, submit } from "../protocol/client.ts";
 import type { Line, Transcript } from "../protocol/conversation.ts";
 import { transcript } from "../protocol/conversation.ts";
 import type { Row } from "../protocol/home.ts";
-import { displayName } from "../protocol/list.ts";
+import { displayName, threadsOf } from "../protocol/list.ts";
 import type { Rows } from "../protocol/list.ts";
 import { Ui } from "../session/state.ts";
 import type { ShipAction } from "../session/state.ts";
-import { CaptainAvatar, TierBadge } from "./captain.tsx";
-import { Changes, useChanges } from "./changes.tsx";
+import { CaptainAvatar, CaptainIdentityMenu, TierBadge } from "./captain.tsx";
+import { CaptainChanges, Changes, useChanges, useCrewChanges } from "./changes.tsx";
 import { CrewBar, CrewEvent, reportOf } from "./crew.tsx";
-import { Icon, Spinner } from "./icon.tsx";
+import { DotGrid, Icon } from "./icon.tsx";
 import { markOf, SidebarButton, StatusMark, useNow } from "./layout.tsx";
 import { useLive } from "./live.ts";
 import { Markdown } from "./markdown.tsx";
@@ -25,12 +25,17 @@ import { Preview } from "./preview.tsx";
 import { BoxesPanel } from "./box.tsx";
 import { Rail } from "./rail.tsx";
 import type { Panel } from "./rail.tsx";
-import { SandboxChip, useSandbox } from "./sandbox.tsx";
+import type { PatchSummary } from "./review.ts";
+import { useSandbox, useSandboxActions } from "./sandbox.tsx";
 import { markSeen, markSeenLine, seenLine, seenRev, useSessions } from "./sessions.tsx";
 import type { Picked } from "./tiles.tsx";
 import { Lightbox, Strip, Tiles, useAttachments } from "./tiles.tsx";
-import { ToolRow } from "./tools.tsx";
+import { briefOf, WorkRows } from "./tools.tsx";
 import { firstUnseen, workedLabel, workedOf } from "./turns.ts";
+
+const OPEN_TURNS = 3;
+
+const NO_CREW: ReadonlyArray<Row> = [];
 
 type Pending = { readonly text: string; readonly files: string; readonly key: string };
 
@@ -55,6 +60,33 @@ const blocksOf = (lines: ReadonlyArray<Line>, split: number) => {
 
   return blocks;
 };
+
+const asksOf = (lines: ReadonlyArray<Line>) =>
+  lines.flatMap((line, index) =>
+    line.role === "user" && reportOf(line.text) === undefined ? [index] : [],
+  );
+
+const earlierOf = (lines: ReadonlyArray<Line>, unseen: number) => {
+  const asks = asksOf(lines);
+
+  const from = asks.length > OPEN_TURNS ? (asks.at(-OPEN_TURNS) ?? 0) : 0;
+
+  return from === 0 || (unseen >= 0 && unseen < from)
+    ? { from: 0, turns: 0 }
+    : { from, turns: asks.length - OPEN_TURNS };
+};
+
+const ChangesRow = ({ summary, onOpen }: { summary: PatchSummary; onOpen: () => void }) => (
+  <button type="button" className="changes-row pressable" onClick={onOpen}>
+    <Icon name="diff" size={13} />
+    <span>
+      {summary.files} {summary.files === 1 ? "file" : "files"} changed
+    </span>
+    <span className="diff-plus tabular">+{summary.additions}</span>
+    <span className="diff-minus tabular">−{summary.deletions}</span>
+    <Icon name="chevronRight" size={12} />
+  </button>
+);
 
 const CopyButton = ({ text }: { text: string }) => {
   const [copied, setCopied] = useState(false);
@@ -85,23 +117,96 @@ const CopyButton = ({ text }: { text: string }) => {
   );
 };
 
+const LONG_CHARS = 280;
+
+const LONG_LINES = 4;
+
+const PREVIEW_LINES = 3;
+
+const isLong = (text: string) => text.length > LONG_CHARS || text.split("\n").length > LONG_LINES;
+
+const previewOf = (text: string) => {
+  const head = text
+    .split("\n")
+    .filter((each) => each.trim() !== "")
+    .slice(0, PREVIEW_LINES)
+    .join("\n");
+
+  return `${head.slice(0, LONG_CHARS).trimEnd()}…`;
+};
+
+const ParentTurn = ({
+  text,
+  parent,
+  arrived,
+  tiles,
+}: {
+  text: string;
+  parent: Row | undefined;
+  arrived: boolean;
+  tiles: ReactNode;
+}) => {
+  const [open, setOpen] = useState(false);
+
+  const long = isLong(text);
+
+  return (
+    <div className="parent-turn" data-arrived={arrived || undefined}>
+      <div className="parent-head">
+        {parent?.kind === "captain" ? (
+          <CaptainAvatar id={parent.id} avatar={parent.avatar} size={22} />
+        ) : (
+          <Icon name="thread" size={13} />
+        )}
+        <span className="parent-name">
+          {parent === undefined ? "Captain" : displayName(parent)}
+        </span>
+      </div>
+      {tiles}
+      {long && !open ? (
+        <p className="parent-preview">{previewOf(text)}</p>
+      ) : (
+        <div className="parent-body">
+          <Markdown text={text} />
+        </div>
+      )}
+      {long ? (
+        <button
+          type="button"
+          className="parent-more pressable"
+          aria-expanded={open}
+          onClick={() => setOpen((value) => !value)}
+        >
+          {open ? "Show less" : "Show full brief"}
+        </button>
+      ) : null}
+    </div>
+  );
+};
+
 const Said = ({
   line,
   arrived,
   endpoint,
   rows,
+  parent,
   onOpen,
 }: {
   line: Line;
   arrived: boolean;
   endpoint: Endpoint;
   rows: Rows;
+  parent: Row | undefined;
   onOpen: (src: string) => void;
 }) => {
   const tiles =
     line.files.length === 0 ? null : (
       <Tiles endpoint={endpoint} files={line.files} onOpen={onOpen} />
     );
+
+  if (line.role === "user" && line.origin === "parent") {
+    return <ParentTurn text={line.text} parent={parent} arrived={arrived} tiles={tiles} />;
+  }
 
   const report = line.role === "user" ? reportOf(line.text) : undefined;
 
@@ -133,24 +238,51 @@ const Thread = ({
   model,
   endpoint,
   rows,
+  parent,
   unseen,
+  summary,
   onOpen,
+  onChanges,
   onRetry,
 }: {
   model: Transcript;
   endpoint: Endpoint;
   rows: Rows;
+  parent: Row | undefined;
   unseen: number;
+  summary: PatchSummary | undefined;
   onOpen: (src: string) => void;
+  onChanges: () => void;
   onRetry: () => void;
 }) => {
   const worked = workedOf(model.lines, model.busy);
 
   const [first] = useState(() => model.lines.length);
 
+  const [all, setAll] = useState(false);
+
+  const earlier = earlierOf(model.lines, unseen);
+
+  const from = all ? 0 : earlier.from;
+
+  const blocks = blocksOf(model.lines, unseen).filter((block) => block.index >= from);
+
   return (
     <div className="thread-inner">
-      {blocksOf(model.lines, unseen).map((block) => {
+      {from === 0 ? null : (
+        <button
+          type="button"
+          className="earlier pressable"
+          aria-expanded={false}
+          onClick={() => setAll(true)}
+        >
+          <Icon name="chevronDown" size={14} />
+          <span>
+            Show {earlier.turns} earlier {earlier.turns === 1 ? "turn" : "turns"}
+          </span>
+        </button>
+      )}
+      {blocks.map((block) => {
         const took = worked.get(block.index);
 
         return (
@@ -171,6 +303,7 @@ const Thread = ({
                 arrived={block.index >= first}
                 endpoint={endpoint}
                 rows={rows}
+                parent={parent}
                 onOpen={onOpen}
               />
             ) : (
@@ -179,11 +312,7 @@ const Thread = ({
                 data-arrived={block.index >= first || undefined}
                 data-live={block.lines.some((line) => line.tool?.running === true) || undefined}
               >
-                {block.lines.map((line) =>
-                  line.tool === undefined ? null : (
-                    <ToolRow key={line.tool.call} line={line} tool={line.tool} />
-                  ),
-                )}
+                <WorkRows lines={block.lines} />
               </div>
             )}
           </Fragment>
@@ -194,9 +323,12 @@ const Thread = ({
           <Markdown text={model.streaming} streaming />
         </div>
       ) : null}
+      {summary === undefined || summary.files === 0 ? null : (
+        <ChangesRow summary={summary} onOpen={onChanges} />
+      )}
       {model.busy ? (
         <div className="live">
-          <Spinner size={13} />
+          <DotGrid size={13} tone="working" />
           <span className="shimmer">Working</span>
         </div>
       ) : null}
@@ -244,33 +376,33 @@ const StatusPill = ({ row }: { row: Row }) =>
   Ui.match(row.ui, {
     new: () => (
       <span className="pill" data-status="working">
-        <Spinner size={11} />
+        <DotGrid size={11} tone="working" />
         <span>Starting</span>
       </span>
     ),
     cloning: () => (
       <span className="pill" data-status="working">
-        <Spinner size={11} />
+        <DotGrid size={11} tone="working" />
         <span>Cloning</span>
       </span>
     ),
     ready: () => null,
     running_turn: () => (
       <span className="pill" data-status="working">
-        <Spinner size={11} />
+        <DotGrid size={11} tone="working" />
         <span>Working</span>
       </span>
     ),
     running_command: (running) => (
       <span className="pill" data-status="working" title={running.command}>
-        <Spinner size={11} />
-        <span className="pill-text">Running {running.command}</span>
+        <DotGrid size={11} tone="working" />
+        <span className="pill-text">Running {briefOf(running.command)}</span>
       </span>
     ),
     settled: () => null,
     shipping: () => (
       <span className="pill" data-status="working">
-        <Spinner size={11} />
+        <DotGrid size={11} tone="working" />
         <span>Shipping</span>
       </span>
     ),
@@ -293,7 +425,7 @@ const StatusPill = ({ row }: { row: Row }) =>
     ),
     resuming: () => (
       <span className="pill" data-status="working">
-        <Spinner size={11} />
+        <DotGrid size={11} tone="working" />
         <span>Resuming</span>
       </span>
     ),
@@ -353,7 +485,7 @@ const stated = (ui: Ui) =>
     cloning: () => true,
     ready: () => false,
     running_turn: () => false,
-    running_command: () => true,
+    running_command: () => false,
     settled: () => false,
     shipping: () => true,
     pr_open: () => true,
@@ -368,24 +500,17 @@ const State = ({ row, act }: { row: Row; act: Act }) =>
     new: () => null,
     cloning: () => (
       <div className="session-state">
-        <Spinner size={13} />
+        <DotGrid size={13} tone="working" />
         <span>Cloning {row.repo}…</span>
       </div>
     ),
     ready: () => null,
     running_turn: () => null,
-    running_command: (running) => (
-      <div className="session-state" data-state="running_command">
-        <Spinner size={13} />
-        <span>
-          Running <code>{running.command}</code>
-        </span>
-      </div>
-    ),
+    running_command: () => null,
     settled: () => null,
     shipping: () => (
       <div className="session-state" data-state="shipping">
-        <Spinner size={13} />
+        <DotGrid size={13} tone="working" />
         <span>Committing, pushing and opening a pull request…</span>
       </div>
     ),
@@ -407,7 +532,7 @@ const State = ({ row, act }: { row: Row; act: Act }) =>
     pulled: () => null,
     resuming: () => (
       <div className="session-state">
-        <Spinner size={13} />
+        <DotGrid size={13} tone="working" />
         <span>Resuming…</span>
       </div>
     ),
@@ -521,14 +646,35 @@ export const Chat = ({ session }: { session: string }) => {
 
   const diffState = useChanges(endpoint, row?.rev);
 
-  const sendFeedback = async (message: string) => {
+  const isCaptain = row?.kind === "captain";
+
+  const children = useMemo(
+    () => (isCaptain ? threadsOf(sessions.rows, session) : NO_CREW),
+    [isCaptain, sessions.rows, session],
+  );
+
+  const crewChanges = useCrewChanges(
+    endpoint.base,
+    endpoint.headers,
+    children,
+    panel === "changes",
+  );
+
+  const filesChanged = crewChanges.reduce(
+    (sum, each) => sum + (each.summary?.files ?? 0),
+    diffState.summary?.files ?? 0,
+  );
+
+  const sendFeedbackTo = async (to: string, message: string) => {
     try {
-      await submit(endpoint, message, crypto.randomUUID(), []);
+      await submit({ ...endpoint, session: to }, message, crypto.randomUUID(), []);
     } catch (error) {
       setNote(String(error));
       throw error;
     }
   };
+
+  const sendFeedback = async (message: string) => sendFeedbackTo(session, message);
 
   const keys = useRef(new Map<string, string>());
 
@@ -613,6 +759,14 @@ export const Chat = ({ session }: { session: string }) => {
 
   const sandbox = useSandbox(endpoint, moment);
 
+  const sandboxControls = useSandboxActions({
+    endpoint,
+    status: sandbox.status,
+    running: row !== undefined && Ui.guards.running_command(row.ui),
+    onStatus: sandbox.setStatus,
+    onNote: setNote,
+  });
+
   const prState = usePr(endpoint, moment);
 
   const pr = prState.loaded.state === "loaded" ? prState.loaded.pr : undefined;
@@ -649,7 +803,7 @@ export const Chat = ({ session }: { session: string }) => {
     if (element !== null && pinned.current) {
       element.scrollTo({ top: element.scrollHeight });
     }
-  }, [view, forkedFrom]);
+  }, [view, forkedFrom, diffState.summary]);
 
   useEffect(() => {
     const element = thread.current;
@@ -784,14 +938,16 @@ export const Chat = ({ session }: { session: string }) => {
                   title={`Back to ${displayName(parentRow)}`}
                 >
                   {parentRow.kind === "captain" ? (
-                    <CaptainAvatar id={parentRow.id} size={26} />
+                    <CaptainAvatar id={parentRow.id} avatar={parentRow.avatar} size={26} />
                   ) : (
                     <Icon name="thread" size={14} />
                   )}
                   <Icon name="chevronRight" size={11} />
                 </Link>
               )}
-              {row?.kind === "captain" ? <CaptainAvatar id={row.id} size={28} travels /> : null}
+              {row?.kind === "captain" ? (
+                <CaptainAvatar id={row.id} avatar={row.avatar} size={28} travels />
+              ) : null}
               <h1 className="chat-title" title={title}>
                 {title}
               </h1>
@@ -799,6 +955,11 @@ export const Chat = ({ session }: { session: string }) => {
               {row === undefined || markOf(row, true, now) === "quiet" ? null : (
                 <StatusMark mark={markOf(row, true, now)} />
               )}
+              {row?.kind === "captain" ? (
+                <div className="title-identity">
+                  <CaptainIdentityMenu row={row} />
+                </div>
+              ) : null}
             </div>
             <div className="header-actions">
               {connection === "reconnecting" ? (
@@ -853,8 +1014,11 @@ export const Chat = ({ session }: { session: string }) => {
                   model={value}
                   endpoint={endpoint}
                   rows={sessions.rows}
+                  parent={parentRow}
                   unseen={unseen}
+                  summary={diffState.summary}
                   onOpen={setOpened}
+                  onChanges={() => openPanel("changes")}
                   onRetry={() => act("rerun", async (key) => rerun(endpoint, key))}
                 />
               ),
@@ -944,13 +1108,6 @@ export const Chat = ({ session }: { session: string }) => {
                 </label>
                 <div className="composer-spacer" />
                 <ModelPicker endpoint={endpoint} view={view} onError={setNote} />
-                <SandboxChip
-                  endpoint={endpoint}
-                  status={sandbox.status}
-                  running={row?.ui._tag === "running_command"}
-                  onStatus={sandbox.setStatus}
-                  onError={setNote}
-                />
                 <button
                   className="send-button pressable"
                   type="submit"
@@ -974,8 +1131,8 @@ export const Chat = ({ session }: { session: string }) => {
                 onClick={() => setPanel("changes")}
               >
                 <span>Changes</span>
-                {diffState.summary === undefined ? null : (
-                  <span className="tab-count tabular">{diffState.summary.files}</span>
+                {filesChanged === 0 ? null : (
+                  <span className="tab-count tabular">{filesChanged}</span>
                 )}
               </button>
               <button
@@ -996,7 +1153,7 @@ export const Chat = ({ session }: { session: string }) => {
                   aria-selected={panel === "boxes"}
                   onClick={() => setPanel("boxes")}
                 >
-                  <Icon name="columns" size={12} />
+                  <Icon name="box" size={12} />
                   <span>Boxes</span>
                 </button>
               )}
@@ -1034,7 +1191,16 @@ export const Chat = ({ session }: { session: string }) => {
               </div>
             </div>
             <div className="panel-body" data-scroll>
-              {panel === "changes" ? (
+              {panel === "changes" && isCaptain ? (
+                <CaptainChanges
+                  session={session}
+                  loaded={diffState.loaded}
+                  crew={crewChanges}
+                  now={now}
+                  onSendFeedback={sendFeedbackTo}
+                />
+              ) : null}
+              {panel === "changes" && !isCaptain ? (
                 <Changes
                   endpoint={endpoint}
                   loaded={diffState.loaded}
@@ -1056,9 +1222,6 @@ export const Chat = ({ session }: { session: string }) => {
                   endpoint={endpoint}
                   servers={sandbox.status?.servers}
                   onSandboxChange={sandbox.setStatus}
-                  onStartServer={() =>
-                    void sendFeedback("Start the dev server and serve it for live preview.")
-                  }
                 />
               ) : null}
               {panel === "boxes" && row !== undefined ? <BoxesPanel repo={row.repo} /> : null}
@@ -1072,7 +1235,7 @@ export const Chat = ({ session }: { session: string }) => {
         captain={captain}
         panel={panel}
         onPanel={togglePanel}
-        diff={(diffState.summary?.files ?? 0) > 0}
+        diffFiles={diffState.summary?.files ?? 0}
         serving={serving}
         pr={pr}
         shipping={row !== undefined && Ui.guards.shipping(row.ui)}
@@ -1100,7 +1263,7 @@ export const Chat = ({ session }: { session: string }) => {
               : { label: SHIP_LABEL[action], run: runShip, disabled: false },
         }}
         connection={connection}
-        sandbox={sandbox.status}
+        sandbox={sandboxControls}
         status={
           <>
             {row === undefined || (pr !== undefined && Ui.guards.pr_open(row.ui)) ? null : (

@@ -1,6 +1,6 @@
 import { Link } from "@tanstack/react-router";
 import { Option, Predicate, Schema } from "effect";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { Origin } from "../protocol/client.ts";
 import {
   addMcpServer,
@@ -12,23 +12,27 @@ import {
   modelsStatus,
   newRunnerCode,
   readInstructions,
+  readPreferences,
   revokeRunner,
   removeMcpServer,
   saveInstructions,
+  savePreferences,
   skillsStatus,
   storeKey,
   syncMcpServer,
   syncSkills,
 } from "../protocol/client.ts";
+import type { Preferences } from "../protocol/home.ts";
 import { McpServerName, serverUrl } from "../protocol/mcp.ts";
 import type { McpServer, McpServers } from "../protocol/mcp.ts";
 import { INSTRUCTIONS_BYTES } from "../protocol/skills.ts";
 import type { NewCode, RunnerView } from "../runner/contract.ts";
 import type { SkillSource, SkillsStatus } from "../protocol/skills.ts";
-import { Login, OFFER, unlocked } from "../providers/contract.ts";
-import type { ModelsStatus, Vendor } from "../providers/contract.ts";
+import { DEFAULT_MODEL, Login, nameOf, OFFER, unlocked } from "../providers/contract.ts";
+import type { ModelChoice, ModelsStatus, Vendor } from "../providers/contract.ts";
 import { Icon, Spinner } from "./icon.tsx";
 import { SidebarButton } from "./layout.tsx";
+import { ModelMenu } from "./model-picker.tsx";
 import { useTheme } from "./theme.ts";
 import type { Appearance } from "./theme.ts";
 
@@ -101,6 +105,103 @@ export const signedIn = (status: ModelsStatus | undefined) => {
   }
 
   return names;
+};
+
+type Defaults = typeof Preferences.Type;
+
+export const FIRST_MODEL = {
+  provider: DEFAULT_MODEL.provider,
+  model: DEFAULT_MODEL.id,
+} satisfies ModelChoice;
+
+export const FIRST_DEFAULTS = { captain: FIRST_MODEL, thread: FIRST_MODEL } satisfies Defaults;
+
+const signedOut = (choice: ModelChoice, status: ModelsStatus | undefined) =>
+  status !== undefined && !unlocked(status, choice.provider);
+
+export const startingModel = (choice: ModelChoice, status: ModelsStatus | undefined) =>
+  signedOut(choice, status) ? FIRST_MODEL : choice;
+
+export const defaultDetail = (
+  tier: string,
+  choice: ModelChoice,
+  status: ModelsStatus | undefined,
+) =>
+  signedOut(choice, status)
+    ? `${nameOf(choice.provider)} is signed out. A new ${tier} starts on ${nameOf(FIRST_MODEL.provider)} until you sign in.`
+    : `A new ${tier} starts on this model unless you pick another.`;
+
+let known: Defaults | undefined;
+
+const loadDefaults = async () => {
+  known = await readPreferences(origin());
+
+  return known;
+};
+
+const storeDefaults = async (next: Defaults) => {
+  known = await savePreferences(origin(), next);
+};
+
+export const useDefaults = () => {
+  const [defaults, setDefaults] = useState(known);
+
+  const [error, setError] = useState<string>();
+
+  const [saving, setSaving] = useState(false);
+
+  const latest = useRef<Defaults>(undefined);
+
+  const saves = useRef(Promise.resolve());
+
+  useEffect(() => {
+    let current = true;
+
+    const load = async () => {
+      try {
+        const next = await loadDefaults();
+
+        if (current && latest.current === undefined) {
+          setDefaults(next);
+          setError(undefined);
+        }
+      } catch (error_) {
+        if (current) {
+          setError(Predicate.isError(error_) ? error_.message : String(error_));
+        }
+      }
+    };
+
+    void load();
+
+    return () => {
+      current = false;
+    };
+  }, []);
+
+  const save = useCallback((next: Defaults) => {
+    latest.current = next;
+    setDefaults(next);
+    setSaving(true);
+
+    saves.current = saves.current.then(async () => {
+      let refused: string | undefined;
+
+      try {
+        await storeDefaults(next);
+      } catch (error_) {
+        refused = Predicate.isError(error_) ? error_.message : String(error_);
+      }
+
+      if (latest.current === next) {
+        setDefaults(known);
+        setError(refused);
+        setSaving(false);
+      }
+    });
+  }, []);
+
+  return { defaults, error, saving, save };
 };
 
 const Row = ({
@@ -204,6 +305,49 @@ const Chatgpt = ({
     ) : null}
   </>
 );
+
+const TIERS = [
+  { key: "thread", tier: "Thread" },
+  { key: "captain", tier: "Captain" },
+] as const;
+
+const DefaultModels = ({ status }: { status: ModelsStatus | undefined }) => {
+  const { defaults, error, saving, save } = useDefaults();
+
+  return (
+    <section className="settings-section" aria-label="Default models">
+      <h2 className="settings-heading">Default models</h2>
+      {error === undefined ? null : (
+        <div className="notice" data-tone="error">
+          <Icon name="alert" size={14} />
+          <span>{error}</span>
+        </div>
+      )}
+      <div className="settings-card" data-overflow="visible">
+        {defaults === undefined ? (
+          <div className="settings-row">
+            <span className="quiet">{error === undefined ? "Loading…" : "Not loaded."}</span>
+          </div>
+        ) : (
+          TIERS.map(({ key, tier }) => (
+            <Row
+              key={key}
+              title={`New ${tier}`}
+              detail={defaultDetail(tier, defaults[key], status)}
+            >
+              <ModelMenu
+                value={`${defaults[key].provider}/${defaults[key].model}`}
+                saving={saving}
+                below
+                onChoose={(choice) => save({ ...defaults, [key]: choice })}
+              />
+            </Row>
+          ))
+        )}
+      </div>
+    </section>
+  );
+};
 
 const KeyRow = ({
   vendor,
@@ -1132,6 +1276,7 @@ export const Settings = () => {
             )}
           </div>
         </section>
+        <DefaultModels status={status} />
         <Runners />
         {skills.error === undefined ? null : (
           <section className="settings-section" aria-label="Skills and instructions">

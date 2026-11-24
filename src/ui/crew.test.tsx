@@ -4,7 +4,7 @@ import type { Row, SessionKind } from "../protocol/home.ts";
 import { displayName } from "../protocol/list.ts";
 import { Ui } from "../session/state.ts";
 import { avatarOf } from "./captain.tsx";
-import { reportOf, rosterOf } from "./crew.tsx";
+import { headlineOf, reportOf, rosterOf } from "./crew.tsx";
 import { firstUnseen, workedLabel, workedOf } from "./turns.ts";
 
 const NOW = 1_800_000_000_000;
@@ -40,6 +40,21 @@ describe("reportOf", () => {
   it("leaves what a person typed alone", () => {
     expect(reportOf("[thread] please look at this")).toBeUndefined();
     expect(reportOf("Read [thread A (th-1)]\nfirst")).toBeUndefined();
+  });
+});
+
+describe("headlineOf", () => {
+  it("keeps the underscores inside an identifier", () => {
+    expect(headlineOf("Opened ui_state_review for _private and src/_internal/a_b.ts")).toBe(
+      "Opened ui_state_review for _private and src/_internal/a_b.ts",
+    );
+  });
+
+  it("reads the first line without its Markdown marks", () => {
+    expect(headlineOf("\n## **bold**, _italic_, __strong__ and `code`\nrest")).toBe(
+      "bold, italic, strong and code",
+    );
+    expect(headlineOf("**`ui_state_review`** is _ready_.")).toBe("ui_state_review is ready.");
   });
 });
 
