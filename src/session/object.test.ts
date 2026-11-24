@@ -1,11 +1,10 @@
 import { evictDurableObject, runInDurableObject, SELF } from "cloudflare:test";
 import { env } from "cloudflare:workers";
-import { Option } from "effect";
+import { Option, Schema } from "effect";
 import { describe, expect, it } from "vitest";
 import { decodeFrame } from "../protocol/client.ts";
 import { READ_ONLY } from "./object.ts";
 import { AgentDoc } from "../providers/contract.ts";
-import { decodeFrame } from "../protocol/client.ts";
 import { LiveFrame } from "../protocol/session.ts";
 import { Event } from "./state.ts";
 import { openWorkspace, ROOT } from "./workspace.ts";

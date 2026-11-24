@@ -1,6 +1,21 @@
 import { describe, expect, it } from "@effect/vitest";
-import { Effect, Exit } from "effect";
-import { normalizeRepo, parseModel, short } from "./sessions.ts";
+import { Effect, Exit, Option } from "effect";
+import type { Row } from "../src/protocol/home.ts";
+import { matchRows, normalizeRepo, parseModel, short, Ui, uiState } from "./sessions.ts";
+
+const makeRow = (id: string, ui: Ui, settled = false) =>
+  ({
+    id,
+    repo: "acme/web",
+    prompt: "Fix bug",
+    title: null,
+    rev: 1,
+    ui,
+    updated: 0,
+    parent: null,
+    kind: "session",
+    settled,
+  }) satisfies Row;
 
 describe("CLI session helpers", () => {
   it.effect("normalizes owner/repo and GitHub URLs", () =>
@@ -37,6 +52,42 @@ describe("CLI session helpers", () => {
       expect(Exit.isFailure(unknown)).toBe(true);
     }),
   );
+
+  it.effect("resolves exact ids and 4+ char prefixes and rejects ambiguous or missing ids", () =>
+    Effect.gen(function* () {
+      const sessions = [
+        makeRow("abcd1111aaaa", Ui.cases.settled.make({})),
+        makeRow("abcd2222bbbb", Ui.cases.running_turn.make({})),
+        makeRow("xy", Ui.cases.ready.make({})),
+      ];
+
+      expect(
+        (yield* matchRows(sessions, ["abcd1", "xy"], "read")).map((row) => row.id),
+      ).toStrictEqual(["abcd1111aaaa", "xy"]);
+
+      const ambiguous = yield* Effect.exit(matchRows(sessions, ["abcd"], "read"));
+
+      expect(Option.getOrUndefined(Exit.findErrorOption(ambiguous))?.code).toBe("ambiguous");
+
+      const missing = yield* Effect.exit(matchRows(sessions, ["zzzz"], "read"));
+
+      expect(Option.getOrUndefined(Exit.findErrorOption(missing))?.code).toBe("not_found");
+
+      const tooShort = yield* Effect.exit(matchRows(sessions, ["abc"], "read"));
+
+      expect(Option.getOrUndefined(Exit.findErrorOption(tooShort))?.code).toBe("usage");
+    }),
+  );
+
+  it("formats UI states including settled and PR states", () => {
+    expect(uiState(makeRow("a", Ui.cases.settled.make({}), false))).toBe("idle");
+    expect(uiState(makeRow("a", Ui.cases.settled.make({}), true))).toBe("settled");
+    expect(uiState(makeRow("a", Ui.cases.running_turn.make({}), false))).toBe("working");
+    expect(uiState(makeRow("a", Ui.cases.pr_open.make({ number: 42 }), false))).toBe("pr #42");
+    expect(uiState(makeRow("a", Ui.cases.pr_open.make({ number: 42 }), true))).toBe(
+      "pr #42 · settled",
+    );
+  });
 
   it("shortens long session ids while keeping short ids intact", () => {
     expect(short("0123456789abcdef")).toBe("01234567");

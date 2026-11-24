@@ -1683,6 +1683,7 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
     if (url.pathname.endsWith("/pr") && post) {
       return this.#prAction(request);
     }
+
     if (url.pathname.endsWith("/model") && request.method === "PUT") {
       return this.#setModel(request);
     }

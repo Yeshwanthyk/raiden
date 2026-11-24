@@ -41,6 +41,8 @@ import { Ui } from "../src/session/state.ts";
 import { failure, served } from "./client.ts";
 import { bold, connect, dim, green, json, launch, output, readStdin, red, say } from "./common.ts";
 
+export { Ui };
+
 const repoSchema = Schema.decodeUnknownOption(Repo);
 
 const sessionIdSchema = Schema.decodeUnknownOption(SessionId);
@@ -142,7 +144,7 @@ const table = (rows: ReadonlyArray<ReadonlyArray<string>>) => {
     .join("\n");
 };
 
-const uiState = (row: Row) =>
+export const uiState = (row: Row) =>
   Ui.match(row.ui, {
     new: () => "new",
     cloning: () => "cloning",
@@ -158,41 +160,48 @@ const uiState = (row: Row) =>
     deleted: () => "deleted",
   });
 
+export const matchRows = (
+  sessions: ReadonlyArray<Row>,
+  inputs: ReadonlyArray<string>,
+  command: string,
+) =>
+  Effect.forEach(inputs, (input) => {
+    if (Option.isNone(sessionIdSchema(input))) {
+      return Effect.fail(usage(`Invalid session id: ${input}`, command));
+    }
+
+    const exact = sessions.find((row) => row.id === input);
+
+    if (exact !== undefined) {
+      return Effect.succeed(exact);
+    }
+
+    if (input.length < 4) {
+      return Effect.fail(usage("Use a full session id or at least 4 prefix characters", command));
+    }
+
+    const found = sessions.filter((row) => row.id.startsWith(input));
+
+    const [only, ...more] = found;
+
+    if (only === undefined) {
+      return Effect.fail(failure("not_found", `No session starts with ${input}`, "raiden ls"));
+    }
+
+    if (more.length > 0) {
+      return Effect.fail(
+        failure("ambiguous", `${found.length} sessions start with ${input}`, "raiden ls"),
+      );
+    }
+
+    return Effect.succeed(only);
+  });
+
 const resolveRows = (from: Origin, inputs: ReadonlyArray<string>, command: string) =>
   Effect.gen(function* () {
     const listed = yield* served("raiden ls", async () => listSessions(from));
 
-    return yield* Effect.forEach(inputs, (input) => {
-      if (Option.isNone(sessionIdSchema(input))) {
-        return Effect.fail(usage(`Invalid session id: ${input}`, command));
-      }
-
-      const exact = listed.sessions.find((row) => row.id === input);
-
-      if (exact !== undefined) {
-        return Effect.succeed(exact);
-      }
-
-      if (input.length < 4) {
-        return Effect.fail(usage("Use a full session id or at least 4 prefix characters", command));
-      }
-
-      const found = listed.sessions.filter((row) => row.id.startsWith(input));
-
-      const [only, ...more] = found;
-
-      if (only === undefined) {
-        return Effect.fail(failure("not_found", `No session starts with ${input}`, "raiden ls"));
-      }
-
-      if (more.length > 0) {
-        return Effect.fail(
-          failure("ambiguous", `${found.length} sessions start with ${input}`, "raiden ls"),
-        );
-      }
-
-      return Effect.succeed(only);
-    });
+    return yield* matchRows(listed.sessions, inputs, command);
   });
 
 const resolveRow = (from: Origin, input: string, command: string) =>
