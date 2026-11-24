@@ -1,6 +1,6 @@
 import type { ToolRegistration } from "@earendil-works/pi-durable";
 import { Option, Schema } from "effect";
-import type { Row } from "../protocol/home.ts";
+import type { Row, SessionKind } from "../protocol/home.ts";
 import { firstLine } from "../protocol/list.ts";
 
 export type SubagentSummary = {
@@ -10,11 +10,18 @@ export type SubagentSummary = {
   readonly excerpt: string;
 };
 
+export type SpawnKind = Exclude<SessionKind, "captain">;
+
 export type SubagentHost = {
   readonly isSubagent: () => boolean;
+  readonly isCaptain: () => boolean;
   readonly spawn: (
     callId: string,
-    tasks: ReadonlyArray<{ readonly title: string; readonly prompt: string }>,
+    tasks: ReadonlyArray<{
+      readonly title: string;
+      readonly prompt: string;
+      readonly kind: SpawnKind;
+    }>,
   ) => Promise<
     ReadonlyArray<{ readonly id: string; readonly title: string; readonly accepted: boolean }>
   >;
@@ -40,17 +47,37 @@ const failed = (value: string) => ({
   isError: true,
 });
 
+const NOUN = {
+  captain: "captain",
+  session: "thread",
+  subagent: "subagent",
+} as const satisfies Record<SessionKind, string>;
+
+export const kindOf = (kind: SessionKind | null, parent: string | null) =>
+  kind ?? (parent === null ? "session" : "subagent");
+
+export const nounOf = (row: Row) => NOUN[row.kind ?? "subagent"];
+
 const formatRow = (row: Row) =>
-  `- ${row.id} · ${row.title ?? firstLine(row.prompt)} · ${row.ui._tag}`;
+  `- ${row.id} · ${row.title ?? firstLine(row.prompt)} · ${nounOf(row)} · ${row.ui._tag}`;
+
+const SpawnAs = Schema.Literals(["thread", "subagent"]);
+
+const KIND = {
+  thread: "session",
+  subagent: "subagent",
+} as const satisfies Record<typeof SpawnAs.Type, SpawnKind>;
 
 const SpawnTask = Schema.Struct({
   title: Schema.String.check(Schema.isMaxLength(80)),
   prompt: Schema.String.check(Schema.isNonEmpty(), Schema.isMaxLength(20_000)),
+  kind: Schema.optional(SpawnAs),
 });
 
 const SpawnArgs = Schema.Struct({
   title: Schema.optional(Schema.String.check(Schema.isMaxLength(80))),
   prompt: Schema.optional(Schema.String.check(Schema.isMaxLength(20_000))),
+  kind: Schema.optional(SpawnAs),
   tasks: Schema.optional(Schema.Array(SpawnTask).check(Schema.isMaxLength(MAX_BATCH))),
 });
 
@@ -81,7 +108,7 @@ export const runSpawn = async (
   callId: string,
 ) => {
   if (host.isSubagent()) {
-    return failed("Subagents cannot spawn further subagents.");
+    return failed("Subagents cannot spawn further children.");
   }
 
   const decoded = spawnOf(args);
@@ -100,6 +127,7 @@ export const runSpawn = async (
             {
               title: params.title?.trim() || firstLine(params.prompt).slice(0, 50),
               prompt: params.prompt,
+              kind: params.kind,
             },
           ]
         : [];
@@ -108,14 +136,31 @@ export const runSpawn = async (
     return failed("Provide either `prompt` or a non-empty `tasks` array.");
   }
 
-  const spawned = await host.spawn(callId, list);
+  const tasks = list.map((task) => ({
+    title: task.title,
+    prompt: task.prompt,
+    kind: KIND[task.kind ?? params.kind ?? "subagent"],
+  }));
+
+  if (!host.isCaptain() && tasks.some((task) => task.kind === "session")) {
+    return failed("Only a Captain can spawn a Thread; use subagent instead.");
+  }
+
+  const spawned = await host.spawn(callId, tasks);
+
+  const [first] = tasks;
+
+  const noun =
+    first !== undefined && tasks.every((task) => task.kind === first.kind)
+      ? `${NOUN[first.kind]}${spawned.length === 1 ? "" : "s"}`
+      : "children";
 
   const lines = spawned.map(
     (item) => `- ${item.id} · ${item.title} (${item.accepted ? "started" : "already started"})`,
   );
 
   return text(
-    `Spawned ${spawned.length} subagent${spawned.length === 1 ? "" : "s"}. Each will report back automatically when done:\n${lines.join("\n")}`,
+    `Spawned ${spawned.length} ${noun}. Each will report back automatically when done:\n${lines.join("\n")}`,
   );
 };
 
@@ -132,7 +177,7 @@ export const runStatus = async (host: SubagentHost, args: Parameters<typeof stat
     const info = await host.inspect(id);
 
     if (info === null) {
-      return failed(`No direct subagent found with id ${id}.`);
+      return failed(`No direct child found with id ${id}.`);
     }
 
     return text(
@@ -143,7 +188,7 @@ export const runStatus = async (host: SubagentHost, args: Parameters<typeof stat
   const rows = await host.children();
 
   if (rows.length === 0) {
-    return text("No subagents spawned in this thread yet.");
+    return text("No children spawned in this session yet.");
   }
 
   return text(rows.map(formatRow).join("\n"));
@@ -181,14 +226,19 @@ export const createSubagentTools = (host: SubagentHost) => {
   const spawnTool: ToolRegistration = {
     name: "subagent_spawn",
     description:
-      "Spawn one or more child subagent sessions on isolated branches of this repository. They run asynchronously and automatically wake you with their report when they finish — do not poll in a loop.",
+      "Spawn one or more child sessions on isolated branches of this repository: kind subagent (default) for a focused scout or worker task, or kind thread, which only a Captain can spawn, for a workstream that can spawn its own subagents. They run asynchronously and automatically wake you with their report when they finish — do not poll in a loop.",
     parameters: {
       type: "object",
       properties: {
-        title: { type: "string", description: "Short 2-6 word label for a single subagent." },
+        title: { type: "string", description: "Short 2-6 word label for a single child." },
         prompt: {
           type: "string",
-          description: "Self-contained instructions for a single subagent.",
+          description: "Self-contained instructions for a single child.",
+        },
+        kind: {
+          type: "string",
+          enum: SpawnAs.literals,
+          description: "What to spawn; also the default for tasks that set none.",
         },
         tasks: {
           type: "array",
@@ -198,6 +248,7 @@ export const createSubagentTools = (host: SubagentHost) => {
             properties: {
               title: { type: "string" },
               prompt: { type: "string" },
+              kind: { type: "string", enum: SpawnAs.literals },
             },
             required: ["title", "prompt"],
             additionalProperties: false,
@@ -213,13 +264,13 @@ export const createSubagentTools = (host: SubagentHost) => {
   const statusTool: ToolRegistration = {
     name: "subagent_status",
     description:
-      "Inspect the state and latest compact report of your direct child subagents without polling or pulling full transcripts.",
+      "Inspect the state and latest compact report of your direct children without polling or pulling full transcripts.",
     parameters: {
       type: "object",
       properties: {
         id: {
           type: "string",
-          description: "Optional subagent id for a detailed excerpt; omit to list all.",
+          description: "Optional child id for a detailed excerpt; omit to list all.",
         },
       },
       additionalProperties: false,
@@ -230,11 +281,11 @@ export const createSubagentTools = (host: SubagentHost) => {
 
   const sendTool: ToolRegistration = {
     name: "subagent_send",
-    description: "Send a follow-up or steering message to a direct child subagent.",
+    description: "Send a follow-up or steering message to a direct child thread or subagent.",
     parameters: {
       type: "object",
       properties: {
-        id: { type: "string", description: "Direct child subagent id." },
+        id: { type: "string", description: "Direct child id." },
         message: { type: "string", description: "Follow-up or steering instruction." },
       },
       required: ["id", "message"],
@@ -246,11 +297,11 @@ export const createSubagentTools = (host: SubagentHost) => {
 
   const cancelTool: ToolRegistration = {
     name: "subagent_cancel",
-    description: "Stop a direct child subagent's running turn and sandbox.",
+    description: "Stop a direct child thread's or subagent's running turn and sandbox.",
     parameters: {
       type: "object",
       properties: {
-        id: { type: "string", description: "Direct child subagent id to stop." },
+        id: { type: "string", description: "Direct child id to stop." },
       },
       required: ["id"],
       additionalProperties: false,

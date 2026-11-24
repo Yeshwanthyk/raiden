@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from "vitest";
 import { OWNER } from "../home/object.ts";
 import { decodeFrame } from "../protocol/client.ts";
 import { transcript } from "../protocol/conversation.ts";
-import type { Refused } from "../protocol/home.ts";
+import type { Listing, Refused } from "../protocol/home.ts";
 import { LiveFrame } from "../protocol/session.ts";
 import { Event, Ui } from "./state.ts";
 import { openWorkspace, ROOT } from "./workspace.ts";
@@ -143,8 +143,7 @@ const refusal = async (response: Response) => {
 const listed = async (id: string) => {
   const response = await SELF.fetch(`${ORIGIN}/api/sessions`);
 
-  const body: { sessions: ReadonlyArray<{ id: string; forkedFrom?: string | null }> } =
-    await response.json();
+  const body: Listing = await response.json();
 
   return body.sessions.find((row) => row.id === id);
 };
@@ -270,6 +269,39 @@ describe("Session forking", () => {
     const seen = await kinds("fork-g-1");
 
     expect(seen.filter((kind) => kind !== "woke")).toStrictEqual(["forked"]);
+  });
+
+  it("forks a captain-owned thread into a standalone root that can spawn subagents", async () => {
+    await parent("fork-i");
+    await runInDurableObject(env.Home.getByName(OWNER), (_, state) => {
+      state.storage.sql.exec(
+        "INSERT INTO sessions (id, repo, prompt, title, rev, ui, updated, kind) VALUES ('fork-cap', 'acme/seeded', 'Seeded', 'Seeded', 0, ?, 0, 'captain')",
+        JSON.stringify(Ui.cases.new.make({})),
+      );
+      state.storage.sql.exec(
+        "UPDATE sessions SET parent = 'fork-cap', kind = 'session' WHERE id = 'fork-i'",
+      );
+    });
+
+    const forked = await fork("fork-i-1", "fork-i");
+
+    expect(forked.status).toBe(202);
+    expect(await forked.json()).toStrictEqual({ id: "fork-i-1", accepted: true });
+    expect(await listed("fork-i-1")).toMatchObject({
+      forkedFrom: "fork-i",
+      kind: "session",
+      parent: null,
+    });
+    expect(await listed("fork-i")).toMatchObject({ kind: "session", parent: "fork-cap" });
+
+    const home = env.Home.getByName(OWNER);
+
+    expect(
+      await home.spawnChild("fork-i-1", "fork-i-sub", "fork-i-key", "Scout", "Look", "subagent"),
+    ).toMatchObject({ ok: true });
+    expect(
+      await home.spawnChild("fork-i-1", "fork-i-thr", "fork-i-key-2", "Own", "Own", "session"),
+    ).toStrictEqual({ ok: false, reason: "Only a Captain can spawn a Thread." });
   });
 
   it("refuses to fork a subagent", async () => {

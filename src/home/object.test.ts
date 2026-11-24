@@ -6,7 +6,7 @@ import { decodeListFrame } from "../protocol/client.ts";
 import { ListFrame } from "../protocol/home.ts";
 import type { Listing, Refused, Row, ScanAnswer } from "../protocol/home.ts";
 import { Event, Ui } from "../session/state.ts";
-import { digest, LIST_READ_ONLY, OWNER } from "./object.ts";
+import { captainName, digest, LIST_READ_ONLY, OWNER } from "./object.ts";
 
 const ORIGIN = "https://raiden.test";
 
@@ -18,6 +18,30 @@ const create = (id: string, repo: string, key: string | undefined, text = "Fix t
     headers: key === undefined ? {} : { "idempotency-key": key },
     body: JSON.stringify({ id, repo, text }),
   });
+
+const place = (
+  id: string,
+  placed: {
+    readonly kind?: string;
+    readonly title?: string;
+    readonly parent?: string | null;
+    readonly repo?: string;
+  },
+  key = `place-${id}`,
+) =>
+  SELF.fetch(`${ORIGIN}/api/sessions`, {
+    method: "POST",
+    headers: { "idempotency-key": key },
+    body: JSON.stringify({ id, repo: "acme/raiden", text: "Ship the crew", ...placed }),
+  });
+
+const spawn = (parent: string, id: string, kind?: "session" | "subagent", key = `spawn-${id}`) =>
+  home().spawnChild(parent, id, key, `Title ${id}`, `Do ${id}`, kind);
+
+const metaOf = (id: string) =>
+  runInDurableObject(env.Session.getByName(id), (_, state) =>
+    state.storage.sql.exec("SELECT parent, kind FROM meta").toArray(),
+  );
 
 const listing = async () => {
   const response = await SELF.fetch(`${ORIGIN}/api/sessions`);
@@ -577,5 +601,216 @@ describe("Home", () => {
 
     expect(missing.status).toBe(404);
     list.socket.close();
+  });
+});
+
+describe("Captain, Thread and Subagent tiers", () => {
+  it("names a captain after its repo", () => {
+    expect(captainName("acme/raiden")).toBe("Raiden");
+    expect(captainName("acme/my-app_v2.web")).toBe("My App V2 Web");
+    expect(captainName("acme/---")).toBe("---");
+    expect(captainName(`acme/${"a".repeat(100)}`)).toHaveLength(80);
+  });
+
+  it("gives a captain a proper name by default and keeps it against a generated title", async () => {
+    expect((await place("cap-name", { kind: "captain" })).status).toBe(202);
+    expect(await rowIn("cap-name")).toMatchObject({
+      kind: "captain",
+      parent: null,
+      title: "Raiden",
+    });
+    expect(await home().title("cap-name", "Ready.")).toBe(false);
+    expect((await rowIn("cap-name"))?.title).toBe("Raiden");
+  });
+
+  it("uses an explicit title for a captain or a thread and dedupes on it", async () => {
+    expect((await place("cap-title", { kind: "captain", title: "Flight Deck" })).status).toBe(202);
+    expect((await rowIn("cap-title"))?.title).toBe("Flight Deck");
+
+    expect((await place("thread-title", { title: "Own auth" })).status).toBe(202);
+    expect(await rowIn("thread-title")).toMatchObject({ kind: "session", title: "Own auth" });
+
+    const again = await place("cap-title", { kind: "captain", title: "Flight Deck" });
+
+    expect(await again.json()).toStrictEqual({ id: "cap-title", accepted: false });
+
+    const other = await place("cap-title", { kind: "captain", title: "Other" });
+
+    expect(other.status).toBe(409);
+    expect(await refusal(other)).toBe("Conflict");
+  });
+
+  it("refuses an empty, untrimmed or long title", async () => {
+    for (const title of ["", " padded ", "a".repeat(81)]) {
+      const refused = await place("bad-title", { kind: "captain", title }, crypto.randomUUID());
+
+      expect(refused.status).toBe(400);
+      expect(await refusal(refused)).toBe("BadBody");
+    }
+
+    expect(await rowIn("bad-title")).toBeUndefined();
+  });
+
+  it("creates a thread under a captain once and stores its tier in the Session", async () => {
+    await place("cap-create", { kind: "captain" });
+
+    const first = await place("thread-create", { parent: "cap-create" });
+
+    expect(await first.json()).toStrictEqual({ id: "thread-create", accepted: true });
+    expect(await rowIn("thread-create")).toMatchObject({ kind: "session", parent: "cap-create" });
+    expect(await metaOf("thread-create")).toStrictEqual([
+      { parent: "cap-create", kind: "session" },
+    ]);
+    expect(await metaOf("cap-create")).toStrictEqual([{ parent: null, kind: "captain" }]);
+
+    const again = await place("thread-create", { parent: "cap-create" });
+
+    expect(await again.json()).toStrictEqual({ id: "thread-create", accepted: false });
+
+    const moved = await place("thread-create", {});
+
+    expect(moved.status).toBe(409);
+    expect(await refusal(moved)).toBe("Conflict");
+  });
+
+  it("reads an explicit null parent as a standalone thread", async () => {
+    const first = await place("thread-null", { parent: null });
+
+    expect(await first.json()).toStrictEqual({ id: "thread-null", accepted: true });
+    expect(await rowIn("thread-null")).toMatchObject({ kind: "session", parent: null });
+
+    const again = await place("thread-null", {});
+
+    expect(await again.json()).toStrictEqual({ id: "thread-null", accepted: false });
+  });
+
+  it("refuses a parent that is missing, deleted or no captain, and a captain with a parent", async () => {
+    await place("cap-parent", { kind: "captain" });
+    await place("cap-gone", { kind: "captain" });
+    await place("thread-parent", {});
+    await home().publish("cap-gone", { rev: 10_000, ui: Ui.cases.deleted.make({}) });
+
+    for (const [id, placed] of [
+      ["orphan-missing", { parent: "nobody" }],
+      ["orphan-deleted", { parent: "cap-gone" }],
+      ["orphan-thread", { parent: "thread-parent" }],
+      ["orphan-self", { parent: "orphan-self" }],
+      ["orphan-captain", { kind: "captain", parent: "cap-parent" }],
+    ] as const) {
+      const refused = await place(id, placed);
+
+      expect(refused.status).toBe(400);
+      expect(await refusal(refused)).toBe("BadBody");
+      expect(await rowIn(id)).toBeUndefined();
+    }
+  });
+
+  it("spawns a thread from a captain and subagents from both", async () => {
+    await place("cap-deep", { kind: "captain" });
+
+    expect(await spawn("cap-deep", "deep-thread", "session")).toStrictEqual({
+      ok: true,
+      id: "deep-thread",
+      accepted: true,
+    });
+    expect(await spawn("cap-deep", "deep-scout", "subagent")).toMatchObject({ ok: true });
+    expect(await spawn("deep-thread", "deep-worker", "subagent")).toMatchObject({ ok: true });
+
+    expect(await rowIn("deep-thread")).toMatchObject({
+      kind: "session",
+      parent: "cap-deep",
+      title: "Title deep-thread",
+    });
+    expect(await rowIn("deep-scout")).toMatchObject({ kind: "subagent", parent: "cap-deep" });
+    expect(await rowIn("deep-worker")).toMatchObject({ kind: "subagent", parent: "deep-thread" });
+    expect(await metaOf("deep-thread")).toStrictEqual([{ parent: "cap-deep", kind: "session" }]);
+    expect(await metaOf("deep-worker")).toStrictEqual([
+      { parent: "deep-thread", kind: "subagent" },
+    ]);
+  });
+
+  it("spawns a subagent from a standalone thread when no kind is given", async () => {
+    await place("solo-thread", {});
+
+    expect(await spawn("solo-thread", "solo-worker")).toMatchObject({ ok: true });
+    expect(await rowIn("solo-worker")).toMatchObject({ kind: "subagent", parent: "solo-thread" });
+  });
+
+  it("refuses any spawn from a subagent and leaves no row", async () => {
+    await place("cap-leaf", { kind: "captain" });
+    await spawn("cap-leaf", "leaf-scout", "subagent");
+    await spawn("cap-leaf", "leaf-thread", "session");
+    await spawn("leaf-thread", "leaf-worker", "subagent");
+
+    for (const parent of ["leaf-scout", "leaf-worker"]) {
+      for (const kind of ["session", "subagent"] as const) {
+        expect(await spawn(parent, `${parent}-${kind}`, kind)).toStrictEqual({
+          ok: false,
+          reason: "Subagents cannot spawn further children.",
+        });
+        expect(await rowIn(`${parent}-${kind}`)).toBeUndefined();
+      }
+    }
+  });
+
+  it("refuses a thread from a thread, standalone or captain-owned", async () => {
+    await place("cap-flat", { kind: "captain" });
+    await spawn("cap-flat", "flat-owned", "session");
+    await place("flat-solo", {});
+
+    for (const parent of ["flat-owned", "flat-solo"]) {
+      expect(await spawn(parent, `${parent}-child`, "session")).toStrictEqual({
+        ok: false,
+        reason: "Only a Captain can spawn a Thread.",
+      });
+      expect(await rowIn(`${parent}-child`)).toBeUndefined();
+    }
+  });
+
+  it("refuses a spawn under a thread whose own parent is no captain", async () => {
+    await place("skew-root", {});
+    await seed("skew-thread");
+    await runInDurableObject(home(), (_, state) => {
+      state.storage.sql.exec("UPDATE sessions SET parent = 'skew-root' WHERE id = 'skew-thread'");
+    });
+
+    expect(await spawn("skew-thread", "skew-worker", "subagent")).toMatchObject({ ok: false });
+    expect(await rowIn("skew-worker")).toBeUndefined();
+  });
+
+  it("answers a repeated spawn once and refuses the same id as another kind", async () => {
+    await place("cap-retry", { kind: "captain" });
+    await spawn("cap-retry", "retry-thread", "session");
+
+    expect(await spawn("cap-retry", "retry-thread", "session")).toStrictEqual({
+      ok: true,
+      id: "retry-thread",
+      accepted: false,
+    });
+    expect(await spawn("cap-retry", "retry-thread", "subagent")).toStrictEqual({
+      ok: false,
+      reason: "Conflicting child id or key.",
+    });
+    expect(await rowIn("retry-thread")).toMatchObject({ kind: "session" });
+  });
+
+  it("adds the kind column to a Session that stored only its parent", async () => {
+    await place("cap-legacy", { kind: "captain" });
+    await spawn("cap-legacy", "legacy-child", "subagent");
+
+    const stub = env.Session.getByName("legacy-child");
+
+    await runInDurableObject(stub, (_, state) => {
+      state.storage.sql.exec("ALTER TABLE meta DROP COLUMN kind");
+    });
+    await evictDurableObject(stub);
+
+    expect(await metaOf("legacy-child")).toStrictEqual([{ parent: "cap-legacy", kind: null }]);
+    expect(await spawn("cap-legacy", "legacy-child", "subagent")).toMatchObject({
+      accepted: false,
+    });
+    expect(await metaOf("legacy-child")).toStrictEqual([
+      { parent: "cap-legacy", kind: "subagent" },
+    ]);
   });
 });

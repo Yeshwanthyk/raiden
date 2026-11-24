@@ -12,7 +12,7 @@ import {
   SECRETS_SCAN,
   VaultBody,
 } from "../protocol/home.ts";
-import type { Listing, RepoPage, ScanAnswer } from "../protocol/home.ts";
+import type { Listing, RepoPage, ScanAnswer, SessionKind } from "../protocol/home.ts";
 import { firstLine } from "../protocol/list.ts";
 import { IdempotencyKey } from "../protocol/session.ts";
 import { keep } from "../session/fold.ts";
@@ -89,8 +89,28 @@ const createOf = Schema.decodeUnknownOption(
 
 const PROMPT_CHARS = 120;
 
-export const digest = async (repo: string, text: string, model?: ModelChoice) => {
-  const payload = model === undefined ? [repo, text] : [repo, text, model.provider, model.model];
+const TITLE_CHARS = 80;
+
+type ChildKind = Exclude<SessionKind, "captain">;
+
+type Placed = {
+  readonly title?: string | undefined;
+  readonly parent?: string | null | undefined;
+};
+
+export const digest = async (
+  repo: string,
+  text: string,
+  model?: ModelChoice,
+  placed: Placed = {},
+) => {
+  const payload = [
+    repo,
+    text,
+    ...(model === undefined ? [] : [model.provider, model.model]),
+    ...(placed.title === undefined ? [] : [{ title: placed.title }]),
+    ...(placed.parent === undefined || placed.parent === null ? [] : [{ parent: placed.parent }]),
+  ];
 
   const bytes = await crypto.subtle.digest(
     "SHA-256",
@@ -98,6 +118,32 @@ export const digest = async (repo: string, text: string, model?: ModelChoice) =>
   );
 
   return [...new Uint8Array(bytes)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+};
+
+export const captainName = (repo: string) => {
+  const short = repo.split("/").at(-1) ?? repo;
+
+  const words = short.split(/[._-]+/u).filter((word) => word !== "");
+
+  const name = words.map((word) => `${word.charAt(0).toUpperCase()}${word.slice(1)}`).join(" ");
+
+  return (name === "" ? short : name).slice(0, TITLE_CHARS);
+};
+
+const spawnRefusal = (parent: Row, grandparent: Row | undefined, childKind: ChildKind) => {
+  if (parent.kind === "subagent") {
+    return "Subagents cannot spawn further children.";
+  }
+
+  if (childKind === "session" && parent.kind !== "captain") {
+    return "Only a Captain can spawn a Thread.";
+  }
+
+  const nested = parent.parent !== undefined && parent.parent !== null;
+
+  return nested && (parent.kind !== "session" || grandparent?.kind !== "captain")
+    ? "Only a Captain or its direct Threads can spawn children."
+    : undefined;
 };
 
 const keyOf = Schema.decodeUnknownOption(IdempotencyKey);
@@ -198,6 +244,12 @@ export class Home extends DurableObject<Env> {
       .flatMap((raw) => Option.toArray(rowOf(raw)));
 
     return row;
+  }
+
+  #leads(id: string) {
+    const row = this.#row(id);
+
+    return row?.kind === "captain" && !Ui.guards.deleted(row.ui);
   }
 
   #write(row: Row) {
@@ -396,7 +448,7 @@ export class Home extends DurableObject<Env> {
       return answer(new BadBody());
     }
 
-    const { id, repo, text, kind, model, runner } = body.value;
+    const { id, repo, text, kind, title, parent, model, runner } = body.value;
 
     if (runner !== undefined && runner !== null && !this.#runners.known(runner)) {
       return refuse(new NoRunner({ name: runner }));
@@ -415,20 +467,24 @@ export class Home extends DurableObject<Env> {
       }
     }
 
-    const hash = await digest(repo, text, model);
+    const hash = await digest(repo, text, model, { title, parent });
 
     const stored = this.#createFor(id, key.value);
 
     if (stored === undefined && this.#row(id) === undefined) {
+      if (parent !== undefined && parent !== null && (kind === "captain" || !this.#leads(parent))) {
+        return answer(new BadBody());
+      }
+
       const row = {
         id,
         repo,
         prompt: firstLine(text).slice(0, PROMPT_CHARS),
-        title: null,
+        title: title ?? (kind === "captain" ? captainName(repo) : null),
         rev: 0,
         ui: Ui.cases.new.make({}),
         updated: Date.now(),
-        parent: null,
+        parent: parent ?? null,
         kind: kind ?? "session",
         settled: false,
         runner: runner ?? null,
@@ -447,13 +503,16 @@ export class Home extends DurableObject<Env> {
       return answer(new Conflict({ id }));
     }
 
+    const held = this.#row(id);
+
     const receipt = await this.env.Session.getByName(id).begin(
       repo,
       text,
       key.value,
-      undefined,
+      held?.parent ?? undefined,
       model,
-      this.#row(id)?.runner ?? undefined,
+      held?.runner ?? undefined,
+      held?.kind,
     );
 
     return Response.json({ id, accepted: receipt.accepted }, { status: 202 });
@@ -493,7 +552,7 @@ export class Home extends DurableObject<Env> {
       return answer(new Unforkable({ id: from, reason: "not_found" }));
     }
 
-    if (parent.kind === "subagent" || (parent.parent !== undefined && parent.parent !== null)) {
+    if (parent.kind === "subagent") {
       return answer(new Unforkable({ id: from, reason: "subagent" }));
     }
 
@@ -550,15 +609,24 @@ export class Home extends DurableObject<Env> {
     return Response.json({ id, accepted: forked.accepted }, { status: 202 });
   }
 
-  async spawnChild(parentId: string, childId: string, key: string, title: string, text: string) {
+  async spawnChild(
+    parentId: string,
+    childId: string,
+    key: string,
+    title: string,
+    text: string,
+    childKind: ChildKind = "subagent",
+  ) {
     const parent = this.#row(parentId);
 
     if (parent === undefined) {
       return { ok: false, reason: "Parent session not found." } as const;
     }
 
-    if (parent.kind === "subagent" || (parent.parent !== undefined && parent.parent !== null)) {
-      return { ok: false, reason: "Subagents cannot spawn further subagents." } as const;
+    const refused = spawnRefusal(parent, this.#row(parent.parent ?? ""), childKind);
+
+    if (refused !== undefined) {
+      return { ok: false, reason: refused } as const;
     }
 
     const hash = await digest(parent.repo, text);
@@ -575,7 +643,7 @@ export class Home extends DurableObject<Env> {
         ui: Ui.cases.new.make({}),
         updated: Date.now(),
         parent: parentId,
-        kind: "subagent" as const,
+        kind: childKind,
         runner: parent.runner ?? null,
       } satisfies Row;
 
@@ -587,8 +655,13 @@ export class Home extends DurableObject<Env> {
       );
       this.#write(row);
       this.#broadcast(row);
-    } else if (stored?.id !== childId || stored.key !== key || stored.body !== hash) {
-      return { ok: false, reason: "Conflicting subagent id or key." } as const;
+    } else if (
+      stored?.id !== childId ||
+      stored.key !== key ||
+      stored.body !== hash ||
+      this.#row(childId)?.kind !== childKind
+    ) {
+      return { ok: false, reason: "Conflicting child id or key." } as const;
     }
 
     const receipt = await this.env.Session.getByName(childId).begin(
@@ -598,6 +671,7 @@ export class Home extends DurableObject<Env> {
       parentId,
       undefined,
       this.#row(childId)?.runner ?? undefined,
+      childKind,
     );
 
     return { ok: true, id: childId, accepted: receipt.accepted } as const;

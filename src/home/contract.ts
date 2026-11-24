@@ -16,7 +16,7 @@ export class BadBody extends Schema.TaggedError<BadBody>()("BadBody", {}) implem
     return {
       status: 400,
       message:
-        'The body must be {"repo": "owner/name"} for a project, {"id", "repo", "text"} for a session, or {"id", "from", "at"?} for a fork.',
+        'The body must be {"repo": "owner/name"} for a project, {"id", "repo", "text", "title"?, "parent"?} for a session, where "parent" is a live Captain and the session is not one itself, or {"id", "from", "at"?} for a fork.',
     } as const;
   }
 }

@@ -185,9 +185,7 @@ const SHIP_LABEL = { ship: "Ship", update: "Push update" } satisfies Record<
 const offered = (ui: Ui) => ("ship" in ui ? ui.ship : undefined);
 
 const forkable = (row: Row) =>
-  row.kind !== "subagent" &&
-  (row.parent === undefined || row.parent === null) &&
-  (Ui.guards.ready(row.ui) || Ui.guards.settled(row.ui));
+  row.kind !== "subagent" && (Ui.guards.ready(row.ui) || Ui.guards.settled(row.ui));
 
 type Act = (action: string, run: (key: string) => ReturnType<typeof ship>) => void;
 

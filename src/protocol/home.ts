@@ -54,6 +54,10 @@ export const CreateSession = Schema.Struct({
   repo: Repo,
   text: SubmitBody.fields.text.check(Schema.isNonEmpty()),
   kind: Schema.optional(Schema.Literals(["session", "captain"])),
+  title: Schema.optional(
+    Schema.String.check(Schema.isTrimmed(), Schema.isNonEmpty(), Schema.isMaxLength(80)),
+  ),
+  parent: Schema.optional(Schema.NullOr(SessionId)),
   model: Schema.optional(ModelChoice),
   runner: Schema.optional(Schema.NullOr(RunnerName)),
 });

@@ -98,10 +98,30 @@ export const settledRoots = (rows: Rows) =>
     .filter((row) => isRoot(row) && row.settled === true && !Ui.guards.deleted(row.ui))
     .toSorted(orderRow);
 
-export const childrenOf = (rows: Rows, parentId: string) =>
+const newest = (a: Row, b: Row) => b.updated - a.updated;
+
+const alive = (row: Row) => !Ui.guards.deleted(row.ui);
+
+const below = (rows: Rows, parentId: string) =>
+  [...rows.values()].filter((row) => row.parent === parentId).toSorted(newest);
+
+export const childrenOf = (rows: Rows, parentId: string) => below(rows, parentId).filter(alive);
+
+export const captainsOf = (rows: Rows) =>
   [...rows.values()]
-    .filter((row) => row.parent === parentId && !Ui.guards.deleted(row.ui))
-    .toSorted((a, b) => b.updated - a.updated);
+    .filter((row) => row.kind === "captain" && row.settled !== true && alive(row))
+    .toSorted(newest);
+
+export const threadsOf = (rows: Rows, captainId: string) =>
+  childrenOf(rows, captainId).filter((row) => row.kind === "session");
+
+export const subagentsOf = (rows: Rows, parentId: string) =>
+  childrenOf(rows, parentId).filter((row) => row.kind === "subagent");
+
+export const crewOf = (rows: Rows, rootId: string) =>
+  below(rows, rootId)
+    .flatMap((child) => [child, ...below(rows, child.id)])
+    .filter(alive);
 
 export const ORPHANED_AFTER = 60_000;
 

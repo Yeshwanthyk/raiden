@@ -27,6 +27,7 @@ import type { Answered } from "../github/pull.ts";
 import { OWNER } from "../home/object.ts";
 import { transcript } from "../protocol/conversation.ts";
 import type { Transcript } from "../protocol/conversation.ts";
+import { SessionKind } from "../protocol/home.ts";
 import {
   AttachRequest,
   IdempotencyKey,
@@ -71,7 +72,7 @@ import { createSkillSections, createSkillTool } from "./skills.ts";
 import type { SkillHost } from "./skills.ts";
 import { createBoxesSection, createBoxTools } from "./boxes.ts";
 import type { BoxesHost } from "./boxes.ts";
-import { createSubagentTools } from "./subagents.ts";
+import { createSubagentTools, kindOf, nounOf } from "./subagents.ts";
 import { createMcpTools } from "./mcp.ts";
 import type { SubagentSummary } from "./subagents.ts";
 import { createWorkspaceTools, openWorkspace } from "./workspace.ts";
@@ -80,7 +81,16 @@ import { runnerBox } from "./runner.ts";
 const MODEL = DEFAULT_MODEL.id;
 
 const PREAMBLE =
-  "You are raiden, a coding assistant. The user's repository is checked out at /workspace. Use the tools to read and change its files and to run commands there, then answer plainly and briefly. Each tool's description says what it can run: npm, node, tests and builds need the container tool, and a dev server needs serve (which polls until ready and supports setup: 'auto'); when neither is offered, say this session cannot run them. You can also spawn parallel subagents on isolated branches with subagent_spawn when a task splits cleanly; they report back automatically when done. This project also supports shared Boxes — persistent Durable Objects with their own SQLite database, Container, and live preview URL visible to all threads and Captains on this repo: use box_list, box_create, box_sql, box_exec, box_serve, and box_fetch to build or tap into them. The user ships your changes as a pull request; once it exists, attach_to_pr posts session screenshots or videos to it.";
+  "You are raiden, a coding assistant. The user's repository is checked out at /workspace. Use the tools to read and change its files and to run commands there, then answer plainly and briefly. Each tool's description says what it can run: npm, node, tests and builds need the container tool, and a dev server needs serve (which polls until ready and supports setup: 'auto'); when neither is offered, say this session cannot run them. This project also supports shared Boxes — persistent Durable Objects with their own SQLite database, Container, and live preview URL visible to all threads and Captains on this repo: use box_list, box_create, box_sql, box_exec, box_serve, and box_fetch to build or tap into them. The user ships your changes as a pull request; once it exists, attach_to_pr posts session screenshots or videos to it.";
+
+const CREW = {
+  captain:
+    "You are this project's Captain. With subagent_spawn, start a Thread (kind thread) for each workstream, which can spawn its own subagents, or a Subagent (kind subagent) for a focused scout or worker task; each works on its own branch and reports back automatically when done.",
+  session:
+    "You can also spawn parallel subagents on isolated branches with subagent_spawn when a task splits cleanly; they report back automatically when done.",
+  subagent:
+    "You are a subagent: you cannot spawn further children, and your final reply is reported back to the session that spawned you.",
+} as const satisfies Record<SessionKind, string>;
 
 const TITLE_PROMPT =
   "You name things for a list. Reply with a title of two to six words for the text the user sends: what it is about, in sentence case, with no quotes and no final period. Reply with the title alone.";
@@ -138,8 +148,11 @@ const publishedOf = Schema.decodeUnknownOption(
   Schema.Struct({ rev: Schema.Number, ui: Schema.fromJsonString(Ui), acked: Schema.Number }),
 );
 
-const parentOf = Schema.decodeUnknownOption(
-  Schema.Struct({ parent: Schema.NullOr(Schema.String) }),
+const tierOf = Schema.decodeUnknownOption(
+  Schema.Struct({
+    parent: Schema.NullOr(Schema.String),
+    kind: Schema.NullOr(SessionKind),
+  }),
 );
 
 const originOf = Schema.decodeUnknownOption(
@@ -339,7 +352,7 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
       "CREATE TABLE IF NOT EXISTS pr_answers (key TEXT PRIMARY KEY, answer TEXT NOT NULL)",
     );
     ctx.storage.sql.exec(
-      "CREATE TABLE IF NOT EXISTS meta (slot INTEGER PRIMARY KEY CHECK (slot = 0), parent TEXT, runner TEXT)",
+      "CREATE TABLE IF NOT EXISTS meta (slot INTEGER PRIMARY KEY CHECK (slot = 0), parent TEXT, runner TEXT, kind TEXT)",
     );
     ctx.storage.sql.exec(
       "CREATE TABLE IF NOT EXISTS fork (slot INTEGER PRIMARY KEY CHECK (slot = 0), origin TEXT NOT NULL, key TEXT NOT NULL)",
@@ -354,6 +367,10 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
 
     if (!metaCols.has("runner")) {
       ctx.storage.sql.exec("ALTER TABLE meta ADD COLUMN runner TEXT");
+    }
+
+    if (!metaCols.has("kind")) {
+      ctx.storage.sql.exec("ALTER TABLE meta ADD COLUMN kind TEXT");
     }
 
     const runner = this.#runner();
@@ -372,7 +389,8 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
     } satisfies SkillHost;
 
     const subagents = createSubagentTools({
-      isSubagent: () => this.#parent() !== null,
+      isSubagent: () => this.#kind() === "subagent",
+      isCaptain: () => this.#kind() === "captain",
       spawn: async (callId, tasks) => {
         const parentId = this.ctx.id.name ?? "";
 
@@ -391,6 +409,7 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
             `spawn:${callId}:${index}`,
             task.title,
             task.prompt,
+            task.kind,
           );
 
           if (answer.ok) {
@@ -414,7 +433,7 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
         const meta = await env.Home.getByName(OWNER).childMeta(this.ctx.id.name ?? "", childId);
 
         if (meta === null) {
-          return { ok: false, detail: `No direct subagent found with id ${childId}.` };
+          return { ok: false, detail: `No direct child found with id ${childId}.` };
         }
 
         return env.Session.getByName(childId).deliver(message, key);
@@ -423,7 +442,7 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
         const meta = await env.Home.getByName(OWNER).childMeta(this.ctx.id.name ?? "", childId);
 
         if (meta === null) {
-          return { ok: false, detail: `No direct subagent found with id ${childId}.` };
+          return { ok: false, detail: `No direct child found with id ${childId}.` };
         }
 
         return env.Session.getByName(childId).cancelChild();
@@ -504,7 +523,11 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
       this.#registry.install({
         name: "raiden",
         sections: [
-          { key: "preamble", render: () => PREAMBLE, tag: false },
+          {
+            key: "preamble",
+            render: () => `${PREAMBLE} ${CREW[this.#kind()]}`,
+            tag: false,
+          },
           ...createSkillSections(skills),
           createBoxesSection(boxesHost),
         ],
@@ -826,13 +849,23 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
     return decision;
   }
 
-  #parent() {
+  #tier() {
     const [row] = this.ctx.storage.sql
-      .exec("SELECT parent FROM meta WHERE slot = 0")
+      .exec("SELECT parent, kind FROM meta WHERE slot = 0")
       .toArray()
-      .flatMap((raw) => Option.toArray(parentOf(raw)));
+      .flatMap((raw) => Option.toArray(tierOf(raw)));
 
-    return row?.parent ?? null;
+    return row;
+  }
+
+  #parent() {
+    return this.#tier()?.parent ?? null;
+  }
+
+  #kind() {
+    const tier = this.#tier();
+
+    return kindOf(tier?.kind ?? null, tier?.parent ?? null);
   }
 
   #origin() {
@@ -999,6 +1032,7 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
     parent?: string,
     model?: ModelChoice,
     runner?: string,
+    kind?: SessionKind,
   ) {
     await this.#lifecycle.start();
 
@@ -1006,11 +1040,12 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
 
     const runnerName = runner === undefined || runner === "" ? null : runner;
 
-    if (parentId !== null || runnerName !== null) {
+    if (parentId !== null || runnerName !== null || kind !== undefined) {
       this.ctx.storage.sql.exec(
-        "INSERT OR REPLACE INTO meta (slot, parent, runner) VALUES (0, ?, ?)",
+        "INSERT INTO meta (slot, parent, runner, kind) VALUES (0, ?, ?, ?) ON CONFLICT (slot) DO UPDATE SET parent = excluded.parent, runner = excluded.runner, kind = coalesce(excluded.kind, meta.kind)",
         parentId,
         runnerName,
+        kind ?? null,
       );
     }
 
@@ -1114,7 +1149,7 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
 
     const label = meta.title ?? meta.prompt;
 
-    const note = `[subagent ${label} (${childId.slice(0, 10)})]\n${excerpt || "Finished with no text output."}`;
+    const note = `[${nounOf(meta)} ${label} (${childId.slice(0, 10)})]\n${excerpt || "Finished with no text output."}`;
 
     const decision = this.#decide(Command.cases.submit.make({ key }));
 

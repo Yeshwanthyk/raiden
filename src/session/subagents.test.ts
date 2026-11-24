@@ -1,24 +1,29 @@
 import { describe, expect, it } from "vitest";
-import type { Row } from "../protocol/home.ts";
+import type { Row, SessionKind } from "../protocol/home.ts";
 import { Ui } from "./state.ts";
-import { runCancel, runSend, runSpawn, runStatus } from "./subagents.ts";
-import type { SubagentHost } from "./subagents.ts";
+import { kindOf, runCancel, runSend, runSpawn, runStatus } from "./subagents.ts";
+import type { SpawnKind, SubagentHost } from "./subagents.ts";
 
-const makeHost = (subagent = false) => {
-  const spawned: Array<{ readonly id: string; readonly title: string; readonly prompt: string }> =
-    [];
+const makeHost = (tier: SessionKind = "session") => {
+  const spawned: Array<{
+    readonly id: string;
+    readonly title: string;
+    readonly prompt: string;
+    readonly kind: SpawnKind;
+  }> = [];
 
   const sent: Array<{ readonly id: string; readonly message: string; readonly key: string }> = [];
 
   const cancelled: Array<string> = [];
 
   const host: SubagentHost = {
-    isSubagent: () => subagent,
+    isSubagent: () => tier === "subagent",
+    isCaptain: () => tier === "captain",
     spawn: async (_callId, tasks) =>
       tasks.map((task, index) => {
         const id = `sub_${index}`;
 
-        spawned.push({ id, title: task.title, prompt: task.prompt });
+        spawned.push({ id, title: task.title, prompt: task.prompt, kind: task.kind });
 
         return { id, title: task.title, accepted: true };
       }),
@@ -34,7 +39,7 @@ const makeHost = (subagent = false) => {
             ui: Ui.cases.running_turn.make({}),
             updated: 1000,
             parent: "parent_1",
-            kind: "subagent",
+            kind: item.kind,
           }) satisfies Row,
       ),
     inspect: async (id) => {
@@ -61,7 +66,7 @@ const makeHost = (subagent = false) => {
 
 describe("subagent tools", () => {
   it("spawns single and batch subagents, inspects, sends, and cancels", async () => {
-    const { host, spawned, sent, cancelled } = makeHost(false);
+    const { host, spawned, sent, cancelled } = makeHost();
 
     const batch = await runSpawn(
       host,
@@ -100,12 +105,115 @@ describe("subagent tools", () => {
   });
 
   it("refuses spawning grandchildren from inside a subagent", async () => {
-    const { host, spawned } = makeHost(true);
+    const { host, spawned } = makeHost("subagent");
 
     const result = await runSpawn(host, { title: "Nested", prompt: "Try to recurse" }, "call_3");
 
     expect(result.isError).toBe(true);
     expect(spawned).toHaveLength(0);
     expect(result.output[0]?.text).toContain("cannot spawn");
+  });
+
+  it("refuses a subagent asking for a thread or a batch", async () => {
+    const { host, spawned } = makeHost("subagent");
+
+    const thread = await runSpawn(
+      host,
+      { title: "Nested", prompt: "Try", kind: "thread" },
+      "call_4",
+    );
+
+    const batch = await runSpawn(
+      host,
+      { tasks: [{ title: "Nested", prompt: "Try", kind: "subagent" }] },
+      "call_5",
+    );
+
+    expect(thread.isError).toBe(true);
+    expect(batch.isError).toBe(true);
+    expect(spawned).toHaveLength(0);
+  });
+
+  it("spawns a subagent when no kind is given, from a captain or a thread", async () => {
+    for (const tier of ["captain", "session"] as const) {
+      const { host, spawned } = makeHost(tier);
+
+      const result = await runSpawn(host, { title: "Scout", prompt: "Look around" }, "call_6");
+
+      expect(result.isError).toBe(false);
+      expect(result.output[0]?.text).toContain("Spawned 1 subagent");
+      expect(spawned.map((item) => item.kind)).toStrictEqual(["subagent"]);
+    }
+  });
+
+  it("lets a captain spawn threads and subagents, each task overriding the call's kind", async () => {
+    const { host, spawned } = makeHost("captain");
+
+    const single = await runSpawn(
+      host,
+      { title: "Auth", prompt: "Own auth", kind: "thread" },
+      "call_7",
+    );
+
+    expect(single.output[0]?.text).toContain("Spawned 1 thread");
+
+    const mixed = await runSpawn(
+      host,
+      {
+        kind: "thread",
+        tasks: [
+          { title: "Billing", prompt: "Own billing" },
+          { title: "Scout", prompt: "Look around", kind: "subagent" },
+        ],
+      },
+      "call_8",
+    );
+
+    expect(mixed.output[0]?.text).toContain("Spawned 2 children");
+    expect(spawned.map((item) => item.kind)).toStrictEqual(["session", "session", "subagent"]);
+
+    const listed = await runStatus(host, {});
+
+    expect(listed.output[0]?.text).toContain("Billing · thread");
+    expect(listed.output[0]?.text).toContain("Scout · subagent");
+  });
+
+  it("refuses a thread from a thread and spawns nothing from the same batch", async () => {
+    const { host, spawned } = makeHost("session");
+
+    const result = await runSpawn(
+      host,
+      {
+        tasks: [
+          { title: "Scout", prompt: "Look around" },
+          { title: "Auth", prompt: "Own auth", kind: "thread" },
+        ],
+      },
+      "call_9",
+    );
+
+    expect(result.isError).toBe(true);
+    expect(result.output[0]?.text).toBe("Only a Captain can spawn a Thread; use subagent instead.");
+    expect(spawned).toHaveLength(0);
+  });
+
+  it("refuses an unknown kind", async () => {
+    const { host, spawned } = makeHost("captain");
+
+    const result = await runSpawn(
+      host,
+      { title: "Boss", prompt: "Lead", kind: "captain" },
+      "call_10",
+    );
+
+    expect(result.isError).toBe(true);
+    expect(spawned).toHaveLength(0);
+  });
+
+  it("reads a stored kind first, and the parent only when none was stored", () => {
+    expect(kindOf(null, null)).toBe("session");
+    expect(kindOf(null, "parent_1")).toBe("subagent");
+    expect(kindOf("session", "captain_1")).toBe("session");
+    expect(kindOf("captain", null)).toBe("captain");
   });
 });
