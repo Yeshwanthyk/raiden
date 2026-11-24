@@ -1,8 +1,20 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import { Markdown } from "./markdown.tsx";
+import { fenceDiffs, Markdown } from "./markdown.tsx";
 
 const DIAGRAM = "```mermaid\nflowchart LR\n  A --> B\n```";
+
+const DIFF = [
+  "diff --git a/src/a.ts b/src/a.ts",
+  "index 1111111..2222222 100644",
+  "--- a/src/a.ts",
+  "+++ b/src/a.ts",
+  "@@ -1,3 +1,3 @@",
+  "-const b = 2;",
+  "+const b = 3;",
+  " ",
+  " const c = 1;",
+].join("\n");
 
 const html = (text: string, streaming = false) =>
   renderToStaticMarkup(<Markdown text={text} streaming={streaming} />);
@@ -48,7 +60,108 @@ describe("Markdown", () => {
     expect(out).toContain('<code class="language-mermaid">flowchart LR');
   });
 
-  it("keeps other code blocks as code", () => {
-    expect(html("```ts\nconst a = 1;\n```")).toContain('<pre><code class="language-ts">');
+  it("shows an unfenced diff as a diff block", () => {
+    const out = html(`Here it is:\n${DIFF}\n\nThat **fixes** it.\n\n- one`);
+
+    expect(out).toContain('<p>Here it is:</p>\n<figure class="code-block"');
+    expect(out).toContain("<span>diff</span>");
+    expect(out).toContain('data-kind="hunk">@@ -1,3 +1,3 @@\n');
+    expect(out).toContain('data-kind="removed">-const b = 2;\n');
+    expect(out).toContain('data-kind="added">+const b = 3;\n');
+    expect(out).toContain('data-kind="default">--- a/src/a.ts\n');
+    expect(out).toContain('data-kind="default"> const c = 1;\n</span></code></pre>');
+    expect(out).toContain('data-numbers="false"');
+    expect(out).toContain("<p>That <strong>fixes</strong> it.</p>");
+    expect(out).toContain("<li>one</li>");
+  });
+
+  it("keeps several files of an unfenced diff in one block", () => {
+    const out = html(`${DIFF}\n${DIFF}`);
+
+    expect(out.match(/<figure/gu)).toHaveLength(1);
+    expect(out.match(/diff --git/gu)).toHaveLength(2);
+    expect(out).not.toContain("more lines");
+  });
+
+  it("folds a diff longer than 24 lines", () => {
+    const out = html(`${DIFF}\n${DIFF}\n${DIFF}`);
+
+    expect(out.match(/class="code-line"/gu)).toHaveLength(24);
+    expect(out).toContain('class="code-block-more pressable" aria-expanded="false"');
+    expect(out).toContain("Show 3 more lines");
+  });
+
+  it("holds an unfenced diff whose lines are fences themselves", () => {
+    const out = html(
+      "diff --git a/a.md b/a.md\n--- a/a.md\n+++ b/a.md\n@@ -1,3 +1,5 @@\n # Title\n ```sh\n ```\n+```ts\n+```\n\nDone.",
+    );
+
+    expect(out.match(/<figure/gu)).toHaveLength(1);
+    expect(out).toContain('data-kind="default"> ```sh\n');
+    expect(out).toContain('data-kind="added">+```\n</span></code></pre>');
+    expect(out).toContain("<p>Done.</p>");
+  });
+
+  it("holds a fenced diff whose lines would close its fence", () => {
+    const out = html(
+      "```diff\n--- a/a.md\n+++ b/a.md\n@@ -1,2 +1,3 @@\n ```\n+```ts\n ```\n```\n\nDone.",
+    );
+
+    expect(out.match(/<figure/gu)).toHaveLength(1);
+    expect(out).toContain('data-kind="added">+```ts\n');
+    expect(out).toContain('data-kind="default"> ```\n</span></code></pre>');
+    expect(out).toContain("<p>Done.</p>");
+  });
+
+  it("keeps a diff plain while it is still streaming", () => {
+    const out = html("diff --git a/a.ts b/a.ts\nindex 1..2", true);
+
+    expect(out).toContain('<pre><code class="language-diff">diff --git a/a.ts b/a.ts\nindex 1..2');
+    expect(out).not.toContain("code-block");
+  });
+
+  it("leaves fenced diffs and prose about diffs alone", () => {
+    const fenced = `\`\`\`diff\n${DIFF}\n\`\`\``;
+
+    const tilded = `~~~~\n~~~\n${DIFF}\n~~~~`;
+
+    const prose = "diff --git is the first line.\n\nRun `diff --git` first.\n\n- a\n+ b";
+
+    expect(fenceDiffs(fenced)).toBe(fenced);
+    expect(fenceDiffs(tilded)).toBe(tilded);
+    expect(fenceDiffs(prose)).toBe(prose);
+    expect(html(fenced).match(/<figure/gu)).toHaveLength(1);
+  });
+
+  it("gives a fenced block its language, wrap and copy", () => {
+    const out = html("```ts\nconst a = 1;\n```");
+
+    expect(out).toContain('<figcaption class="code-block-head">');
+    expect(out).toContain("<span>ts</span>");
+    expect(out).toContain('aria-label="Wrap lines" aria-pressed="false"');
+    expect(out).toContain('aria-label="Copy"');
+    expect(out).toContain('data-wrap="false" data-numbers="false"');
+    expect(out).toContain('<span class="code-line" data-kind="default">const a = 1;\n</span>');
+  });
+
+  it("numbers lines past three, except in a shell block", () => {
+    expect(html("```ts\na\nb\nc\nd\n```")).toContain('data-numbers="true"');
+    expect(html("```ts\na\nb\nc\n```")).toContain('data-numbers="false"');
+    expect(html("```sh\na\nb\nc\nd\n```")).toContain('data-numbers="false"');
+  });
+
+  it("floats the copy button over a block without a language", () => {
+    const out = html("```\nplain\n```");
+
+    expect(out).not.toContain("figcaption");
+    expect(out).toContain('class="code-block-actions" data-floating="true"');
+    expect(out).toContain('aria-label="Copy"');
+  });
+
+  it("keeps a code block plain while it is still streaming", () => {
+    const out = html("```ts\nconst a = 1;", true);
+
+    expect(out).toContain('<pre><code class="language-ts">const a = 1;');
+    expect(out).not.toContain("code-block");
   });
 });

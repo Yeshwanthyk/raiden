@@ -32,7 +32,7 @@ const HOME_BOX_PATH = /^\/api\/boxes\/(box_[A-Za-z0-9_-]{1,56})$/u;
 const BOX_OP_PATH =
   /^\/api\/boxes\/(box_[A-Za-z0-9_-]{1,56})\/(?:status|exec|serve|fetch|sql|sandbox|stop\/\d{1,5}|preview-link\/\d{1,5})$/u;
 
-const HOME_SESSION_PATH = /^\/api\/sessions\/([A-Za-z0-9_-]{1,64})\/(?:settle|unsettle)$/u;
+const HOME_SESSION_PATH = /^\/api\/sessions\/([A-Za-z0-9_-]{1,64})(?:\/(?:settle|unsettle))?$/u;
 
 const SESSION_DEBUG_PATH = /^\/api\/sessions\/([A-Za-z0-9_-]{1,64})\/debug$/u;
 
@@ -41,6 +41,7 @@ const FILES_PATH = /^\/api\/sessions\/([A-Za-z0-9_-]{1,64})\/files(?:\/([0-9a-f]
 const HOME_PATHS = new Set([
   "/api/live",
   "/api/sessions",
+  "/api/preferences",
   "/api/boxes",
   FORK_PATH,
   "/api/vault",

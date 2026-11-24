@@ -4,9 +4,9 @@ import { flushSync } from "react-dom";
 
 const LEAVE = 140;
 
-const FOLD = 300;
+const FOLD = 220;
 
-const GLIDE = { duration: 380, easing: "cubic-bezier(0.22, 1, 0.36, 1)" } as const;
+const GLIDE = { duration: 240, easing: "cubic-bezier(0.23, 1, 0.32, 1)" } as const;
 
 export const still = () => window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 

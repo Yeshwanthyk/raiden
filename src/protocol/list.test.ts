@@ -1,10 +1,14 @@
+import { Option } from "effect";
 import { describe, expect, it } from "vitest";
 import { Ui } from "../session/state.ts";
+import { PARENT_TAG, transcript } from "./conversation.ts";
 import {
+  captainSubtitle,
   captainsOf,
   childrenOf,
   crewOf,
   groups,
+  merge,
   ORPHANED_AFTER,
   orphaned,
   settledRoots,
@@ -119,5 +123,115 @@ describe("the Captain, Thread and Subagent tiers", () => {
     );
 
     expect(ids(settledRoots(settled))).toStrictEqual(["captain-settled"]);
+  });
+});
+
+const held = {
+  ...row(Ui.cases.ready.make({}), 3, 10),
+  title: "Ahab",
+  summary: "Shipped the sidebar",
+  avatar: "wolf",
+} satisfies Row;
+
+const merged = (from: Row, next: Row) => merge(new Map([[from.id, from]]), next).get(next.id);
+
+describe("merge", () => {
+  it("keeps the title, summary and avatar a published row leaves out", () => {
+    const published = row(Ui.cases.running_turn.make({}), 4, 0);
+
+    expect(merged(held, published)).toMatchObject({
+      rev: 4,
+      title: "Ahab",
+      summary: "Shipped the sidebar",
+      avatar: "wolf",
+    });
+  });
+
+  it("applies a rename and a new portrait at the same rev", () => {
+    const renamed = { ...held, title: "Ishmael", avatar: "owl" } satisfies Row;
+
+    expect(merged(held, renamed)).toMatchObject({ rev: 3, title: "Ishmael", avatar: "owl" });
+  });
+
+  it("applies a summary and a reset portrait at the same rev", () => {
+    expect(merged(held, { ...held, summary: "Next", avatar: null })).toMatchObject({
+      summary: "Next",
+      avatar: null,
+    });
+  });
+
+  it("returns the same rows for an older rev and for an unchanged row", () => {
+    const rows = new Map([[held.id, held]]);
+
+    expect(merge(rows, { ...held, rev: 2, title: "Stale" })).toBe(rows);
+    expect(merge(rows, { ...held })).toBe(rows);
+  });
+});
+
+describe("captainSubtitle", () => {
+  const captain = {
+    ...tier("captain", "captain", null, 50),
+    prompt: "## Fix   the list\nthen ship",
+  };
+
+  it("prefers the summary", () => {
+    expect(captainSubtitle({ ...captain, summary: "  Shipped it  " }, rows)).toBe("Shipped it");
+  });
+
+  it("falls back to its newest live titled thread", () => {
+    expect(captainSubtitle(captain, rows)).toBe("thread-b");
+    expect(
+      captainSubtitle(captain, [
+        settle(tier("thread-settled", "session", "captain", 1)),
+        gone(tier("thread-deleted", "session", "captain", 2)),
+        { ...tier("thread-untitled", "session", "captain", 3), title: null },
+        tier("scout", "subagent", "captain", 4),
+        tier("elsewhere", "session", "captain-newer", 5),
+        tier("thread-a", "session", "captain", 30),
+      ]),
+    ).toBe("thread-a");
+  });
+
+  it("falls back to its first prompt without Markdown marks", () => {
+    expect(captainSubtitle(captain, [])).toBe("Fix the list");
+    expect(captainSubtitle({ ...captain, prompt: "" }, [])).toBe("");
+  });
+});
+
+const said = (kind: "pi.user" | "pi.assistant", text: string) =>
+  Option.match(
+    transcript({
+      entries: [{ id: 1, kind, model: [{ role: "user", content: [{ type: "text", text }] }] }],
+      docs: {},
+    }),
+    {
+      onNone: () => [],
+      onSome: (model) => model.lines.map((line) => ({ text: line.text, origin: line.origin })),
+    },
+  );
+
+describe("the parent marker", () => {
+  it("is stripped from a parent's message and sets its origin", () => {
+    expect(said("pi.user", `${PARENT_TAG}Fix the list\nthen ship`)).toStrictEqual([
+      { text: "Fix the list\nthen ship", origin: "parent" },
+    ]);
+    expect(said("pi.user", "<raiden-parent/>Fix the list")).toStrictEqual([
+      { text: "Fix the list", origin: "parent" },
+    ]);
+  });
+
+  it("leaves an owner's message alone", () => {
+    expect(said("pi.user", "Fix the list")).toStrictEqual([
+      { text: "Fix the list", origin: "user" },
+    ]);
+    expect(said("pi.user", "What is <raiden-parent/>?")).toStrictEqual([
+      { text: "What is <raiden-parent/>?", origin: "user" },
+    ]);
+  });
+
+  it("is not read from an answer", () => {
+    expect(said("pi.assistant", `${PARENT_TAG}Done`)).toStrictEqual([
+      { text: `${PARENT_TAG}Done`, origin: undefined },
+    ]);
   });
 });

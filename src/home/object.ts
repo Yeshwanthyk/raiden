@@ -8,8 +8,10 @@ import {
   FORK_PATH,
   ListFrame,
   PageQuery,
+  Preferences,
   Row,
   ScanBody,
+  SessionIdentity,
   SECRETS_SCAN,
   VaultBody,
 } from "../protocol/home.ts";
@@ -32,6 +34,7 @@ import {
 } from "../providers/chatgpt.ts";
 import type { ChatGptLogin, Fetch } from "../providers/chatgpt.ts";
 import {
+  DEFAULT_MODEL,
   KeyBody,
   lockedOut,
   Login,
@@ -151,6 +154,14 @@ const vendorOf = Schema.decodeUnknownOption(Vendor);
 
 const KEY_PATH = /^\/api\/models\/keys\/([a-z-]+)$/u;
 
+const IDENTITY_PATH = /^\/api\/sessions\/([A-Za-z0-9_-]{1,64})$/u;
+
+const identityOf = Schema.decodeUnknownOption(Schema.fromJsonString(SessionIdentity));
+
+const preferencesOf = Schema.decodeUnknownOption(Schema.fromJsonString(Preferences));
+
+const defaultModel = { provider: DEFAULT_MODEL.provider, model: DEFAULT_MODEL.id };
+
 const SETTLE_PATH = /^\/api\/sessions\/([A-Za-z0-9_-]{1,64})\/(settle|unsettle)$/u;
 
 const EXPIRED = "The code expired before it was entered. Start again.";
@@ -191,13 +202,17 @@ export class Home extends DurableObject<Env> {
     super(ctx, env);
     ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS projects (repo TEXT PRIMARY KEY)");
     ctx.storage.sql.exec(
-      "CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, repo TEXT NOT NULL, prompt TEXT NOT NULL, title TEXT, rev INTEGER NOT NULL, ui TEXT NOT NULL, updated INTEGER NOT NULL, parent TEXT, kind TEXT NOT NULL DEFAULT 'session', settled INTEGER NOT NULL DEFAULT 0, forkedFrom TEXT)",
+      "CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, repo TEXT NOT NULL, prompt TEXT NOT NULL, title TEXT, rev INTEGER NOT NULL, ui TEXT NOT NULL, updated INTEGER NOT NULL, parent TEXT, kind TEXT NOT NULL DEFAULT 'session', settled INTEGER NOT NULL DEFAULT 0, forkedFrom TEXT, runner TEXT, summary TEXT, avatar TEXT)",
     );
     ctx.storage.sql.exec(
       "CREATE TABLE IF NOT EXISTS creates (id TEXT PRIMARY KEY, key TEXT NOT NULL UNIQUE, body TEXT NOT NULL)",
     );
     ctx.storage.sql.exec(
       "CREATE TABLE IF NOT EXISTS boxes (id TEXT PRIMARY KEY, repo TEXT NOT NULL, name TEXT NOT NULL, description TEXT NOT NULL, setup TEXT NOT NULL, command TEXT NOT NULL, port INTEGER NOT NULL, updated INTEGER NOT NULL, UNIQUE(repo, name))",
+    );
+
+    ctx.storage.sql.exec(
+      "CREATE TABLE IF NOT EXISTS preferences (slot INTEGER PRIMARY KEY, body TEXT NOT NULL)",
     );
 
     const cols = new Set(
@@ -226,6 +241,14 @@ export class Home extends DurableObject<Env> {
     if (!cols.has("runner")) {
       ctx.storage.sql.exec("ALTER TABLE sessions ADD COLUMN runner TEXT");
     }
+
+    if (!cols.has("summary")) {
+      ctx.storage.sql.exec("ALTER TABLE sessions ADD COLUMN summary TEXT");
+    }
+
+    if (!cols.has("avatar")) {
+      ctx.storage.sql.exec("ALTER TABLE sessions ADD COLUMN avatar TEXT");
+    }
   }
 
   #row(id: string) {
@@ -245,7 +268,7 @@ export class Home extends DurableObject<Env> {
 
   #write(row: Row) {
     this.ctx.storage.sql.exec(
-      "INSERT OR REPLACE INTO sessions (id, repo, prompt, title, rev, ui, updated, parent, kind, settled, forkedFrom, runner) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      "INSERT OR REPLACE INTO sessions (id, repo, prompt, title, rev, ui, updated, parent, kind, settled, forkedFrom, runner, summary, avatar) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
       row.id,
       row.repo,
       row.prompt,
@@ -258,6 +281,8 @@ export class Home extends DurableObject<Env> {
       row.settled === true ? 1 : 0,
       row.forkedFrom ?? null,
       row.runner ?? null,
+      row.summary ?? null,
+      row.avatar ?? null,
     );
   }
 
@@ -711,7 +736,7 @@ export class Home extends DurableObject<Env> {
     return new Response(null, { status: 101, webSocket: pair[0] });
   }
 
-  publish(id: string, incoming: Published) {
+  publish(id: string, incoming: Published, excerpt?: string) {
     const stored = this.#row(id);
 
     if (stored === undefined) {
@@ -726,6 +751,9 @@ export class Home extends DurableObject<Env> {
 
       const row = {
         ...stored,
+        summary:
+          stored.summary ??
+          (stored.kind === "captain" && Ui.guards.settled(incoming.ui) ? (excerpt ?? null) : null),
         rev: incoming.rev,
         ui: incoming.ui,
         updated: Date.now(),
@@ -1060,6 +1088,60 @@ export class Home extends DurableObject<Env> {
     return Response.json({ error: "Not found." }, { status: 404 });
   }
 
+  async #identity(id: string, request: Request) {
+    const patch = identityOf(await request.text());
+
+    if (
+      Option.isNone(patch) ||
+      (patch.value.title === undefined && patch.value.avatar === undefined)
+    ) {
+      return Response.json({ error: "Invalid session identity." }, { status: 400 });
+    }
+
+    const stored = this.#row(id);
+
+    if (stored === undefined || Ui.guards.deleted(stored.ui)) {
+      return Response.json({ error: "Session not found." }, { status: 404 });
+    }
+
+    const row = {
+      ...stored,
+      title: patch.value.title ?? stored.title,
+      avatar: patch.value.avatar === undefined ? stored.avatar : patch.value.avatar,
+    };
+
+    this.#write(row);
+    this.#broadcast(row);
+
+    return Response.json(row);
+  }
+
+  #preferences() {
+    const [stored] = this.ctx.storage.sql
+      .exec("SELECT body FROM preferences WHERE slot = 0")
+      .toArray();
+
+    return Option.getOrElse(preferencesOf(stored?.body), () => ({
+      captain: defaultModel,
+      thread: defaultModel,
+    }));
+  }
+
+  async #savePreferences(request: Request) {
+    const body = preferencesOf(await request.text());
+
+    if (Option.isNone(body)) {
+      return Response.json({ error: "Invalid model preferences." }, { status: 400 });
+    }
+
+    this.ctx.storage.sql.exec(
+      "INSERT OR REPLACE INTO preferences (slot, body) VALUES (0, ?)",
+      JSON.stringify(body.value),
+    );
+
+    return Response.json(body.value);
+  }
+
   title(id: string, title: string) {
     const written = this.ctx.storage.sql.exec(
       "UPDATE sessions SET title = ? WHERE id = ? AND title IS NULL",
@@ -1173,6 +1255,20 @@ export class Home extends DurableObject<Env> {
 
     if (pathname === "/api/sessions" && request.method === "POST") {
       return this.#create(request);
+    }
+
+    if (pathname === "/api/preferences" && request.method === "GET") {
+      return Response.json(this.#preferences());
+    }
+
+    if (pathname === "/api/preferences" && request.method === "PUT") {
+      return this.#savePreferences(request);
+    }
+
+    const identityMatch = IDENTITY_PATH.exec(pathname);
+
+    if (identityMatch !== null && request.method === "PATCH") {
+      return this.#identity(identityMatch[1] ?? "", request);
     }
 
     const settleMatch = SETTLE_PATH.exec(pathname);

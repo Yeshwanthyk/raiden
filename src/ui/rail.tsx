@@ -1,13 +1,15 @@
 import { Link } from "@tanstack/react-router";
 import type { ReactNode } from "react";
 import type { Row } from "../protocol/home.ts";
-import type { PrStatus, SandboxStatus } from "../protocol/session.ts";
+import type { PrStatus } from "../protocol/session.ts";
 import type { Connection } from "./live.ts";
-import { Icon, Spinner } from "./icon.tsx";
+import { DotGrid, Icon, Spinner } from "./icon.tsx";
 import { useLayout } from "./layout.tsx";
 import { glide } from "./motion.tsx";
 import { usePopover } from "./popover.ts";
 import { ChecksDot } from "./pr.tsx";
+import { SANDBOX_LABEL } from "./sandbox.tsx";
+import type { SandboxControls } from "./sandbox.tsx";
 import { useTheme } from "./theme.ts";
 
 export type Panel = "changes" | "preview" | "pr" | "boxes";
@@ -20,7 +22,57 @@ export type RailActions = {
   readonly ship: Action | undefined;
 };
 
-const Actions = ({ settle, fork, ship }: RailActions) => {
+const SANDBOX_ACTIONS = [
+  { action: "restart", icon: "refresh", label: "Restart sandbox" },
+  { action: "stop", icon: "stop", label: "Stop sandbox" },
+] as const;
+
+const SandboxSection = ({ state, changing, disabled, act }: SandboxControls) => {
+  const label = `Sandbox · ${SANDBOX_LABEL[state]}`;
+
+  return (
+    <>
+      <div className="popover-sep" role="separator" />
+      <div className="popover-section" role="group" aria-label={label}>
+        <div className="popover-status" data-sandbox={state} role="presentation">
+          {state === "running" ? (
+            <DotGrid size={12} tone="working" />
+          ) : (
+            <span className="sandbox-mark" aria-hidden="true" />
+          )}
+          <span>{label}</span>
+        </div>
+        {SANDBOX_ACTIONS.map((each) => (
+          <button
+            type="button"
+            role="menuitem"
+            key={each.action}
+            className="popover-item"
+            data-action={each.action}
+            aria-busy={changing === each.action || undefined}
+            disabled={disabled}
+            onClick={() => act(each.action)}
+          >
+            {changing === each.action ? (
+              <DotGrid size={12} tone="working" />
+            ) : (
+              <Icon name={each.icon} size={15} />
+            )}
+            <span>{each.label}</span>
+          </button>
+        ))}
+      </div>
+      <div className="popover-sep" role="separator" />
+    </>
+  );
+};
+
+const Actions = ({
+  settle,
+  fork,
+  ship,
+  sandbox,
+}: RailActions & { readonly sandbox: SandboxControls }) => {
   const { open, setOpen, rootRef, mounted, menu } = usePopover();
 
   const { resolved, toggleTheme } = useTheme();
@@ -77,6 +129,7 @@ const Actions = ({ settle, fork, ship }: RailActions) => {
               <span>{fork.label}</span>
             </button>
           )}
+          <SandboxSection {...sandbox} />
           <button
             type="button"
             role="menuitem"
@@ -117,12 +170,10 @@ const Status = ({
   row: Row | undefined;
   branch: string;
   connection: Connection;
-  sandbox: SandboxStatus | undefined;
+  sandbox: SandboxControls;
   children: ReactNode;
 }) => {
   const { open, setOpen, rootRef, mounted, menu } = usePopover();
-
-  const awake = sandbox?.running === true;
 
   return (
     <div className="popover" ref={rootRef}>
@@ -130,11 +181,15 @@ const Status = ({
         type="button"
         className="rail-button pressable"
         aria-label="Status"
-        title={`${CONNECTION[connection]} · sandbox ${awake ? "awake" : "asleep"}`}
+        title={`${CONNECTION[connection]} · sandbox ${SANDBOX_LABEL[sandbox.state].toLowerCase()}`}
         aria-expanded={open}
         onClick={() => setOpen((value) => !value)}
       >
-        <span className="connection" data-state={connection} data-awake={awake || undefined} />
+        <span
+          className="connection"
+          data-state={connection}
+          data-awake={sandbox.state !== "off" || undefined}
+        />
       </button>
       {mounted ? (
         <div className="popover-menu status-card" data-align="side" {...menu}>
@@ -144,7 +199,7 @@ const Status = ({
           </div>
           <div className="status-row">
             <span>Sandbox</span>
-            <span>{awake ? "Awake" : "Asleep"}</span>
+            <span>{SANDBOX_LABEL[sandbox.state]}</span>
           </div>
           {row === undefined ? null : (
             <div className="status-row">
@@ -169,7 +224,7 @@ export const Rail = ({
   captain,
   panel,
   onPanel,
-  diff,
+  diffFiles,
   serving,
   pr,
   shipping,
@@ -183,13 +238,13 @@ export const Rail = ({
   captain: Row | undefined;
   panel: Panel | undefined;
   onPanel: (panel: Panel) => void;
-  diff: boolean;
+  diffFiles: number;
   serving: boolean;
   pr: PrStatus | undefined;
   shipping: boolean;
   actions: RailActions;
   connection: Connection;
-  sandbox: SandboxStatus | undefined;
+  sandbox: SandboxControls;
   status: ReactNode;
 }) => {
   const { search } = useLayout();
@@ -200,7 +255,12 @@ export const Rail = ({
         <Link to="/" className="back round-button pressable mobile-only" aria-label="Sessions">
           <Icon name="chevronLeft" />
         </Link>
-        <Actions settle={actions.settle} fork={actions.fork} ship={actions.ship} />
+        <Actions
+          settle={actions.settle}
+          fork={actions.fork}
+          ship={actions.ship}
+          sandbox={sandbox}
+        />
         <Link
           to="/new"
           search={{ repo: row?.repo }}
@@ -237,12 +297,16 @@ export const Rail = ({
           type="button"
           className="rail-button pressable changes-button"
           aria-label="Changes"
-          title="Changes"
+          title={
+            diffFiles > 0
+              ? `Changes (${diffFiles} ${diffFiles === 1 ? "file" : "files"})`
+              : "Changes"
+          }
           aria-pressed={panel === "changes"}
           onClick={() => onPanel("changes")}
         >
           <Icon name="diff" size={18} />
-          {diff ? <span className="rail-dot" aria-hidden="true" /> : null}
+          {diffFiles > 0 ? <span className="rail-count tabular">{diffFiles}</span> : null}
         </button>
         <button
           type="button"

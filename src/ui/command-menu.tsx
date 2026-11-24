@@ -76,6 +76,14 @@ export const CommandMenu = ({
         section: "Actions",
         run: go(() => navigate({ to: "/new", search: { repo: undefined } })),
       },
+      {
+        id: "new-box",
+        label: "New shared Box",
+        detail: "",
+        section: "Actions",
+        mark: <Icon name="box" size={14} />,
+        run: go(() => navigate({ to: "/b/new", search: { repo: undefined } })),
+      },
       ...(window.matchMedia("(min-width: 768px)").matches
         ? [
             {

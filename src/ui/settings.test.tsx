@@ -1,7 +1,18 @@
 import { describe, expect, it } from "vitest";
 import { DEFAULT_SOURCE, INSTRUCTIONS_BYTES } from "../protocol/skills.ts";
 import type { SkillsStatus } from "../protocol/skills.ts";
-import { ago, instructionsState, mcpDetail, mcpReady, skillsState } from "./settings.tsx";
+import type { ModelChoice, ModelsStatus } from "../providers/contract.ts";
+import { DEFAULT_MODEL, Login } from "../providers/contract.ts";
+import {
+  ago,
+  defaultDetail,
+  FIRST_DEFAULTS,
+  instructionsState,
+  mcpDetail,
+  mcpReady,
+  skillsState,
+  startingModel,
+} from "./settings.tsx";
 
 const NOW = Date.UTC(2026, 0, 2, 12);
 
@@ -40,6 +51,53 @@ describe("instructions section state", () => {
     expect(instructionsState("new", "old", true)).toBe("saving");
     expect(instructionsState("é".repeat(INSTRUCTIONS_BYTES / 2 + 1), "", false)).toBe("over");
     expect(instructionsState("é".repeat(INSTRUCTIONS_BYTES / 2), "", false)).toBe("dirty");
+  });
+});
+
+describe("default models", () => {
+  const locked = {
+    chatgpt: Login.cases.signed_out.make({}),
+    anthropic: "signed_out",
+    "opencode-go": "signed_out",
+  } satisfies ModelsStatus;
+
+  const sonnet = { provider: "anthropic", model: "claude-sonnet-5-5" } satisfies ModelChoice;
+
+  const astra = { provider: "chatgpt", model: "gpt-6.2-astra" } satisfies ModelChoice;
+
+  const first = { provider: DEFAULT_MODEL.provider, model: DEFAULT_MODEL.id };
+
+  it("starts Threads and Captains on the built-in model before any choice", () => {
+    expect(FIRST_DEFAULTS).toStrictEqual({ captain: first, thread: first });
+  });
+
+  it("starts on the saved model while its provider is signed in", () => {
+    expect(startingModel(sonnet, { ...locked, anthropic: "active" })).toStrictEqual(sonnet);
+    expect(startingModel(astra, { ...locked, chatgpt: Login.cases.active.make({}) })).toStrictEqual(
+      astra,
+    );
+    expect(startingModel(first, locked)).toStrictEqual(first);
+  });
+
+  it("falls back to the built-in model when the provider is signed out or lost its login", () => {
+    expect(startingModel(sonnet, locked)).toStrictEqual(first);
+    expect(
+      startingModel(astra, { ...locked, chatgpt: Login.cases.needs_login.make({}) }),
+    ).toStrictEqual(first);
+  });
+
+  it("keeps the saved model until the sign-in status is known", () => {
+    expect(startingModel(sonnet, undefined)).toStrictEqual(sonnet);
+  });
+
+  it("says so only when the saved provider is signed out", () => {
+    expect(defaultDetail("Captain", sonnet, locked)).toBe(
+      "Anthropic is signed out. A new Captain starts on Workers AI until you sign in.",
+    );
+    expect(defaultDetail("Thread", sonnet, { ...locked, anthropic: "active" })).toBe(
+      "A new Thread starts on this model unless you pick another.",
+    );
+    expect(defaultDetail("Thread", first, locked)).not.toContain("signed out");
   });
 });
 

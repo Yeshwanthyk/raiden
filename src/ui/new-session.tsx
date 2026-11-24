@@ -5,8 +5,8 @@ import type { ClipboardEvent, KeyboardEvent, PointerEvent } from "react";
 import { createSession, upload } from "../protocol/client.ts";
 import { Repo } from "../protocol/home.ts";
 import type { Row } from "../protocol/home.ts";
-import { captainName, displayName } from "../protocol/list.ts";
-import { DEFAULT_MODEL, modelNamed } from "../providers/contract.ts";
+import { captainName, captainSubtitle, crewOf, displayName } from "../protocol/list.ts";
+import type { Rows } from "../protocol/list.ts";
 import type { ModelChoice } from "../providers/contract.ts";
 import { Ui } from "../session/state.ts";
 import { CaptainAvatar } from "./captain.tsx";
@@ -16,7 +16,7 @@ import { ModelMenu } from "./model-picker.tsx";
 import { fromLink, RepoPicker } from "./repo-picker.tsx";
 import { PAGE, useSessions } from "./sessions.tsx";
 import { Reveal } from "./motion.tsx";
-import { useRunners } from "./settings.tsx";
+import { FIRST_DEFAULTS, startingModel, useDefaults, useModels, useRunners } from "./settings.tsx";
 import { Strip, useAttachments } from "./tiles.tsx";
 import type { Picked } from "./tiles.tsx";
 
@@ -75,31 +75,6 @@ const rememberRepo = (repo: string) => {
   }
 };
 
-const LAST_MODEL_KEY = "raiden:model";
-
-const FIRST_MODEL = {
-  provider: DEFAULT_MODEL.provider,
-  model: DEFAULT_MODEL.id,
-} satisfies ModelChoice;
-
-const readLastModel = () => {
-  try {
-    const named = modelNamed(localStorage.getItem(LAST_MODEL_KEY) ?? "");
-
-    return named.ok ? named.choice : FIRST_MODEL;
-  } catch {
-    return FIRST_MODEL;
-  }
-};
-
-const rememberModel = (model: ModelChoice) => {
-  try {
-    localStorage.setItem(LAST_MODEL_KEY, `${model.provider}/${model.model}`);
-  } catch {
-    return;
-  }
-};
-
 const pickupLinks = (from: Element) => [
   ...(from.closest(".new-session-inner")?.querySelectorAll<HTMLElement>(".pickup-link") ?? []),
 ];
@@ -135,7 +110,7 @@ const pickupKeys = (event: KeyboardEvent<HTMLElement>) => {
   event.preventDefault();
 };
 
-const PickUp = ({ items, now }: { items: ReadonlyArray<Row>; now: number }) => {
+const PickUp = ({ items, rows, now }: { items: ReadonlyArray<Row>; rows: Rows; now: number }) => {
   const [glow, setGlow] = useState<{
     readonly y: number;
     readonly height: number;
@@ -192,8 +167,19 @@ const PickUp = ({ items, now }: { items: ReadonlyArray<Row>; now: number }) => {
               >
                 <StatusMark mark={mark} />
                 <span className="pickup-title">
-                  {row.kind === "captain" ? <CaptainAvatar id={row.id} size={20} /> : null}
-                  <span className="pickup-name">{displayName(row)}</span>
+                  {row.kind === "captain" ? (
+                    <>
+                      <CaptainAvatar id={row.id} avatar={row.avatar} size={32} />
+                      <span className="captain-text">
+                        <span className="pickup-name">{displayName(row)}</span>
+                        <span className="captain-sub">
+                          {captainSubtitle(row, crewOf(rows, row.id))}
+                        </span>
+                      </span>
+                    </>
+                  ) : (
+                    <span className="pickup-name">{displayName(row)}</span>
+                  )}
                 </span>
                 <span className="pickup-meta">
                   <span>
@@ -251,7 +237,21 @@ export const NewSession = ({
 
   const [name, setName] = useState("");
 
-  const [model, setModel] = useState<ModelChoice>(readLastModel);
+  const { defaults, error: defaultsError } = useDefaults();
+
+  const { status: models, error: modelsError } = useModels(true);
+
+  const [picked, setPicked] = useState<ModelChoice>();
+
+  const known =
+    (defaults !== undefined || defaultsError !== undefined) &&
+    (models !== undefined || modelsError !== undefined);
+
+  const model =
+    picked ??
+    startingModel((defaults ?? FIRST_DEFAULTS)[kind === "captain" ? "captain" : "thread"], models);
+
+  const modelReady = picked !== undefined || known;
 
   const { runners } = useRunners();
 
@@ -278,7 +278,7 @@ export const NewSession = ({
 
   const attachments = useAttachments({ ...PAGE, session });
 
-  const sendable = draft.trim() !== "" && attachments.ready && !sending;
+  const sendable = draft.trim() !== "" && attachments.ready && modelReady && !sending;
 
   const attach = (picked: ReadonlyArray<Picked>) => {
     if (!sending) {
@@ -382,7 +382,8 @@ export const NewSession = ({
       last.kind === kind &&
       last.title === title &&
       last.runner === runner &&
-      last.model === model &&
+      last.model.provider === model.provider &&
+      last.model.model === model.model &&
       last.selection === selection
         ? last
         : undefined;
@@ -431,7 +432,6 @@ export const NewSession = ({
         attempt.key,
       );
       rememberRepo(attempt.repo);
-      rememberModel(attempt.model);
       failed.current = undefined;
       await navigate({ to: "/s/$sessionId", params: { sessionId: attempt.id } });
     } catch (error) {
@@ -615,8 +615,8 @@ export const NewSession = ({
               <div className="composer-spacer" />
               <ModelMenu
                 value={`${model.provider}/${model.model}`}
-                saving={false}
-                onChoose={setModel}
+                saving={!modelReady}
+                onChoose={setPicked}
               />
               <button
                 className="send-button pressable"
@@ -640,7 +640,7 @@ export const NewSession = ({
               <span>{problem}</span>
             </p>
           )}
-          {recent.length > 0 ? <PickUp items={recent} now={now} /> : null}
+          {recent.length > 0 ? <PickUp items={recent} rows={rows} now={now} /> : null}
           {loaded && recent.length === 0 ? (
             <section className="first-run" aria-label="Getting started">
               <Link to="/settings" className="first-run-row pressable">

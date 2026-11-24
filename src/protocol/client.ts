@@ -6,6 +6,7 @@ import {
   FORK_PATH,
   ListFrame,
   Listing,
+  Preferences,
   Refused,
   RepoPage,
   Row,
@@ -13,7 +14,7 @@ import {
   SECRETS_SCAN,
   VaultStatus,
 } from "./home.ts";
-import type { CreateSession, ForkSession } from "./home.ts";
+import type { CreateSession, ForkSession, SessionIdentity } from "./home.ts";
 import { NewCode, RunnerList } from "../runner/contract.ts";
 import { Instructions, SkillsStatus } from "./skills.ts";
 import { McpServers } from "./mcp.ts";
@@ -108,6 +109,8 @@ const instructionsOf = Schema.decodeUnknownOption(Schema.fromJsonString(Instruct
 const choiceOf = Schema.decodeUnknownOption(Schema.fromJsonString(ModelChoice));
 
 const rowOf = Schema.decodeUnknownOption(Schema.fromJsonString(Row));
+
+const preferencesOf = Schema.decodeUnknownOption(Schema.fromJsonString(Preferences));
 
 const okOf = Schema.decodeUnknownOption(
   Schema.fromJsonString(Schema.Struct({ ok: Schema.Boolean })),
@@ -415,6 +418,41 @@ export const saveInstructions = async (origin: Origin, text: string) =>
     await call(origin, new URL("/api/instructions", origin.base), "PUT", JSON.stringify({ text })),
     instructionsOf,
     "Instructions",
+  );
+
+export const patchSessionIdentity = async (
+  origin: Origin,
+  id: string,
+  patch: typeof SessionIdentity.Type,
+) =>
+  answered(
+    await call(
+      origin,
+      new URL(`/api/sessions/${encodeURIComponent(id)}`, origin.base),
+      "PATCH",
+      JSON.stringify(patch),
+    ),
+    rowOf,
+    "Edit session",
+  );
+
+export const readPreferences = async (origin: Origin) =>
+  answered(
+    await call(origin, new URL("/api/preferences", origin.base), "GET"),
+    preferencesOf,
+    "Preferences",
+  );
+
+export const savePreferences = async (origin: Origin, preferences: typeof Preferences.Type) =>
+  answered(
+    await call(
+      origin,
+      new URL("/api/preferences", origin.base),
+      "PUT",
+      JSON.stringify(preferences),
+    ),
+    preferencesOf,
+    "Preferences",
   );
 
 export const listRunners = async (origin: Origin) =>

@@ -7,6 +7,11 @@ export type Rows = ReadonlyMap<string, Row>;
 
 export type Boxes = ReadonlyMap<string, BoxRow>;
 
+const sameIdentity = (held: Row, next: Row) =>
+  held.title === next.title &&
+  (held.summary ?? null) === next.summary &&
+  (held.avatar ?? null) === next.avatar;
+
 export const merge = (rows: Rows, row: Row) => {
   const held = rows.get(row.id);
 
@@ -15,23 +20,28 @@ export const merge = (rows: Rows, row: Row) => {
     row.settled !== undefined &&
     (held.settled === true) !== (row.settled === true);
 
-  if (
-    held !== undefined &&
-    !settledChanged &&
-    (held.rev > row.rev || (held.rev === row.rev && held.title !== null))
-  ) {
-    return rows;
-  }
-
-  return new Map(rows).set(row.id, {
+  const next = {
     ...row,
     title: row.title ?? held?.title ?? null,
+    summary: row.summary ?? held?.summary ?? null,
+    avatar: row.avatar === undefined ? (held?.avatar ?? null) : row.avatar,
     parent: row.parent ?? held?.parent ?? null,
     kind: row.kind ?? held?.kind ?? "session",
     forkedFrom: row.forkedFrom ?? held?.forkedFrom ?? null,
     settled: row.settled ?? held?.settled ?? false,
     runner: row.runner ?? held?.runner ?? null,
-  });
+  } satisfies Row;
+
+  if (
+    held !== undefined &&
+    !settledChanged &&
+    (held.rev > row.rev ||
+      (held.rev === row.rev && held.title !== null && sameIdentity(held, next)))
+  ) {
+    return rows;
+  }
+
+  return new Map(rows).set(row.id, next);
 };
 
 export const fold = (rows: Rows, frame: ListFrame) =>
@@ -145,6 +155,33 @@ export const crewOf = (rows: Rows, rootId: string) =>
   below(rows, rootId)
     .flatMap((child) => [child, ...below(rows, child.id)])
     .filter(alive);
+
+const topicOf = (text: string) =>
+  firstLine(text)
+    .replace(/^\s*(?:#+|>|[*-]|\d+[.)])\s+/u, "")
+    .replaceAll(/\s+/gu, " ")
+    .trim();
+
+export const captainSubtitle = (row: Row, crew: ReadonlyArray<Row>) => {
+  const summary = row.summary?.trim() ?? "";
+
+  if (summary !== "") {
+    return summary;
+  }
+
+  const [thread] = crew
+    .filter(
+      (child) =>
+        child.kind === "session" &&
+        child.parent === row.id &&
+        child.settled !== true &&
+        alive(child) &&
+        !untitled(child.title),
+    )
+    .toSorted(newest);
+
+  return thread?.title?.trim() ?? topicOf(row.prompt);
+};
 
 export const ORPHANED_AFTER = 60_000;
 

@@ -25,7 +25,7 @@ import {
 import { branchOf } from "../github/proxy.ts";
 import type { Answered } from "../github/pull.ts";
 import { OWNER } from "../home/object.ts";
-import { transcript } from "../protocol/conversation.ts";
+import { PARENT_TAG, transcript } from "../protocol/conversation.ts";
 import type { Transcript } from "../protocol/conversation.ts";
 import { SessionKind } from "../protocol/home.ts";
 import {
@@ -102,6 +102,8 @@ const CREW = {
 const TITLE_PROMPT =
   "You name things for a list. Reply with a title of two to six words for the text the user sends: what it is about, in sentence case, with no quotes and no final period. Reply with the title alone.";
 
+const SPAWN = "spawn:";
+
 const TITLE_CHARS = 60;
 
 const INPUT_CHARS = 6000;
@@ -130,6 +132,13 @@ export const observe = (model: Transcript) => {
     ? seen
     : ({ ...seen, failure: model.failure } satisfies Observed);
 };
+
+const PARENT_PREFIX = PARENT_TAG.trim();
+
+const fromParent = (text: string) => (text.startsWith(PARENT_TAG) ? text : `${PARENT_TAG}${text}`);
+
+const fromOwner = (text: string) =>
+  text.trimStart().startsWith(PARENT_PREFIX) ? `\u200B${text}` : text;
 
 const clip = (text: string) =>
   text.length > TITLE_CHARS ? `${text.slice(0, TITLE_CHARS - 1)}…` : text;
@@ -413,7 +422,7 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
           const answer = await env.Home.getByName(OWNER).spawnChild(
             parentId,
             childId,
-            `spawn:${callId}:${index}`,
+            `${SPAWN}${callId}:${index}`,
             task.title,
             task.prompt,
             task.kind,
@@ -1071,11 +1080,16 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
 
     const id = this.ctx.id.name ?? "";
 
+    const asked = parentId !== null && key.startsWith(SPAWN) ? fromParent(text) : fromOwner(text);
+
     const decision = await this.#apply(
       Command.cases.create.make({
         repo,
         branch: branchOf(id),
-        prompt: files.length === 0 ? { text, operationId: key } : { text, operationId: key, files },
+        prompt:
+          files.length === 0
+            ? { text: asked, operationId: key }
+            : { text: asked, operationId: key, files },
         key,
       }),
       key,
@@ -1119,7 +1133,7 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
 
     const submitted = await this.#harness
       .session()
-      .submit(text, { operationId: key })
+      .submit(fromParent(text), { operationId: key })
       .finally(() => this.#follow(key));
 
     return {
@@ -1484,7 +1498,14 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
 
     const published = { rev: row.rev, ui: row.ui } satisfies Published;
 
-    const ack = await this.env.Home.getByName(OWNER).publish(id, published);
+    const excerpt = Ui.guards.settled(row.ui)
+      ? this.#model?.lines
+          .findLast((line) => line.role === "assistant")
+          ?.text.trim()
+          .slice(0, 120)
+      : undefined;
+
+    const ack = await this.env.Home.getByName(OWNER).publish(id, published, excerpt || undefined);
 
     this.ctx.storage.sql.exec("UPDATE published SET acked = 1 WHERE rev = ?", row.rev);
 
@@ -1679,8 +1700,10 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
       } as const;
     }
 
+    const text = fromOwner(body.value.text);
+
     if (files.length === 0) {
-      return { ok: true, input: body.value.text } as const;
+      return { ok: true, input: text } as const;
     }
 
     const found = await originals(this.env.FILES, this.ctx.id.name ?? "", files);
@@ -1691,7 +1714,7 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
           status: 400,
           reason: "A file isn't in this session; upload it again.",
         } as const)
-      : ({ ok: true, input: await userInput(body.value.text, found, this.#images) } as const);
+      : ({ ok: true, input: await userInput(text, found, this.#images) } as const);
   }
 
   async #command(request: Request, make: (key: string) => Command) {
@@ -1856,7 +1879,7 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
 
     if (command === "") {
       return refuse(
-        "No preview command found in package.json. Pass a command or ask raiden to start the dev server.",
+        "No preview command found in package.json. Pass a command or start the dev server in Preview.",
         400,
       );
     }

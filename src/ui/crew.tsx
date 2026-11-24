@@ -10,10 +10,9 @@ import { markOf, slotOf, StatusMark } from "./layout.tsx";
 import { Markdown } from "./markdown.tsx";
 import { Reveal, Tick } from "./motion.tsx";
 import { markSeen } from "./sessions.tsx";
+import { briefOf } from "./tools.tsx";
 
 const RECENT = 24 * 60 * 60 * 1000;
-
-const NAMED = 3;
 
 const REPORT = /^\[(captain|thread|subagent) ([\s\S]+?) \(([^()\s]{1,10})\)\]\n([\s\S]*)$/u;
 
@@ -68,62 +67,130 @@ const needs = (row: Row, now: number) => {
     : "failed";
 };
 
-const CrewLink = ({ row }: { row: Row }) => (
+export const CrewLink = ({ row }: { row: Row }) => (
   <Link to="/s/$sessionId" params={{ sessionId: row.id }} className="crew-link">
     {displayName(row)}
   </Link>
 );
 
-const Attention = ({ rows, now }: { rows: ReadonlyArray<Row>; now: number }) => (
-  <p className="crew-line" data-tone="signal">
-    <span className="crew-text">
-      <DotGrid tone="signal" />
-      {rows.map((row, index) => (
-        <Fragment key={row.id}>
-          {index === 0 ? null : ", "}
-          <CrewLink row={row} /> {needs(row, now)}
-        </Fragment>
-      ))}
-    </span>
-  </p>
-);
+const SHORT_LABEL = 40;
 
-const Waiting = ({ rows }: { rows: ReadonlyArray<Row> }) => {
-  const named = rows.slice(0, NAMED);
+const shortLabel = (text: string) =>
+  text.length > SHORT_LABEL ? `${text.slice(0, SHORT_LABEL - 1).trimEnd()}…` : text;
 
-  const more = rows.length - named.length;
+const Attention = ({
+  rows,
+  now,
+  onOpen,
+}: {
+  rows: ReadonlyArray<Row>;
+  now: number;
+  onOpen: () => void;
+}) => {
+  const [only] = rows;
+
+  if (rows.length === 1 && only !== undefined) {
+    return (
+      <p className="crew-line" data-tone="signal">
+        <span className="crew-text">
+          <DotGrid tone="signal" />
+          <Link to="/s/$sessionId" params={{ sessionId: only.id }} className="crew-link">
+            {shortLabel(displayName(only))}
+          </Link>{" "}
+          {needs(only, now)}
+        </span>
+      </p>
+    );
+  }
+
+  const finished = rows.filter((row) => needs(row, now) === "finished").length;
+  const waiting = rows.filter((row) => needs(row, now) === "needs you").length;
+  const failed = rows.length - finished - waiting;
+
+  const parts = [
+    finished > 0 ? `${finished} finished` : "",
+    waiting > 0 ? `${waiting} needs you` : "",
+    failed > 0 ? `${failed} failed` : "",
+  ].filter((part) => part !== "");
 
   return (
-    <p className="crew-line" data-tone="working">
+    <button
+      type="button"
+      className="crew-line crew-summary pressable"
+      data-tone="signal"
+      onClick={onOpen}
+    >
       <span className="crew-text">
-        <DotGrid tone="working" />
-        Waiting on{" "}
-        {named.map((row, index) => (
-          <Fragment key={row.id}>
-            {index === 0 ? null : more === 0 && index === named.length - 1 ? ", and " : ", "}
-            <CrewLink row={row} />
-          </Fragment>
-        ))}
-        {more === 0 ? null : ` and ${more} more`}
+        <DotGrid tone="signal" />
+        <span>{parts.join(" · ")}</span>
       </span>
-    </p>
+    </button>
   );
 };
 
-const DrawerRow = ({ row, now, nested }: { row: Row; now: number; nested: boolean }) => (
-  <Link
-    to="/s/$sessionId"
-    params={{ sessionId: row.id }}
-    className="crew-row pressable"
-    data-nested={nested || undefined}
-    data-crew={row.id}
-  >
-    <StatusMark mark={markOf(row, false, now)} />
-    <span className="crew-row-title">{displayName(row)}</span>
-    <TierBadge kind={row.kind} />
-    <span className="crew-row-slot tabular">{slotOf(row, now)}</span>
-  </Link>
-);
+const Waiting = ({ rows, onOpen }: { rows: ReadonlyArray<Row>; onOpen: () => void }) => {
+  const [only] = rows;
+
+  if (rows.length === 1 && only !== undefined) {
+    return (
+      <p className="crew-line" data-tone="working">
+        <span className="crew-text">
+          <DotGrid tone="working" />
+          Waiting on{" "}
+          <Link to="/s/$sessionId" params={{ sessionId: only.id }} className="crew-link">
+            {shortLabel(displayName(only))}
+          </Link>
+        </span>
+      </p>
+    );
+  }
+
+  return (
+    <button
+      type="button"
+      className="crew-line crew-summary pressable"
+      data-tone="working"
+      onClick={onOpen}
+    >
+      <span className="crew-text">
+        <DotGrid tone="working" />
+        <span>Waiting on {rows.length} active</span>
+      </span>
+    </button>
+  );
+};
+
+export const doingOf = (row: Row, now: number) => {
+  const full = slotOf(row, now);
+
+  return Ui.guards.running_command(row.ui)
+    ? { brief: briefOf(full), full }
+    : { brief: full, full: Ui.guards.error(row.ui) ? row.ui.detail : full };
+};
+
+const DrawerRow = ({ row, now, nested }: { row: Row; now: number; nested: boolean }) => {
+  const mark = markOf(row, false, now);
+
+  const doing = doingOf(row, now);
+
+  return (
+    <Link
+      to="/s/$sessionId"
+      params={{ sessionId: row.id }}
+      className="crew-row pressable"
+      data-nested={nested || undefined}
+      data-crew={row.id}
+      data-mark={mark}
+    >
+      <StatusMark mark={mark} />
+      <span className="crew-row-title">{displayName(row)}</span>
+      <TierBadge kind={row.kind} />
+      <span className="crew-row-slot tabular" title={doing.full}>
+        {doing.brief}
+      </span>
+    </Link>
+  );
+};
 
 export const CrewBar = ({ rows, session, now }: { rows: Rows; session: string; now: number }) => {
   const [open, setOpen] = useState(false);
@@ -176,10 +243,10 @@ export const CrewBar = ({ rows, session, now }: { rows: Rows; session: string; n
           </div>
         </Reveal>
         <Reveal open={!open && attention.length > 0}>
-          <Attention rows={attention} now={now} />
+          <Attention rows={attention} now={now} onOpen={() => setOpen(true)} />
         </Reveal>
         <Reveal open={!open && waiting.length > 0}>
-          <Waiting rows={waiting} />
+          <Waiting rows={waiting} onOpen={() => setOpen(true)} />
         </Reveal>
         <button
           type="button"
@@ -197,10 +264,13 @@ export const CrewBar = ({ rows, session, now }: { rows: Rows; session: string; n
   );
 };
 
-const headlineOf = (body: string) =>
+const EMPHASIS = /(?<![\p{L}\p{N}_])(_+)(?=\S)(.+?)(?<=\S)\1(?![\p{L}\p{N}_])/gu;
+
+export const headlineOf = (body: string) =>
   (body.split("\n").find((line) => line.trim() !== "") ?? "")
     .replace(/^#+\s+/u, "")
-    .replaceAll(/[*_`]+/gu, "");
+    .replaceAll(/[*`]+/gu, "")
+    .replaceAll(EMPHASIS, "$2");
 
 export const CrewEvent = ({
   report,
