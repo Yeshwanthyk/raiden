@@ -1,7 +1,7 @@
 import { Link, Outlet, useLocation, useParams } from "@tanstack/react-router";
 import { createContext, useCallback, useContext, useEffect, useState } from "react";
 import type { Row } from "../protocol/home.ts";
-import { childrenOf, firstLine, groups, orphaned } from "../protocol/list.ts";
+import { childrenOf, firstLine, groups, orphaned, settledRoots } from "../protocol/list.ts";
 import type { Group, Rows } from "../protocol/list.ts";
 import { Ui } from "../session/state.ts";
 import { CommandMenu } from "./command-menu.tsx";
@@ -325,6 +325,8 @@ const Sidebar = ({
 
   const folds = groups(sessions.rows, sessions.projects);
 
+  const settled = settledRoots(sessions.rows);
+
   const { pathname } = useLocation();
 
   const models = useModels(pathname !== "/settings");
@@ -388,8 +390,22 @@ const Sidebar = ({
         {folds.map((group) => (
           <Fold key={group.repo} group={group} rows={sessions.rows} current={current} now={now} />
         ))}
-        {sessions.loaded && folds.length === 0 ? (
+        {sessions.loaded && folds.length === 0 && settled.length === 0 ? (
           <p className="sidebar-empty">No sessions yet. Start one and it shows up here.</p>
+        ) : null}
+        {settled.length > 0 ? (
+          <details className="fold-group settled-group">
+            <summary className="fold-toggle">
+              <Icon name="chevronRight" size={12} className="fold-chevron" />
+              <span className="fold-name">Settled</span>
+              <span className="fold-count">{settled.length}</span>
+            </summary>
+            <div className="fold-rows">
+              {settled.map((row) => (
+                <SessionRow key={row.id} row={row} current={row.id === current} now={now} />
+              ))}
+            </div>
+          </details>
         ) : null}
       </nav>
       <div className="sidebar-foot">

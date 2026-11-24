@@ -3,7 +3,7 @@ import { Option, Predicate } from "effect";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ClipboardEvent, KeyboardEvent } from "react";
 import type { Endpoint } from "../protocol/client.ts";
-import { forkSession, retryClone, ship, submit } from "../protocol/client.ts";
+import { forkSession, retryClone, settle, ship, submit } from "../protocol/client.ts";
 import type { Line, Transcript } from "../protocol/conversation.ts";
 import { transcript } from "../protocol/conversation.ts";
 import type { Row } from "../protocol/home.ts";
@@ -21,7 +21,7 @@ import { Preview } from "./preview.tsx";
 import { SandboxChip, useSandbox } from "./sandbox.tsx";
 import { markSeen, useSessions } from "./sessions.tsx";
 import type { Picked } from "./tiles.tsx";
-import { Lightbox, Strip, Tiles, useAttachments, useRecorder } from "./tiles.tsx";
+import { Lightbox, Strip, Tiles, useAttachments } from "./tiles.tsx";
 import { ToolRow } from "./tools.tsx";
 
 type Pending = { readonly text: string; readonly files: string; readonly key: string };
@@ -383,6 +383,25 @@ export const Chat = ({ session }: { session: string }) => {
 
   const [busyFork, setBusyFork] = useState(false);
 
+  const [busySettle, setBusySettle] = useState(false);
+
+  const toggleSettle = async () => {
+    if (row === undefined || busySettle) {
+      return;
+    }
+
+    setBusySettle(true);
+    setNote(undefined);
+
+    try {
+      await settle(endpoint, row.settled !== true);
+    } catch (error) {
+      setNote(String(error));
+    } finally {
+      setBusySettle(false);
+    }
+  };
+
   const seen = row?.rev;
 
   const action = row === undefined ? undefined : offered(row.ui);
@@ -470,8 +489,6 @@ export const Chat = ({ session }: { session: string }) => {
   const attach = (picked: ReadonlyArray<Picked>) => {
     setNote(attachments.add(picked));
   };
-
-  const recorder = useRecorder((clip) => attach([clip]));
 
   const onPaste = (event: ClipboardEvent<HTMLTextAreaElement>) => {
     const pasted = Array.from(event.clipboardData.files);
@@ -663,6 +680,28 @@ export const Chat = ({ session }: { session: string }) => {
             <button
               type="button"
               className="header-button button pressable"
+              aria-label={row.settled === true ? "Unsettle" : "Settle"}
+              data-settled={row.settled === true || undefined}
+              disabled={busySettle}
+              title={
+                row.settled === true
+                  ? "Move back to active sessions"
+                  : "Settle session (archive to Settled; you can always unsettle)"
+              }
+              onClick={() => void toggleSettle()}
+            >
+              {busySettle ? (
+                <Spinner size={12} />
+              ) : (
+                <Icon name={row.settled === true ? "refresh" : "check"} size={14} />
+              )}
+              <span>{row.settled === true ? "Unsettle" : "Settle"}</span>
+            </button>
+          )}
+          {row === undefined || row.kind === "subagent" ? null : (
+            <button
+              type="button"
+              className="header-button button pressable"
               aria-label="Fork"
               data-fork
               disabled={busyFork || !forkable(row)}
@@ -820,30 +859,7 @@ export const Chat = ({ session }: { session: string }) => {
                     }}
                   />
                 </label>
-                <button
-                  className="composer-tool icon-button pressable"
-                  type="button"
-                  aria-label={recorder.recording ? "Stop recording" : "Record"}
-                  title={recorder.recording ? "Stop recording" : "Record screen"}
-                  aria-pressed={recorder.recording}
-                  onClick={() => {
-                    if (recorder.recording) {
-                      recorder.stop();
-
-                      return;
-                    }
-
-                    void (async () => {
-                      try {
-                        await recorder.start();
-                      } catch (error) {
-                        setNote(String(error));
-                      }
-                    })();
-                  }}
-                >
-                  <Icon name={recorder.recording ? "stop" : "video"} size={15} />
-                </button>
+                <div className="composer-spacer" />
                 <ModelPicker endpoint={endpoint} view={view} onError={setNote} />
                 <SandboxChip
                   endpoint={endpoint}

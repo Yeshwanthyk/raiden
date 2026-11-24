@@ -2105,6 +2105,11 @@ kbd {
   flex: none;
 }
 
+.composer-spacer {
+  flex: 1;
+  min-width: 8px;
+}
+
 .model-chip,
 .sandbox-chip {
   display: inline-flex;
@@ -2113,13 +2118,24 @@ kbd {
   max-width: min(14rem, 100%);
   min-width: 0;
   height: 28px;
-  padding: 0 9px;
-  border-radius: 999px;
+  padding: 0 8px;
+  border-radius: 8px;
   background: transparent;
-  box-shadow: inset 0 0 0 1px var(--line);
   color: var(--muted);
-  font-size: 12px;
+  font-size: 12.5px;
+  font-weight: 500;
   white-space: nowrap;
+}
+
+.session-row:focus:not(:focus-visible) {
+  outline: none;
+  box-shadow: none;
+}
+
+.settled-group {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
 }
 
 .chip-label {

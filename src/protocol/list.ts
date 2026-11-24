@@ -7,7 +7,16 @@ export type Rows = ReadonlyMap<string, Row>;
 export const merge = (rows: Rows, row: Row) => {
   const held = rows.get(row.id);
 
-  if (held !== undefined && (held.rev > row.rev || (held.rev === row.rev && held.title !== null))) {
+  const settledChanged =
+    held !== undefined &&
+    row.settled !== undefined &&
+    (held.settled === true) !== (row.settled === true);
+
+  if (
+    held !== undefined &&
+    !settledChanged &&
+    (held.rev > row.rev || (held.rev === row.rev && held.title !== null))
+  ) {
     return rows;
   }
 
@@ -17,6 +26,7 @@ export const merge = (rows: Rows, row: Row) => {
     parent: row.parent ?? held?.parent ?? null,
     kind: row.kind ?? held?.kind ?? "session",
     forkedFrom: row.forkedFrom ?? held?.forkedFrom ?? null,
+    settled: row.settled ?? held?.settled ?? false,
   });
 };
 
@@ -42,14 +52,30 @@ const orderRow = (a: Row, b: Row) => {
 };
 
 export const groups = (rows: Rows, projects: ReadonlyArray<string>) => {
-  const roots = [...rows.values()].filter(isRoot).toSorted(orderRow);
+  const allRoots = [...rows.values()].filter(isRoot);
 
-  const repos = [...new Set([...roots.map((row) => row.repo), ...projects])];
+  const roots = allRoots.filter((row) => row.settled !== true).toSorted(orderRow);
+
+  const settledRepos = new Set(allRoots.flatMap((row) => (row.settled === true ? [row.repo] : [])));
+
+  const activeRepos = new Set(roots.map((row) => row.repo));
+
+  const repos = [
+    ...new Set([
+      ...roots.map((row) => row.repo),
+      ...projects.filter((repo) => activeRepos.has(repo) || !settledRepos.has(repo)),
+    ]),
+  ];
 
   return repos.map(
     (repo) => ({ repo, rows: roots.filter((row) => row.repo === repo) }) satisfies Group,
   );
 };
+
+export const settledRoots = (rows: Rows) =>
+  [...rows.values()]
+    .filter((row) => isRoot(row) && row.settled === true && !Ui.guards.deleted(row.ui))
+    .toSorted(orderRow);
 
 export const childrenOf = (rows: Rows, parentId: string) =>
   [...rows.values()]

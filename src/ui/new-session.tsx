@@ -222,7 +222,11 @@ export const NewSession = ({ preset }: { preset: string | undefined }) => {
     const active: Array<Row> = [];
 
     for (const row of rows.values()) {
-      if (!Ui.guards.deleted(row.ui) && (row.parent === undefined || row.parent === null)) {
+      if (
+        !Ui.guards.deleted(row.ui) &&
+        row.settled !== true &&
+        (row.parent === undefined || row.parent === null)
+      ) {
         active.push(row);
       }
     }
