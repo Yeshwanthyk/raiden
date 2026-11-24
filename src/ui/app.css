@@ -2057,6 +2057,46 @@ kbd {
   margin-left: auto;
 }
 
+.runner-picker {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 8px;
+  border-radius: var(--radius-sm);
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.runner-picker select {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.runner-picker select:focus-visible {
+  outline: 0;
+}
+
+.runner-picker:has(select:focus-visible) {
+  box-shadow: inset 0 0 0 1px var(--line-hover);
+}
+
+.runner-picker:not([data-runner="cloud"]) {
+  background: var(--raised);
+  color: var(--ink);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .runner-picker:hover {
+    background: var(--hover);
+  }
+}
+
 .send-button {
   position: relative;
   flex: none;
@@ -3015,6 +3055,48 @@ kbd {
   align-items: center;
   gap: 6px;
   font-size: 12.5px;
+}
+
+.runner-row {
+  gap: 12px;
+}
+
+.runner-dot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--line-hover);
+}
+
+.runner-row[data-online="true"] .runner-dot {
+  background: var(--done);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--done) 18%, transparent);
+}
+
+.runner-confirm {
+  display: flex;
+  gap: 6px;
+}
+
+.state-button[data-tone="danger"] {
+  color: var(--danger);
+}
+
+.runner-command {
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  box-shadow: inset 0 0 0 1px var(--line);
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  overflow-wrap: anywhere;
+  user-select: all;
+}
+
+.runner-pair[data-state="expired"] .runner-command {
+  color: var(--quiet);
+  text-decoration: line-through;
 }
 
 .skills-source {

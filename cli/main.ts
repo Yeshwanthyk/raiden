@@ -8,6 +8,7 @@ import { bold, dim, json, red } from "./common.ts";
 import { destroy, init } from "./init.ts";
 import { debug, logs } from "./logs.ts";
 import { doctor, login } from "./setup.ts";
+import { runner } from "./runner.ts";
 import { skills } from "./skills.ts";
 
 const overview = `${bold("raiden")} — your own coding agent on your Cloudflare account
@@ -20,6 +21,8 @@ const overview = `${bold("raiden")} — your own coding agent on your Cloudflare
   logs                      Tail live Cloudflare Worker and Durable Object logs
   debug <session>           Inspect a session's phase, sandbox, and SQLite event log
   skills sync               Pull the skills repo into raiden (--repo, --branch, --folder)
+  runner pair <code>        Pair this machine as a runner (--name, --url)
+  runner start              Connect a paired runner and run session commands here (--name)
   destroy --name <name>     Remove what init made (--force: not made from this machine)
 
   --json                    JSON output (the default when piped)`;
@@ -67,6 +70,15 @@ live in every chat. Flags you leave out keep the last synced value (first time:
 Yeshwanthyk/agent-skills, main, skills/). A failed sync leaves the previous skills live.`,
   ],
   [
+    "runner",
+    `Usage: raiden runner pair <code> [--name <name>] [--url <url>] | raiden runner start [--name <name>]
+pair    Trades a one-time code from Settings, Runners for a runner token, saved 0600 beside
+        config.json. --name defaults to this host name; --url to the saved raiden.
+start   Connects over a WebSocket, reconnects with backoff, and runs session commands in
+        $RAIDEN_RUNNER_HOME (default ~/.local/state/raiden/runner). raiden keeps the files;
+        this machine never sees GitHub or model tokens and never pushes.`,
+  ],
+  [
     "destroy",
     `Usage: raiden destroy --name <name> [--account <id>] [--force]
 Removes the Access app guarding the Worker, the Worker with every session, and the bucket with
@@ -76,7 +88,7 @@ up; --force removes one set up elsewhere, or a same-named Worker that is not rai
 ]);
 
 const root = Command.make("raiden").pipe(
-  Command.withSubcommands([init, login, doctor, logs, debug, skills, destroy]),
+  Command.withSubcommands([init, login, doctor, logs, debug, skills, runner, destroy]),
 );
 
 const report = (error: CliFailure) =>

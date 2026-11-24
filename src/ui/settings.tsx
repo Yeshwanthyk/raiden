@@ -1,18 +1,23 @@
 import { Link } from "@tanstack/react-router";
+import { Predicate } from "effect";
 import { useCallback, useEffect, useState } from "react";
 import type { Origin } from "../protocol/client.ts";
 import {
   beginChatgpt,
   dropKey,
   forgetChatgpt,
+  listRunners,
   modelsStatus,
+  newRunnerCode,
   readInstructions,
+  revokeRunner,
   saveInstructions,
   skillsStatus,
   storeKey,
   syncSkills,
 } from "../protocol/client.ts";
 import { INSTRUCTIONS_BYTES } from "../protocol/skills.ts";
+import type { NewCode, RunnerView } from "../runner/contract.ts";
 import type { SkillSource, SkillsStatus } from "../protocol/skills.ts";
 import { Login, OFFER, unlocked } from "../providers/contract.ts";
 import type { ModelsStatus, Vendor } from "../providers/contract.ts";
@@ -609,6 +614,230 @@ const useSkills = () => {
   return { status, instructions, error, sync, save };
 };
 
+const RUNNER_POLL = 5000;
+
+export const useRunners = () => {
+  const [runners, setRunners] = useState<ReadonlyArray<RunnerView>>();
+
+  const [error, setError] = useState<string>();
+
+  const [reloads, setReloads] = useState(0);
+
+  useEffect(() => {
+    let current = true;
+
+    const load = async () => {
+      try {
+        const next = await listRunners(origin());
+
+        if (current) {
+          setRunners(next.runners);
+          setError(undefined);
+        }
+      } catch (error_) {
+        if (current) {
+          setError(Predicate.isError(error_) ? error_.message : String(error_));
+        }
+      }
+    };
+
+    void load();
+
+    const timer = setInterval(() => void load(), RUNNER_POLL);
+
+    return () => {
+      current = false;
+      clearInterval(timer);
+    };
+  }, [reloads]);
+
+  const reload = useCallback(() => setReloads((count) => count + 1), []);
+
+  return { runners, error, setError, reload };
+};
+
+export const pairCommand = (code: string, base: string) =>
+  `raiden runner pair ${code} --url ${base}`;
+
+const RunnerRow = ({
+  runner,
+  now,
+  revoke,
+}: {
+  runner: RunnerView;
+  now: number;
+  revoke: (name: string) => Promise<void>;
+}) => {
+  const [confirming, setConfirming] = useState(false);
+
+  const platform = runner.os === null ? "Not connected yet" : `${runner.os} · ${runner.arch ?? ""}`;
+
+  const seen = runner.online
+    ? "online"
+    : runner.lastSeen === null
+      ? "offline"
+      : `seen ${ago(runner.lastSeen, now)}`;
+
+  return (
+    <div className="settings-row runner-row" data-runner={runner.name} data-online={runner.online}>
+      <span className="runner-dot" aria-hidden />
+      <div className="settings-text">
+        <span className="settings-title">{runner.name}</span>
+        <span className="quiet">
+          {platform} · {seen}
+        </span>
+      </div>
+      <div className="settings-control">
+        {confirming ? (
+          <div className="runner-confirm">
+            <button
+              type="button"
+              className="state-button pressable"
+              onClick={() => setConfirming(false)}
+            >
+              Keep
+            </button>
+            <button
+              type="button"
+              className="state-button pressable"
+              data-tone="danger"
+              data-revoke
+              onClick={() => void revoke(runner.name).finally(() => setConfirming(false))}
+            >
+              Revoke
+            </button>
+          </div>
+        ) : (
+          <button
+            type="button"
+            className="state-button pressable"
+            onClick={() => setConfirming(true)}
+          >
+            Revoke
+          </button>
+        )}
+      </div>
+    </div>
+  );
+};
+
+const Runners = () => {
+  const { runners, error, setError, reload } = useRunners();
+
+  const [code, setCode] = useState<NewCode>();
+
+  const [minting, setMinting] = useState(false);
+
+  const [copied, setCopied] = useState(false);
+
+  const [now, setNow] = useState(Date.now);
+
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), RUNNER_POLL);
+
+    return () => clearInterval(timer);
+  }, []);
+
+  const [known, setKnown] = useState<ReadonlySet<string>>(new Set());
+
+  const fresh = runners?.some((runner) => !known.has(runner.name)) === true;
+
+  const shown = fresh ? undefined : code;
+
+  const mint = async () => {
+    setMinting(true);
+    setCopied(false);
+
+    try {
+      const next = await newRunnerCode(origin());
+
+      setKnown(new Set(runners?.map((runner) => runner.name)));
+      setCode(next);
+      setError(undefined);
+    } catch (error_) {
+      setError(Predicate.isError(error_) ? error_.message : String(error_));
+    } finally {
+      setMinting(false);
+    }
+  };
+
+  const revoke = async (name: string) => {
+    try {
+      await revokeRunner(origin(), name);
+    } catch (error_) {
+      setError(Predicate.isError(error_) ? error_.message : String(error_));
+    }
+
+    reload();
+  };
+
+  const command = shown === undefined ? "" : pairCommand(shown.code, window.location.origin);
+
+  const expired = shown !== undefined && shown.expiresAt <= now;
+
+  return (
+    <section className="settings-section" aria-label="Runners">
+      <h2 className="settings-heading">Runners</h2>
+      {error === undefined ? null : (
+        <div className="notice" data-tone="error">
+          <Icon name="alert" size={14} />
+          <span>{error}</span>
+        </div>
+      )}
+      <div className="settings-card">
+        <Row
+          title="Your machines"
+          detail="Run a session's commands on your own computer. raiden keeps the files and never sends it your GitHub or model keys."
+        >
+          <button
+            type="button"
+            className="state-button pressable"
+            data-pair-runner
+            disabled={minting}
+            onClick={() => void mint()}
+          >
+            {minting ? <Spinner size={12} /> : null}
+            Pair runner
+          </button>
+        </Row>
+        {shown === undefined ? null : (
+          <div className="device-code runner-pair" data-state={expired ? "expired" : "pending"}>
+            <span className="quiet">
+              {expired
+                ? "This code expired. Make a new one."
+                : `On the machine, run this within ${Math.max(1, Math.ceil((shown.expiresAt - now) / 60_000))} min. Add --name to pick its name.`}
+            </span>
+            <code className="runner-command">{command}</code>
+            <div className="device-actions">
+              <button
+                type="button"
+                className="state-button pressable"
+                data-copy-pair
+                disabled={expired}
+                onClick={() =>
+                  void navigator.clipboard.writeText(command).then(() => setCopied(true))
+                }
+              >
+                {copied ? "Copied" : "Copy command"}
+              </button>
+              <span className="quiet">Then: raiden runner start</span>
+            </div>
+          </div>
+        )}
+        {runners === undefined ? (
+          <div className="settings-row">
+            <span className="quiet">Loading…</span>
+          </div>
+        ) : (
+          runners.map((runner) => (
+            <RunnerRow key={runner.name} runner={runner} now={now} revoke={revoke} />
+          ))
+        )}
+      </div>
+    </section>
+  );
+};
+
 const APPEARANCES: ReadonlyArray<{ readonly id: Appearance; readonly label: string }> = [
   { id: "system", label: "System" },
   { id: "light", label: "Light" },
@@ -688,6 +917,7 @@ export const Settings = () => {
             )}
           </div>
         </section>
+        <Runners />
         {skills.error === undefined ? null : (
           <section className="settings-section" aria-label="Skills and instructions">
             <div className="notice" data-tone="error">
