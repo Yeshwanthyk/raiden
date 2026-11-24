@@ -1,51 +1,35 @@
 import { Link } from "@tanstack/react-router";
-import { Option, Schema } from "effect";
+import { Option } from "effect";
+import { useRef, useState } from "react";
 import type { Endpoint } from "../protocol/client.ts";
 import { setModel } from "../protocol/client.ts";
 import type { View } from "../protocol/session.ts";
-import { AgentDoc, DEFAULT_MODEL, OFFER, unlocked } from "../providers/contract.ts";
+import { DEFAULT_MODEL, modelIn, OFFER, unlocked } from "../providers/contract.ts";
+import type { ModelChoice } from "../providers/contract.ts";
 import { Icon } from "./icon.tsx";
 import { usePopover } from "./popover.ts";
 import { useModels } from "./settings.tsx";
 
-const agentOf = Schema.decodeUnknownOption(
-  Schema.Struct({ docs: Schema.Struct({ "pi.agent": AgentDoc }) }),
-);
-
-const DEFAULT = { provider: DEFAULT_MODEL.provider, modelId: DEFAULT_MODEL.id };
-
 export const currentModel = (view: View | undefined) =>
-  Option.match(agentOf(view), {
-    onNone: () => DEFAULT,
-    onSome: (decoded) => decoded.docs["pi.agent"].model,
-  });
+  Option.getOrElse(modelIn(view), () => ({
+    provider: DEFAULT_MODEL.provider,
+    modelId: DEFAULT_MODEL.id,
+  }));
 
 const short = (id: string) => id.split("/").at(-1) ?? id;
 
-export const ModelPicker = ({
-  endpoint,
-  view,
-  onError,
+export const ModelMenu = ({
+  value,
+  saving,
+  onChoose,
 }: {
-  endpoint: Endpoint;
-  view: View | undefined;
-  onError: (message: string) => void;
+  value: string;
+  saving: boolean;
+  onChoose: (choice: ModelChoice) => void;
 }) => {
   const { open, setOpen, rootRef, mounted, menu } = usePopover();
 
   const { status } = useModels(open);
-
-  const current = currentModel(view);
-
-  const choose = async (provider: (typeof OFFER)[number]["provider"], model: string) => {
-    setOpen(false);
-
-    try {
-      await setModel(endpoint, { provider, model });
-    } catch (error) {
-      onError(error instanceof Error ? error.message : String(error));
-    }
-  };
 
   return (
     <div className="model-picker" ref={rootRef}>
@@ -54,11 +38,12 @@ export const ModelPicker = ({
         className="model-chip pressable"
         aria-haspopup="menu"
         aria-expanded={open}
-        data-model={`${current.provider}/${current.modelId}`}
+        aria-busy={saving}
+        data-model={value}
         onClick={() => setOpen((shown) => !shown)}
       >
         <Icon name="sparkles" size={13} />
-        <span className="chip-label">{short(current.modelId)}</span>
+        <span className="chip-label">{short(value)}</span>
         <Icon name="chevronDown" size={11} />
       </button>
       {mounted ? (
@@ -73,7 +58,7 @@ export const ModelPicker = ({
                   {locked ? <Link to="/settings">Sign in</Link> : null}
                 </div>
                 {group.models.map((model) => {
-                  const selected = current.provider === group.provider && current.modelId === model;
+                  const name = `${group.provider}/${model}`;
 
                   return (
                     <button
@@ -81,10 +66,16 @@ export const ModelPicker = ({
                       role="menuitemradio"
                       key={model}
                       className="model-option"
-                      data-model={`${group.provider}/${model}`}
-                      aria-checked={selected}
-                      disabled={locked || status === undefined}
-                      onClick={() => void choose(group.provider, model)}
+                      data-model={name}
+                      aria-checked={value === name}
+                      disabled={locked}
+                      onClick={() => {
+                        setOpen(false);
+
+                        if (value !== name) {
+                          onChoose({ provider: group.provider, model });
+                        }
+                      }}
                     >
                       <Icon name="check" size={13} className="model-check" />
                       <span>{short(model)}</span>
@@ -97,6 +88,54 @@ export const ModelPicker = ({
         </div>
       ) : null}
     </div>
+  );
+};
+
+type Chosen = { readonly name: string; readonly saved: boolean; readonly from?: string };
+
+export const ModelPicker = ({
+  endpoint,
+  view,
+  onError,
+}: {
+  endpoint: Endpoint;
+  view: View | undefined;
+  onError: (message: string) => void;
+}) => {
+  const { provider, modelId } = currentModel(view);
+
+  const current = `${provider}/${modelId}`;
+
+  const [chosen, setChosen] = useState<Chosen>();
+
+  const saves = useRef(Promise.resolve());
+
+  if (chosen?.saved === true && chosen.from !== current) {
+    setChosen(
+      chosen.from === undefined && chosen.name !== current
+        ? { ...chosen, from: current }
+        : undefined,
+    );
+  }
+
+  const choose = (choice: ModelChoice) => {
+    const next = { name: `${choice.provider}/${choice.model}`, saved: false } satisfies Chosen;
+
+    setChosen(next);
+
+    saves.current = saves.current.then(async () => {
+      try {
+        await setModel(endpoint, choice);
+        setChosen((latest) => (latest === next ? { ...next, saved: true } : latest));
+      } catch (error) {
+        setChosen((latest) => (latest === next ? undefined : latest));
+        onError(error instanceof Error ? error.message : String(error));
+      }
+    });
+  };
+
+  return (
+    <ModelMenu value={chosen?.name ?? current} saving={chosen?.saved === false} onChoose={choose} />
   );
 };
 

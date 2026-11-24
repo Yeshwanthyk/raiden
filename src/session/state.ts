@@ -125,6 +125,7 @@ export const Command = Schema.TaggedUnion({
   create: { ...Bound, ...Waiting, key: Key },
   retry_clone: { key: Key },
   submit: { key: Key },
+  rerun: { key: Key },
   stop: {},
   set_model: { model: Schema.String },
   write: {},

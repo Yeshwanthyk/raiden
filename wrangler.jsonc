@@ -63,7 +63,7 @@
           "scheduling_policy": "durable_object",
           "images": {
             "app": {
-              "image": "registry.cloudflare.com/raiden/sandbox@sha256:1d4ccde091d3e279f59db3da9f06b5cd9b70104d4cb3270949d4a19f76244fff",
+              "image": "registry.cloudflare.com/raiden/sandbox@sha256:bf6ba1c7952ca94ec991312171a232caa88539f7f3625e41ff49a0b08936241d",
             },
           },
         },
@@ -72,7 +72,7 @@
           "scheduling_policy": "durable_object",
           "images": {
             "app": {
-              "image": "registry.cloudflare.com/raiden/sandbox@sha256:1d4ccde091d3e279f59db3da9f06b5cd9b70104d4cb3270949d4a19f76244fff",
+              "image": "registry.cloudflare.com/raiden/sandbox@sha256:bf6ba1c7952ca94ec991312171a232caa88539f7f3625e41ff49a0b08936241d",
             },
           },
         },
@@ -81,7 +81,7 @@
           "scheduling_policy": "durable_object",
           "images": {
             "app": {
-              "image": "registry.cloudflare.com/raiden/sandbox@sha256:1d4ccde091d3e279f59db3da9f06b5cd9b70104d4cb3270949d4a19f76244fff",
+              "image": "registry.cloudflare.com/raiden/sandbox@sha256:bf6ba1c7952ca94ec991312171a232caa88539f7f3625e41ff49a0b08936241d",
             },
           },
         },

@@ -224,6 +224,9 @@ export const ship = (endpoint: Endpoint, key: string) =>
 export const retryClone = (endpoint: Endpoint, key: string) =>
   command(endpoint, sessionUrl(endpoint, "retry"), key, "{}", receiptOf);
 
+export const rerun = (endpoint: Endpoint, key: string) =>
+  command(endpoint, sessionUrl(endpoint, "rerun"), key, "{}", receiptOf);
+
 export const interrupt = async (endpoint: Endpoint) =>
   answered(
     await call(endpoint, sessionUrl(endpoint, "interrupt"), "POST", "{}"),

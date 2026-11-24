@@ -754,6 +754,26 @@ describe("Captain, Thread and Subagent tiers", () => {
     }
   });
 
+  it("refuses a child on a model whose provider isn't signed in, and creates no row", async () => {
+    await place("cap-locked", { kind: "captain" });
+
+    const refused = await home().spawnChild(
+      "cap-locked",
+      "locked-child",
+      "spawn-locked-child",
+      "Locked",
+      "Go",
+      "session",
+      { provider: "chatgpt", model: "gpt-6.2-sol" },
+    );
+
+    expect(refused).toMatchObject({
+      ok: false,
+      reason: "ChatGPT isn't signed in. Add it in Settings first.",
+    });
+    expect(await rowIn("locked-child")).toBeUndefined();
+  });
+
   it("refuses a thread from a thread, standalone or captain-owned", async () => {
     await place("cap-flat", { kind: "captain" });
     await spawn("cap-flat", "flat-owned", "session");

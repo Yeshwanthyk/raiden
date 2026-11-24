@@ -39,7 +39,14 @@ import {
 } from "../protocol/session.ts";
 import { providers } from "../providers/catalog.ts";
 import { chatgptFrom } from "../providers/egress.ts";
-import { DEFAULT_MODEL, ModelChoice, nameOf, offered, unlocked } from "../providers/contract.ts";
+import {
+  choiceIn,
+  DEFAULT_MODEL,
+  lockedOut,
+  ModelChoice,
+  offered,
+  unlocked,
+} from "../providers/contract.ts";
 import type {
   Changes,
   FrameOps,
@@ -74,8 +81,8 @@ import { createBoxesSection, createBoxTools } from "./boxes.ts";
 import type { BoxesHost } from "./boxes.ts";
 import { createSubagentTools, kindOf, nounOf } from "./subagents.ts";
 import { createMcpTools } from "./mcp.ts";
-import type { SubagentSummary } from "./subagents.ts";
-import { createWorkspaceTools, openWorkspace } from "./workspace.ts";
+import type { Spawned, SubagentSummary } from "./subagents.ts";
+import { createWorkspaceTools, openWorkspace, UNSYNCED } from "./workspace.ts";
 import { runnerBox } from "./runner.ts";
 
 const MODEL = DEFAULT_MODEL.id;
@@ -261,6 +268,8 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
 
   #titling = false;
 
+  #choice = Option.none<ModelChoice>();
+
   #following = new Set<string>();
 
   #log = openLog(this.ctx.storage.sql);
@@ -284,7 +293,7 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
         egress: { mode: "direct" },
         name: "app",
         instance: "standard-2",
-        ignore: ["**/node_modules"],
+        ignore: UNSYNCED,
       }),
   );
 
@@ -394,11 +403,9 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
       spawn: async (callId, tasks) => {
         const parentId = this.ctx.id.name ?? "";
 
-        const results: Array<{
-          readonly id: string;
-          readonly title: string;
-          readonly accepted: boolean;
-        }> = [];
+        const results: Array<Spawned> = [];
+
+        const own = Option.getOrUndefined(this.#choice);
 
         for (const [index, task] of tasks.entries()) {
           const childId = await childIdOf(parentId, callId, index);
@@ -410,11 +417,10 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
             task.title,
             task.prompt,
             task.kind,
+            task.model ?? own,
           );
 
-          if (answer.ok) {
-            results.push({ id: answer.id, title: task.title, accepted: answer.accepted });
-          }
+          results.push({ ...answer, title: task.title });
         }
 
         return results;
@@ -597,6 +603,7 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
 
     this.#mirror = mirror;
     this.#model = Option.getOrUndefined(transcript(mirror.value));
+    this.#choice = choiceIn(mirror.value);
 
     const woke = Event.cases.woke.make({ busy: this.#model?.busy ?? false });
 
@@ -1257,6 +1264,7 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
     const was = this.#model?.busy ?? false;
 
     this.#model = Option.getOrUndefined(transcript(value));
+    this.#choice = choiceIn(value);
 
     if (was && this.#model?.busy === false) {
       void this.#inspect().then(() => this.#publish());
@@ -1610,6 +1618,37 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
     );
   }
 
+  async #rerun(request: Request) {
+    const key = keyOf(request.headers.get("Idempotency-Key"));
+
+    if (Option.isNone(key)) {
+      return refuse("Idempotency-Key must be non-blank and at most 256 characters.", 400);
+    }
+
+    const decision = this.#decide(Command.cases.rerun.make({ key: key.value }));
+
+    if (Decision.guards.refuse(decision)) {
+      return refuse(decision.reason, 409);
+    }
+
+    if (Decision.guards.append(decision)) {
+      this.#log.append(decision.events, "user", key.value);
+      this.#publish();
+    }
+
+    await this.#mcp();
+
+    const rerun = await this.#harness
+      .session()
+      .continue({ operationId: key.value })
+      .finally(() => this.#follow(key.value));
+
+    return Response.json(
+      { operationId: rerun.operationId, accepted: rerun.accepted },
+      { status: 202 },
+    );
+  }
+
   async #pending(operationId: string) {
     const pending = await this.#harness.pending();
 
@@ -1672,7 +1711,7 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
     }
 
     if (!unlocked(await this.env.Home.getByName(OWNER).models(), provider)) {
-      return refuse(`${nameOf(provider)} isn't signed in. Add it in Settings first.`, 409);
+      return refuse(lockedOut(provider), 409);
     }
 
     const decision = this.#decide(command);
@@ -2104,6 +2143,10 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
 
     if (url.pathname.endsWith("/retry") && post) {
       return this.#command(request, (key) => Command.cases.retry_clone.make({ key }));
+    }
+
+    if (url.pathname.endsWith("/rerun") && post) {
+      return this.#rerun(request);
     }
 
     if (url.pathname.endsWith("/interrupt") && post) {

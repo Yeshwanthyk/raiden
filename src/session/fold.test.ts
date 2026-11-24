@@ -84,6 +84,7 @@ const createWithPrompt = Command.cases.create.make({ ...create, prompt });
 const cloned = Event.cases.cloned.make({ head: "h1", defaultBranch: "main" });
 const turnEnded = (operationId: string) => Event.cases.turn_ended.make({ operationId });
 const drained = (operationId: string) => Event.cases.drained.make({ operationId });
+const rerun = (key: string) => Command.cases.rerun.make({ key });
 const submit = (key: string) => Command.cases.submit.make({ key });
 const write = Command.cases.write.make({});
 const exec = (id: string) => Command.cases.exec.make({ exec: id, command: "npm test" });
@@ -688,6 +689,29 @@ describe("session scenarios", () => {
     );
   });
 
+  it("reruns only an idle session whose last run failed", () => {
+    const failing = { ...idle, failure: "boom" };
+
+    const { uis } = play(ready, [
+      cmd(rerun("r1"), "refuse:not_failed", answered),
+      cmd(rerun("r1"), "refuse:busy", { ...failing, busy: true }),
+      cmd(rerun("r1"), "append", failing),
+      cmd(rerun("r1"), "go", failing),
+      cmd(rerun("r2"), "refuse:busy", failing),
+      on(turnEnded("r1")),
+    ]);
+
+    expect(uis[2]).toEqual(Ui.cases.running_turn.make({}));
+  });
+
+  it("names why the backup route failed on a blocked request", () => {
+    const detail = "403 ChatGPT blocked this request, and the backup route failed: no image";
+
+    const { uis } = play(ready, [see({ ...idle, failure: detail })]);
+
+    expect(uis[0]).toEqual(Ui.cases.error.make({ cause: "blocked", detail }));
+  });
+
   it("offers Ship on a dirty tree, Push update once a PR is open, and nothing when clean", () => {
     const { uis } = play(ready, [
       see(answered),
@@ -947,6 +971,8 @@ const host: ReadonlyArray<Step> = [
   on(drained("m0")),
   cmd(submit("m1"), ""),
   cmd(submit("m2"), ""),
+  cmd(rerun("m1"), ""),
+  cmd(rerun("m3"), ""),
   on(turnEnded("m0")),
   on(turnEnded("m1")),
   on(turnEnded("m2")),

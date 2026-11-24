@@ -32,8 +32,8 @@ import {
 import type { ChatGptLogin, Fetch } from "../providers/chatgpt.ts";
 import {
   KeyBody,
+  lockedOut,
   Login,
-  nameOf,
   offered,
   unlocked,
   Vendor,
@@ -448,10 +448,7 @@ export class Home extends DurableObject<Env> {
       }
 
       if (!unlocked(this.models(), model.provider)) {
-        return Response.json(
-          { error: `${nameOf(model.provider)} isn't signed in. Add it in Settings first.` },
-          { status: 409 },
-        );
+        return Response.json({ error: lockedOut(model.provider) }, { status: 409 });
       }
     }
 
@@ -604,6 +601,7 @@ export class Home extends DurableObject<Env> {
     title: string,
     text: string,
     childKind: ChildKind = "subagent",
+    model?: ModelChoice,
   ) {
     const parent = this.#row(parentId);
 
@@ -622,6 +620,10 @@ export class Home extends DurableObject<Env> {
     const stored = this.#createFor(childId, key);
 
     if (stored === undefined && this.#row(childId) === undefined) {
+      if (model !== undefined && !unlocked(this.models(), model.provider)) {
+        return { ok: false, reason: lockedOut(model.provider) } as const;
+      }
+
       const row = {
         id: childId,
         repo: parent.repo,
@@ -657,7 +659,7 @@ export class Home extends DurableObject<Env> {
       text,
       key,
       parentId,
-      undefined,
+      model,
       this.#row(childId)?.runner ?? undefined,
       childKind,
     );

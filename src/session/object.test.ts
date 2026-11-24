@@ -2,6 +2,7 @@ import { evictDurableObject, runInDurableObject, SELF } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { Option, Schema } from "effect";
 import { describe, expect, it } from "vitest";
+import { OWNER } from "../home/object.ts";
 import { decodeFrame } from "../protocol/client.ts";
 import { READ_ONLY } from "./object.ts";
 import { AgentDoc } from "../providers/contract.ts";
@@ -103,6 +104,42 @@ const said = async (response: Response) => ({
   status: response.status,
   body: await response.json(),
 });
+
+const readModel = async (id: string) => {
+  const response = await SELF.fetch(`${ORIGIN}/api/sessions/${id}/live`, {
+    headers: { Upgrade: "websocket" },
+  });
+
+  const socket = response.webSocket;
+
+  expect(response.status).toBe(101);
+
+  if (!socket) {
+    throw new Error("Session answered without a WebSocket.");
+  }
+
+  const firstFrame = new Promise<string>((resolve) => {
+    socket.addEventListener("message", (event) => resolve(String(event.data)), { once: true });
+  });
+
+  socket.accept();
+
+  const raw = await firstFrame;
+
+  socket.close();
+
+  const frame = decodeFrame(raw);
+
+  if (Option.isNone(frame) || !LiveFrame.guards.snapshot(frame.value)) {
+    return undefined;
+  }
+
+  const docs = Schema.decodeUnknownOption(
+    Schema.Struct({ docs: Schema.Struct({ "pi.agent": Schema.optional(AgentDoc) }) }),
+  )(frame.value.view);
+
+  return Option.isSome(docs) ? docs.value.docs["pi.agent"]?.model : undefined;
+};
 
 describe("Session", () => {
   it("answers a ping over HTTP from the object getByName names, counting in its SQLite", async () => {
@@ -271,42 +308,6 @@ describe("Session", () => {
 
     expect(first.accepted).toBe(true);
 
-    const readModel = async (id: string) => {
-      const response = await SELF.fetch(`${ORIGIN}/api/sessions/${id}/live`, {
-        headers: { Upgrade: "websocket" },
-      });
-
-      const socket = response.webSocket;
-
-      expect(response.status).toBe(101);
-
-      if (!socket) {
-        throw new Error("Session answered without a WebSocket.");
-      }
-
-      const firstFrame = new Promise<string>((resolve) => {
-        socket.addEventListener("message", (event) => resolve(String(event.data)), { once: true });
-      });
-
-      socket.accept();
-
-      const raw = await firstFrame;
-
-      socket.close();
-
-      const frame = decodeFrame(raw);
-
-      if (Option.isNone(frame) || !LiveFrame.guards.snapshot(frame.value)) {
-        return undefined;
-      }
-
-      const docs = Schema.decodeUnknownOption(
-        Schema.Struct({ docs: Schema.Struct({ "pi.agent": Schema.optional(AgentDoc) }) }),
-      )(frame.value.view);
-
-      return Option.isSome(docs) ? docs.value.docs["pi.agent"]?.model : undefined;
-    };
-
     expect(await readModel("model-init")).toStrictEqual({
       provider: "cloudflare",
       modelId: "@cf/zai-org/glm-5.3",
@@ -333,6 +334,45 @@ describe("Session", () => {
       provider: "cloudflare",
       modelId: "@cf/qwen/qwen3.8-27b",
     });
+  });
+
+  it("starts a child on the model its spawn named", async () => {
+    await SELF.fetch(`${ORIGIN}/api/sessions`, {
+      method: "POST",
+      headers: { "idempotency-key": "spawn-parent-key" },
+      body: JSON.stringify({ id: "spawn-parent", repo: "acme/raiden", text: "Lead" }),
+    });
+
+    const model = { provider: "cloudflare", model: "@cf/zai-org/glm-5.3" } as const;
+
+    const spawned = await env.Home.getByName(OWNER).spawnChild(
+      "spawn-parent",
+      "spawn-model-child",
+      "spawn-model-key",
+      "Child",
+      "Go",
+      "subagent",
+      model,
+    );
+
+    expect(spawned.ok).toBe(true);
+    expect(await readModel("spawn-model-child")).toStrictEqual({
+      provider: model.provider,
+      modelId: model.model,
+    });
+  });
+
+  it("refuses to rerun a session whose last run didn't fail", async () => {
+    await ready("rerun-1");
+
+    const response = await SELF.fetch(`${ORIGIN}/api/sessions/rerun-1/rerun`, {
+      method: "POST",
+      headers: { "Idempotency-Key": "rerun-key" },
+      body: "{}",
+    });
+
+    expect(response.status).toBe(409);
+    expect(await response.text()).toContain("not_failed");
   });
 
   it("accepts POST /interrupt cleanly on a session", async () => {

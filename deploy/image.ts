@@ -33,6 +33,10 @@ const LIBFUSE = {
   sha256: "92e2d521ff872755a13aa69dba7b24025a7dc0f0f5aa708c9a86cd3565f570da",
 };
 
+const COREPACK = "../lib/node_modules/corepack/dist";
+
+const PNPM_STORE = "/var/cache/pnpm";
+
 const OCI_MANIFEST = "application/vnd.oci.image.manifest.v1+json";
 
 const OCI_CONFIG = "application/vnd.oci.image.config.v1+json";
@@ -70,6 +74,8 @@ const Credentials = Schema.fromJsonString(
 );
 
 const sha = (bytes: Uint8Array) => `sha256:${createHash("sha256").update(bytes).digest("hex")}`;
+
+const utf8 = (value: string) => new TextEncoder().encode(value);
 
 const text = (bytes: Uint8Array) => new TextDecoder().decode(bytes);
 
@@ -210,6 +216,16 @@ const fuseLayer = async () => {
     },
     { path: `${libdir}libfuse3.so.4`, mode: 0o777, link: "libfuse3.so.3.17.2" },
     { path: "workspace/", mode: 0o755 },
+    { path: "usr/local/bin/pnpm", mode: 0o777, link: `${COREPACK}/pnpm.js` },
+    { path: "usr/local/bin/pnpx", mode: 0o777, link: `${COREPACK}/pnpx.js` },
+    { path: "root/.config/", mode: 0o755 },
+    { path: "root/.config/pnpm/", mode: 0o755 },
+    { path: "root/.config/pnpm/rc", mode: 0o644, body: utf8(`store-dir=${PNPM_STORE}\n`) },
+    {
+      path: "root/.config/pnpm/config.yaml",
+      mode: 0o644,
+      body: utf8(`storeDir: ${PNPM_STORE}\n`),
+    },
   ]);
 };
 

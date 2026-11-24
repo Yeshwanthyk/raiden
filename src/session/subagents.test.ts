@@ -1,15 +1,17 @@
 import { describe, expect, it } from "vitest";
 import type { Row, SessionKind } from "../protocol/home.ts";
+import type { ModelChoice } from "../providers/contract.ts";
 import { Ui } from "./state.ts";
 import { kindOf, runCancel, runSend, runSpawn, runStatus } from "./subagents.ts";
 import type { SpawnKind, SubagentHost } from "./subagents.ts";
 
-const makeHost = (tier: SessionKind = "session") => {
+const makeHost = (tier: SessionKind = "session", refusing = "") => {
   const spawned: Array<{
     readonly id: string;
     readonly title: string;
     readonly prompt: string;
     readonly kind: SpawnKind;
+    readonly model: ModelChoice | undefined;
   }> = [];
 
   const sent: Array<{ readonly id: string; readonly message: string; readonly key: string }> = [];
@@ -23,9 +25,13 @@ const makeHost = (tier: SessionKind = "session") => {
       tasks.map((task, index) => {
         const id = `sub_${index}`;
 
-        spawned.push({ id, title: task.title, prompt: task.prompt, kind: task.kind });
+        if (task.title === refusing) {
+          return { ok: false, title: task.title, reason: "ChatGPT isn't signed in." };
+        }
 
-        return { id, title: task.title, accepted: true };
+        spawned.push({ id, ...task });
+
+        return { ok: true, id, title: task.title, accepted: true };
       }),
     children: async () =>
       spawned.map(
@@ -102,6 +108,63 @@ describe("subagent tools", () => {
 
     expect(stopped.isError).toBe(false);
     expect(cancelled).toEqual(["sub_1"]);
+  });
+
+  it("gives each child its own model, the call's model, or none", async () => {
+    const { host, spawned } = makeHost("captain");
+
+    const mixed = await runSpawn(
+      host,
+      {
+        model: "gpt-6.2-sol",
+        tasks: [
+          { title: "Own", prompt: "Own it", model: "chatgpt/gpt-6.2-astra" },
+          { title: "Call", prompt: "Use the call's model" },
+        ],
+      },
+      "call_m",
+    );
+
+    await runSpawn(host, { title: "Bare", prompt: "Inherit" }, "call_n");
+
+    expect(mixed.isError).toBe(false);
+    expect(spawned.map((each) => each.model)).toEqual([
+      { provider: "chatgpt", model: "gpt-6.2-astra" },
+      { provider: "chatgpt", model: "gpt-6.2-sol" },
+      undefined,
+    ]);
+  });
+
+  it("spawns nothing for a model raiden doesn't offer", async () => {
+    const { host, spawned } = makeHost();
+
+    const result = await runSpawn(host, { prompt: "Go", model: "gpt-1" }, "call_o");
+
+    expect(result.isError).toBe(true);
+    expect(result.output[0]?.text).toContain("Unknown model: gpt-1");
+    expect(spawned).toHaveLength(0);
+  });
+
+  it("reports the children that were refused", async () => {
+    const { host } = makeHost("session", "Locked");
+
+    const some = await runSpawn(
+      host,
+      {
+        tasks: [
+          { title: "Locked", prompt: "Go" },
+          { title: "Fine", prompt: "Go" },
+        ],
+      },
+      "call_p",
+    );
+
+    const none = await runSpawn(host, { title: "Locked", prompt: "Go" }, "call_q");
+
+    expect(some.isError).toBe(false);
+    expect(some.output[0]?.text).toContain("Spawned 1 subagent.");
+    expect(some.output[0]?.text).toContain("1 not started:\n- Locked: ChatGPT isn't signed in.");
+    expect(none.isError).toBe(true);
   });
 
   it("refuses spawning grandchildren from inside a subagent", async () => {

@@ -101,8 +101,14 @@ export class Egress extends DurableObject<Env> {
 
     const start = (async () => {
       if (!container.running) {
+        const image = container.images["app"];
+
+        if (image === undefined) {
+          throw new Error('This deploy has no "app" image for the egress container.');
+        }
+
         container.start({
-          image: "app",
+          image,
           entrypoint: ["node", "--input-type=module", "-e", PROXY_SCRIPT],
           enableInternet: true,
         });

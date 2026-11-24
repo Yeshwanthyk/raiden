@@ -2656,7 +2656,7 @@ kbd {
   color: var(--quiet);
 }
 
-.notice .icon {
+.notice > .icon {
   margin-top: 2px;
 }
 
@@ -2665,6 +2665,23 @@ kbd {
   border-radius: var(--radius-md);
   background: color-mix(in srgb, var(--danger) 8%, transparent);
   color: var(--danger);
+}
+
+.notice > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.notice:has(.state-button) {
+  align-items: center;
+}
+
+.notice:has(.state-button) > .icon {
+  margin-top: 0;
+}
+
+.notice .state-button {
+  margin-left: auto;
 }
 
 .jump {
@@ -3072,6 +3089,11 @@ kbd {
 .chip-label {
   overflow: hidden;
   text-overflow: ellipsis;
+  transition: opacity var(--fast) var(--ease-out);
+}
+
+.model-chip[aria-busy="true"] .chip-label {
+  opacity: 0.55;
 }
 
 .model-chip[aria-expanded="true"],
@@ -3117,6 +3139,13 @@ kbd {
     var(--shadow);
   transform-origin: bottom left;
   animation: menu-in 260ms var(--spring);
+}
+
+.new-session .composer-bar .model-menu {
+  top: calc(100% + 8px);
+  bottom: auto;
+  max-height: min(60dvh, 26rem);
+  transform-origin: top right;
 }
 
 :root[data-theme="dark"] .model-menu {
@@ -4390,6 +4419,31 @@ kbd {
 
   .composer-bar .model-picker {
     position: static;
+  }
+
+  .new-session .composer-bar {
+    flex-wrap: wrap;
+    row-gap: 6px;
+  }
+
+  .new-session .composer-spacer {
+    display: none;
+  }
+
+  .new-session .composer-bar .model-picker {
+    flex: 1 1 6rem;
+    display: flex;
+    justify-content: flex-end;
+  }
+
+  .new-session .repo-picker {
+    flex: 1 1 100%;
+    height: 36px;
+  }
+
+  .new-session .repo-field {
+    flex: 1;
+    max-width: none;
   }
 
   .composer-bar .model-picker .model-menu {

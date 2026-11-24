@@ -31,9 +31,9 @@ import type { View } from "../src/protocol/session.ts";
 import {
   AgentDoc,
   DEFAULT_MODEL,
+  modelNamed,
   nameOf,
   OFFER,
-  offered,
   unlocked,
 } from "../src/providers/contract.ts";
 import type { ModelChoice } from "../src/providers/contract.ts";
@@ -70,41 +70,17 @@ export const normalizeRepo = (input: string, command: string) => {
 };
 
 export const parseModel = (spec: string, command: string) => {
-  const trimmed = spec.trim();
+  const named = modelNamed(spec);
 
-  for (const entry of OFFER) {
-    const prefix = `${entry.provider}/`;
-
-    if (trimmed.startsWith(prefix)) {
-      const model = trimmed.slice(prefix.length);
-
-      return offered(entry.provider, model)
-        ? Effect.succeed({ provider: entry.provider, model } satisfies ModelChoice)
-        : Effect.fail(
-            failure("usage", `Unknown model ${model} for ${entry.provider}`, "raiden models", 2),
-          );
-    }
+  if (named.ok) {
+    return Effect.succeed(named.choice satisfies ModelChoice);
   }
 
-  const matches = OFFER.flatMap((entry) =>
-    entry.models.some((model) => model === trimmed)
-      ? [{ provider: entry.provider, model: trimmed } satisfies ModelChoice]
-      : [],
+  return Effect.fail(
+    named.choices.length === 0
+      ? failure("usage", named.reason, "raiden models", 2)
+      : usage(named.reason, command),
   );
-
-  const [only, ...more] = matches;
-
-  if (only === undefined) {
-    return Effect.fail(failure("usage", `Unknown model: ${trimmed}`, "raiden models", 2));
-  }
-
-  if (more.length > 0) {
-    const choices = matches.map((match) => `${match.provider}/${match.model}`).join(", ");
-
-    return Effect.fail(usage(`Ambiguous model ${trimmed}; specify provider: ${choices}`, command));
-  }
-
-  return Effect.succeed(only);
 };
 
 export const short = (id: string) => (id.length > 10 ? id.slice(0, 8) : id);

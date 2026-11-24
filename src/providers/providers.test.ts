@@ -8,10 +8,10 @@ import { describe, expect, it } from "vitest";
 import { openEdge } from "../core/edge.ts";
 import { OWNER } from "../home/object.ts";
 import { devOnly } from "../access/contract.ts";
-import { providers, reasonOf, refusedKey, testCall } from "./catalog.ts";
+import { providers, reasonOf, refusedKey, testCall, viaCloudWhenTurnedAway } from "./catalog.ts";
 import { afterRenew, ChatGptFailed, loginOf, poll, REACH_TIMEOUT_MS, renew } from "./chatgpt.ts";
 import type { ChatGptLogin, Fetch } from "./chatgpt.ts";
-import { Login, OFFER } from "./contract.ts";
+import { Login, modelNamed, OFFER } from "./contract.ts";
 import type { ModelChoice, ModelsStatus } from "./contract.ts";
 
 const ORIGIN = "https://raiden.test";
@@ -63,6 +63,16 @@ const choose = async (choice: { provider: string; model: ModelChoice["model"] })
     body: JSON.stringify(choice),
   });
 
+const away = async () =>
+  new Response("<html>Unable to load site</html>", {
+    status: 403,
+    headers: { "content-type": "text/html; charset=UTF-8" },
+  });
+
+const noImage = async () => {
+  throw new Error("no image");
+};
+
 describe("models", () => {
   it("reads the vendor's message out of a refusal body", () => {
     expect(
@@ -74,6 +84,31 @@ describe("models", () => {
       "401 Invalid credential",
     );
     expect(reasonOf("fetch failed")).toBe("fetch failed");
+  });
+
+  it("sends a request ChatGPT turned away over the backup route, and says when that failed", async () => {
+    const rescued = await viaCloudWhenTurnedAway(away, async () => new Response("ok"))("https://x");
+
+    expect(await rescued.text()).toBe("ok");
+
+    const stuck = await viaCloudWhenTurnedAway(away, noImage)("https://x");
+
+    expect(stuck.status).toBe(403);
+    expect(await stuck.json()).toEqual({
+      error: { message: "ChatGPT blocked this request, and the backup route failed: no image" },
+    });
+  });
+
+  it("names a model by provider and id, or by id alone when only one provider has it", () => {
+    expect(modelNamed(" gpt-6.2-sol ")).toEqual({
+      ok: true,
+      choice: { provider: "chatgpt", model: "gpt-6.2-sol" },
+    });
+    expect(modelNamed("cloudflare/@cf/zai-org/glm-5.3")).toMatchObject({ ok: true });
+    expect(modelNamed("chatgpt/gpt-1")).toMatchObject({
+      ok: false,
+      reason: "Unknown model: chatgpt/gpt-1",
+    });
   });
 
   it("offers only models its provider catalogs carry", () => {

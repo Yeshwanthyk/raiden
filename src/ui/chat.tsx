@@ -3,7 +3,7 @@ import { Option, Predicate } from "effect";
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ClipboardEvent, KeyboardEvent } from "react";
 import type { Endpoint } from "../protocol/client.ts";
-import { forkSession, retryClone, settle, ship, submit } from "../protocol/client.ts";
+import { forkSession, rerun, retryClone, settle, ship, submit } from "../protocol/client.ts";
 import type { Line, Transcript } from "../protocol/conversation.ts";
 import { transcript } from "../protocol/conversation.ts";
 import type { Row } from "../protocol/home.ts";
@@ -135,12 +135,14 @@ const Thread = ({
   rows,
   unseen,
   onOpen,
+  onRetry,
 }: {
   model: Transcript;
   endpoint: Endpoint;
   rows: Rows;
   unseen: number;
   onOpen: (src: string) => void;
+  onRetry: () => void;
 }) => {
   const worked = workedOf(model.lines, model.busy);
 
@@ -202,6 +204,10 @@ const Thread = ({
         <div className="notice" data-tone="error">
           <Icon name="alert" size={14} />
           <span>{cleanFailure(model.failure)}</span>
+          <button type="button" className="state-button pressable" onClick={onRetry}>
+            <Icon name="refresh" size={13} />
+            Retry
+          </button>
         </div>
       ) : null}
     </div>
@@ -213,7 +219,7 @@ const cleanFailure = (detail: string) => {
 
   if (lower.includes("<html") || lower.includes("<!doctype html")) {
     if (lower.includes("blocked-icon") || lower.includes("unable to load site")) {
-      return "ChatGPT blocked the Worker request (403 HTML). Retry or switch models.";
+      return "ChatGPT blocked this request. Retry, or switch models first.";
     }
 
     return "Provider returned an HTML error page instead of a model response.";
@@ -849,6 +855,7 @@ export const Chat = ({ session }: { session: string }) => {
                   rows={sessions.rows}
                   unseen={unseen}
                   onOpen={setOpened}
+                  onRetry={() => act("rerun", async (key) => rerun(endpoint, key))}
                 />
               ),
             })}

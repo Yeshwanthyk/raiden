@@ -1,4 +1,5 @@
 import { Schema } from "effect";
+import { CHATGPT_BLOCKED } from "../providers/contract.ts";
 import type { ExecOutcome, Job, Observed, Published, Refusal, ShipAction, State } from "./state.ts";
 import { Command, Decision, Event, Lock, Phase, Ship, Ui } from "./state.ts";
 import type { State as Modeled } from "./sync.types.ts";
@@ -335,6 +336,27 @@ export const decide: (state: State, observed: Observed, command: Command) => Dec
         ? go
         : append(Event.cases.submitted.make({ operationId: submit.key }));
     },
+    rerun: (rerun) => {
+      if (!Phase.guards.ready(phase)) {
+        return gate(phase);
+      }
+
+      if (shipping(phase)) {
+        return refuse("locked");
+      }
+
+      if (phase.turns.includes(rerun.key)) {
+        return go;
+      }
+
+      if (working(phase, observed)) {
+        return refuse("busy");
+      }
+
+      return observed.failure === undefined
+        ? refuse("not_failed")
+        : append(Event.cases.submitted.make({ operationId: rerun.key }));
+    },
     stop: () => (Phase.guards.ready(phase) ? go : gate(phase)),
     set_model: () => (Phase.guards.pulled(phase) ? refuse("pulled") : go),
     write: () => {
@@ -474,8 +496,12 @@ const failed = (detail: string, offer: Offer) => {
     return Ui.cases.error.make({ cause: "sign_in", detail, ...offer });
   }
 
-  return /<html|<!doctype/i.test(detail)
-    ? Ui.cases.error.make({ cause: "blocked", detail: "ChatGPT blocked this request", ...offer })
+  if (/<html|<!doctype/i.test(detail)) {
+    return Ui.cases.error.make({ cause: "blocked", detail: CHATGPT_BLOCKED, ...offer });
+  }
+
+  return detail.includes(CHATGPT_BLOCKED)
+    ? Ui.cases.error.make({ cause: "blocked", detail, ...offer })
     : Ui.cases.error.make({ cause: "run", detail, ...offer });
 };
 

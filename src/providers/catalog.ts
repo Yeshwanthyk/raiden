@@ -6,6 +6,7 @@ import { anthropicProvider } from "@earendil-works/pi-ai/providers/anthropic";
 import { OPENAI_CODEX_MODELS } from "@earendil-works/pi-ai/providers/openai-codex.models";
 import { opencodeGoProvider } from "@earendil-works/pi-ai/providers/opencode-go";
 import { Effect, Option, Schema } from "effect";
+import { CHATGPT_BLOCKED } from "./contract.ts";
 import type { Vendor } from "./contract.ts";
 
 type Resolve = () => Promise<string | null>;
@@ -101,14 +102,17 @@ export const viaCloudWhenTurnedAway = (direct: FetchFunction, cloud: FetchFuncti
       return first;
     }
 
+    await first.body?.cancel();
+
     try {
-      const again = await cloud(input, init);
+      return await cloud(input, init);
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
 
-      await first.body?.cancel();
-
-      return again;
-    } catch {
-      return first;
+      return Response.json(
+        { error: { message: `${CHATGPT_BLOCKED}, and the backup route failed: ${reason}` } },
+        { status: 403 },
+      );
     }
   }) satisfies FetchFunction;
 };

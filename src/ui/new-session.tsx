@@ -6,10 +6,13 @@ import { createSession } from "../protocol/client.ts";
 import { Repo } from "../protocol/home.ts";
 import type { Row } from "../protocol/home.ts";
 import { captainName, displayName } from "../protocol/list.ts";
+import { DEFAULT_MODEL, modelNamed } from "../providers/contract.ts";
+import type { ModelChoice } from "../providers/contract.ts";
 import { Ui } from "../session/state.ts";
 import { CaptainAvatar } from "./captain.tsx";
 import { Icon } from "./icon.tsx";
 import { ago, markOf, SidebarButton, StatusMark, useNow } from "./layout.tsx";
+import { ModelMenu } from "./model-picker.tsx";
 import { fromLink, RepoPicker } from "./repo-picker.tsx";
 import { PAGE, useSessions } from "./sessions.tsx";
 import { Reveal } from "./motion.tsx";
@@ -65,6 +68,31 @@ const readLastRepo = () => {
 const rememberRepo = (repo: string) => {
   try {
     localStorage.setItem(LAST_REPO_KEY, repo);
+  } catch {
+    return;
+  }
+};
+
+const LAST_MODEL_KEY = "raiden:model";
+
+const FIRST_MODEL = {
+  provider: DEFAULT_MODEL.provider,
+  model: DEFAULT_MODEL.id,
+} satisfies ModelChoice;
+
+const readLastModel = () => {
+  try {
+    const named = modelNamed(localStorage.getItem(LAST_MODEL_KEY) ?? "");
+
+    return named.ok ? named.choice : FIRST_MODEL;
+  } catch {
+    return FIRST_MODEL;
+  }
+};
+
+const rememberModel = (model: ModelChoice) => {
+  try {
+    localStorage.setItem(LAST_MODEL_KEY, `${model.provider}/${model.model}`);
   } catch {
     return;
   }
@@ -191,6 +219,7 @@ type Attempt = {
   readonly kind: "session" | "captain";
   readonly title: string | undefined;
   readonly runner: string | null;
+  readonly model: ModelChoice;
 };
 
 export const NewSession = ({ preset }: { preset: string | undefined }) => {
@@ -205,6 +234,8 @@ export const NewSession = ({ preset }: { preset: string | undefined }) => {
   const [kind, setKind] = useState<"session" | "captain">("session");
 
   const [name, setName] = useState("");
+
+  const [model, setModel] = useState<ModelChoice>(readLastModel);
 
   const { runners } = useRunners();
 
@@ -312,7 +343,8 @@ export const NewSession = ({ preset }: { preset: string | undefined }) => {
       last.repo === target.value &&
       last.kind === kind &&
       last.title === title &&
-      last.runner === runner
+      last.runner === runner &&
+      last.model === model
         ? last
         : {
             id: crypto.randomUUID(),
@@ -322,6 +354,7 @@ export const NewSession = ({ preset }: { preset: string | undefined }) => {
             kind,
             title,
             runner,
+            model,
           };
 
     setNote(undefined);
@@ -337,10 +370,12 @@ export const NewSession = ({ preset }: { preset: string | undefined }) => {
           kind: attempt.kind,
           runner: attempt.runner,
           title: attempt.title,
+          model: attempt.model,
         },
         attempt.key,
       );
       rememberRepo(attempt.repo);
+      rememberModel(attempt.model);
       failed.current = undefined;
       await navigate({ to: "/s/$sessionId", params: { sessionId: attempt.id } });
     } catch (error) {
@@ -476,6 +511,12 @@ export const NewSession = ({ preset }: { preset: string | undefined }) => {
                   </select>
                 </label>
               )}
+              <div className="composer-spacer" />
+              <ModelMenu
+                value={`${model.provider}/${model.model}`}
+                saving={false}
+                onChoose={setModel}
+              />
               <button
                 className="send-button pressable"
                 type="submit"

@@ -2,6 +2,8 @@ import type { ToolRegistration } from "@earendil-works/pi-durable";
 import { Option, Schema } from "effect";
 import type { Row, SessionKind } from "../protocol/home.ts";
 import { firstLine } from "../protocol/list.ts";
+import { modelNamed, MODELS } from "../providers/contract.ts";
+import type { ModelChoice } from "../providers/contract.ts";
 
 export type SubagentSummary = {
   readonly id: string;
@@ -12,6 +14,15 @@ export type SubagentSummary = {
 
 export type SpawnKind = Exclude<SessionKind, "captain">;
 
+export type Spawned =
+  | {
+      readonly ok: true;
+      readonly id: string;
+      readonly title: string;
+      readonly accepted: boolean;
+    }
+  | { readonly ok: false; readonly title: string; readonly reason: string };
+
 export type SubagentHost = {
   readonly isSubagent: () => boolean;
   readonly isCaptain: () => boolean;
@@ -21,10 +32,9 @@ export type SubagentHost = {
       readonly title: string;
       readonly prompt: string;
       readonly kind: SpawnKind;
+      readonly model: ModelChoice | undefined;
     }>,
-  ) => Promise<
-    ReadonlyArray<{ readonly id: string; readonly title: string; readonly accepted: boolean }>
-  >;
+  ) => Promise<ReadonlyArray<Spawned>>;
   readonly children: () => Promise<ReadonlyArray<Row>>;
   readonly inspect: (childId: string) => Promise<SubagentSummary | null>;
   readonly send: (
@@ -68,16 +78,20 @@ const KIND = {
   subagent: "subagent",
 } as const satisfies Record<typeof SpawnAs.Type, SpawnKind>;
 
+const ModelName = Schema.String.check(Schema.isMaxLength(160));
+
 const SpawnTask = Schema.Struct({
   title: Schema.String.check(Schema.isMaxLength(80)),
   prompt: Schema.String.check(Schema.isNonEmpty(), Schema.isMaxLength(20_000)),
   kind: Schema.optional(SpawnAs),
+  model: Schema.optional(ModelName),
 });
 
 const SpawnArgs = Schema.Struct({
   title: Schema.optional(Schema.String.check(Schema.isMaxLength(80))),
   prompt: Schema.optional(Schema.String.check(Schema.isMaxLength(20_000))),
   kind: Schema.optional(SpawnAs),
+  model: Schema.optional(ModelName),
   tasks: Schema.optional(Schema.Array(SpawnTask).check(Schema.isMaxLength(MAX_BATCH))),
 });
 
@@ -101,6 +115,13 @@ const statusOf = Schema.decodeUnknownOption(StatusArgs);
 const sendOf = Schema.decodeUnknownOption(SendArgs);
 
 const cancelOf = Schema.decodeUnknownOption(CancelArgs);
+
+const MODEL_NAMES = MODELS.map((each) => `${each.provider}/${each.model}`);
+
+const INHERIT = { ok: true, choice: undefined } as const;
+
+const modelOf = (spec: string | undefined) =>
+  spec === undefined || spec.trim() === "" ? INHERIT : modelNamed(spec);
 
 export const runSpawn = async (
   host: SubagentHost,
@@ -128,6 +149,7 @@ export const runSpawn = async (
               title: params.title?.trim() || firstLine(params.prompt).slice(0, 50),
               prompt: params.prompt,
               kind: params.kind,
+              model: params.model,
             },
           ]
         : [];
@@ -140,13 +162,33 @@ export const runSpawn = async (
     title: task.title,
     prompt: task.prompt,
     kind: KIND[task.kind ?? params.kind ?? "subagent"],
+    model: modelOf(task.model ?? params.model),
   }));
+
+  const misnamed = tasks.flatMap(({ model }) => (model.ok ? [] : [model.reason]))[0];
+
+  if (misnamed !== undefined) {
+    return failed(`${misnamed}. Pick one of: ${MODEL_NAMES.join(", ")}.`);
+  }
 
   if (!host.isCaptain() && tasks.some((task) => task.kind === "session")) {
     return failed("Only a Captain can spawn a Thread; use subagent instead.");
   }
 
-  const spawned = await host.spawn(callId, tasks);
+  const outcomes = await host.spawn(
+    callId,
+    tasks.map((task) => ({ ...task, model: task.model.ok ? task.model.choice : undefined })),
+  );
+
+  const spawned = outcomes.flatMap((each) => (each.ok ? [each] : []));
+
+  const refused = outcomes.flatMap((each) => (each.ok ? [] : [`- ${each.title}: ${each.reason}`]));
+
+  const refusals = `${refused.length} not started:\n${refused.join("\n")}`;
+
+  if (spawned.length === 0) {
+    return failed(refusals);
+  }
 
   const [first] = tasks;
 
@@ -159,9 +201,9 @@ export const runSpawn = async (
     (item) => `- ${item.id} · ${item.title} (${item.accepted ? "started" : "already started"})`,
   );
 
-  return text(
-    `Spawned ${spawned.length} ${noun}. Each will report back automatically when done:\n${lines.join("\n")}`,
-  );
+  const report = `Spawned ${spawned.length} ${noun}. Each will report back automatically when done:\n${lines.join("\n")}`;
+
+  return text(refused.length === 0 ? report : `${report}\n${refusals}`);
 };
 
 export const runStatus = async (host: SubagentHost, args: Parameters<typeof statusOf>[0]) => {
@@ -240,6 +282,12 @@ export const createSubagentTools = (host: SubagentHost) => {
           enum: SpawnAs.literals,
           description: "What to spawn; also the default for tasks that set none.",
         },
+        model: {
+          type: "string",
+          enum: MODEL_NAMES,
+          description:
+            "Model for the children; also the default for tasks that set none. Omit to use your own model.",
+        },
         tasks: {
           type: "array",
           description: "Up to 8 independent tasks to spawn in parallel on isolated branches.",
@@ -249,6 +297,7 @@ export const createSubagentTools = (host: SubagentHost) => {
               title: { type: "string" },
               prompt: { type: "string" },
               kind: { type: "string", enum: SpawnAs.literals },
+              model: { type: "string", enum: MODEL_NAMES },
             },
             required: ["title", "prompt"],
             additionalProperties: false,

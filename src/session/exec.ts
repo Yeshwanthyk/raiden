@@ -34,7 +34,7 @@ const BOOTSTRAP_TIMEOUT = 120_000;
 
 const POLL_INTERVAL = 350;
 
-const AUTO_INSTALL =
+export const AUTO_INSTALL =
   "if [ -f pnpm-lock.yaml ]; then pnpm install --frozen-lockfile || pnpm install; elif [ -f yarn.lock ]; then yarn install; elif [ -f package-lock.json ]; then npm ci || npm install; else npm install; fi";
 
 const Args = Schema.Struct({

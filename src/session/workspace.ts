@@ -15,6 +15,8 @@ const LOCKED = [
   { type: "text", text: "The workspace is locked while a ship commits or a fork copies it." },
 ] as const;
 
+export const UNSYNCED = ["**/node_modules", "**/.pnpm-store"];
+
 export const openWorkspace = (
   storage: DurableObjectStorage,
   fetcher: typeof fetch,

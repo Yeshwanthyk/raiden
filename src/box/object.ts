@@ -11,6 +11,7 @@ import type {
 } from "../protocol/box.ts";
 import type { Server } from "../session/exec.ts";
 import {
+  AUTO_INSTALL,
   CONTAINER,
   DEADLINE,
   PREVIEW_PORT,
@@ -33,7 +34,7 @@ import {
   withoutToken,
 } from "../session/preview.ts";
 import { ROOT } from "../session/root.ts";
-import { openWorkspace } from "../session/workspace.ts";
+import { openWorkspace, UNSYNCED } from "../session/workspace.ts";
 
 export const BOX_INTERNAL_PREFIX = "_box_";
 
@@ -46,9 +47,6 @@ const MAX_OUTPUT = 64_000;
 const MAX_FETCH_BODY = 256_000;
 
 const NAVIGATION = new Set(["document", "iframe"]);
-
-const AUTO_INSTALL =
-  "if [ -f pnpm-lock.yaml ]; then pnpm install --frozen-lockfile || pnpm install; elif [ -f yarn.lock ]; then yarn install; elif [ -f package-lock.json ]; then npm ci || npm install; else npm install; fi";
 
 const FORBIDDEN_SQL = /\b(?:_box_|_vfs_|vfs_|computer_)/iu;
 
@@ -113,7 +111,7 @@ export class Box extends withWorkspaceContainer(class extends DurableObject<Env>
         egress: { mode: "direct" },
         name: "app",
         instance: "standard-2",
-        ignore: ["**/node_modules"],
+        ignore: UNSYNCED,
       }),
   );
 
