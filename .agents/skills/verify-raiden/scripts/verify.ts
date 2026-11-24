@@ -833,7 +833,7 @@ const sidebarSteps = async (
 
       await row(page, ids.alpha).click();
       await page.waitForURL(`${base}/s/${ids.alpha}`);
-      await page.locator(".user-message").first().waitFor({ timeout: 30_000 });
+      await page.locator(".user-message", { hasText: PROMPTS.alpha }).waitFor({ timeout: 30_000 });
 
       const first = await page.locator(".user-message").allTextContents();
       const current = await row(page, ids.alpha).getAttribute("aria-current");
