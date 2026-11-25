@@ -6,6 +6,8 @@ export const BoxId = Schema.String.check(Schema.isPattern(/^box_[A-Za-z0-9_-]{1,
 
 export const BoxName = Schema.String.check(Schema.isPattern(/^[a-z0-9][a-z0-9_-]{0,47}$/u));
 
+export const BoxCallName = Schema.String.check(Schema.isPattern(/^[a-zA-Z][a-zA-Z0-9_]{0,47}$/u));
+
 export const BOX_GUIDE_CHARS = 2000;
 
 export const BoxGuide = Schema.String.check(Schema.isMaxLength(BOX_GUIDE_CHARS));
@@ -121,6 +123,49 @@ export const BoxSqlResult = Schema.Struct({
 });
 
 export type BoxSqlResult = typeof BoxSqlResult.Type;
+
+export type BoxCall = {
+  readonly name: string;
+  readonly description: string;
+  readonly input: Readonly<Record<string, Schema.MutableJson>>;
+};
+
+export type BoxCaller =
+  | { readonly kind: "page" }
+  | {
+      readonly kind: "captain" | "session" | "subagent";
+      readonly session: string;
+      readonly repo: string;
+    };
+
+export const BoxCallBody = Schema.Struct({
+  call: Schema.String.check(Schema.isNonEmpty(), Schema.isMaxLength(48)),
+  input: Schema.optional(Schema.Record(Schema.String, Schema.MutableJson)),
+});
+
+export type BoxCallBody = typeof BoxCallBody.Type;
+
+export const BoxEventNames = Schema.Array(BoxCallName).check(
+  Schema.isMinLength(1),
+  Schema.isMaxLength(16),
+);
+
+export const BoxEvent = Schema.Struct({
+  id: Schema.Number,
+  event: BoxCallName,
+  data: Schema.String,
+});
+
+export type BoxEvent = typeof BoxEvent.Type;
+
+export const BoxFollower = Schema.Struct({
+  session: Schema.String,
+  events: Schema.Array(BoxCallName),
+});
+
+export type BoxFollower = typeof BoxFollower.Type;
+
+export const BoxFollowers = Schema.Array(BoxFollower);
 
 export const BoxStatus = Schema.Struct({
   id: Schema.String,

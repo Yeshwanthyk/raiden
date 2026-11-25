@@ -248,7 +248,9 @@ describe("a turn's ending", () => {
 
   it("is owed to what another session sent, not to the owner", () => {
     expect(
-      ["spawn:a:0", "send:a", "subagent-report:c:1", "owner-key"].filter((key) => owesReport(key)),
+      ["spawn:a:0", "send:a", "subagent-report:c:1", "owner-key", "box-event:4"].filter((key) =>
+        owesReport(key),
+      ),
     ).toStrictEqual(["spawn:a:0", "send:a", "subagent-report:c:1"]);
   });
 });

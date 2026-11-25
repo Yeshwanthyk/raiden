@@ -2,9 +2,18 @@ import { DurableObject } from "cloudflare:workers";
 import { ContainerBackend, withWorkspaceContainer } from "@cloudflare/computer/backends/container";
 import { Option, Schema } from "effect";
 import { OWNER } from "../home/object.ts";
-import { BoxExecBody, BoxFetchBody, BoxServeBody, BoxSqlBody } from "../protocol/box.ts";
+import {
+  BoxCallBody,
+  BoxExecBody,
+  BoxFetchBody,
+  BoxServeBody,
+  BoxSqlBody,
+} from "../protocol/box.ts";
 import type {
   BoxAppLink,
+  BoxCall,
+  BoxCaller,
+  BoxEvent,
   BoxExecResult,
   BoxFetchResult,
   BoxServeResult,
@@ -38,7 +47,9 @@ import {
 } from "../session/preview.ts";
 import { ROOT } from "../session/root.ts";
 import { openWorkspace, UNSYNCED } from "../session/workspace.ts";
-import { APP_INDEX, appFile, appResponse, BOX_SQL_PATH } from "./app.ts";
+import { APP_INDEX, appFile, appResponse, BOX_CALL_PATH, BOX_SQL_PATH } from "./app.ts";
+import { CALL_DEADLINE, listCalls, readApi, runCall } from "./calls.ts";
+import { openFollowers } from "./followers.ts";
 import { arm, comeBack, IDLE_MS, losesFiles, navigates, shared } from "./idle.ts";
 
 export { IDLE_MS };
@@ -54,6 +65,10 @@ const STOPPED = "Box server is stopped.";
 const ASLEEP = "Box container is stopped.";
 
 const UNSAVED = "Box files did not reach storage before the idle stop.";
+
+const HAND_AGAIN = 60_000;
+
+const CROWDED = "This Box already has as many followers as it takes.";
 
 const FILES_LOST = "unsavedFilesLost";
 
@@ -73,6 +88,8 @@ const INTERNAL_TABLE = /^(?:_box_|_vfs_|vfs_|computer_|sqlite_|__|_cf_)/u;
 
 const PREVIEW_LINK = /\/preview-link\/(\d{1,5})$/u;
 
+const FOLLOWER = /\/followers\/([A-Za-z0-9_-]{1,64})$/u;
+
 const STOP_PORT = /\/stop\/(\d{1,5})$/u;
 
 const execBodyOf = Schema.decodeUnknownOption(Schema.fromJsonString(BoxExecBody));
@@ -82,6 +99,8 @@ const serveBodyOf = Schema.decodeUnknownOption(Schema.fromJsonString(BoxServeBod
 const fetchBodyOf = Schema.decodeUnknownOption(Schema.fromJsonString(BoxFetchBody));
 
 const sqlBodyOf = Schema.decodeUnknownOption(Schema.fromJsonString(BoxSqlBody));
+
+const callBodyOf = Schema.decodeUnknownOption(Schema.fromJsonString(BoxCallBody));
 
 const tableRowOf = Schema.decodeUnknownOption(Schema.Struct({ name: Schema.String }));
 
@@ -138,6 +157,10 @@ export class Box extends withWorkspaceContainer(class extends DurableObject<Env>
 
   #chain = serial();
 
+  #handing = serial();
+
+  #followers = openFollowers(this.ctx.storage.sql);
+
   #served = new Map<
     number,
     Server & {
@@ -161,6 +184,8 @@ export class Box extends withWorkspaceContainer(class extends DurableObject<Env>
   #busy = 0;
 
   #asleep = false;
+
+  #listed = Option.none<{ readonly source: string; readonly calls: ReadonlyArray<BoxCall> }>();
 
   #restarting = new Map<number, Promise<BoxServeResult>>();
 
@@ -320,13 +345,64 @@ export class Box extends withWorkspaceContainer(class extends DurableObject<Env>
 
     const later = this.#comeBack();
 
-    if (later !== undefined) {
-      await this.ctx.storage.setAlarm(later);
+    await (later === undefined
+      ? this.#chain(async () => this.#sleep(alarmInfo?.retryCount ?? 0))
+      : this.ctx.storage.setAlarm(later));
+    await this.#hand();
+  }
 
-      return;
+  async #handTo(session: string, upto: number, events: ReadonlyArray<BoxEvent>) {
+    const answer = await this.env.Session.getByName(session)
+      .boxEvents(this.ctx.id.name ?? "", events)
+      .catch(() => undefined);
+
+    if (this.#gone() || answer === undefined || !answer.settled) {
+      return this.#gone();
     }
 
-    await this.#chain(async () => this.#sleep(alarmInfo?.retryCount ?? 0));
+    if (answer.following) {
+      this.#followers.ack(session, upto);
+    } else {
+      this.#followers.unfollow(session);
+    }
+
+    return true;
+  }
+
+  async #hand() {
+    return this.#handing(async () => {
+      if (this.#gone()) {
+        return;
+      }
+
+      const handed = await Promise.all(
+        this.#followers
+          .owed(Date.now())
+          .map(async ({ session, upto, events }) => this.#handTo(session, upto, events)),
+      );
+
+      if (handed.includes(false) && !this.#gone()) {
+        await arm(this.ctx.storage, Date.now() + HAND_AGAIN);
+      }
+    });
+  }
+
+  follow(session: string, events: ReadonlyArray<string>) {
+    if (this.#gone()) {
+      return { ok: false, error: DELETED } as const;
+    }
+
+    return this.#followers.follow(session, events)
+      ? ({ ok: true } as const)
+      : ({ ok: false, error: CROWDED } as const);
+  }
+
+  unfollow(session: string) {
+    return !this.#gone() && this.#followers.unfollow(session);
+  }
+
+  followers() {
+    return this.#gone() ? [] : this.#followers.list();
   }
 
   #servers() {
@@ -401,6 +477,89 @@ export class Box extends withWorkspaceContainer(class extends DurableObject<Env>
         error: error instanceof Error ? error.message : String(error),
       } as const;
     }
+  }
+
+  async #api(deadline: number) {
+    const read = await readApi(this.#workspace.fs);
+
+    if (this.#gone()) {
+      return { ok: false, error: DELETED } as const;
+    }
+
+    if (!read.ok) {
+      return read;
+    }
+
+    const api = {
+      loader: this.env.LOADER,
+      box: this.ctx.id.toString(),
+      source: read.source,
+      deadline,
+    };
+
+    const known = Option.filter(this.#listed, ({ source }) => source === api.source);
+
+    if (Option.isSome(known)) {
+      return { ok: true, api, calls: known.value.calls } as const;
+    }
+
+    const listed = await listCalls(api);
+
+    if (this.#gone()) {
+      return { ok: false, error: DELETED } as const;
+    }
+
+    if (!listed.ok) {
+      return listed;
+    }
+
+    this.#listed = Option.some({ source: api.source, calls: listed.calls });
+
+    return { ok: true, api, calls: listed.calls } as const;
+  }
+
+  async listing() {
+    if (this.#gone()) {
+      return { ok: false, error: DELETED } as const;
+    }
+
+    const found = await this.#api(CALL_DEADLINE);
+
+    return found.ok ? ({ ok: true, calls: found.calls } as const) : found;
+  }
+
+  async call(body: BoxCallBody, caller: BoxCaller, deadline = CALL_DEADLINE) {
+    if (this.#gone()) {
+      return { ok: false, error: DELETED } as const;
+    }
+
+    const found = await this.#api(deadline);
+
+    if (!found.ok) {
+      return found;
+    }
+
+    const answer = await runCall(found.api, found.calls, body, caller, {
+      query: (sql, params) => this.querySql(sql, params),
+      atomic: (work) => this.ctx.storage.transactionSync(work),
+    });
+
+    if (this.#gone()) {
+      return { ok: false, error: DELETED } as const;
+    }
+
+    if (!answer.ok) {
+      return answer;
+    }
+
+    const source = caller.kind === "page" ? null : caller.session;
+
+    if (this.#followers.record(answer.events, source, Date.now())) {
+      await arm(this.ctx.storage, Date.now() + HAND_AGAIN);
+      this.ctx.waitUntil(this.#hand());
+    }
+
+    return { ok: true, output: answer.output } as const;
   }
 
   async exec(command: string, cwd?: string) {
@@ -903,7 +1062,29 @@ export class Box extends withWorkspaceContainer(class extends DurableObject<Env>
     return answer.ok ? Response.json(answer.result) : refuse(answer.error, 400);
   }
 
-  async #appSql(request: Request, url: URL) {
+  async #pageCall(request: Request) {
+    const body = callBodyOf(await request.text());
+
+    if (this.#gone()) {
+      return refuse(DELETED, DELETED_STATUS);
+    }
+
+    if (Option.isNone(body)) {
+      return refuse("Invalid call body.", 400);
+    }
+
+    const answer = await this.call(body.value, { kind: "page" });
+
+    if (this.#gone()) {
+      return refuse(DELETED, DELETED_STATUS);
+    }
+
+    return answer.ok
+      ? new Response(answer.output, { headers: { "Content-Type": "application/json" } })
+      : refuse(answer.error, 400);
+  }
+
+  async #fromApp(request: Request, url: URL, answer: () => Promise<Response>) {
     if (request.method !== "POST") {
       return refuse("Method not allowed.", 405);
     }
@@ -912,7 +1093,7 @@ export class Box extends withWorkspaceContainer(class extends DurableObject<Env>
       return refuse("Only this Box's own app can query it.", 403);
     }
 
-    return this.#sql(request);
+    return answer();
   }
 
   #serving(port: number) {
@@ -1000,7 +1181,11 @@ export class Box extends withWorkspaceContainer(class extends DurableObject<Env>
 
     if (admission.target === APP_TARGET) {
       if (url.pathname === BOX_SQL_PATH) {
-        return this.#appSql(request, url);
+        return this.#fromApp(request, url, async () => this.#sql(request));
+      }
+
+      if (url.pathname === BOX_CALL_PATH) {
+        return this.#fromApp(request, url, async () => this.#pageCall(request));
       }
 
       const response = await appResponse(this.#workspace.fs, request, url.pathname);
@@ -1103,6 +1288,18 @@ export class Box extends withWorkspaceContainer(class extends DurableObject<Env>
       const answer = await this.serve(body.value);
 
       return answer.ok ? Response.json(answer) : refuse(answer.detail, 409);
+    }
+
+    if (url.pathname.endsWith("/followers") && request.method === "GET") {
+      return Response.json(this.followers());
+    }
+
+    const follower = FOLLOWER.exec(url.pathname)?.[1];
+
+    if (follower !== undefined && request.method === "DELETE") {
+      this.unfollow(follower);
+
+      return Response.json(this.followers());
     }
 
     const stop = STOP_PORT.exec(url.pathname);

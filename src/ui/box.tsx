@@ -8,6 +8,7 @@ import {
   CommandsPanel,
   DataPanel,
   Failure,
+  FollowersPanel,
   PANELS,
   reposOf,
   SANDBOX,
@@ -20,10 +21,10 @@ import { usePopover } from "./popover.ts";
 import { PAGE, useSessions } from "./sessions.tsx";
 
 export const NEW_BOX_PROMPT =
-  "Create a Box for this project with a SQLite schema and a browser app in /workspace/app/index.html that reads and writes via /_box/sql. ";
+  "Create a Box for this project with a SQLite schema and a browser app in /workspace/app/index.html that reads and writes via /_box/sql. Give it calls in /workspace/api.js for what agents do with it, and have the page use them via /_box/call. ";
 
 export const appPrompt = (name: string) =>
-  `Build an app for the Box "${name}": create /workspace/app/index.html in it, with SQLite tables the page reads and writes via /_box/sql. `;
+  `Build an app for the Box "${name}": create /workspace/app/index.html in it, with SQLite tables the page reads and writes via /_box/sql. Put what agents also do with it in calls in /workspace/api.js, and have the page use them via /_box/call. `;
 
 export const BoxesPanel = ({ repo }: { repo: string }) => {
   const sessions = useSessions();
@@ -65,7 +66,7 @@ export const BoxesPanel = ({ repo }: { repo: string }) => {
   );
 };
 
-const MENU = ["data", "commands", "settings"] as const;
+const MENU = ["data", "commands", "followers", "settings"] as const;
 
 export const BoxMenu = ({
   onPanel,
@@ -553,6 +554,7 @@ export const BoxScreen = ({
           onSettings={() => onPanel("settings")}
         />
       ) : null}
+      {panel === "followers" ? <FollowersPanel boxId={boxId} onBack={back} /> : null}
       {panel === "settings" ? (
         <SettingsPanel boxId={boxId} box={box} edits={edits} onEdit={setEdits} onBack={back} />
       ) : null}

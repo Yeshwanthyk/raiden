@@ -112,12 +112,20 @@ export const fromOwner = (text: string) =>
 
 export const CHILD_REPORT = "raiden.report";
 
+export const BOX_EVENTS = "raiden.box-events";
+
 const ROLES = {
   [CHILD_REPORT]: "user",
+  [BOX_EVENTS]: "user",
   "pi.user": "user",
   "pi.assistant": "assistant",
   "pi.tool-result": "assistant",
 } as const;
+
+const ORIGINS = new Map<string, Line["origin"]>([
+  [CHILD_REPORT, "child"],
+  [BOX_EVENTS, "box"],
+]);
 
 export type Tool = {
   readonly call: string;
@@ -134,7 +142,7 @@ export type Line = {
   readonly id: number;
   readonly role: "user" | "assistant" | "tool";
   readonly text: string;
-  readonly origin?: "parent" | "child" | "ship" | "user" | undefined;
+  readonly origin?: "parent" | "child" | "box" | "ship" | "user" | undefined;
   readonly tool?: Tool;
   readonly files: ReadonlyArray<Tile>;
   readonly at?: number | undefined;
@@ -182,6 +190,7 @@ const MAIN = [
   "command",
   "path",
   "sql",
+  "call",
   "url",
   "target",
   "pattern",
@@ -242,7 +251,9 @@ const mainOf = (name: string | undefined, args: Arguments) => {
 
   const box = argOf(args, "box");
 
-  return key === "sql" && box !== "" ? `${argOf(args, key)} · ${box}` : argOf(args, key);
+  return (key === "sql" || key === "call") && box !== ""
+    ? `${argOf(args, key)} · ${box}`
+    : argOf(args, key);
 };
 
 const PATCH_CHARS = 100_000;
@@ -317,7 +328,8 @@ const linesOf = (
     entry.kind === "pi.user" ||
     entry.kind === "pi.assistant" ||
     entry.kind === "pi.tool-result" ||
-    entry.kind === CHILD_REPORT
+    entry.kind === CHILD_REPORT ||
+    entry.kind === BOX_EVENTS
       ? ROLES[entry.kind]
       : undefined;
 
@@ -337,7 +349,7 @@ const linesOf = (
             id: entry.id,
             role,
             text,
-            origin: entry.kind === CHILD_REPORT ? "child" : user?.origin,
+            origin: ORIGINS.get(entry.kind) ?? user?.origin,
             files: read.tiles,
             at: entry.model?.[0]?.timestamp,
           } satisfies Line,

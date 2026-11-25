@@ -175,7 +175,9 @@ export const owesReport = (operationId: string) =>
 
 const TAGS = /<(?=\/?raiden-)/giu;
 
-const spokenByChild = (text: string) => withoutHeadings(text.trim().replaceAll(TAGS, "<​"));
+export const untagged = (text: string) => text.replaceAll(TAGS, "<\u200B");
+
+const spokenByChild = (text: string) => withoutHeadings(untagged(text.trim()));
 
 const RESULTS = { passed: "passed", failed: "failed", not_run: "not run" } as const;
 

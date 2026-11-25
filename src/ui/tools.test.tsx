@@ -100,6 +100,15 @@ describe("a tool call's main argument", () => {
     );
   });
 
+  it("puts the call before the Box name of box_call", () => {
+    expect(textOf("box_call", { box: "board", call: "claim", input: { id: 12 } })).toBe(
+      "claim · board",
+    );
+    expect(html({ name: "box_call", arguments: { box: "board", call: "claim" } })).toContain(
+      '<span class="verb">Called</span>',
+    );
+  });
+
   it("reads the argument that says what each tool acted on", () => {
     expect(textOf("screenshot", { url: "https://example.com" })).toBe("https://example.com");
     expect(textOf("browse", { target: "https://example.com", capture: "none" })).toBe(
