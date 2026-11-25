@@ -64,7 +64,7 @@ import {
 } from "./mcp.ts";
 import { BoxRow, CreateBoxBody, UpdateBoxBody } from "../protocol/box.ts";
 import { MCP_SERVERS_PATH } from "../protocol/mcp.ts";
-import { Repo } from "../protocol/repo.ts";
+import { Repo, sameRepo } from "../protocol/repo.ts";
 
 export const OWNER = "owner";
 
@@ -188,7 +188,26 @@ const boxRowOf = Schema.decodeUnknownOption(
 const BOXES =
   "SELECT id, repo, name, description, setup, command, port, updated, guide, (SELECT json_group_array(repo) FROM (SELECT repo FROM box_projects WHERE box_id = boxes.id ORDER BY repo)) AS projects FROM boxes";
 
-const VISIBLE = "(repo = ? OR id IN (SELECT box_id FROM box_projects WHERE repo = ?))";
+const VISIBLE =
+  "(repo = ? COLLATE NOCASE OR id IN (SELECT box_id FROM box_projects WHERE repo = ? COLLATE NOCASE))";
+
+const RESPELLED =
+  "SELECT later.repo FROM projects later JOIN projects first ON first.repo = later.repo COLLATE NOCASE AND first.rowid < later.rowid";
+
+const respell = (sql: SqlStorage) => {
+  for (const table of ["sessions", "boxes", "box_projects"]) {
+    sql.exec(
+      `UPDATE OR IGNORE ${table} SET repo = (SELECT first.repo FROM projects first WHERE first.repo = ${table}.repo COLLATE NOCASE ORDER BY first.rowid LIMIT 1) WHERE repo IN (${RESPELLED})`,
+    );
+  }
+
+  sql.exec(`DELETE FROM box_projects WHERE repo IN (${RESPELLED})`);
+  sql.exec(
+    "DELETE FROM box_projects WHERE EXISTS (SELECT 1 FROM boxes WHERE boxes.id = box_id AND boxes.repo = box_projects.repo COLLATE NOCASE)",
+  );
+  sql.exec(`DELETE FROM projects WHERE repo IN (${RESPELLED})`);
+  sql.exec("CREATE UNIQUE INDEX IF NOT EXISTS projects_repo ON projects (repo COLLATE NOCASE)");
+};
 
 const clashOf = (a: BoxRow, b: BoxRow, repo: string) => {
   if (a.id === b.id) {
@@ -291,6 +310,8 @@ export class Home extends DurableObject<Env> {
     if (!cols.has("avatar")) {
       ctx.storage.sql.exec("ALTER TABLE sessions ADD COLUMN avatar TEXT");
     }
+
+    respell(ctx.storage.sql);
   }
 
   #row(id: string) {
@@ -356,9 +377,18 @@ export class Home extends DurableObject<Env> {
     return found;
   }
 
+  #spelled(repo: string) {
+    const [known] = this.ctx.storage.sql
+      .exec("SELECT repo FROM projects WHERE repo = ? COLLATE NOCASE", repo)
+      .toArray()
+      .flatMap((raw) => Option.toArray(repoOf(raw)));
+
+    return known?.repo ?? repo;
+  }
+
   boxesForRepo(repo: string) {
     return this.ctx.storage.sql
-      .exec(`${BOXES} WHERE ${VISIBLE} ORDER BY name ASC`, repo, repo)
+      .exec(`${BOXES} WHERE ${VISIBLE} ORDER BY name ASC, id ASC`, repo, repo)
       .toArray()
       .flatMap((raw) => Option.toArray(boxRowOf(raw)));
   }
@@ -391,7 +421,7 @@ export class Home extends DurableObject<Env> {
 
     const box = {
       id: `box_${crypto.randomUUID().replaceAll("-", "").slice(0, 16)}`,
-      repo: input.repo,
+      repo: this.#spelled(input.repo),
       name: input.name,
       description: input.description?.trim() ?? "",
       setup: input.setup?.trim() ?? "",
@@ -402,13 +432,13 @@ export class Home extends DurableObject<Env> {
       projects: [],
     } satisfies BoxRow;
 
-    const clash = this.#clash(box, [input.repo]);
+    const clash = this.#clash(box, [box.repo]);
 
     if (clash !== undefined) {
       return { ok: false, reason: clash } as const;
     }
 
-    this.ctx.storage.sql.exec("INSERT OR IGNORE INTO projects (repo) VALUES (?)", input.repo);
+    this.ctx.storage.sql.exec("INSERT OR IGNORE INTO projects (repo) VALUES (?)", box.repo);
     this.ctx.storage.sql.exec(
       "INSERT INTO boxes (id, repo, name, description, setup, command, port, updated, guide) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
       box.id,
@@ -436,7 +466,14 @@ export class Home extends DurableObject<Env> {
     const projects =
       input.projects === undefined
         ? current.projects
-        : [...new Set(input.projects)].filter((repo) => repo !== current.repo).toSorted();
+        : input.projects
+            .map((repo) => this.#spelled(repo))
+            .filter(
+              (repo, index, all) =>
+                !sameRepo(repo, current.repo) &&
+                all.findIndex((other) => sameRepo(other, repo)) === index,
+            )
+            .toSorted();
 
     const clash = this.#clash(current, projects);
 
@@ -544,7 +581,7 @@ export class Home extends DurableObject<Env> {
       return answer(new BadBody());
     }
 
-    const { id, repo, text, kind, title, parent, model, runner, files = [] } = body.value;
+    const { id, repo: typed, text, kind, title, parent, model, runner, files = [] } = body.value;
 
     if (runner !== undefined && runner !== null && !this.#runners.known(runner)) {
       return refuse(new NoRunner({ name: runner }));
@@ -566,7 +603,7 @@ export class Home extends DurableObject<Env> {
       }
     }
 
-    const hash = await digest(repo, text, model, { title, parent }, files);
+    const hash = await digest(typed, text, model, { title, parent }, files);
 
     if (
       files.length > 0 &&
@@ -589,6 +626,8 @@ export class Home extends DurableObject<Env> {
       if (parent !== undefined && parent !== null && (kind === "captain" || !this.#leads(parent))) {
         return answer(new BadBody());
       }
+
+      const repo = this.#spelled(typed);
 
       const row = {
         id,
@@ -620,7 +659,7 @@ export class Home extends DurableObject<Env> {
     const held = this.#row(id);
 
     const receipt = await this.env.Session.getByName(id).begin(
-      repo,
+      held?.repo ?? typed,
       text,
       key.value,
       held?.parent ?? undefined,

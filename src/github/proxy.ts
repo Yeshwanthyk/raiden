@@ -2,6 +2,7 @@ import { WorkerEntrypoint } from "cloudflare:workers";
 import { Option, Schema } from "effect";
 import { OWNER } from "../home/object.ts";
 import { checkToken } from "../home/vault.ts";
+import { sameRepo } from "../protocol/repo.ts";
 import type { AttachRequest } from "../protocol/session.ts";
 import type { ShipFailure } from "../session/state.ts";
 import { attach, markReady, mergePull, pullDiff, pullStatus } from "./pull.ts";
@@ -98,8 +99,6 @@ export const forwarded = (incoming: Headers, token: string) => {
 const rateLimited = (headers: Headers) =>
   headers.has("retry-after") || headers.get("x-ratelimit-remaining") === "0";
 
-const same = (left: string, right: string) => left.toLowerCase() === right.toLowerCase();
-
 export const proxyGit = async (request: Request, session: string, login: Login) => {
   const url = new URL(request.url);
 
@@ -109,7 +108,7 @@ export const proxyGit = async (request: Request, session: string, login: Login) 
     return refuse(404, "Not a git route");
   }
 
-  if (login.repo === null || !same(login.repo, repo)) {
+  if (login.repo === null || !sameRepo(login.repo, repo)) {
     return refuse(403, `This session reaches only its own repo, not ${repo}`);
   }
 
