@@ -17,7 +17,13 @@ const refuse = (reason: typeof Refusal.Type) => Decision.cases.refuse.make({ rea
 const append = (event: Event) => Decision.cases.append.make({ events: [event] });
 
 const to = (state: State, phase: Phase, key?: string) =>
-  ({ keys: key === undefined ? state.keys : [...state.keys, key], phase }) satisfies State;
+  ({
+    ...state,
+    keys: key === undefined ? state.keys : [...state.keys, key],
+    phase,
+  }) satisfies State;
+
+const answeredIn = ({ keys, phase }: State) => ({ keys, phase }) satisfies State;
 
 const inReady = (state: State, update: (ready: Ready) => Phase | undefined, key?: string) => {
   if (!Phase.guards.ready(state.phase)) {
@@ -132,6 +138,9 @@ export const fold: (state: State, event: Event) => State = (state, event) => {
           ? { ...ready, turns: ready.turns.filter((turn) => turn !== ended.operationId) }
           : undefined,
       ),
+    asked: ({ call, asked }) =>
+      Phase.guards.ready(phase) ? { ...state, asking: { call, asked } } : state,
+    answered: ({ call }) => (state.asking?.call === call ? answeredIn(state) : state),
     exec_started: (started) =>
       inReady(state, (ready) =>
         Lock.guards.free(ready.lock) && !Ship.guards.writing(ready.ship)
@@ -409,6 +418,15 @@ export const decide: (state: State, observed: Observed, command: Command) => Dec
         ? refuse("not_failed")
         : append(Event.cases.submitted.make({ operationId: rerun.key }));
     },
+    ask: ({ call, asked }) => {
+      if (!Phase.guards.ready(phase)) {
+        return gate(phase);
+      }
+
+      return state.asking?.call === call
+        ? duplicate
+        : append(Event.cases.asked.make({ call, asked }));
+    },
     stop: () => (Phase.guards.ready(phase) ? go : gate(phase)),
     set_model: () => (Phase.guards.pulled(phase) ? refuse("pulled") : go),
     write: () => {
@@ -579,7 +597,7 @@ const offerOf = (ready: Ready, observed: Observed) => {
   return { ship: ready.pr === undefined ? "ship" : "update" } satisfies Offer;
 };
 
-const readyView = (ready: Ready, observed: Observed) => {
+const readyView = (ready: Ready, asking: State["asking"], observed: Observed) => {
   if (ready.recovering) {
     return Ui.cases.resuming.make({});
   }
@@ -610,6 +628,14 @@ const readyView = (ready: Ready, observed: Observed) => {
     return Ui.cases.error.make({ cause: "ship", detail: ready.ship.reason, ...offer });
   }
 
+  if (asking !== undefined) {
+    const { question, options } = asking.asked;
+
+    return Ui.cases.waiting.make(
+      options === undefined ? { question, ...offer } : { question, options, ...offer },
+    );
+  }
+
   if (ready.pr !== undefined && !dirty(observed)) {
     return Ui.cases.pr_open.make({ number: ready.pr.number });
   }
@@ -623,7 +649,7 @@ export const view: (state: State, observed: Observed) => Ui = (state, observed) 
     cloning: () => Ui.cases.cloning.make({}),
     clone_failed: (cloneFailed) =>
       Ui.cases.error.make({ cause: "clone", detail: cloneFailed.reason }),
-    ready: (ready) => readyView(ready, observed),
+    ready: (ready) => readyView(ready, state.asking, observed),
     pulled: (pulled) => Ui.cases.pulled.make({ machine: pulled.machine }),
     deleted: () => Ui.cases.deleted.make({}),
   });

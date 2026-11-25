@@ -2,7 +2,7 @@ import type { Line } from "../protocol/conversation.ts";
 
 export type Worked = { readonly steps: number; readonly ms: number | undefined };
 
-const ENDING = new Set(["report"]);
+const ENDING = new Set(["report", "ask_owner"]);
 
 const joined = (lines: ReadonlyArray<Line>, index: number) => {
   if (lines[index]?.origin !== "child") {

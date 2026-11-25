@@ -74,11 +74,13 @@ import type { Down, ExecFrame } from "../runner/contract.ts";
 import { decide, fold, held, owed, publish, reconcile, view } from "./fold.ts";
 import { copyTree, importEntries, readEntries } from "./fork.ts";
 import { ROOT } from "./root.ts";
+import { createAskTool } from "./ask.ts";
+import type { AskHost, Asking } from "./ask.ts";
 import { CONTAINER, SETTLE, SHELL, boxOf, createExecTools, lockHost, runnerOf } from "./exec.ts";
 import { clone, commit, Diff, diff, inspect, push } from "./git.ts";
 import { openLog } from "./log.ts";
 import { Command, Decision, Event, Lock, Phase, SandboxAction, Ship, Ui } from "./state.ts";
-import type { ExecOutcome, Observed, Published } from "./state.ts";
+import type { ExecOutcome, Observed, Published, Question } from "./state.ts";
 import type { Origin } from "./preview.ts";
 import {
   admit,
@@ -126,9 +128,11 @@ const OWNERS_WIN =
 const THREAD =
   "If you lack something, report blocked with one question. Do not guess, and do not ask for the brief again. End each piece of work with report. Use done only with proof. The Captain can read your diff, so describe changes instead of pasting them.";
 
+const ALONE = "If you need a decision, call ask_owner.";
+
 const CREW = {
   captain:
-    "You are this project's Captain. With subagent_spawn, start a Thread (kind thread) for each workstream, which can spawn its own subagents, or a Subagent (kind subagent) for a focused scout or worker task; each works on its own branch and reports back automatically when done. Brief each with the goal, scope, what to leave alone, code to copy from, and the proof you expect. raiden attaches the owner's own messages: add to them, never restate them, and never narrow the owner's scope. A child's changes are not in your checkout. Read them with subagent_diff, and what it did with subagent_read. Never ask a child to paste its diff. Once a child has a piece of work, do not make that change yourself, including after the owner answers a question: send it to the child. To take it over, stop the child first and tell the owner. A screenshot of a change comes from the child that made it.",
+    "You are this project's Captain. With subagent_spawn, start a Thread (kind thread) for each workstream, which can spawn its own subagents, or a Subagent (kind subagent) for a focused scout or worker task; each works on its own branch and reports back automatically when done. Brief each with the goal, scope, what to leave alone, code to copy from, and the proof you expect. raiden attaches the owner's own messages: add to them, never restate them, and never narrow the owner's scope. A child's changes are not in your checkout. Read them with subagent_diff, and what it did with subagent_read. Never ask a child to paste its diff. Once a child has a piece of work, do not make that change yourself, including after the owner answers a question: send it to the child. To take it over, stop the child first and tell the owner. A screenshot of a change comes from the child that made it. When a report needs you, answer from the owner's words or the repository. If you cannot, ask the owner. If you need anything from the owner, call ask_owner. Never say nothing is needed while a question is open or finished work has not shipped.",
   session: `You can also spawn parallel subagents on isolated branches with subagent_spawn when a task splits cleanly; they report back automatically when done. ${OWNERS_WIN}`,
   subagent: `You are a Subagent with one task and no children. You know only this brief. If it lacks something, report blocked with one question. End with report: your complete answer or what you changed, and the checks you ran. The session that started you reads that report and can read your diff. ${OWNERS_WIN}`,
 } as const satisfies Record<SessionKind, string>;
@@ -564,6 +568,10 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
       file: async (callId, stated) => this.#state(callId, stated),
     } satisfies ReportHost;
 
+    const asking = {
+      ask: async (callId, question) => this.#ask(callId, question),
+    } satisfies AskHost;
+
     const install = () =>
       this.#registry.install({
         name: "raiden",
@@ -599,7 +607,7 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
           ...this.#execs.tools,
           this.#attachTool(),
           this.#describeTool(),
-          ...(this.#parent() === null ? [] : [createReportTool(reporting)]),
+          this.#parent() === null ? createAskTool(asking) : createReportTool(reporting),
         ],
       });
 
@@ -1063,7 +1071,9 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
   #crew() {
     const kind = this.#kind();
 
-    return kind === "session" && this.#parent() !== null ? `${CREW.session} ${THREAD}` : CREW[kind];
+    return kind === "session"
+      ? `${CREW.session} ${this.#parent() === null ? ALONE : THREAD}`
+      : CREW[kind];
   }
 
   #origin() {
@@ -1635,6 +1645,37 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
     return undefined;
   }
 
+  async #ask(call: string, asked: Question) {
+    const conversation = await this.#harness.conversation(ROOT_SESSION);
+
+    const overtaken = await conversation.commit(async (tx) => {
+      const { phase } = this.#log.state();
+
+      for (const turn of Phase.guards.ready(phase) ? phase.turns.filter(spokenByOwner) : []) {
+        const record = await tx.submissionByRequest(conversation.id, turn);
+
+        if (record?.type === "input" && record.status === "queued") {
+          return true;
+        }
+      }
+
+      return false;
+    }, BACKGROUND_CONTEXT);
+
+    if (overtaken) {
+      return "overtaken" satisfies Asking;
+    }
+
+    const decision = this.#decide(Command.cases.ask.make({ call, asked }));
+
+    if (Decision.guards.append(decision)) {
+      this.#log.append(decision.events, "agent", call);
+      this.#publish();
+    }
+
+    return (Decision.guards.refuse(decision) ? "refused" : "asked") satisfies Asking;
+  }
+
   async #closing(operationId: string) {
     if (this.#parent() === null || !owesReport(operationId)) {
       return undefined;
@@ -2043,7 +2084,7 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
 
     this.ctx.storage.sql.exec("UPDATE published SET acked = 1 WHERE rev = ?", row.rev);
 
-    if (ack.known && !ack.titled && Ui.guards.settled(row.ui)) {
+    if (ack.known && !ack.titled && (Ui.guards.settled(row.ui) || Ui.guards.waiting(row.ui))) {
       this.ctx.waitUntil(this.#name(id).catch(() => undefined));
     }
   }
@@ -2141,6 +2182,8 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
 
     const decision = this.#decide(Command.cases.submit.make({ key: key.value }));
 
+    const open = this.#log.state().asking;
+
     if (Decision.guards.refuse(decision)) {
       return refuse(decision.reason, 409);
     }
@@ -2178,10 +2221,25 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
       .submit(input.input, { operationId: key.value })
       .finally(() => this.#follow(key.value));
 
+    if (submitted.accepted && open !== undefined) {
+      this.#answered(open.call, key.value);
+    }
+
     return Response.json(
       { operationId: submitted.operationId, accepted: submitted.accepted },
       { status: 202 },
     );
+  }
+
+  #answered(call: string, operationId: string) {
+    const state = this.#log.state();
+
+    const answered = Event.cases.answered.make({ call });
+
+    if (fold(state, answered) !== state) {
+      this.#log.append([answered], "user", operationId);
+      this.#publish();
+    }
   }
 
   async #rerun(request: Request) {

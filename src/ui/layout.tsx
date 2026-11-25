@@ -140,6 +140,8 @@ export const markOf = (row: Row, current: boolean, now: number) =>
     running_command: () => "working" as const,
     settled: () =>
       !current && row.rev > seenRev(row.id) ? ("unseen" as const) : ("quiet" as const),
+    waiting: () =>
+      !current && row.rev > seenRev(row.id) ? ("unseen" as const) : ("quiet" as const),
     shipping: () => "working" as const,
     pr_open: () => "quiet" as const,
     pulled: () => "quiet" as const,
@@ -156,6 +158,7 @@ const slotToneOf = (row: Row, now: number) =>
     running_turn: () => "quiet" as const,
     running_command: () => "working" as const,
     settled: () => "quiet" as const,
+    waiting: () => "quiet" as const,
     shipping: () => "working" as const,
     pr_open: () => "done" as const,
     pulled: () => "quiet" as const,
@@ -172,6 +175,7 @@ export const slotOf = (row: Row, now: number) =>
     running_turn: () => ago(row.updated, now),
     running_command: (running) => running.command,
     settled: () => ago(row.updated, now),
+    waiting: () => "Waiting on you",
     shipping: () => "Shipping",
     pr_open: (open) => `#${open.number}`,
     pulled: (pulled) => `↓ ${pulled.machine}`,
@@ -281,6 +285,7 @@ const subtitleOf = (row: Row, crew: ReadonlyArray<Row>, now: number) => {
     running_turn: () => topic,
     running_command: () => topic,
     settled: () => topic,
+    waiting: ({ question }) => `Waiting on you: ${question}`,
     shipping: () => "Shipping",
     pr_open: (open) => `Pull request #${open.number}`,
     pulled: (pulled) => `Pulled to ${pulled.machine}`,

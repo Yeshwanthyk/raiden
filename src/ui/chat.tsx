@@ -430,6 +430,11 @@ const StatusPill = ({ row }: { row: Row }) =>
       </span>
     ),
     settled: () => null,
+    waiting: () => (
+      <span className="pill">
+        <span>Waiting on you</span>
+      </span>
+    ),
     shipping: () => (
       <span className="pill" data-status="working">
         <DotGrid size={11} tone="working" />
@@ -509,6 +514,37 @@ const Failure = ({
   );
 };
 
+const Asked = ({
+  row,
+  asked,
+  act,
+}: {
+  row: Row;
+  asked: typeof Ui.cases.waiting.Type;
+  act: Act;
+}) => (
+  <div className="session-state" data-state="waiting" role="status" style={{ flexWrap: "wrap" }}>
+    <span style={{ flex: "1 0 100%", maxHeight: "30dvh", overflowY: "auto" }}>
+      Waiting on you: {asked.question}
+    </span>
+    {asked.options?.map(({ label, detail }) => (
+      <button
+        key={label}
+        type="button"
+        className="state-button pressable"
+        style={{ flex: "0 1 auto", height: "auto", minHeight: 28, marginLeft: 0 }}
+        onClick={() =>
+          act(`answer ${row.rev} ${label}`, async (key) =>
+            submit({ base: window.location.origin, session: row.id, headers: {} }, label, key, []),
+          )
+        }
+      >
+        {detail === undefined ? label : `${label} · ${detail}`}
+      </button>
+    ))}
+  </div>
+);
+
 const stated = (ui: Ui) =>
   Ui.match(ui, {
     new: () => false,
@@ -517,6 +553,7 @@ const stated = (ui: Ui) =>
     running_turn: () => false,
     running_command: () => false,
     settled: () => false,
+    waiting: () => true,
     shipping: () => true,
     pr_open: () => true,
     pulled: () => false,
@@ -527,6 +564,7 @@ const stated = (ui: Ui) =>
 
 const State = ({ row, act }: { row: Row; act: Act }) =>
   Ui.match(row.ui, {
+    waiting: (asked) => <Asked row={row} asked={asked} act={act} />,
     new: () => null,
     cloning: () => (
       <div className="session-state">

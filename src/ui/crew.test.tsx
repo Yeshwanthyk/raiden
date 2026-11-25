@@ -220,30 +220,33 @@ describe("worked", () => {
     ]);
   });
 
-  it("counts a report after a run that ended on a call as a turn", () => {
-    const tool = {
-      call: "a",
-      name: "report",
-      output: "",
-      running: false,
-      failed: false,
-      exit: undefined,
-      backend: undefined,
-    };
+  it.each(["report", "ask_owner"])(
+    "counts a report after a run that ended on %s as a turn",
+    (name) => {
+      const tool = {
+        call: "a",
+        name,
+        output: "",
+        running: false,
+        failed: false,
+        exit: undefined,
+        backend: undefined,
+      };
 
-    expect([
-      ...workedOf(
-        [
-          line(1, "user", 0),
-          { ...line(2, "tool"), tool },
-          { ...line(3, "user", 100_000), origin: "child" },
-          line(4, "tool"),
-          line(5, "assistant", 160_000),
-        ],
-        false,
-      ),
-    ]).toEqual([[4, { steps: 1, ms: 60_000 }]]);
-  });
+      expect([
+        ...workedOf(
+          [
+            line(1, "user", 0),
+            { ...line(2, "tool"), tool },
+            { ...line(3, "user", 100_000), origin: "child" },
+            line(4, "tool"),
+            line(5, "assistant", 160_000),
+          ],
+          false,
+        ),
+      ]).toEqual([[4, { steps: 1, ms: 60_000 }]]);
+    },
+  );
 
   it("reads as a duration, or as steps when the times are missing", () => {
     expect(workedLabel({ steps: 2, ms: 400 })).toBe("Worked for 1s");
