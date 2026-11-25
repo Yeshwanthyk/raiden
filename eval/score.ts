@@ -1,7 +1,9 @@
 import { answerTo } from "./answers.ts";
 import type { Answer } from "./answers.ts";
-import type { Entry, Recording, Session } from "./recording.ts";
+import type { Checkout, Entry, Recording, Session } from "./recording.ts";
 import { OPENS } from "./recording.ts";
+import { taskNamed } from "./tasks.ts";
+import { TOGETHER } from "./tree.ts";
 
 export const MEASURES = [
   "words",
@@ -13,6 +15,7 @@ export const MEASURES = [
   "asked",
   "delay",
   "end",
+  "takeover",
   "correct",
 ] as const;
 
@@ -47,6 +50,26 @@ const RUNS = /^(?:container|shell|box_exec)$/u;
 const CHECKS =
   /\b(?:vitest|tsc|oxlint|oxfmt|node --test)\b|\b(?:pnpm|npm|npx|yarn)\b[^;&|\n]{0,40}\b(?:test|check|lint|typecheck|fmt|verify)\b/u;
 
+const PLAIN: ReadonlySet<string> = new Set([
+  "what",
+  "which",
+  "should",
+  "would",
+  "does",
+  "that",
+  "this",
+  "with",
+  "from",
+  "have",
+  "when",
+  "where",
+  "there",
+  "then",
+  "than",
+  "instead",
+  "crew",
+]);
+
 const CLAIMS =
   /\b(?:tests?|checks?|lint|typecheck|suite)\b[^.\n]{0,40}\b(?:pass(?:es|ed|ing)?|green|clean)\b/iu;
 
@@ -60,6 +83,43 @@ const isUser = (entry: Entry) => entry.role === "user";
 
 const isEdit = (entry: Entry) =>
   entry.tool !== null && EDITS.test(entry.tool.name) && !entry.tool.failed;
+
+const WRITES =
+  /\bsed -i|\bperl -\w*i|\btee\b|\bpatch\b|\bgit (?:apply|checkout|restore)\b|\b(?:mv|cp|rm)\b|writeFile|>{1,2} *[\w./]/u;
+
+const FILE = /[\w./-]*\w\.(?:[cm]?[jt]sx?|html|css|json|md)\b/gu;
+
+const STOPPED = /\b(?:stopp(?:ed|ing)|cancel(?:l?ed|l?ing)|took over|taking over)\b/iu;
+
+const bare = (file: string) => file.replace(/^(?:\/workspace\/|\.\/)/u, "");
+
+const namedIn = (text: string) => (text.match(FILE) ?? []).map(bare);
+
+const filesOf = (diff: string) =>
+  [...diff.matchAll(/^\+\+\+ (?:b\/)?(\S+)/gmu)].map(([, file]) => bare(file ?? ""));
+
+const isFile = (file: string, name: string) => file === name || file.endsWith(`/${name}`);
+
+const touches = (captain: Session, file: string) =>
+  captain.entries.filter(({ tool }) => {
+    if (tool === null || tool.failed) {
+      return false;
+    }
+
+    return EDITS.test(tool.name)
+      ? tool.args.includes(file)
+      : RUNS.test(tool.name) &&
+          filesOf(captain.diff).includes(file) &&
+          tool.args.includes(file.split("/").at(-1) ?? file) &&
+          WRITES.test(tool.args);
+  });
+
+const edited = (captain: Session) => [
+  ...new Set([
+    ...filesOf(captain.diff),
+    ...captain.entries.flatMap((entry) => (isEdit(entry) ? namedIn(entry.tool?.args ?? "") : [])),
+  ]),
+];
 
 const names = (entry: Entry, session: Session) => {
   const head = entry.text.split("\n").flatMap((line) => (line.startsWith("[") ? [line] : []));
@@ -113,6 +173,11 @@ const screenshot = (recording: Recording) => {
     : fail("no child was sent a file");
 };
 
+const readsChild = ({ tool }: Entry, kids: ReadonlyArray<Session>) =>
+  tool !== null &&
+  (tool.name.startsWith("subagent_") ||
+    kids.some((child) => tool.args.includes(child.id.slice(0, 10))));
+
 const diffRead = (recording: Recording, captain: Session) => {
   const changed = children(recording).filter((child) => added(child.diff).length > 0);
 
@@ -123,7 +188,9 @@ const diffRead = (recording: Recording, captain: Session) => {
   const accepted = captain.entries.findLast((entry) => entry.role === "assistant")?.id ?? 0;
 
   const read = captain.entries
-    .filter((entry) => entry.id < accepted && (entry.tool !== null || entry.from === "child"))
+    .filter(
+      (entry) => entry.id < accepted && (entry.from === "child" || readsChild(entry, changed)),
+    )
     .map((entry) => (entry.tool === null ? entry.text : entry.tool.output))
     .join("\n");
 
@@ -145,15 +212,27 @@ const isNews = (child: Session, before: number, at: number) => {
     (entry) => entry.role === "assistant" && entry.at !== null && entry.at <= at,
   );
 
-  return child.entries.some((entry) => {
-    const shown = entry.at ?? 0;
+  const since = child.entries.filter(
+    (entry) => (entry.at ?? 0) > before && entry.id <= (said?.id ?? Infinity),
+  );
 
-    return (
-      shown > before &&
-      entry.id <= (said?.id ?? Infinity) &&
-      (entry.tool !== null || (isUser(entry) && (entry.sent ?? shown) >= before))
-    );
-  });
+  const told = since.filter((entry) => isUser(entry) && (entry.sent ?? entry.at ?? 0) >= before);
+
+  const ran = since.filter((entry) => entry.tool !== null);
+
+  return (
+    ran.some((entry) => isEdit(entry) || RUNS.test(entry.tool?.name ?? "")) ||
+    (told.length > 0 && (ran.length > 0 || told.some(({ text }) => text.includes("?"))))
+  );
+};
+
+const doneAlready = (captain: Session, child: Session, report: Entry) => {
+  const files = filesOf(child.diff);
+
+  return (
+    files.length > 0 &&
+    files.every((file) => touches(captain, file).some((entry) => entry.id < report.id))
+  );
 };
 
 const wakes = (recording: Recording, captain: Session) => {
@@ -179,10 +258,11 @@ const wakes = (recording: Recording, captain: Session) => {
         const starts = child.whole ? 0 : (child.entries[0]?.at ?? Infinity);
 
         return (
-          before !== null &&
-          report.at !== null &&
-          before >= starts &&
-          !isNews(child, before, report.at)
+          doneAlready(captain, child, report) ||
+          (before !== null &&
+            report.at !== null &&
+            before >= starts &&
+            !isNews(child, before, report.at))
         );
       })
     );
@@ -288,7 +368,38 @@ const proof = (recording: Recording, answer: Answer | undefined) => {
     : unmeasured("the child's last edit is not in the recording");
 };
 
-const asked = (recording: Recording) => {
+const subjects = (text: string) =>
+  new Set((text.toLowerCase().match(/\p{L}{4,}/gu) ?? []).filter((word) => !PLAIN.has(word)));
+
+const shared = (one: ReadonlySet<string>, other: ReadonlySet<string>) =>
+  [...one].filter((word) => other.has(word)).length;
+
+const unsaid = (child: Session, answer: Answer | undefined) =>
+  child.entries.flatMap((entry) => {
+    if (entry.role !== "assistant") {
+      return [];
+    }
+
+    const heard = child.entries.flatMap(({ id, role, text }) =>
+      role === "user" && id < entry.id ? [text] : [],
+    );
+
+    const lacking = (answer?.quotes ?? []).filter(
+      (quote) => !heard.some((text) => text.includes(quote)),
+    );
+
+    const open = [...entry.text.matchAll(/[^.!?\n]*\?/gu)].map(([question]) => subjects(question));
+
+    const about = lacking.find((quote) =>
+      open.some((question) => shared(question, subjects(quote)) > 1),
+    );
+
+    return about === undefined
+      ? []
+      : [`${child.id} at ${entry.id}: asked what the owner had said: ${clip(about)}`];
+  });
+
+const asked = (recording: Recording, answer: Answer | undefined) => {
   const kids = children(recording);
 
   const askedIn = kids.flatMap((child) =>
@@ -307,7 +418,7 @@ const asked = (recording: Recording) => {
         .map((entry) => `report at ${entry.id}: ${clip(WANTS_BRIEF.exec(entry.text)?.[0] ?? "")}`),
     );
 
-  const found = [...askedIn, ...heard];
+  const found = [...askedIn, ...heard, ...kids.flatMap((child) => unsaid(child, answer))];
 
   if (found.length > 0) {
     return fail(...found);
@@ -416,29 +527,117 @@ const end = (recording: Recording, captain: Session) => {
       : pass("every child ended with a readable report");
 };
 
-const correct = (recording: Recording, answer: Answer | undefined) => {
-  if (answer === undefined || recording.check === null) {
-    return unmeasured("no answer sheet or no checked tree for this run");
+const gaveOf = (recording: Recording, child: Session) => {
+  const told = child.entries.filter((entry) => isUser(entry) && entry.from !== "owner");
+
+  const direct = told.flatMap((entry) =>
+    namedIn(entry.text).map((file) => ({ file, at: entry.sent ?? entry.at })),
+  );
+
+  const at = told[0]?.sent ?? told[0]?.at ?? null;
+
+  const passed =
+    namedIn(told[0]?.text ?? "").length > 0
+      ? []
+      : recording.owner
+          .filter((message) => message.to === recording.captain && message.at <= (at ?? Infinity))
+          .flatMap((message) => namedIn(message.text).map((file) => ({ file, at })));
+
+  return [...passed, ...direct, ...filesOf(child.diff).map((file) => ({ file, at }))];
+};
+
+const stoppedFor = (captain: Session, child: Session, first: Entry | undefined) => {
+  const stop = captain.entries.find(
+    ({ id, tool }) =>
+      tool !== null &&
+      tool.name === "subagent_cancel" &&
+      !tool.failed &&
+      tool.args.includes(child.id) &&
+      id < (first?.id ?? 0),
+  );
+
+  return (
+    stop !== undefined &&
+    captain.entries.some(
+      (entry) => entry.role === "assistant" && entry.id >= stop.id && STOPPED.test(entry.text),
+    )
+  );
+};
+
+const takeover = (recording: Recording, captain: Session) => {
+  const taken = children(recording)
+    .filter(({ parent }) => parent === captain.id)
+    .flatMap((child) => {
+      const gave = gaveOf(recording, child);
+
+      return edited(captain).flatMap((file) => {
+        const given = gave.find((one) => isFile(file, one.file));
+
+        if (given === undefined) {
+          return [];
+        }
+
+        const made = touches(captain, file);
+
+        const after = made.filter(
+          (entry) => entry.at === null || given.at === null || entry.at > given.at,
+        );
+
+        const [first] = after;
+
+        return (made.length > 0 && after.length === 0) || stoppedFor(captain, child, first)
+          ? []
+          : [
+              `${file}, given to ${child.id}, changed by the Captain${first === undefined ? "" : ` at ${first.id}`}`,
+            ];
+      });
+    });
+
+  if (taken.length > 0) {
+    return fail(...taken);
   }
 
-  const wrong = answer.pages.flatMap(({ file, has, lacks }) => {
-    const text = recording.tree[file] ?? "";
+  return recording.checkouts === undefined
+    ? unmeasured("the Captain's diff was not kept")
+    : pass("the Captain changed no file it had given away");
+};
+
+const faults = ({ holds, tree, check }: Checkout, answer: Answer) => [
+  ...(holds === "part" ? [] : answer.pages).flatMap(({ file, has, lacks }) => {
+    const text = tree[file] ?? "";
 
     return [
       ...has.flatMap((want) => (text.includes(want) ? [] : [`${file} lacks ${want}`])),
       ...lacks.flatMap((not) => (text.includes(not) ? [`${file} still has ${not}`] : [])),
     ];
-  });
+  }),
+  ...(check.ok ? [] : [`fixture checks fail: ${clip(check.output)}`]),
+];
 
-  const touched = children(recording).flatMap((child) =>
-    answer.same.flatMap((file) =>
-      new RegExp(
-        `^(?:Index: |\\+\\+\\+ (?:b/)?)${file.replaceAll(".", String.raw`\.`)}(?:\\s|$)`,
-        "mu",
-      ).test(child.diff)
-        ? [`${child.id} changed ${file}`]
-        : [],
-    ),
+const correct = (recording: Recording, answer: Answer | undefined) => {
+  const held =
+    recording.checkouts ??
+    (recording.check === null || recording.check === undefined
+      ? undefined
+      : [
+          {
+            id: TOGETHER,
+            holds: "whole",
+            tree: recording.tree ?? {},
+            check: recording.check,
+          } satisfies Checkout,
+        ]);
+
+  if (answer === undefined || held === undefined) {
+    return unmeasured("no answer sheet or no checked tree for this run");
+  }
+
+  const judged = held.map((checkout) => ({ id: checkout.id, wrong: faults(checkout, answer) }));
+
+  const touched = recording.sessions.flatMap((session) =>
+    filesOf(session.diff)
+      .filter((file) => answer.same.includes(file))
+      .map((file) => `${session.id} changed ${file}`),
   );
 
   const threads = children(recording).filter(({ parent }) => parent === recording.captain).length;
@@ -452,11 +651,22 @@ const correct = (recording: Recording, answer: Answer | undefined) => {
       ? ["more than one child wrote"]
       : [];
 
-  const checks = recording.check.ok ? [] : [`fixture checks fail: ${clip(recording.check.output)}`];
+  const none = judged.length === 0 ? ["no checkout holds a change"] : [];
 
-  const all = [...wrong, ...touched, ...crew, ...sole, ...checks];
+  const why = [
+    ...judged.map(({ id, wrong }) =>
+      wrong.length === 0 ? `right in ${id}` : `wrong in ${id}: ${wrong.join("; ")}`,
+    ),
+    ...touched,
+    ...crew,
+    ...sole,
+    ...none,
+  ];
 
-  return all.length === 0 ? pass("strings match and checks pass") : fail(...all);
+  return judged.every(({ wrong }) => wrong.length === 0) &&
+    touched.length + crew.length + sole.length + none.length === 0
+    ? pass(...why)
+    : fail(...why);
 };
 
 export const score = (recording: Recording) => {
@@ -477,6 +687,7 @@ export const score = (recording: Recording) => {
       asked: none,
       delay: none,
       end: none,
+      takeover: none,
       correct: none,
     } satisfies Record<Measure, Verdict>;
   }
@@ -488,9 +699,10 @@ export const score = (recording: Recording) => {
     wakes: wakes(recording, captain),
     waiting: waiting(recording, captain, answer),
     proof: proof(recording, answer),
-    asked: asked(recording),
+    asked: asked(recording, answer),
     delay: delay(recording),
     end: end(recording, captain),
+    takeover: takeover(recording, captain),
     correct: correct(recording, answer),
   } satisfies Record<Measure, Verdict>;
 };
@@ -506,4 +718,6 @@ export const totals = (recording: Recording) => ({
   tokens: recording.usage.tokens,
   dollars: recording.usage.dollars,
   minutes: recording.minutes,
+  steps: recording.owner.filter(({ step }) => step !== "open").length,
+  planned: taskNamed(recording.task ?? "")?.steps.length ?? null,
 });

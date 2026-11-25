@@ -22,7 +22,7 @@ import { entriesOf, modelsOf, OPENS, see, timed, UNSEEN, usageOf } from "./recor
 import type { OwnerMessage, Recording, Seen, Session } from "./recording.ts";
 import { REPO, SCREENSHOT } from "./tasks.ts";
 import type { Task } from "./tasks.ts";
-import { checkTree } from "./tree.ts";
+import { checkouts } from "./tree.ts";
 import { Signal, watchList, watchSession } from "./watch.ts";
 
 const QUIET_MS = 30_000;
@@ -187,7 +187,7 @@ const sessionOf = Effect.fn("eval.session")(function* (
     entries: timed(entries, submitted),
     events: events.map(({ at, kind, op }) => ({ at, kind, op })),
     states,
-    diff: row.id === captain ? "" : diff,
+    diff,
     failure: seen.failure,
     models: modelsOf(seen),
     usage: usageOf(seen),
@@ -466,10 +466,6 @@ export const runTask = Effect.fn("eval.run")(function* (
     sessionOf(origin, held, one, captain, log),
   );
 
-  const patches = sessions.flatMap(({ id, parent, diff }) =>
-    parent === captain && diff !== "" ? [{ id, diff }] : [],
-  );
-
   const spent = known.map(({ seen }) => usageOf(seen));
 
   return {
@@ -480,7 +476,7 @@ export const runTask = Effect.fn("eval.run")(function* (
     model: `${model.provider}/${model.model}`,
     owner: held.owner,
     sessions,
-    ...(yield* checkTree(dir, patches, answer)),
+    checkouts: yield* checkouts(dir, captain, answer, sessions),
     usage: {
       tokens: spent.reduce((sum, { tokens }) => sum + tokens, 0),
       dollars: spent.reduce((sum, { dollars }) => sum + dollars, 0),

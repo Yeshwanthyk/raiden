@@ -61,6 +61,19 @@ export const OwnerMessage = Schema.Struct({
 
 export type OwnerMessage = typeof OwnerMessage.Type;
 
+const Tree = Schema.Record(Schema.String, Schema.String);
+
+const Check = Schema.Struct({ ok: Schema.Boolean, output: Schema.String });
+
+export const Checkout = Schema.Struct({
+  id: Schema.String,
+  holds: Schema.Literals(["whole", "part"]),
+  tree: Tree,
+  check: Check,
+});
+
+export type Checkout = typeof Checkout.Type;
+
 export const Recording = Schema.Struct({
   task: Schema.NullOr(Schema.String),
   side: Schema.Literals(["before", "after", "saved"]),
@@ -69,8 +82,9 @@ export const Recording = Schema.Struct({
   model: Schema.NullOr(Schema.String),
   owner: Schema.Array(OwnerMessage),
   sessions: Schema.Array(Session),
-  tree: Schema.Record(Schema.String, Schema.String),
-  check: Schema.NullOr(Schema.Struct({ ok: Schema.Boolean, output: Schema.String })),
+  checkouts: Schema.optional(Schema.Array(Checkout)),
+  tree: Schema.optional(Tree),
+  check: Schema.optional(Schema.NullOr(Check)),
   usage: Schema.Struct({ tokens: Schema.Number, dollars: Schema.Number }),
   minutes: Schema.Number,
   ended: Schema.Literals(["quiet", "time", "spawned", "saved"]),

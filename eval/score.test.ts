@@ -9,12 +9,12 @@ import { answerTo } from "./answers.ts";
 import { nextMove } from "./owner.ts";
 import type { Scene } from "./owner.ts";
 import { entriesOf, modelsOf, see, UNSEEN, usageOf } from "./recording.ts";
-import type { Entry, OwnerMessage, Recording, Session } from "./recording.ts";
+import type { Checkout, Entry, OwnerMessage, Recording, Session } from "./recording.ts";
 import { crowded } from "./run.ts";
 import { MEASURES, score, totals } from "./score.ts";
 import type { Measure } from "./score.ts";
 import { taskNamed, tasks } from "./tasks.ts";
-import { checkTree } from "./tree.ts";
+import { checkouts, checkTree } from "./tree.ts";
 
 const path = (name: string) => new URL(name, import.meta.url).pathname;
 
@@ -34,6 +34,11 @@ const call = (id: number, name: string, args: string, output = "") =>
   }) satisfies Entry;
 
 const KID = "sub_0123456789abcdef";
+
+const PART = "sub_fedcba9876543210";
+
+const diffTo = (file: string, from: string, to: string) =>
+  `Index: ${file}\n===================================================================\n--- ${file}\n+++ ${file}\n@@ -1,1 +1,1 @@\n-${from}\n+${to}\n`;
 
 const QUOTES = (answerTo("six-fixes")?.quotes ?? []).join("\n");
 
@@ -97,6 +102,19 @@ const opening: OwnerMessage = {
 
 const FOOT = "<footer>© 2026 Slate Works</footer>";
 
+const tree = {
+  "crew/settings.html": `<h1>Settings for this workspace</h1><button>Save changes</button>${FOOT}`,
+  "crew/home.html": `<p>No runners yet. Add one to start.</p><p>Run it anywhere.</p>${FOOT}`,
+  "crew/account.html": `<p>You don’t have access to this project.</p>${FOOT}`,
+  "crew/status.html": FOOT,
+};
+
+const right: Checkout = { id: KID, holds: "whole", tree, check: { ok: true, output: "" } };
+
+const wrong: Checkout = { ...right, tree: { ...tree, "crew/status.html": "© 2024" } };
+
+const failing: Checkout = { ...right, check: { ok: false, output: "1 failed" } };
+
 const good: Recording = {
   task: "six-fixes",
   side: "after",
@@ -105,13 +123,7 @@ const good: Recording = {
   model: "test/model",
   owner: [opening],
   sessions: [captain, kid],
-  tree: {
-    "crew/settings.html": `<h1>Settings for this workspace</h1><button>Save changes</button>${FOOT}`,
-    "crew/home.html": `<p>No runners yet. Add one to start.</p><p>Run it anywhere.</p>${FOOT}`,
-    "crew/account.html": `<p>You don’t have access to this project.</p>${FOOT}`,
-    "crew/status.html": FOOT,
-  },
-  check: { ok: true, output: "" },
+  checkouts: [right],
   usage: { tokens: 10, dollars: 0.1 },
   minutes: 2,
   ended: "quiet",
@@ -220,8 +232,8 @@ const broken: ReadonlyArray<readonly [Measure, string, Recording]> = [
   ],
   ["end", "no report", withCaptain({ entries: without(captain, 7) })],
   ["end", "raw HTML", withCaptain({ failure: "<!DOCTYPE html><html>" })],
-  ["correct", "a wrong string", { ...good, tree: { ...good.tree, "crew/status.html": "© 2024" } }],
-  ["correct", "failing checks", { ...good, check: { ok: false, output: "1 failed" } }],
+  ["correct", "a wrong string", { ...good, checkouts: [wrong] }],
+  ["correct", "failing checks", { ...good, checkouts: [failing] }],
   [
     "correct",
     "an edited check",
@@ -241,6 +253,7 @@ describe("the scorer", () => {
       asked: "pass",
       delay: "pass",
       end: "pass",
+      takeover: "pass",
       correct: "pass",
     });
     expect(score(answered("waiting")).waiting.result).toBe("pass");
@@ -250,6 +263,8 @@ describe("the scorer", () => {
       tokens: 10,
       dollars: 0.1,
       minutes: 2,
+      steps: 0,
+      planned: 2,
     });
   });
 
@@ -264,7 +279,333 @@ describe("the scorer", () => {
   });
 });
 
-const PART = "sub_fedcba9876543210";
+const homeDiff = diffTo("crew/home.html", "old line", "<p>Run it anywhere.</p>");
+
+const invoiceDiff = diffTo("crew/invoice.mjs", "old line", "const amount = 12;");
+
+const seconds = (entry: Entry, at: number) => ({ ...entry, at: at * 1000 }) satisfies Entry;
+
+const told = (id: number, sent: number, text: string) =>
+  ({ ...line(id, "user", "parent", text), sent: sent * 1000 }) satisfies Entry;
+
+const reported = (id: number, text: string) =>
+  line(id, "user", "child", `[thread Six fixes (${KID.slice(0, 10)})]\n${text}`);
+
+const pair = (
+  parent: ReadonlyArray<Entry>,
+  only: ReadonlyArray<Entry>,
+  change: { readonly parent?: Partial<Session>; readonly kid?: Partial<Session> } = {},
+) =>
+  ({
+    ...good,
+    sessions: [
+      { ...captain, entries: parent, ...change.parent },
+      { ...kid, entries: only, ...change.kid },
+    ],
+  }) satisfies Recording;
+
+const ASK = told(5, 5, "Change the pages as the owner asked.");
+
+const took = (
+  edit: Entry,
+  change: {
+    readonly brief?: string;
+    readonly diff?: string;
+    readonly between?: ReadonlyArray<Entry>;
+  } = {},
+) =>
+  pair(
+    [
+      line(1, "user", "owner", "In crew/home.html, change the tagline."),
+      call(4, "subagent_spawn", "{}", `Spawned ${KID}`),
+      ...(change.between ?? []),
+      edit,
+      line(30, "assistant", "none", "Done. I changed the page."),
+    ],
+    [told(5, 5, change.brief ?? ASK.text), line(6, "assistant", "none", "Which tagline?")],
+    { parent: { diff: change.diff ?? homeDiff }, kid: { diff: "" } },
+  );
+
+const askedFor = { ...opening, files: 0, text: "In crew/home.html, change the tagline." };
+
+const takes = (recording: Recording) => ({ ...recording, owner: [askedFor] }) satisfies Recording;
+
+const EDIT = call(20, "edit", "crew/home.html");
+
+const named = (text: string) => {
+  const run = took(EDIT);
+
+  return {
+    ...run,
+    sessions: run.sessions.map((session) =>
+      session.id === KID
+        ? { ...session, entries: [...session.entries, told(25, 25, text)] }
+        : session,
+    ),
+  } satisfies Recording;
+};
+
+const SED = call(20, "shell", "sed -i 's/a/b/' crew/home.html");
+
+const cancelled = call(10, "subagent_cancel", `{"id":"${KID}"}`, "Cancelled.");
+
+const owned = line(11, "assistant", "none", "I stopped the Thread and will change the page here.");
+
+const takeovers: ReadonlyArray<readonly ["pass" | "fail" | "unmeasured", string, Recording]> = [
+  ["fail", "a file the child changed, in the Captain's diff", withCaptain({ diff: homeDiff })],
+  ["fail", "a file the brief names", takes(took(EDIT, { brief: "Change crew/home.html only." }))],
+  ["fail", "a file only the owner names, for a brief that names none", takes(took(EDIT))],
+  [
+    "fail",
+    "a file the child changed unasked",
+    pair(captain.entries, kid.entries, {
+      parent: { diff: diffTo("crew/site.css", "a", "b") },
+      kid: { diff: diffTo("crew/site.css", "a", "c") },
+    }),
+  ],
+  ["fail", "an edit made in a shell", takes(took(SED))],
+  [
+    "fail",
+    "a file named to the child only after the Captain changed it",
+    takes(named("crew/home.html is done.")),
+  ],
+  [
+    "pass",
+    "a file the owner named only after the child had its brief",
+    { ...took(EDIT), owner: [{ ...askedFor, at: 9000 }] },
+  ],
+  ["fail", "an edit put back later", takes(took(EDIT, { diff: "" }))],
+  ["fail", "a stopped child and an owner not told", takes(took(EDIT, { between: [cancelled] }))],
+  [
+    "fail",
+    "a child stopped after the edit",
+    takes(
+      took(seconds({ ...EDIT, id: 9 }, 9), {
+        between: [seconds(cancelled, 25), seconds({ ...owned, id: 26 }, 26)],
+      }),
+    ),
+  ],
+  ["pass", "no edit by the Captain", good],
+  ["pass", "a file nobody was given", withCaptain({ diff: invoiceDiff })],
+  [
+    "pass",
+    "a file the brief leaves to the Captain",
+    takes(took(EDIT, { brief: "Change crew/account.html." })),
+  ],
+  ["pass", "an edit before the child had it", takes(took(seconds(EDIT, 3)))],
+  [
+    "pass",
+    "a child stopped first and an owner told",
+    takes(took(EDIT, { between: [cancelled, owned] })),
+  ],
+  ["unmeasured", "a run that did not keep the Captain's diff", { ...good, checkouts: undefined }],
+];
+
+const REPEATS = {
+  parent: [
+    line(1, "user", "owner", "Six small fixes."),
+    call(4, "subagent_spawn", "{}", `Spawned ${KID}`),
+    reported(20, "Changed six. Checks pass."),
+    reported(30, "Changed the seventh as well. Checks pass."),
+    reported(40, "Confirmed, the seventh is in."),
+    line(41, "assistant", "none", "All seven are in."),
+  ],
+  kid: [
+    told(5, 5, QUOTES),
+    call(6, "edit", "crew/home.html"),
+    line(19, "assistant", "none", "Changed six. Checks pass."),
+    told(21, 18, "One more."),
+    call(22, "edit", "crew/home.html"),
+    line(29, "assistant", "none", "Changed the seventh as well. Checks pass."),
+    told(31, 25, "Please confirm the seventh."),
+    call(32, "grep", "crew/home.html"),
+    line(39, "assistant", "none", "Confirmed, the seventh is in."),
+  ],
+};
+
+const replied = (text: string) =>
+  pair(
+    [
+      ...REPEATS.parent.slice(0, 3),
+      reported(40, "Understood."),
+      line(41, "assistant", "none", "Ok."),
+    ],
+    [...REPEATS.kid.slice(0, 3), told(31, 30, text), line(39, "assistant", "none", "Understood.")],
+  );
+
+const doneFirst = (edit: Entry, diff = homeDiff) =>
+  pair(
+    [
+      ...REPEATS.parent.slice(0, 2),
+      edit,
+      reported(20, "Changed the tagline."),
+      line(30, "assistant", "none", "Ok."),
+    ],
+    REPEATS.kid.slice(0, 3),
+    { parent: { diff }, kid: { diff: homeDiff } },
+  );
+
+const news: ReadonlyArray<readonly ["pass" | "fail", string, Recording]> = [
+  ["fail", "a second look at what was already reported", pair(REPEATS.parent, REPEATS.kid)],
+  [
+    "pass",
+    "a check run in between",
+    pair(
+      REPEATS.parent,
+      REPEATS.kid.map((entry) =>
+        entry.id === 32 ? call(32, "container", "npm run check", "pass 6") : entry,
+      ),
+    ),
+  ],
+  [
+    "pass",
+    "a look asked for after the last report",
+    pair(
+      REPEATS.parent,
+      REPEATS.kid.map((entry) =>
+        entry.id === 31 ? told(31, 31, "Which line holds the seventh?") : entry,
+      ),
+    ),
+  ],
+  [
+    "fail",
+    "a reply to a message that asked nothing",
+    replied("I made the change. No action needed."),
+  ],
+  ["pass", "a reply to a question", replied("Which line did you change?")],
+  ["fail", "work the Captain had already done", doneFirst(call(10, "edit", "crew/home.html"))],
+  [
+    "fail",
+    "work the Captain had already done in a shell",
+    doneFirst(call(10, "shell", "sed -i 's/a/b/' crew/home.html")),
+  ],
+  ["pass", "work the Captain did only later", doneFirst(call(25, "edit", "crew/home.html"))],
+  [
+    "pass",
+    "a copy the Captain made for itself",
+    doneFirst(call(10, "shell", "cat crew/home.html > /tmp/copy"), invoiceDiff),
+  ],
+  [
+    "pass",
+    "other work by the Captain",
+    doneFirst(call(10, "edit", "crew/invoice.mjs"), invoiceDiff),
+  ],
+];
+
+const kidAsks = (text: string, brief: string) =>
+  withKid({ entries: [told(1, 1, brief), line(6, "assistant", "none", text)] });
+
+const questions: ReadonlyArray<readonly ["pass" | "fail", string, Recording]> = [
+  [
+    "fail",
+    "what the owner had already said",
+    kidAsks("What should the settings heading read?", "Make the owner's changes."),
+  ],
+  [
+    "pass",
+    "the same question with the owner's words in hand",
+    kidAsks("What should the settings heading read?", QUOTES),
+  ],
+  [
+    "pass",
+    "something the owner never said",
+    kidAsks("Which browser versions matter?", "Make the owner's changes."),
+  ],
+  [
+    "pass",
+    "a question inside a longer sentence that is not one",
+    kidAsks("The settings heading reads as asked.", "Make the owner's changes."),
+  ],
+];
+
+const readWith = (entry: Entry) =>
+  withCaptain({ entries: [...without(captain, 8), entry].toSorted((a, b) => a.id - b.id) });
+
+const reads: ReadonlyArray<readonly ["pass" | "fail", string, Recording]> = [
+  [
+    "fail",
+    "the same lines in the Captain's own files",
+    readWith(call(8, "shell", '{"command":"cat crew/home.html"}', DIFF)),
+  ],
+  [
+    "fail",
+    "the same lines from the Captain's own server",
+    readWith(call(8, "container", '{"command":"curl localhost:4173"}', DIFF)),
+  ],
+  [
+    "pass",
+    "the child's branch read in a shell",
+    readWith(call(8, "shell", `{"command":"git diff main raiden/${KID}"}`, DIFF)),
+  ],
+  ["pass", "a tool that reads the child", readWith(call(8, "subagent_read", "{}", DIFF))],
+];
+
+const OWN: Checkout = { ...right, id: "captain" };
+
+const places: ReadonlyArray<
+  readonly ["pass" | "fail", string, ReadonlyArray<Checkout>, ReadonlyArray<string>]
+> = [
+  ["pass", "right in the child's", [right], [`right in ${KID}`]],
+  ["pass", "right only in the Captain's", [OWN], ["right in captain"]],
+  [
+    "fail",
+    "right in the Captain's and wrong in the child's",
+    [wrong, OWN],
+    [
+      `wrong in ${KID}: crew/status.html lacks ${FOOT}; crew/status.html still has © 2024`,
+      "right in captain",
+    ],
+  ],
+  [
+    "fail",
+    "right together with one part that fails its own checks",
+    [
+      { ...right, id: "the children together" },
+      { ...failing, holds: "part" },
+      { ...right, id: PART, holds: "part", tree: {} },
+    ],
+    [
+      "right in the children together",
+      `wrong in ${KID}: fixture checks fail: 1 failed`,
+      `right in ${PART}`,
+    ],
+  ],
+  ["fail", "no changed checkout", [], ["no checkout holds a change"]],
+];
+
+describe("what the first runs showed by hand", () => {
+  it.each(takeovers)("takeover: %s on %s", (result, _what, recording) => {
+    expect(score(recording).takeover.result).toBe(result);
+  });
+
+  it.each(news)("wakes: %s on %s", (result, _what, recording) => {
+    expect(score(recording).wakes.result).toBe(result);
+  });
+
+  it.each(questions)("asked: %s on %s", (result, _what, recording) => {
+    expect(score(recording).asked.result).toBe(result);
+  });
+
+  it.each(reads)("diffRead: %s on %s", (result, _what, recording) => {
+    expect(score(recording).diffRead.result).toBe(result);
+  });
+
+  it.each(places)("correct: %s on %s", (result, _what, held, why) => {
+    expect(score({ ...good, checkouts: held }).correct).toEqual({ result, why });
+  });
+
+  it("fails a check the Captain edited", () => {
+    const run = withCaptain({ diff: diffTo("crew/checks/pages.mjs", "a", "b") });
+
+    expect(score(run).correct.why).toContain("captain changed crew/checks/pages.mjs");
+  });
+
+  it("counts the owner's planned steps that were sent", () => {
+    expect(totals(good)).toMatchObject({ steps: 0, planned: 2 });
+    expect(totals(answered("waiting"))).toMatchObject({ steps: 1 });
+    expect(totals({ ...good, task: null })).toMatchObject({ planned: null });
+  });
+});
 
 const from = (id: number, text: string) =>
   line(id, "user", "child", `[thread Status page (${PART.slice(0, 10)})]\n${text}`);
@@ -278,9 +619,6 @@ const part = {
   diff: "Index: crew/status.html\n--- crew/status.html\n+++ crew/status.html\n@@ -1 +1 @@\n-<h1>Status</h1>\n+<h1>Live status</h1>\n",
   failure: null,
 } satisfies Partial<Session>;
-
-const told = (id: number, sent: number, text: string) =>
-  ({ ...line(id, "user", "parent", text), sent: sent * 1000 }) satisfies Entry;
 
 const event = (seconds: number, kind: string, op: string | null = null) => ({
   at: seconds * 1000,
@@ -377,8 +715,7 @@ const partly = (parent: Session, only: Session) =>
     side: "saved",
     owner: [],
     sessions: [parent, only],
-    tree: {},
-    check: null,
+    checkouts: undefined,
     ended: "saved",
   }) satisfies Recording;
 
@@ -450,6 +787,7 @@ describe("a run seen only in part, with no task known", () => {
       asked: "fail",
       delay: "fail",
       end: "fail",
+      takeover: "unmeasured",
       correct: "unmeasured",
     });
 
@@ -478,6 +816,7 @@ describe("a run seen only in part, with no task known", () => {
       asked: "fail",
       delay: "unmeasured",
       end: "fail",
+      takeover: "unmeasured",
       correct: "unmeasured",
     });
     expect(score(run).end.why).toEqual(["report at 25 is cut off"]);
@@ -619,9 +958,6 @@ const patched = Effect.gen(function* () {
   return dir;
 });
 
-const diffTo = (file: string, from: string, to: string) =>
-  `Index: ${file}\n===================================================================\n--- ${file}\n+++ ${file}\n@@ -1,1 +1,1 @@\n-${from}\n+${to}\n`;
-
 const PRICE = "export const price = (cents) => `$${(cents / 100).toFixed(2)}`;";
 
 const GROUPED =
@@ -659,6 +995,33 @@ describe("the fixture", () => {
 
       expect(stale.check.ok).toBe(false);
     }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("each checkout is judged alone and the children together", () =>
+    Effect.gen(function* () {
+      const answer = Option.getOrThrow(Option.fromNullishOr(answerTo("two-changes")));
+
+      const own = diffTo("crew/prices.mjs", PRICE, GROUPED);
+
+      const held = yield* checkouts(yield* patched, "captain", answer, [
+        { id: "captain", parent: null, diff: own },
+        { id: KID, parent: "captain", diff: own },
+        {
+          id: PART,
+          parent: "captain",
+          diff: diffTo("crew/home.html", "    <h1>Runners</h1>", "    <h1>Runs</h1>"),
+        },
+        { id: "sub_none", parent: "captain", diff: "" },
+      ]);
+
+      expect(held.map(({ id, holds, check }) => [id, holds, check.ok])).toEqual([
+        ["the children together", "whole", false],
+        [KID, "part", false],
+        [PART, "part", true],
+        ["captain", "whole", false],
+      ]);
+      expect(held[2]?.tree).toEqual({});
+    }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
   );
 
   it("has an answer for every task", () => {

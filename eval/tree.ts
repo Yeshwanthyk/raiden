@@ -1,6 +1,7 @@
 import { Effect, FileSystem } from "effect";
 import { capture, child, failure } from "../cli/client.ts";
 import type { Answer } from "./answers.ts";
+import type { Checkout, Session } from "./recording.ts";
 
 export type Patch = { readonly id: string; readonly diff: string };
 
@@ -74,3 +75,53 @@ export const checkTree = Effect.fn("eval.checkTree")(
     failure("eval_tree", "Could not check the changed fixture", "Run it again"),
   ),
 );
+
+export const TOGETHER = "the children together";
+
+export const checkouts = Effect.fn("eval.checkouts")(function* (
+  base: string,
+  captain: string,
+  answer: Answer,
+  sessions: ReadonlyArray<Pick<Session, "id" | "parent" | "diff">>,
+) {
+  const fs = yield* FileSystem.FileSystem;
+
+  const changed = sessions.filter(({ diff }) => diff !== "");
+
+  const kids = changed.filter(({ parent }) => parent === captain);
+
+  const own = changed.filter(({ id }) => id === captain);
+
+  const part = { ...answer, pages: [], same: [], probe: undefined } satisfies Answer;
+
+  const [only] = kids;
+
+  const groups = [
+    ...(only === undefined
+      ? []
+      : [
+          {
+            id: kids.length === 1 ? only.id : TOGETHER,
+            holds: "whole" as const,
+            patches: kids,
+            answer,
+          },
+        ]),
+    ...(kids.length > 1
+      ? kids.map((kid) => ({ id: kid.id, holds: "part" as const, patches: [kid], answer: part }))
+      : []),
+    ...own.map((one) => ({ id: one.id, holds: "whole" as const, patches: [one], answer })),
+  ];
+
+  return yield* Effect.forEach(groups, (group) =>
+    Effect.gen(function* () {
+      const dir = yield* fs.makeTempDirectoryScoped({ prefix: "raiden-eval-checkout-" });
+
+      yield* fs.copy(base, dir, { overwrite: true });
+
+      const judged = yield* checkTree(dir, group.patches, group.answer);
+
+      return { id: group.id, holds: group.holds, ...judged } satisfies Checkout;
+    }).pipe(Effect.scoped),
+  );
+});
