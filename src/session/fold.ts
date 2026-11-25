@@ -45,6 +45,9 @@ const shipping = (ready: Ready) => Lock.guards.commit(ready.lock) || sending(rea
 
 type Draft = Pick<typeof Ship.cases.writing.Type, "words" | "was">;
 
+const linked = (ready: Ready, pr: NonNullable<Ready["pr"]>) =>
+  ready.pr?.number === pr.number && (ready.pr.merged === true || pr.merged !== true);
+
 const draftOf = ({ words, was }: Draft) => ({ words, was }) satisfies Draft;
 
 const working = (ready: Ready, observed: Observed) =>
@@ -249,16 +252,14 @@ export const fold: (state: State, event: Event) => State = (state, event) => {
           ? { ...ready, ship }
           : undefined;
       }),
-    pr_linked: (linked) =>
+    pr_linked: ({ key, pr }) =>
       inReady(
         state,
         (ready) =>
-          shipping(ready) ||
-          ready.pr?.number === linked.pr.number ||
-          state.keys.includes(linked.key)
+          shipping(ready) || linked(ready, pr) || state.keys.includes(key)
             ? undefined
-            : { ...ready, pr: linked.pr },
-        linked.key,
+            : { ...ready, pr },
+        key,
       ),
     pulled: (pulled) =>
       inReady(state, (ready) =>
@@ -482,6 +483,30 @@ export const decide: (state: State, observed: Observed, command: Command) => Dec
           : refuse("no_changes"))
       );
     },
+    ship_with: ({ key, title, body, was }) => {
+      if (seen(key)) {
+        return duplicate;
+      }
+
+      if (!Phase.guards.ready(phase)) {
+        return gate(phase);
+      }
+
+      if (!quiet(phase)) {
+        return refuse("locked");
+      }
+
+      return dirty(observed)
+        ? Decision.cases.append.make({
+            events: [
+              Event.cases.ship_started.make({ key, describe: true }),
+              ...(was === undefined ? [] : [Event.cases.ship_asked.make({ key, was })]),
+              Event.cases.ship_worded.make({ key, title, body }),
+              Event.cases.ship_described.make({ key }),
+            ],
+          })
+        : refuse("no_changes");
+    },
     link_pr: (link) => {
       if (seen(link.key)) {
         return duplicate;
@@ -495,7 +520,7 @@ export const decide: (state: State, observed: Observed, command: Command) => Dec
         return refuse("locked");
       }
 
-      return phase.pr?.number === link.pr.number
+      return linked(phase, link.pr)
         ? duplicate
         : append(Event.cases.pr_linked.make({ key: link.key, pr: link.pr }));
     },
@@ -505,6 +530,17 @@ export const decide: (state: State, observed: Observed, command: Command) => Dec
       }
 
       if (shipping(phase)) {
+        return refuse("locked");
+      }
+
+      return phase.pr === undefined ? refuse("no_pr") : go;
+    },
+    merge: () => {
+      if (!Phase.guards.ready(phase)) {
+        return gate(phase);
+      }
+
+      if (!quiet(phase)) {
         return refuse("locked");
       }
 
@@ -598,7 +634,9 @@ const offerOf = (ready: Ready, observed: Observed) => {
     return {} satisfies Offer;
   }
 
-  return { ship: ready.pr === undefined ? "ship" : "update" } satisfies Offer;
+  return {
+    ship: ready.pr === undefined || ready.pr.merged === true ? "ship" : "update",
+  } satisfies Offer;
 };
 
 const readyView = (ready: Ready, asking: State["asking"], observed: Observed) => {
@@ -611,7 +649,7 @@ const readyView = (ready: Ready, asking: State["asking"], observed: Observed) =>
   }
 
   if (Ship.guards.writing(ready.ship)) {
-    return Ui.cases.shipping.make({});
+    return Ui.cases.shipping.make({ stage: "writing" });
   }
 
   if (working(ready, observed)) {
@@ -619,7 +657,7 @@ const readyView = (ready: Ready, asking: State["asking"], observed: Observed) =>
   }
 
   if (shipping(ready)) {
-    return Ui.cases.shipping.make({});
+    return Ui.cases.shipping.make({ stage: "sending" });
   }
 
   const offer = Lock.guards.fork(ready.lock) ? {} : offerOf(ready, observed);
@@ -641,7 +679,9 @@ const readyView = (ready: Ready, asking: State["asking"], observed: Observed) =>
   }
 
   if (ready.pr !== undefined && !dirty(observed)) {
-    return Ui.cases.pr_open.make({ number: ready.pr.number });
+    const { number, merged } = ready.pr;
+
+    return Ui.cases.pr_open.make(merged === true ? { number, merged } : { number });
   }
 
   return observed.answered ? Ui.cases.settled.make(offer) : Ui.cases.ready.make(offer);

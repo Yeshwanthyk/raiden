@@ -1,4 +1,5 @@
 import { Option, Schema } from "effect";
+import { github } from "./github.ts";
 
 const MODEL_HOST = "api.anthropic.com";
 
@@ -14,7 +15,12 @@ const Message = Schema.Struct({
   content: Schema.Union([Schema.String, Schema.Array(Block)]),
 });
 
-const Asked = Schema.Struct({ messages: Schema.Array(Message) });
+const Asked = Schema.Struct({
+  messages: Schema.Array(Message),
+  thread: Schema.optionalKey(
+    Schema.Struct({ previous_message_id: Schema.optionalKey(Schema.String) }),
+  ),
+});
 
 const askedOf = Schema.decodeUnknownOption(Schema.fromJsonString(Asked));
 
@@ -27,11 +33,11 @@ const frame = (type: string, data: Readonly<Record<string, Wire>>) =>
 
 const USAGE = { input_tokens: 1, output_tokens: 1 };
 
-const message = (block: Wire, delta: Wire, stop: string) =>
+const message = (id: string, block: Wire, delta: Wire, stop: string) =>
   [
     frame("message_start", {
       message: {
-        id: "msg_scripted",
+        id,
         type: "message",
         role: "assistant",
         model: "claude-haiku-4-5",
@@ -46,12 +52,13 @@ const message = (block: Wire, delta: Wire, stop: string) =>
     frame("message_stop", {}),
   ].join("");
 
-const said = (text: string) =>
-  message({ type: "text", text: "" }, { type: "text_delta", text }, "end_turn");
+const said = (id: string, text: string) =>
+  message(id, { type: "text", text: "" }, { type: "text_delta", text }, "end_turn");
 
 const called = (id: string, name: string, input: string) =>
   message(
-    { type: "tool_use", id, name, input: {} },
+    id,
+    { type: "tool_use", id: `tool_${id}`, name, input: {} },
     { type: "input_json_delta", partial_json: input },
     "tool_use",
   );
@@ -81,29 +88,52 @@ const release = (path: string) => {
   return new Response(null, { status: 204 });
 };
 
-let calls = 0;
+type Turn = { readonly text: string; readonly round: number };
 
-const CALL = /^call (?<tool>\S+) (?<input>\{.*\})$/mu;
+const turns = new Map<string, Turn>();
+
+let answers = 0;
+
+const CALL = /^call (?<tool>\S+) (?<input>\{.*\})$/gmu;
 
 const HOLD = /^hold (?<id>\S+)$/mu;
 
-const answer = async (text: string) => {
+const turnOf = ({ messages, thread }: typeof Asked.Type) => {
+  const text = textOf(messages.findLast((each) => each.role === "user")?.content ?? "");
+
+  const before = turns.get(thread?.previous_message_id ?? "");
+
+  return text === "" && before !== undefined
+    ? ({ text: before.text, round: before.round + 1 } satisfies Turn)
+    : ({ text, round: 0 } satisfies Turn);
+};
+
+const answer = async (turn: Turn) => {
+  const { text, round } = turn;
+
   const waiting = HOLD.exec(text)?.groups?.["id"];
 
   if (waiting !== undefined) {
     await hold(`/release/${waiting}`);
   }
 
-  const call = CALL.exec(text)?.groups;
+  answers += 1;
+
+  const id = `msg_${answers}`;
+
+  turns.set(id, turn);
+
+  const call = [...text.matchAll(CALL)][round]?.groups;
 
   if (call !== undefined) {
-    calls += 1;
-
-    return called(`toolu_${calls}`, call["tool"] ?? "", call["input"] ?? "{}");
+    return called(id, call["tool"] ?? "", call["input"] ?? "{}");
   }
 
   return said(
-    text === "" ? "Answer: after the call" : `Answer: ${text.trim().split("\n").at(-1) ?? ""}`,
+    id,
+    round > 0 || text === ""
+      ? "Answer: after the call"
+      : `Answer: ${text.trim().split("\n").at(-1) ?? ""}`,
   );
 };
 
@@ -135,14 +165,14 @@ export const scripted = async (call: Call) => {
   }
 
   if (url.host !== MODEL_HOST) {
-    return passed(call);
+    return (await github(call)) ?? passed(call);
   }
 
   const asked = Option.getOrThrow(askedOf(new TextDecoder().decode(call.body)));
 
-  const text = textOf(asked.messages.findLast((each) => each.role === "user")?.content ?? "");
+  const turn = turnOf(asked);
 
-  return /^fail$/mu.test(text)
+  return turn.round === 0 && /^fail$/mu.test(turn.text)
     ? Response.json(REFUSED, { status: 400 })
-    : new Response(await answer(text), { headers: { "content-type": "text/event-stream" } });
+    : new Response(await answer(turn), { headers: { "content-type": "text/event-stream" } });
 };
