@@ -122,6 +122,27 @@ export const BoxSqlResult = Schema.Struct({
 
 export type BoxSqlResult = typeof BoxSqlResult.Type;
 
+export type BoxCall = {
+  readonly name: string;
+  readonly description: string;
+  readonly input: Readonly<Record<string, Schema.MutableJson>>;
+};
+
+export type BoxCaller =
+  | { readonly kind: "page" }
+  | {
+      readonly kind: "captain" | "session" | "subagent";
+      readonly session: string;
+      readonly repo: string;
+    };
+
+export const BoxCallBody = Schema.Struct({
+  call: Schema.String.check(Schema.isNonEmpty(), Schema.isMaxLength(48)),
+  input: Schema.optional(Schema.Record(Schema.String, Schema.MutableJson)),
+});
+
+export type BoxCallBody = typeof BoxCallBody.Type;
+
 export const BoxStatus = Schema.Struct({
   id: Schema.String,
   running: Schema.Boolean,

@@ -182,6 +182,7 @@ const MAIN = [
   "command",
   "path",
   "sql",
+  "call",
   "url",
   "target",
   "pattern",
@@ -242,7 +243,9 @@ const mainOf = (name: string | undefined, args: Arguments) => {
 
   const box = argOf(args, "box");
 
-  return key === "sql" && box !== "" ? `${argOf(args, key)} · ${box}` : argOf(args, key);
+  return (key === "sql" || key === "call") && box !== ""
+    ? `${argOf(args, key)} · ${box}`
+    : argOf(args, key);
 };
 
 const PATCH_CHARS = 100_000;

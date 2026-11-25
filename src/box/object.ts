@@ -2,9 +2,17 @@ import { DurableObject } from "cloudflare:workers";
 import { ContainerBackend, withWorkspaceContainer } from "@cloudflare/computer/backends/container";
 import { Option, Schema } from "effect";
 import { OWNER } from "../home/object.ts";
-import { BoxExecBody, BoxFetchBody, BoxServeBody, BoxSqlBody } from "../protocol/box.ts";
+import {
+  BoxCallBody,
+  BoxExecBody,
+  BoxFetchBody,
+  BoxServeBody,
+  BoxSqlBody,
+} from "../protocol/box.ts";
 import type {
   BoxAppLink,
+  BoxCall,
+  BoxCaller,
   BoxExecResult,
   BoxFetchResult,
   BoxServeResult,
@@ -38,7 +46,8 @@ import {
 } from "../session/preview.ts";
 import { ROOT } from "../session/root.ts";
 import { openWorkspace, UNSYNCED } from "../session/workspace.ts";
-import { APP_INDEX, appFile, appResponse, BOX_SQL_PATH } from "./app.ts";
+import { APP_INDEX, appFile, appResponse, BOX_CALL_PATH, BOX_SQL_PATH } from "./app.ts";
+import { CALL_DEADLINE, listCalls, readApi, runCall } from "./calls.ts";
 import { arm, comeBack, IDLE_MS, losesFiles, navigates, shared } from "./idle.ts";
 
 export { IDLE_MS };
@@ -82,6 +91,8 @@ const serveBodyOf = Schema.decodeUnknownOption(Schema.fromJsonString(BoxServeBod
 const fetchBodyOf = Schema.decodeUnknownOption(Schema.fromJsonString(BoxFetchBody));
 
 const sqlBodyOf = Schema.decodeUnknownOption(Schema.fromJsonString(BoxSqlBody));
+
+const callBodyOf = Schema.decodeUnknownOption(Schema.fromJsonString(BoxCallBody));
 
 const tableRowOf = Schema.decodeUnknownOption(Schema.Struct({ name: Schema.String }));
 
@@ -161,6 +172,8 @@ export class Box extends withWorkspaceContainer(class extends DurableObject<Env>
   #busy = 0;
 
   #asleep = false;
+
+  #listed = Option.none<{ readonly source: string; readonly calls: ReadonlyArray<BoxCall> }>();
 
   #restarting = new Map<number, Promise<BoxServeResult>>();
 
@@ -401,6 +414,74 @@ export class Box extends withWorkspaceContainer(class extends DurableObject<Env>
         error: error instanceof Error ? error.message : String(error),
       } as const;
     }
+  }
+
+  async #api(deadline: number) {
+    const read = await readApi(this.#workspace.fs);
+
+    if (this.#gone()) {
+      return { ok: false, error: DELETED } as const;
+    }
+
+    if (!read.ok) {
+      return read;
+    }
+
+    const api = {
+      loader: this.env.LOADER,
+      box: this.ctx.id.toString(),
+      source: read.source,
+      deadline,
+    };
+
+    const known = Option.filter(this.#listed, ({ source }) => source === api.source);
+
+    if (Option.isSome(known)) {
+      return { ok: true, api, calls: known.value.calls } as const;
+    }
+
+    const listed = await listCalls(api);
+
+    if (this.#gone()) {
+      return { ok: false, error: DELETED } as const;
+    }
+
+    if (!listed.ok) {
+      return listed;
+    }
+
+    this.#listed = Option.some({ source: api.source, calls: listed.calls });
+
+    return { ok: true, api, calls: listed.calls } as const;
+  }
+
+  async listing() {
+    if (this.#gone()) {
+      return { ok: false, error: DELETED } as const;
+    }
+
+    const found = await this.#api(CALL_DEADLINE);
+
+    return found.ok ? ({ ok: true, calls: found.calls } as const) : found;
+  }
+
+  async call(body: BoxCallBody, caller: BoxCaller, deadline = CALL_DEADLINE) {
+    if (this.#gone()) {
+      return { ok: false, error: DELETED } as const;
+    }
+
+    const found = await this.#api(deadline);
+
+    if (!found.ok) {
+      return found;
+    }
+
+    const answer = await runCall(found.api, found.calls, body, caller, {
+      query: (sql, params) => this.querySql(sql, params),
+      atomic: (work) => this.ctx.storage.transactionSync(work),
+    });
+
+    return this.#gone() ? ({ ok: false, error: DELETED } as const) : answer;
   }
 
   async exec(command: string, cwd?: string) {
@@ -903,7 +984,29 @@ export class Box extends withWorkspaceContainer(class extends DurableObject<Env>
     return answer.ok ? Response.json(answer.result) : refuse(answer.error, 400);
   }
 
-  async #appSql(request: Request, url: URL) {
+  async #pageCall(request: Request) {
+    const body = callBodyOf(await request.text());
+
+    if (this.#gone()) {
+      return refuse(DELETED, DELETED_STATUS);
+    }
+
+    if (Option.isNone(body)) {
+      return refuse("Invalid call body.", 400);
+    }
+
+    const answer = await this.call(body.value, { kind: "page" });
+
+    if (this.#gone()) {
+      return refuse(DELETED, DELETED_STATUS);
+    }
+
+    return answer.ok
+      ? new Response(answer.output, { headers: { "Content-Type": "application/json" } })
+      : refuse(answer.error, 400);
+  }
+
+  async #fromApp(request: Request, url: URL, answer: () => Promise<Response>) {
     if (request.method !== "POST") {
       return refuse("Method not allowed.", 405);
     }
@@ -912,7 +1015,7 @@ export class Box extends withWorkspaceContainer(class extends DurableObject<Env>
       return refuse("Only this Box's own app can query it.", 403);
     }
 
-    return this.#sql(request);
+    return answer();
   }
 
   #serving(port: number) {
@@ -1000,7 +1103,11 @@ export class Box extends withWorkspaceContainer(class extends DurableObject<Env>
 
     if (admission.target === APP_TARGET) {
       if (url.pathname === BOX_SQL_PATH) {
-        return this.#appSql(request, url);
+        return this.#fromApp(request, url, async () => this.#sql(request));
+      }
+
+      if (url.pathname === BOX_CALL_PATH) {
+        return this.#fromApp(request, url, async () => this.#pageCall(request));
       }
 
       const response = await appResponse(this.#workspace.fs, request, url.pathname);

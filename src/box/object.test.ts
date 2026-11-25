@@ -27,6 +27,8 @@ import { BOX_INTERNAL_PREFIX, IDLE_MS } from "./object.ts";
 
 const ORIGIN = "https://raiden.test";
 
+const callerOf = () => ({ kind: "session", session: "session-1" }) as const;
+
 const boxOf = Schema.decodeUnknownOption(BoxRow);
 
 const linkOf = Schema.decodeUnknownOption(Schema.Struct({ url: Schema.String }));
@@ -956,7 +958,7 @@ describe("Box DO", () => {
 
     expect((await listBoxes()).some((each) => each.id === created.id)).toBe(false);
 
-    const host = createBoxesHost(() => repo, env);
+    const host = createBoxesHost(() => repo, env, callerOf);
 
     expect(await host.sql(created.name, "SELECT * FROM notes", [])).toStrictEqual({
       ok: false,
@@ -971,6 +973,10 @@ describe("Box DO", () => {
       detail: `Box ${created.name} not found in this project.`,
     });
     expect(await host.fetch(created.name, { port: 5173, path: "/" })).toStrictEqual({
+      ok: false,
+      error: `Box ${created.name} not found in this project.`,
+    });
+    expect(await host.call(created.name, { call: "read" })).toStrictEqual({
       ok: false,
       error: `Box ${created.name} not found in this project.`,
     });
@@ -1468,9 +1474,9 @@ const read = async (
 };
 
 const agentIn = (repo: string) => {
-  const host = createBoxesHost(() => repo, env);
+  const host = createBoxesHost(() => repo, env, callerOf);
 
-  const [list, create, exec, serve, fetch, sql] = createBoxTools(host);
+  const [list, create, exec, serve, fetch, sql, call] = createBoxTools(host);
 
   return {
     section: async () => createBoxesSection(host).render(),
@@ -1483,6 +1489,7 @@ const agentIn = (repo: string) => {
       box_serve: await read(serve.execute({ box, command: "npx serve" })),
       box_fetch: await read(fetch.execute({ box, port: 5173, path: "/" })),
       box_sql: await read(sql.execute({ box, sql: "SELECT body FROM notes" })),
+      box_call: await read(call.execute({ box, call: "read" })),
     }),
   };
 };
@@ -1490,7 +1497,13 @@ const agentIn = (repo: string) => {
 const unreachable = (ref: string) => {
   const refused = { text: `Box ${ref} not found in this project.`, isError: true };
 
-  return { box_exec: refused, box_serve: refused, box_fetch: refused, box_sql: refused };
+  return {
+    box_exec: refused,
+    box_serve: refused,
+    box_fetch: refused,
+    box_sql: refused,
+    box_call: refused,
+  };
 };
 
 const REACHED = {
@@ -1501,6 +1514,7 @@ const REACHED = {
     text: `rowsRead=1 rowsWritten=0\n${JSON.stringify([{ body: "seen" }], null, 2)}`,
     isError: false,
   },
+  box_call: { text: JSON.stringify([{ body: "seen" }]), isError: false },
 };
 
 const seedNotes = async (id: string) => {
@@ -1508,10 +1522,16 @@ const seedNotes = async (id: string) => {
 
   expect((await stub.querySql("CREATE TABLE notes (body TEXT)")).ok).toBe(true);
   expect((await stub.querySql("INSERT INTO notes VALUES ('seen')")).ok).toBe(true);
+
+  await seedFiles(id, {
+    [`${ROOT}/api.js`]: `export const calls = {
+      read: { description: "Read notes.", run: (_, { sql }) => sql("SELECT body FROM notes") },
+    };`,
+  });
 };
 
 describe("a Box and other projects", () => {
-  it("hides an unshared Box from another project in all six tools", async () => {
+  it("hides an unshared Box from another project in all seven tools", async () => {
     const box = await createBox("acme/hidden-one", "mistakes");
 
     await seedNotes(box.id);
@@ -1583,7 +1603,7 @@ describe("a Box and other projects", () => {
   it("lets an agent create a Box with a guide, and never with projects", async () => {
     const one = agentIn("acme/guide-one");
 
-    const [, create] = createBoxTools(createBoxesHost(() => "acme/guide-one", env));
+    const [, create] = createBoxTools(createBoxesHost(() => "acme/guide-one", env, callerOf));
 
     expect(create.parameters.additionalProperties).toBe(false);
     expect(Object.keys(create.parameters.properties)).not.toContain("projects");
@@ -1711,11 +1731,11 @@ describe("the project_boxes section", () => {
   it("describes Boxes as owned by or shared with the project, and creates in this project only", async () => {
     await createBox("acme/wording-one", "board");
 
-    const tools = createBoxTools(createBoxesHost(() => "acme/wording-one", env));
+    const tools = createBoxTools(createBoxesHost(() => "acme/wording-one", env, callerOf));
 
-    const [list, create, exec, serve, fetch, sql] = tools;
+    const [list, create, exec, serve, fetch, sql, call] = tools;
 
-    for (const tool of [list, exec, serve, fetch, sql]) {
+    for (const tool of [list, exec, serve, fetch, sql, call]) {
       expect(tool.description).toContain("owned by or shared with this project");
       expect(tool.description).not.toContain("on this repo");
     }
