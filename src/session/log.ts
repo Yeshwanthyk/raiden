@@ -43,6 +43,18 @@ export const openLog = (sql: SqlStorage) => {
         .toArray()
         .flatMap((raw) => Option.toArray(eventRowOf(raw)))
         .toReversed() satisfies ReadonlyArray<SessionEvent>,
+    asked: () =>
+      sql
+        .exec("SELECT data FROM events WHERE kind IN ('created', 'submitted') ORDER BY seq DESC")
+        .toArray()
+        .flatMap((raw) => Option.toArray(rowOf(raw)))
+        .flatMap(({ data }) =>
+          Event.guards.submitted(data)
+            ? [data.operationId]
+            : Event.guards.created(data) && data.prompt !== undefined
+              ? [data.prompt.operationId]
+              : [],
+        ) satisfies ReadonlyArray<string>,
     append: (events: ReadonlyArray<Event>, src: string, op?: string) => {
       const at = Date.now();
 

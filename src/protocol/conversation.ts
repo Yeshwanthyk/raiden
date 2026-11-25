@@ -1,5 +1,5 @@
 import { Option, Predicate, Schema } from "effect";
-import type { ConversationWatch } from "@earendil-works/pi-durable";
+import type { ConversationWatch, EntryRecord } from "@earendil-works/pi-durable";
 import { readFiles } from "../files/media.ts";
 import type { Tile } from "../files/media.ts";
 import type { View } from "./session.ts";
@@ -56,6 +56,8 @@ const Conversation = Schema.Struct({
   entries: Schema.Array(Entry),
   docs: Schema.Struct({ "pi.live": Schema.optional(Live) }),
 });
+
+const entryOf = Schema.decodeUnknownOption(Entry);
 
 const conversationOf = Schema.decodeUnknownOption(Conversation);
 
@@ -123,6 +125,15 @@ const textOf = (content: typeof Content.Type) =>
     : content
         .flatMap((part) => (part.type === "text" && part.text !== undefined ? [part.text] : []))
         .join("");
+
+export const saidIn = (entry: EntryRecord) =>
+  Option.flatMap(entryOf(entry), ({ model = [] }) => {
+    const { text, tiles } = readFiles(model.map((message) => textOf(message.content)).join(""));
+
+    return text === "" && tiles.length === 0
+      ? Option.none()
+      : Option.some({ at: model[0]?.timestamp ?? 0, text, files: tiles });
+  });
 
 const partsOf = (content: typeof Content.Type) => (Predicate.isString(content) ? [] : content);
 

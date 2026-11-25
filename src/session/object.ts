@@ -17,6 +17,8 @@ import { userInput } from "../files/fit.ts";
 import {
   callFile,
   copyFiles,
+  copyListed,
+  missingFile,
   originals,
   readFile,
   saveCapture,
@@ -25,7 +27,7 @@ import {
 import { branchOf, wordsDigest } from "../github/proxy.ts";
 import type { Answered } from "../github/pull.ts";
 import { OWNER } from "../home/object.ts";
-import { fromOwner, PARENT_TAG, SHIP_TAG, transcript } from "../protocol/conversation.ts";
+import { fromOwner, PARENT_TAG, saidIn, SHIP_TAG, transcript } from "../protocol/conversation.ts";
 import type { Transcript } from "../protocol/conversation.ts";
 import { SessionKind } from "../protocol/home.ts";
 import {
@@ -82,7 +84,9 @@ import type { SkillHost } from "./skills.ts";
 import { createBoxesHost, createBoxesSection, createBoxTools } from "./boxes.ts";
 import { createSubagentTools, kindOf, nounOf } from "./subagents.ts";
 import { createMcpTools } from "./mcp.ts";
-import type { Spawned, SubagentSummary } from "./subagents.ts";
+import type { Delivery, Spawned, SubagentSummary } from "./subagents.ts";
+import { brief, REPORT, SPAWN, spokenByOwner } from "./words.ts";
+import type { Said } from "./words.ts";
 import { createWorkspaceTools, openWorkspace, UNSYNCED } from "./workspace.ts";
 import { runnerBox } from "./runner.ts";
 
@@ -93,17 +97,15 @@ const PREAMBLE =
 
 const CREW = {
   captain:
-    "You are this project's Captain. With subagent_spawn, start a Thread (kind thread) for each workstream, which can spawn its own subagents, or a Subagent (kind subagent) for a focused scout or worker task; each works on its own branch and reports back automatically when done.",
+    "You are this project's Captain. With subagent_spawn, start a Thread (kind thread) for each workstream, which can spawn its own subagents, or a Subagent (kind subagent) for a focused scout or worker task; each works on its own branch and reports back automatically when done. Brief each with the goal, scope, what to leave alone, code to copy from, and the proof you expect. raiden attaches the owner's own messages: add to them, never restate them, and never narrow the owner's scope.",
   session:
-    "You can also spawn parallel subagents on isolated branches with subagent_spawn when a task splits cleanly; they report back automatically when done.",
+    "You can also spawn parallel subagents on isolated branches with subagent_spawn when a task splits cleanly; they report back automatically when done. When your brief carries the owner's own messages, they win over its other wording.",
   subagent:
     "You are a subagent: you cannot spawn further children, and your final reply is reported back to the session that spawned you.",
 } as const satisfies Record<SessionKind, string>;
 
 const TITLE_PROMPT =
   "You name things for a list. Reply with a title of two to six words for the text the user sends: what it is about, in sentence case, with no quotes and no final period. Reply with the title alone.";
-
-const SPAWN = "spawn:";
 
 const TITLE_CHARS = 60;
 
@@ -459,6 +461,13 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
         for (const [index, task] of tasks.entries()) {
           const childId = await childIdOf(parentId, callId, index);
 
+          const sent = await this.enclose(childId, task.prompt, task.words, task.files);
+
+          if (!sent.ok) {
+            results.push({ ok: false, title: task.title, reason: sent.detail });
+            continue;
+          }
+
           const answer = await env.Home.getByName(OWNER).spawnChild(
             parentId,
             childId,
@@ -467,6 +476,7 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
             task.prompt,
             task.kind,
             task.model ?? own,
+            { text: sent.text, files: sent.files },
           );
 
           results.push({ ...answer, title: task.title });
@@ -484,14 +494,18 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
 
         return env.Session.getByName(childId).summary(meta.title ?? meta.prompt);
       },
-      send: async (childId, message, key) => {
+      send: async (childId, { message, delivery, words, files }, key) => {
         const meta = await env.Home.getByName(OWNER).childMeta(this.ctx.id.name ?? "", childId);
 
         if (meta === null) {
           return { ok: false, detail: `No direct child found with id ${childId}.` };
         }
 
-        return env.Session.getByName(childId).deliver(message, key);
+        const sent = await this.enclose(childId, message, words, files);
+
+        return sent.ok
+          ? env.Session.getByName(childId).deliver(sent.text, key, delivery, sent.files)
+          : sent;
       },
       cancel: async (childId) => {
         const meta = await env.Home.getByName(OWNER).childMeta(this.ctx.id.name ?? "", childId);
@@ -1229,8 +1243,69 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
     } satisfies SubagentSummary;
   }
 
-  async deliver(text: string, key: string) {
+  async #said(words: number) {
+    const keys = this.#log.asked().filter((key) => spokenByOwner(key));
+
+    const conversation = await this.#harness.conversation(ROOT_SESSION);
+
+    return conversation.commit(async (tx) => {
+      const said: Array<Said> = [];
+
+      for (const key of keys) {
+        if (said.length >= words) {
+          break;
+        }
+
+        const submission = await tx.submissionByRequest(conversation.id, key);
+
+        const entry =
+          submission?.type === "input" && submission.entry !== undefined
+            ? await tx.entry(submission.entry)
+            : undefined;
+
+        said.unshift(...(entry === undefined ? [] : Option.toArray(saidIn(entry))));
+      }
+
+      return said;
+    }, BACKGROUND_CONTEXT);
+  }
+
+  async enclose(childId: string, text: string, words: number, files: ReadonlyArray<string>) {
     await this.#lifecycle.start();
+
+    const id = this.ctx.id.name ?? "";
+
+    const missing = await missingFile(this.env.FILES, id, files);
+
+    if (missing !== undefined) {
+      return { ok: false, detail: `File ${missing} isn't in this chat.` } as const;
+    }
+
+    const sent = brief(text, words === 0 ? [] : await this.#said(words), files);
+
+    await copyListed(this.env.FILES, id, childId, sent.files);
+
+    return { ok: true, ...sent } as const;
+  }
+
+  async deliver(
+    text: string,
+    key: string,
+    delivery: Delivery = "steer",
+    files: ReadonlyArray<string> = [],
+  ) {
+    await this.#lifecycle.start();
+
+    const found =
+      files.length === 0 ? [] : await originals(this.env.FILES, this.ctx.id.name ?? "", files);
+
+    if (found === undefined) {
+      return { ok: false, detail: "A file isn't in the child's session." };
+    }
+
+    const asked = fromParent(text);
+
+    const input = found.length === 0 ? asked : await userInput(asked, found, this.#images);
 
     const decision = this.#decide(Command.cases.submit.make({ key }));
 
@@ -1247,7 +1322,10 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
 
     const submitted = await this.#harness
       .session()
-      .submit(fromParent(text), { operationId: key })
+      .submit(input, {
+        operationId: key,
+        whenBusy: delivery === "steer" ? "steer" : "followUp",
+      })
       .finally(() => this.#follow(key));
 
     return {
@@ -1281,7 +1359,7 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
       return { accepted: false };
     }
 
-    const key = `subagent-report:${childId}:${opId}`;
+    const key = `${REPORT}${childId}:${opId}`;
 
     const label = meta.title ?? meta.prompt;
 
@@ -1308,10 +1386,16 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
     return { accepted: submitted.accepted };
   }
 
-  async #notifyParent(operationId: string) {
+  async #notifyParent(operationId: string, unended: ReadonlyArray<string>) {
     const parent = this.#parent();
 
     if (parent === null) {
+      return;
+    }
+
+    const pending = new Set((await this.#harness.pending()).map((each) => each.operationId));
+
+    if (unended.some((each) => !pending.has(each))) {
       return;
     }
 
@@ -1377,7 +1461,11 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
     this.#publish();
 
     if (this.#parent() !== null) {
-      this.ctx.waitUntil(this.#notifyParent(operationId));
+      const phase = this.#log.state().phase;
+
+      const unended = Phase.guards.ready(phase) ? phase.turns : [];
+
+      this.ctx.waitUntil(this.#notifyParent(operationId, unended));
     }
   }
 

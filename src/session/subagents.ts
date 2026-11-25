@@ -1,9 +1,11 @@
 import type { ToolRegistration } from "@earendil-works/pi-durable";
 import { Option, Schema } from "effect";
+import { FILE, MAX_FILES } from "../files/media.ts";
 import type { Row, SessionKind } from "../protocol/home.ts";
 import { firstLine } from "../protocol/list.ts";
 import { modelNamed, MODELS } from "../providers/contract.ts";
 import type { ModelChoice } from "../providers/contract.ts";
+import { SEND } from "./words.ts";
 
 export type SubagentSummary = {
   readonly id: string;
@@ -23,29 +25,42 @@ export type Spawned =
     }
   | { readonly ok: false; readonly title: string; readonly reason: string };
 
+const Delivery = Schema.Literals(["steer", "queue"]);
+
+export type Delivery = typeof Delivery.Type;
+
+type Enclosed = {
+  readonly words: number;
+  readonly files: ReadonlyArray<string>;
+};
+
 export type SubagentHost = {
   readonly isSubagent: () => boolean;
   readonly isCaptain: () => boolean;
   readonly spawn: (
     callId: string,
-    tasks: ReadonlyArray<{
-      readonly title: string;
-      readonly prompt: string;
-      readonly kind: SpawnKind;
-      readonly model: ModelChoice | undefined;
-    }>,
+    tasks: ReadonlyArray<
+      Enclosed & {
+        readonly title: string;
+        readonly prompt: string;
+        readonly kind: SpawnKind;
+        readonly model: ModelChoice | undefined;
+      }
+    >,
   ) => Promise<ReadonlyArray<Spawned>>;
   readonly children: () => Promise<ReadonlyArray<Row>>;
   readonly inspect: (childId: string) => Promise<SubagentSummary | null>;
   readonly send: (
     childId: string,
-    message: string,
+    message: Enclosed & { readonly message: string; readonly delivery: Delivery },
     key: string,
   ) => Promise<{ readonly ok: boolean; readonly detail: string }>;
   readonly cancel: (childId: string) => Promise<{ readonly ok: boolean; readonly detail: string }>;
 };
 
 const MAX_BATCH = 8;
+
+const MAX_WORDS = 20;
 
 const text = (value: string) => ({
   output: [{ type: "text" as const, text: value }],
@@ -80,11 +95,23 @@ const KIND = {
 
 const ModelName = Schema.String.check(Schema.isMaxLength(160));
 
+const WORDS = { session: 1, subagent: 0 } as const satisfies Record<SpawnKind, number>;
+
+const Words = Schema.optional(
+  Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: MAX_WORDS })),
+);
+
+const Files = Schema.optional(
+  Schema.Array(Schema.String.check(Schema.isPattern(FILE))).check(Schema.isMaxLength(MAX_FILES)),
+);
+
 const SpawnTask = Schema.Struct({
   title: Schema.String.check(Schema.isMaxLength(80)),
   prompt: Schema.String.check(Schema.isNonEmpty(), Schema.isMaxLength(20_000)),
   kind: Schema.optional(SpawnAs),
   model: Schema.optional(ModelName),
+  words: Words,
+  files: Files,
 });
 
 const SpawnArgs = Schema.Struct({
@@ -92,6 +119,8 @@ const SpawnArgs = Schema.Struct({
   prompt: Schema.optional(Schema.String.check(Schema.isMaxLength(20_000))),
   kind: Schema.optional(SpawnAs),
   model: Schema.optional(ModelName),
+  words: Words,
+  files: Files,
   tasks: Schema.optional(Schema.Array(SpawnTask).check(Schema.isMaxLength(MAX_BATCH))),
 });
 
@@ -102,6 +131,9 @@ const StatusArgs = Schema.Struct({
 const SendArgs = Schema.Struct({
   id: Schema.String.check(Schema.isNonEmpty(), Schema.isMaxLength(64)),
   message: Schema.String.check(Schema.isNonEmpty(), Schema.isMaxLength(20_000)),
+  delivery: Schema.optional(Delivery),
+  words: Words,
+  files: Files,
 });
 
 const CancelArgs = Schema.Struct({
@@ -150,6 +182,8 @@ export const runSpawn = async (
               prompt: params.prompt,
               kind: params.kind,
               model: params.model,
+              words: params.words,
+              files: params.files,
             },
           ]
         : [];
@@ -158,12 +192,18 @@ export const runSpawn = async (
     return failed("Provide either `prompt` or a non-empty `tasks` array.");
   }
 
-  const tasks = list.map((task) => ({
-    title: task.title,
-    prompt: task.prompt,
-    kind: KIND[task.kind ?? params.kind ?? "subagent"],
-    model: modelOf(task.model ?? params.model),
-  }));
+  const tasks = list.map((task) => {
+    const kind = KIND[task.kind ?? params.kind ?? "subagent"];
+
+    return {
+      title: task.title,
+      prompt: task.prompt,
+      kind,
+      model: modelOf(task.model ?? params.model),
+      words: task.words ?? params.words ?? WORDS[kind],
+      files: task.files ?? params.files ?? [],
+    };
+  });
 
   const misnamed = tasks.flatMap(({ model }) => (model.ok ? [] : [model.reason]))[0];
 
@@ -247,7 +287,13 @@ export const runSend = async (
     return failed("Provide `id` and `message`.");
   }
 
-  const result = await host.send(decoded.value.id.trim(), decoded.value.message, `send:${callId}`);
+  const { id, message, delivery = "steer", words = 0, files = [] } = decoded.value;
+
+  const result = await host.send(
+    id.trim(),
+    { message, delivery, words, files },
+    `${SEND}${callId}`,
+  );
 
   return result.ok ? text(result.detail) : failed(result.detail);
 };
@@ -264,11 +310,23 @@ export const runCancel = async (host: SubagentHost, args: Parameters<typeof canc
   return result.ok ? text(result.detail) : failed(result.detail);
 };
 
+const WORDS_PROPERTY = { type: "integer", minimum: 0, maximum: MAX_WORDS } as const;
+
+const WORDS_SPAWN =
+  "How many of the owner's latest messages to attach word for word, with their files; also the default for tasks that set none. By default 1 for a thread, 0 for a subagent.";
+
+const FILES_PROPERTY = {
+  type: "array",
+  items: { type: "string" },
+  maxItems: MAX_FILES,
+  description: "Ids of files in this session to send along.",
+} as const;
+
 export const createSubagentTools = (host: SubagentHost) => {
   const spawnTool: ToolRegistration = {
     name: "subagent_spawn",
     description:
-      "Spawn one or more child sessions on isolated branches of this repository: kind subagent (default) for a focused scout or worker task, or kind thread, which only a Captain can spawn, for a workstream that can spawn its own subagents. They run asynchronously and automatically wake you with their report when they finish — do not poll in a loop.",
+      "Spawn one or more child sessions on isolated branches of this repository: kind subagent (default) for a focused scout or worker task, or kind thread, which only a Captain can spawn, for a workstream that can spawn its own subagents. A child knows only its prompt and the owner's messages you attach with words. They run asynchronously and automatically wake you with their report when they finish — do not poll in a loop.",
     parameters: {
       type: "object",
       properties: {
@@ -277,6 +335,8 @@ export const createSubagentTools = (host: SubagentHost) => {
           type: "string",
           description: "Self-contained instructions for a single child.",
         },
+        words: { ...WORDS_PROPERTY, description: WORDS_SPAWN },
+        files: FILES_PROPERTY,
         kind: {
           type: "string",
           enum: SpawnAs.literals,
@@ -298,6 +358,8 @@ export const createSubagentTools = (host: SubagentHost) => {
               prompt: { type: "string" },
               kind: { type: "string", enum: SpawnAs.literals },
               model: { type: "string", enum: MODEL_NAMES },
+              words: { ...WORDS_PROPERTY, description: "Overrides the call's words." },
+              files: FILES_PROPERTY,
             },
             required: ["title", "prompt"],
             additionalProperties: false,
@@ -330,12 +392,24 @@ export const createSubagentTools = (host: SubagentHost) => {
 
   const sendTool: ToolRegistration = {
     name: "subagent_send",
-    description: "Send a follow-up or steering message to a direct child thread or subagent.",
+    description:
+      "Message a direct child. It joins the child's running turn at the next step, or starts one. queue waits for the turn to end. Also restarts a finished child.",
     parameters: {
       type: "object",
       properties: {
         id: { type: "string", description: "Direct child id." },
         message: { type: "string", description: "Follow-up or steering instruction." },
+        delivery: {
+          type: "string",
+          enum: Delivery.literals,
+          description: "steer (default) joins the running turn; queue waits for it to end.",
+        },
+        words: {
+          ...WORDS_PROPERTY,
+          description:
+            "How many of the owner's latest messages to attach word for word; 0 by default.",
+        },
+        files: FILES_PROPERTY,
       },
       required: ["id", "message"],
       additionalProperties: false,

@@ -12,9 +12,13 @@ const makeHost = (tier: SessionKind = "session", refusing = "") => {
     readonly prompt: string;
     readonly kind: SpawnKind;
     readonly model: ModelChoice | undefined;
+    readonly words: number;
+    readonly files: ReadonlyArray<string>;
   }> = [];
 
-  const sent: Array<{ readonly id: string; readonly message: string; readonly key: string }> = [];
+  const sent: Array<
+    { readonly id: string; readonly key: string } & Parameters<SubagentHost["send"]>[1]
+  > = [];
 
   const cancelled: Array<string> = [];
 
@@ -56,7 +60,7 @@ const makeHost = (tier: SessionKind = "session", refusing = "") => {
         : { id: found.id, title: found.title, state: "settled", excerpt: "Done!" };
     },
     send: async (id, message, key) => {
-      sent.push({ id, message, key });
+      sent.push({ id, ...message, key });
 
       return { ok: true, detail: `Sent to ${id}.` };
     },
@@ -108,6 +112,75 @@ describe("subagent tools", () => {
 
     expect(stopped.isError).toBe(false);
     expect(cancelled).toEqual(["sub_1"]);
+  });
+
+  it("attaches the owner's latest message to a Thread, and to a Subagent only when asked", async () => {
+    const { host, spawned } = makeHost("captain");
+
+    const file = "a".repeat(32);
+
+    await runSpawn(
+      host,
+      {
+        tasks: [
+          { title: "Thread", prompt: "Own it", kind: "thread" },
+          { title: "Subagent", prompt: "Look" },
+          { title: "Asked", prompt: "Look", words: 3, files: [file] },
+          { title: "None", prompt: "Own it", kind: "thread", words: 0 },
+        ],
+      },
+      "call_w",
+    );
+    await runSpawn(host, { title: "Single", prompt: "Go", words: 2, files: [file] }, "call_x");
+
+    expect(spawned.map(({ title, words, files }) => ({ title, words, files }))).toStrictEqual([
+      { title: "Thread", words: 1, files: [] },
+      { title: "Subagent", words: 0, files: [] },
+      { title: "Asked", words: 3, files: [file] },
+      { title: "None", words: 0, files: [] },
+      { title: "Single", words: 2, files: [file] },
+    ]);
+  });
+
+  it("joins the running turn unless the message is told to queue", async () => {
+    const { host, sent } = makeHost("captain");
+
+    const file = "b".repeat(32);
+
+    await runSend(host, { id: "sub_0", message: "Now" }, "call_1");
+    await runSend(
+      host,
+      { id: "sub_0", message: "Later", delivery: "queue", words: 1, files: [file] },
+      "call_2",
+    );
+
+    expect(sent).toStrictEqual([
+      { id: "sub_0", message: "Now", delivery: "steer", words: 0, files: [], key: "send:call_1" },
+      {
+        id: "sub_0",
+        message: "Later",
+        delivery: "queue",
+        words: 1,
+        files: [file],
+        key: "send:call_2",
+      },
+    ]);
+  });
+
+  it.each([
+    ["too many words", { words: 21 }],
+    ["part of a message", { words: 1.5 }],
+    ["too many files", { files: Array.from({ length: 5 }, () => "a".repeat(32)) }],
+    ["a path for a file", { files: ["../other/secret"] }],
+  ])("refuses %s", async (_, extra) => {
+    const { host, spawned, sent } = makeHost("captain");
+
+    const started = await runSpawn(host, { title: "T", prompt: "Go", ...extra }, "call_1");
+
+    const told = await runSend(host, { id: "sub_0", message: "Go", ...extra }, "call_2");
+
+    expect([started.isError, told.isError]).toStrictEqual([true, true]);
+    expect([spawned, sent]).toStrictEqual([[], []]);
   });
 
   it("gives each child its own model, the call's model, or none", async () => {
