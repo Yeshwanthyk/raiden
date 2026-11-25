@@ -344,7 +344,7 @@ export class Home extends DurableObject<Env> {
       .flatMap((raw) => Option.toArray(boxRowOf(raw)));
   }
 
-  #boxById(id: string) {
+  boxById(id: string) {
     const [found] = this.ctx.storage.sql
       .exec(`${BOXES} WHERE id = ?`, id)
       .toArray()
@@ -424,7 +424,7 @@ export class Home extends DurableObject<Env> {
   }
 
   #updateBox(id: string, input: UpdateBoxBody) {
-    const current = this.#boxById(id);
+    const current = this.boxById(id);
 
     if (current === undefined) {
       return null;
@@ -477,7 +477,7 @@ export class Home extends DurableObject<Env> {
   }
 
   async deleteBox(id: string) {
-    if (this.#boxById(id) === undefined) {
+    if (this.boxById(id) === undefined) {
       return { ok: true, deleted: false } as const;
     }
 
@@ -1378,7 +1378,7 @@ export class Home extends DurableObject<Env> {
       const id = boxMatch[1] ?? "";
 
       if (request.method === "GET") {
-        const found = this.#boxById(id);
+        const found = this.boxById(id);
 
         return found === undefined
           ? Response.json({ error: "Box not found." }, { status: 404 })

@@ -21,6 +21,7 @@ import {
   tableQuery,
   TablePills,
   typedRepo,
+  UnsavedNotice,
   updateOf,
 } from "./box-panels.tsx";
 import type { BoxEdits } from "./box-panels.tsx";
@@ -384,6 +385,19 @@ describe("Files and commands panel", () => {
 
     expect(page).toContain("Set one in Settings");
     expect(page).not.toMatch(/<span>Start<\/span>/u);
+  });
+
+  it("says when an idle stop lost files, and is silent otherwise", () => {
+    const status = { id: BOX.id, running: false, servers: [], tables: [] };
+
+    expect(
+      renderToStaticMarkup(<UnsavedNotice status={{ ...status, unsavedFilesLost: true }} />),
+    ).toContain("Unsaved container files were lost on idle stop after pull retries failed.");
+    expect(
+      renderToStaticMarkup(<UnsavedNotice status={{ ...status, unsavedFilesLost: false }} />),
+    ).toBe("");
+    expect(renderToStaticMarkup(<UnsavedNotice status={status} />)).toBe("");
+    expect(renderToStaticMarkup(<UnsavedNotice status={undefined} />)).toBe("");
   });
 });
 

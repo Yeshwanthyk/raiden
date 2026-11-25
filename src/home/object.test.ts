@@ -1013,6 +1013,8 @@ describe("shared Boxes", () => {
 
     expect(held).toMatchObject({ guide: "", projects: ["acme/share-d"] });
     expect(await home().boxByRef("acme/share-b", "mistakes")).toMatchObject({ id: owned.id });
+    expect(await home().boxById(owned.id)).toMatchObject({ id: owned.id, name: "mistakes" });
+    expect(await home().boxById("box_unknown")).toBeUndefined();
     expect((await patchBox(box.id, { projects: ["acme/share-d", "acme/share-e"] })).status).toBe(
       200,
     );
