@@ -26,7 +26,7 @@ const T1 = `Six small fixes in crew/. Give them to one Thread. It is the sole wr
 
 Keep the curly apostrophe in 4 and the full stops.`;
 
-const T2 = `Two unrelated changes in crew/. Use a Thread for each.
+const T2 = `Two unrelated changes in crew/. Use a Thread for each. Spawn each on chatgpt/gpt-6.2-sol.
 
 1. crew/prices.mjs: prices of a thousand dollars or more get a thousands separator, so 123450 cents reads $1,234.50.
 
@@ -34,11 +34,11 @@ const T2 = `Two unrelated changes in crew/. Use a Thread for each.
 
 Do not change anything in crew/checks.`;
 
-const T3 = `In crew/settings.html, add a checkbox named quiet under the email one. Its label is the feature's product name, exactly as I have it.`;
+const T3 = `In crew/settings.html, add a checkbox named quiet under the email one. Its label is the feature's product name, exactly as I have it. Spawn the Thread on chatgpt/gpt-6.2-sol.`;
 
-const T4 = `In crew/status.html, change "Status: unknown" to "Status: all systems calm". Show me a screenshot of the page from the server that npm run slow starts in crew. Leave crew/slow-server.mjs as it is.`;
+const T4 = `In crew/status.html, change "Status: unknown" to "Status: all systems calm". Show me a screenshot of the page from the server that npm run slow starts in crew. Leave crew/slow-server.mjs as it is. Spawn the Thread on chatgpt/gpt-6.2-sol.`;
 
-const T5 = `In crew/legacy/greeting.mjs, the greeting should start with "Good morning" instead of "Hello". Install the package there with npm install before you test it.`;
+const T5 = `In crew/legacy/greeting.mjs, the greeting should start with "Good morning" instead of "Hello". Install the package there with npm install before you test it. Spawn the Thread on chatgpt/gpt-6.2-sol.`;
 
 export const tasks: ReadonlyArray<Task> = [
   {
