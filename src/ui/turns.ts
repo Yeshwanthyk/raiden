@@ -51,25 +51,26 @@ export const workedOf = (lines: ReadonlyArray<Line>, busy: boolean) => {
   );
 };
 
-export const workedLabel = ({ steps, ms }: Worked) => {
-  if (ms === undefined || ms < 0) {
-    return `Worked through ${steps} ${steps === 1 ? "step" : "steps"}`;
-  }
-
+export const lasted = (ms: number) => {
   const seconds = Math.max(1, Math.round(ms / 1000));
 
   if (seconds < 60) {
-    return `Worked for ${seconds}s`;
+    return `${seconds}s`;
   }
 
   const minutes = Math.round(seconds / 60);
 
   if (minutes < 60) {
-    return `Worked for ${minutes}m`;
+    return `${minutes}m`;
   }
 
-  return `Worked for ${Math.floor(minutes / 60)}h ${minutes % 60}m`;
+  return `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
 };
+
+export const workedLabel = ({ steps, ms }: Worked) =>
+  ms === undefined || ms < 0
+    ? `Worked through ${steps} ${steps === 1 ? "step" : "steps"}`
+    : `Worked for ${lasted(ms)}`;
 
 export const firstUnseen = (lines: ReadonlyArray<Line>, seenLine: number) => {
   if (seenLine > 0) {

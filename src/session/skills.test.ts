@@ -144,12 +144,52 @@ describe("skill tool", () => {
     await inCheckout("skills-missing", async (opened) => {
       expect(await loadSkill(hostOf(opened), Option.some({ name: "nope" }))).toMatchObject({
         isError: true,
-        output: [{ text: "There is no skill named nope. Skills: hello, other." }],
+        output: [{ text: "There is no skill named nope. Skills: repo-setup, hello, other." }],
       });
       expect(await loadSkill(hostOf(opened, false), Option.some({ name: "hello" }))).toMatchObject({
         isError: true,
       });
       expect(await loadSkill(hostOf(opened), Option.none())).toMatchObject({ isError: true });
+    });
+  });
+});
+
+describe("the built-in repo-setup skill", () => {
+  it("is listed and loads as text when no skills are synced", async () => {
+    await inCheckout("skills-built-in", async (opened) => {
+      const host = {
+        ...hostOf(opened),
+        context: async () => ({ instructions: "", skills: null }),
+      } satisfies SkillHost;
+
+      const [, , skills] = await render(host);
+
+      expect(skills?.text).toContain("- repo-setup: Create, repair or check");
+
+      const loaded = await loadSkill(host, Option.some({ name: "repo-setup" }));
+
+      expect(loaded.isError).toBe(false);
+      expect(loaded.output.map((part) => part.text).join("")).toContain(".agents/setup");
+    });
+  });
+
+  it("gives way to the owner's skill of the same name", async () => {
+    await inCheckout("skills-own-setup", async (opened) => {
+      const host = {
+        ...hostOf(opened),
+        context: async () => ({
+          instructions: "",
+          skills: { prefix: "none", skills: [{ name: "repo-setup", description: "Mine." }] },
+        }),
+      } satisfies SkillHost;
+
+      const [, , skills] = await render(host);
+
+      expect(skills?.text?.match(/- repo-setup: .*/gu)).toEqual(["- repo-setup: Mine."]);
+      expect(await loadSkill(host, Option.some({ name: "repo-setup" }))).toMatchObject({
+        isError: true,
+        output: [{ text: expect.stringContaining("files of skill repo-setup are missing") }],
+      });
     });
   });
 });

@@ -17,6 +17,7 @@ import { transcript } from "../protocol/conversation.ts";
 import type { Row } from "../protocol/home.ts";
 import { displayName, threadsOf } from "../protocol/list.ts";
 import type { Rows } from "../protocol/list.ts";
+import { SETUP } from "../protocol/session.ts";
 import type { HandedBack } from "../protocol/session.ts";
 import { Ui } from "../session/state.ts";
 import type { ShipAction, ShipStage } from "../session/state.ts";
@@ -37,7 +38,7 @@ import { QueueTray } from "./queue.tsx";
 import { Rail } from "./rail.tsx";
 import type { Panel } from "./rail.tsx";
 import type { PatchSummary } from "./review.ts";
-import { useSandbox } from "./sandbox.tsx";
+import { SetupRow, useSandbox } from "./sandbox.tsx";
 import { markSeen, markSeenLine, seenLine, seenRev, useSessions } from "./sessions.tsx";
 import { runs, StopButton } from "./stop.tsx";
 import type { Picked } from "./tiles.tsx";
@@ -1424,6 +1425,21 @@ export const Chat = ({ session }: { session: string }) => {
         }}
         connection={connection}
         sandbox={sandboxState}
+        setup={
+          sandbox.status?.setup === undefined ? null : (
+            <SetupRow
+              endpoint={endpoint}
+              setup={sandbox.status.setup}
+              running={
+                row !== undefined && Ui.guards.running_command(row.ui) && row.ui.command === SETUP
+                  ? "setup"
+                  : sandboxState
+              }
+              onStatus={sandbox.setStatus}
+              onStop={() => void stop()}
+            />
+          )
+        }
         status={
           <>
             {row === undefined || (pr !== undefined && Ui.guards.pr_open(row.ui)) ? null : (

@@ -52,6 +52,8 @@ import {
   PrAnswer,
   QueueChange,
   SubmitBody,
+  SETUP,
+  Setup,
 } from "../protocol/session.ts";
 import { bridgesOf } from "../providers/bridges.ts";
 import { providers } from "../providers/catalog.ts";
@@ -85,7 +87,7 @@ import { checkoutBox } from "./box.ts";
 import { openCheckout } from "./checkout.ts";
 import type { Legacy } from "./checkout.ts";
 import { Diff } from "./diff.ts";
-import { createExecTools, lockHost, SAVED, SETTLE } from "./exec.ts";
+import { createExecTools, lockHost, PREVIEW_PORT, SAVED, ServeArgs, SETTLE } from "./exec.ts";
 import { openFiles } from "./files.ts";
 import { clone, commit, diff, inspect, push, unshipped } from "./git.ts";
 import { openLegacy } from "./legacy.ts";
@@ -116,6 +118,7 @@ import {
 } from "./preview.ts";
 import { BoxServeBody } from "../protocol/box.ts";
 import type { BoxEvent } from "../protocol/box.ts";
+import { createSetupSection, PREVIEW_SCRIPT } from "./setup.ts";
 import { createSkillSections, createSkillTool } from "./skills.ts";
 import type { SkillHost } from "./skills.ts";
 import { createBoxesHost, createBoxesSection, createBoxTools } from "./boxes.ts";
@@ -370,6 +373,12 @@ const PREVIEW_LINK = /\/preview-link\/(\d{1,5})$/u;
 
 const PREVIEW_STOP = /\/preview-stop\/(\d{1,5})$/u;
 
+const SERVED = "served";
+
+const setupOf = Schema.decodeUnknownOption(Setup);
+
+const servedOf = Schema.decodeUnknownOption(ServeArgs);
+
 const previewStartOf = Schema.decodeUnknownOption(Schema.fromJsonString(BoxServeBody));
 
 const packageJsonOf = Schema.decodeUnknownOption(
@@ -510,6 +519,8 @@ export class Session extends DurableObject<Env> {
   });
 
   #lifecycle = Lifecycle.install(this);
+
+  #setupStop: AbortController | undefined;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -687,6 +698,7 @@ export class Session extends DurableObject<Env> {
             tag: false,
           },
           ...createSkillSections(skills),
+          createSetupSection({ sets: () => this.#sets(), last: () => this.#setup() }),
           createBoxesSection(boxesHost),
           ...(this.#kind() === "subagent" ? [] : [createModelsSection(choosing)]),
         ],
@@ -1821,6 +1833,8 @@ export class Session extends DurableObject<Env> {
             settle: SAVE_MS,
             ready: SERVE_MS,
             words: SAVED,
+            done: (setup) => this.ctx.storage.kv.put(SETUP, setup),
+            kept: (call) => this.ctx.storage.kv.put(SERVED, call),
           }))
         : Option.some({
             description: `Runs a shell command on the user's own machine, the runner ${runner}, in a directory raiden keeps for this session.`,
@@ -3250,6 +3264,12 @@ export class Session extends DurableObject<Env> {
   }
 
   async #detectStart() {
+    const script = await this.#files.fs.stat(`${ROOT}/${PREVIEW_SCRIPT}`).catch(() => undefined);
+
+    if (script !== undefined) {
+      return { command: `./${PREVIEW_SCRIPT}`, port: PREVIEW_PORT };
+    }
+
     const raw = await this.#files
       .read("package.json")
       .then((bytes) => new TextDecoder().decode(bytes))
@@ -3316,13 +3336,19 @@ export class Session extends DurableObject<Env> {
 
     const asked = raw.trim() === "" ? undefined : Option.getOrUndefined(previewStartOf(raw));
 
-    const detected = asked?.command !== undefined ? undefined : await this.#detectStart();
+    const last =
+      asked?.command !== undefined
+        ? undefined
+        : Option.getOrUndefined(servedOf(this.ctx.storage.kv.get(SERVED)));
+
+    const detected =
+      asked?.command !== undefined ? undefined : (last ?? (await this.#detectStart()));
 
     const command = asked?.command?.trim() || detected?.command || "";
 
     if (command === "") {
       return refuse(
-        "No preview command found in package.json. Pass a command or start the dev server in Preview.",
+        "No .agents/preview and no preview command in package.json. Pass a command or start the dev server in Preview.",
         400,
       );
     }
@@ -3334,7 +3360,7 @@ export class Session extends DurableObject<Env> {
     await this.env.Home.getByName(OWNER).wake(this.ctx.id.name ?? "");
 
     const result = await container.value.serve(
-      { command, port, cwd: asked?.cwd, setup, env: asked?.env },
+      { command, port, cwd: asked?.cwd ?? last?.cwd, setup, env: asked?.env ?? last?.env },
       { wait: SETTLE },
     );
 
@@ -3527,13 +3553,52 @@ export class Session extends DurableObject<Env> {
   }
 
   #sandboxStatus() {
-    return {
+    const status = {
       running: this.#checkout.sandbox.running(),
       servers: this.#execs.servers(),
     } satisfies SandboxStatus;
+
+    return this.#sets() ? { ...status, setup: Option.getOrNull(this.#setup()) } : status;
+  }
+
+  #sets() {
+    return Option.exists(this.#execs.container, (each) => each.sets);
+  }
+
+  #setup() {
+    return setupOf(this.ctx.storage.kv.get(SETUP));
+  }
+
+  async #runSetup() {
+    const container = this.#execs.container;
+
+    if (Option.isNone(container) || !container.value.sets) {
+      return refuse("This session has no sandbox to set up.", 404);
+    }
+
+    await this.env.Home.getByName(OWNER).wake(this.ctx.id.name ?? "");
+
+    const began = Promise.withResolvers<undefined>();
+
+    const stop = new AbortController();
+
+    const ran = container.value.setup(() => {
+      this.#setupStop = stop;
+      began.resolve(undefined);
+    }, stop.signal);
+
+    this.ctx.waitUntil(ran);
+
+    const reply = await Promise.race([began.promise, ran]);
+
+    return reply !== undefined && "output" in reply
+      ? refuse(reply.output.map((part) => part.text).join("\n"), 409)
+      : Response.json(this.#sandboxStatus());
   }
 
   async #interrupt() {
+    this.#setupStop?.abort();
+
     const writing = this.#writing();
 
     if (writing !== undefined) {
@@ -3743,6 +3808,10 @@ export class Session extends DurableObject<Env> {
 
     if (url.pathname.endsWith("/preview-start") && post) {
       return this.#previewStart(request);
+    }
+
+    if (url.pathname.endsWith("/setup") && post) {
+      return this.#runSetup();
     }
 
     const stop = PREVIEW_STOP.exec(url.pathname);

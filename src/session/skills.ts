@@ -6,6 +6,8 @@ import type { Live } from "../home/skills.ts";
 import { Bundle, INSTRUCTIONS_BYTES } from "../protocol/skills.ts";
 import type { Edit, Files } from "./files.ts";
 import { ROOT } from "./root.ts";
+import { REPO_SETUP } from "./setup.ts";
+import MANUAL from "./skills/repo-setup.md?raw";
 
 export const SKILLS_DIR = ".raiden/skills";
 
@@ -45,14 +47,27 @@ const ownerText = (context: PromptContext) =>
     ? undefined
     : `The owner's instructions for every chat. Follow them.\n\n${context.instructions.trim()}`;
 
+const BUILT_IN = [
+  {
+    name: REPO_SETUP,
+    description:
+      "Create, repair or check a repository's .agents/setup and .agents/preview so raiden can install, test and preview it. Use when setup is missing something or fails, or when the user asks to set up, run or preview the repository.",
+    manual: MANUAL,
+  },
+];
+
+const listed = ({ skills }: PromptContext) => {
+  const synced = skills?.skills ?? [];
+
+  return [...BUILT_IN.filter((own) => !synced.some((skill) => skill.name === own.name)), ...synced];
+};
+
 const skillsText = (context: PromptContext) =>
-  context.skills === null || context.skills.skills.length === 0
-    ? undefined
-    : [
-        "Skills hold instructions and files for particular tasks. When a task matches a skill, call the skill tool with its name before you start, then follow the SKILL.md it returns.",
-        "",
-        ...context.skills.skills.map((skill) => `- ${skill.name}: ${skill.description}`),
-      ].join("\n");
+  [
+    "Skills hold instructions and files for particular tasks. When a task matches a skill, call the skill tool with its name before you start, then follow the SKILL.md it returns.",
+    "",
+    ...listed(context).map((skill) => `- ${skill.name}: ${skill.description}`),
+  ].join("\n");
 
 export const createSkillSections = (host: SkillHost) => {
   let pending: Promise<PromptContext> | undefined;
@@ -102,16 +117,22 @@ export const loadSkill = async (host: SkillHost, asked: Option.Option<typeof Ski
     return failed(LOCKED);
   }
 
-  const { skills } = await host.context();
+  const context = await host.context();
+
+  const { skills } = context;
 
   const name = asked.value.name;
 
   if (skills === null || !skills.skills.some((skill) => skill.name === name)) {
-    return failed(
-      skills === null || skills.skills.length === 0
-        ? "No skills are synced. The owner syncs them in Settings → Skills."
-        : `There is no skill named ${name}. Skills: ${skills.skills.map((skill) => skill.name).join(", ")}.`,
-    );
+    const own = BUILT_IN.find((skill) => skill.name === name);
+
+    return own === undefined
+      ? failed(
+          `There is no skill named ${name}. Skills: ${listed(context)
+            .map((skill) => skill.name)
+            .join(", ")}.`,
+        )
+      : { output: [...text(own.manual)], isError: false };
   }
 
   const bundle = Option.flatMap(

@@ -2168,6 +2168,32 @@ kbd {
   white-space: nowrap;
 }
 
+.status-row > [data-failed] {
+  color: var(--danger);
+}
+
+.status-setup {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+
+.status-setup summary {
+  font-size: 12px;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+
+.status-setup pre {
+  max-height: 10rem;
+  margin: 6px 0 0;
+  overflow: auto;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 .status-pills {
   display: flex;
   flex-wrap: wrap;

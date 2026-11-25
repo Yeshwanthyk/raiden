@@ -8,6 +8,8 @@ import type { ToolRegistration } from "@earendil-works/pi-durable";
 import { Option, Schema } from "effect";
 import { PREVIEW_BASE, portOf } from "./preview.ts";
 import { fold, held } from "./fold.ts";
+import { SETUP } from "../protocol/session.ts";
+import type { Setup } from "../protocol/session.ts";
 import { Command, Decision, Event } from "./state.ts";
 import type { ExecOutcome, State } from "./state.ts";
 import { ROOT } from "./root.ts";
@@ -37,6 +39,8 @@ const POLL_INTERVAL = 350;
 export const AUTO_INSTALL =
   "if [ -f pnpm-lock.yaml ]; then pnpm install --frozen-lockfile || pnpm install; elif [ -f yarn.lock ]; then yarn install; elif [ -f package-lock.json ]; then npm ci || npm install; else npm install; fi";
 
+const SKIP = "skip";
+
 const Args = Schema.Struct({
   command: Schema.String,
   cwd: Schema.optional(Schema.String),
@@ -49,13 +53,17 @@ const argsOf = Schema.decodeUnknownOption(Args);
 
 export type Call = typeof Args.Type;
 
-const ServeArgs = Schema.Struct({ ...Args.fields, command: Schema.optional(Schema.String) });
+export const ServeArgs = Schema.Struct({ ...Args.fields, command: Schema.optional(Schema.String) });
 
 const serveArgsOf = Schema.decodeUnknownOption(ServeArgs);
 
 export type ServeCall = typeof ServeArgs.Type;
 
-type Wait = { readonly wait?: number; readonly signal?: AbortSignal | undefined };
+type Wait = {
+  readonly wait?: number;
+  readonly signal?: AbortSignal | undefined;
+  readonly api?: Output;
+};
 
 const COMMAND = {
   command: { type: "string", description: "The shell command to run." },
@@ -67,6 +75,18 @@ const PARAMETERS = {
   properties: COMMAND,
   required: ["command"],
   additionalProperties: false,
+} as const;
+
+const SETUP_PARAMETERS = {
+  ...PARAMETERS,
+  properties: {
+    ...COMMAND,
+    setup: {
+      type: "string",
+      enum: [SKIP],
+      description: "skip runs the command without setting up the repository first.",
+    },
+  },
 } as const;
 
 const SERVE_PARAMETERS = {
@@ -85,7 +105,7 @@ const SERVE_PARAMETERS = {
     setup: {
       type: "string",
       description:
-        "Optional setup command (e.g. pnpm install) run before starting the server if dependencies are missing or setup is requested.",
+        "Optional setup command (e.g. pnpm install) run before starting the server if dependencies are missing or setup is requested. skip starts the server without setting anything up.",
     },
     env: {
       type: "object",
@@ -149,6 +169,10 @@ export type Box = {
   readonly destroy: () => Promise<void>;
   readonly fetchPort: (port: number, request: Request) => Promise<Response>;
   readonly unsaved?: () => Option.Option<string>;
+  readonly setup?: {
+    readonly due: () => Promise<Option.Option<string>>;
+    readonly exec: (id: string) => Promise<Run>;
+  };
 };
 
 export type ExecHost = {
@@ -165,7 +189,11 @@ export type Server = {
   readonly tail: ReadonlyArray<string>;
 };
 
-type Served = Server & { readonly run: Run; readonly ended: Promise<number> };
+type Served = Server & {
+  readonly call: ServeCall;
+  readonly run: Run;
+  readonly ended: Promise<number>;
+};
 
 type Start =
   | { readonly kind: "lost" }
@@ -180,6 +208,14 @@ type Live = {
 };
 
 export type Output = { readonly output: (chunk: string) => void };
+
+type Turn = {
+  readonly exec: string;
+  readonly command: string;
+  readonly name: string;
+  readonly api: Output;
+  readonly signal: AbortSignal | undefined;
+};
 
 const say = (text: string) => [{ type: "text" as const, text }];
 
@@ -249,7 +285,7 @@ export const runnerOf = (workspace: Workspace, backend: string) => {
 
 export const INSTALLED = "test ! -f package.json || test -d node_modules";
 
-const drain = async (run: Run, api: Output) => {
+export const drain = async (run: Run, api: Output) => {
   const codes: Array<number> = [];
 
   for await (const event of run.events()) {
@@ -336,6 +372,8 @@ const failure = (api: Output, text: string, code: Option.Option<number>) => {
 
   return { isError: true, details: { exit: Option.getOrNull(code), backend: CONTAINER } };
 };
+
+type Reply = ReturnType<typeof refusal> | ReturnType<typeof failure>;
 
 const watch = (run: Run, signal: AbortSignal | undefined) =>
   signal?.addEventListener("abort", () => void run.kill().catch(() => undefined), {
@@ -497,6 +535,8 @@ export const createExecTools = (
     readonly words?: Words;
     readonly previews?: boolean;
     readonly ready?: number;
+    readonly done?: (setup: Setup) => void;
+    readonly kept?: (call: ServeCall) => void;
   }>,
 ) => {
   const live = new Map<string, Live>();
@@ -546,7 +586,14 @@ export const createExecTools = (
     return true;
   };
 
-  const sandbox = (box: Box, ms: number, patience: number, words: Words) => {
+  const sandbox = (
+    box: Box,
+    ms: number,
+    patience: number,
+    words: Words,
+    done: (setup: Setup) => void,
+    kept: (call: ServeCall) => void,
+  ) => {
     const destroy = async () => {
       for (const [port, server] of served) {
         stopped(port, server.run);
@@ -599,36 +646,31 @@ export const createExecTools = (
       return Option.some(outcome);
     };
 
-    const run = async (call: Call, exec: string, api: Output, signal: AbortSignal | undefined) => {
+    const turn = async (
+      { exec, command, name, api, signal }: Turn,
+      start: () => Promise<Run>,
+      ended: (code: number) => Reply,
+    ) => {
       live.set(exec, { started: Date.now(), killed: Option.none(), claimed: false });
 
-      if (!(await host.take(exec, call.command))) {
+      if (!(await host.take(exec, command))) {
         live.delete(exec);
 
         return refusal("Another command or a ship holds the workspace; try again when it ends.");
       }
 
       try {
-        const started = await box.exec(call.command, {
-          id: exec,
-          cwd: directory(call.cwd),
-          timeoutMs: DEADLINE,
-        });
+        const started = await start();
 
         watch(started, signal);
 
         const code = await drain(started, api);
 
         return Option.match(await finalize(exec), {
-          onNone: () =>
-            failure(api, `The command exited ${code}, but ${EXPIRED}.`, Option.some(code)),
+          onNone: () => failure(api, `${name} exited ${code}, but ${EXPIRED}.`, Option.some(code)),
           onSome: (outcome) => {
             if (outcome === "lost") {
-              return failure(
-                api,
-                `The command exited ${code}, but ${words.lost}.`,
-                Option.some(code),
-              );
+              return failure(api, `${name} exited ${code}, but ${words.lost}.`, Option.some(code));
             }
 
             const unsaved = box.unsaved?.() ?? Option.none();
@@ -637,11 +679,11 @@ export const createExecTools = (
               api.output(`\n[not saved: ${unsaved.value}]`);
             }
 
-            return finish(api, code);
+            return ended(code);
           },
         });
       } catch (error) {
-        const said = `The command stopped early (${String(error)})`;
+        const said = `${name} stopped early (${String(error)})`;
 
         return Option.match(await finalize(exec), {
           onNone: () => failure(api, `${said}; ${EXPIRED}.`, Option.none()),
@@ -659,6 +701,115 @@ export const createExecTools = (
       }
     };
 
+    const setUp = async (
+      prepare: NonNullable<Box["setup"]>,
+      reason: string,
+      exec: string,
+      { api, signal }: Pick<Turn, "api" | "signal">,
+      taken: () => void = () => undefined,
+    ) => {
+      const at = Date.now();
+
+      let tail: ReadonlyArray<string> = [];
+
+      let began = false;
+
+      const told = {
+        output: (chunk: string) => {
+          tail = tailOf(tail, chunk);
+          api.output(chunk);
+        },
+      } satisfies Output;
+
+      let code: number | null = null;
+
+      const reply = await turn(
+        { exec, command: SETUP, name: "Setup", api: told, signal },
+        async () => {
+          began = true;
+          taken();
+
+          return prepare.exec(exec);
+        },
+        (exit) => {
+          code = exit;
+
+          const took = `${Math.round((Date.now() - at) / 1000)} s`;
+
+          if (exit === 0) {
+            api.output(`\n[setup finished in ${took}]\n`);
+
+            return { isError: false, details: { exit, backend: CONTAINER } };
+          }
+
+          return failure(api, `Setup exited ${exit} after ${took}.`, Option.some(exit));
+        },
+      );
+
+      if (began) {
+        done({ at, ms: Date.now() - at, code, reason, tail });
+      }
+
+      return { reply, tail };
+    };
+
+    const prepared = async (exec: string, at: Pick<Turn, "api" | "signal">) => {
+      const due =
+        box.setup === undefined
+          ? Option.none<string>()
+          : await box.setup.due().catch(() => Option.none<string>());
+
+      if (box.setup === undefined || Option.isNone(due)) {
+        return Option.none();
+      }
+
+      const ran = await setUp(box.setup, due.value, exec, at);
+
+      if (!ran.reply.isError) {
+        return Option.none();
+      }
+
+      at.api.output(
+        ` The command did not run. Fix the cause and call again, or pass setup: "${SKIP}" to look into it.`,
+      );
+
+      return Option.some(ran);
+    };
+
+    const setup = async (taken: () => void, signal: AbortSignal) => {
+      if (box.setup === undefined) {
+        return refusal("This session has no setup.");
+      }
+
+      const ran = await setUp(
+        box.setup,
+        "asked for",
+        crypto.randomUUID(),
+        { api: SILENT, signal },
+        taken,
+      );
+
+      return ran.reply;
+    };
+
+    const run = async (call: Call, exec: string, api: Output, signal: AbortSignal | undefined) => {
+      const stopped =
+        call.setup === SKIP ? Option.none() : await prepared(`${exec}-setup`, { api, signal });
+
+      return Option.isSome(stopped)
+        ? stopped.value.reply
+        : turn(
+            { exec, command: call.command, name: "The command", api, signal },
+            async () =>
+              box.exec(call.command, {
+                id: exec,
+                cwd: directory(call.cwd),
+                timeoutMs: DEADLINE,
+              }),
+            (code) => finish(api, code),
+          );
+    };
+
     const ready = async (server: Served, did: string, { wait = patience, signal }: Wait) => {
       const { port, run: process, ended } = server;
 
@@ -673,6 +824,8 @@ export const createExecTools = (
       const seen = `The user sees it in the Preview tab, on its own origin, served from ${PREVIEW_BASE}. ${words.kept}`;
 
       if (answer.kind === "answered") {
+        kept(server.call);
+
         return { output: say(`${head} answers ${answer.status}. ${seen}`) };
       }
 
@@ -722,6 +875,22 @@ export const createExecTools = (
         return ready(before, "Waited for", limits);
       }
 
+      const setupCmd = call.setup?.trim() ?? "";
+
+      const unready =
+        setupCmd === SKIP
+          ? Option.none()
+          : await prepared(crypto.randomUUID(), {
+              api: limits.api ?? SILENT,
+              signal: limits.signal,
+            });
+
+      if (Option.isSome(unready)) {
+        return "output" in unready.value.reply
+          ? unready.value.reply
+          : refusal(`Setup failed, so the server did not start.${outputOf(unready.value.tail)}`);
+      }
+
       const cwd = directory(call.cwd);
 
       const env = { ...call.env, HOST: "0.0.0.0", PORT: String(port) };
@@ -740,15 +909,13 @@ export const createExecTools = (
 
         const missingDeps = !(await box.installed(cwd).catch(() => true));
 
-        const setupCmd = call.setup?.trim() ?? "";
-
         if (missingDeps && setupCmd === "") {
           const start: Start = { kind: "bare" };
 
           return start;
         }
 
-        if (setupCmd !== "" && (setupCmd !== "auto" || missingDeps)) {
+        if (setupCmd !== "" && setupCmd !== SKIP && (setupCmd !== "auto" || missingDeps)) {
           let setupTail: ReadonlyArray<string> = [];
 
           const setupRun = await box.exec(setupCmd === "auto" ? AUTO_INSTALL : setupCmd, {
@@ -807,7 +974,15 @@ export const createExecTools = (
         return -1;
       });
 
-      const listed: Served = { port, command, state: "serving", tail: [], run: server, ended };
+      const listed: Served = {
+        port,
+        command,
+        state: "serving",
+        tail: [],
+        call: { ...call, command, port },
+        run: server,
+        ended,
+      };
 
       served.set(port, listed);
 
@@ -855,14 +1030,22 @@ export const createExecTools = (
       return outcome;
     };
 
-    return { run, serve, stopServer, deadline, expire, destroy, rest, push: box.push };
+    return { run, serve, setup, stopServer, deadline, expire, destroy, rest, push: box.push };
   };
 
   const container = Option.map(backend, (each) => ({
     description: each.description,
     previews: each.previews ?? true,
     words: each.words ?? COPIED,
-    ...sandbox(each.box, each.settle, each.ready ?? BOOTSTRAP_TIMEOUT, each.words ?? COPIED),
+    ...sandbox(
+      each.box,
+      each.settle,
+      each.ready ?? BOOTSTRAP_TIMEOUT,
+      each.words ?? COPIED,
+      each.done ?? (() => undefined),
+      each.kept ?? (() => undefined),
+    ),
+    sets: each.box.setup !== undefined,
   }));
 
   const tools = Option.match(container, {
@@ -871,14 +1054,14 @@ export const createExecTools = (
       const serving: ReadonlyArray<ToolRegistration> = [
         {
           name: "serve",
-          description: `Start a dev server in the container and wait until it answers, up to two minutes. With only port, wait for one already started. If package.json exists without node_modules (or setup is given), serve automatically runs dependency setup before starting the server. Serving again on a port stops the server already there. Each preview has its own origin and serves from the root, which is in $PREVIEW_BASE (with HOST=0.0.0.0 and PORT set), for Vite: npx vite --host 0.0.0.0 --port ${PREVIEW_PORT} --strictPort --base $PREVIEW_BASE. ${each.words.kept}`,
+          description: `Start a dev server in the container and wait until it answers, up to two minutes. With only port, wait for one already started. ${each.sets ? "The repository's own setup (.agents/setup) runs first when it is due. " : ""}If package.json exists without node_modules (or setup is given), serve automatically runs dependency setup before starting the server. Serving again on a port stops the server already there. Each preview has its own origin and serves from the root, which is in $PREVIEW_BASE (with HOST=0.0.0.0 and PORT set), for Vite: npx vite --host 0.0.0.0 --port ${PREVIEW_PORT} --strictPort --base $PREVIEW_BASE. ${each.words.kept}`,
           parameters: SERVE_PARAMETERS,
           replay: "unsafe",
           executionMode: "sequential",
-          execute: async (args, _api, context) =>
+          execute: async (args, api, context) =>
             Option.match(serveArgsOf(args), {
               onNone: async () => refusal("Pass a command, or only a port."),
-              onSome: async (call) => each.serve(call, { signal: context.abortSignal }),
+              onSome: async (call) => each.serve(call, { signal: context.abortSignal, api }),
             }),
         },
       ];
@@ -887,7 +1070,7 @@ export const createExecTools = (
         {
           name: "container",
           description: `${each.description} ${each.words.works} Use it for npm, node, tests and builds.`,
-          parameters: PARAMETERS,
+          parameters: each.sets ? SETUP_PARAMETERS : PARAMETERS,
           replay: "unsafe",
           executionMode: "sequential",
           outputLimits: { retain: "tail" },

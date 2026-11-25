@@ -1,6 +1,7 @@
 import { describe, expect, it } from "@effect/vitest";
 import { Option } from "effect";
-import type { Box, Run, RunEvent, RunOptions } from "./exec.ts";
+import type { Setup } from "../protocol/session.ts";
+import type { Box, Run, RunEvent, RunOptions, ServeCall } from "./exec.ts";
 import { DEADLINE, GRACE, createExecTools, lockHost, tailOf } from "./exec.ts";
 import { decide, fold } from "./fold.ts";
 import type { Observed, State } from "./state.ts";
@@ -89,6 +90,7 @@ const world = (
     readonly port?: "silent";
     readonly probes?: ReadonlyArray<"refused" | "silent">;
     readonly ready?: number;
+    readonly setup?: ReadonlyArray<string>;
   } = {},
 ) => {
   const probes = [...(options.probes ?? [])];
@@ -182,13 +184,34 @@ const world = (
     },
   };
 
+  const reasons = [...(options.setup ?? [])];
+
+  const setups: Array<Setup> = [];
+
+  const kept: Array<ServeCall> = [];
+
+  const prepare = {
+    due: async () => Option.filter(Option.fromUndefinedOr(reasons.shift()), (why) => why !== ""),
+    exec: async (id: string) => {
+      steps.push(`setup:${id}`);
+
+      const made = stream(id);
+
+      runs.push(made);
+
+      return made.run;
+    },
+  } satisfies Box["setup"];
+
   const tools = createExecTools(
     lock.host,
     Option.some({
       description: "Container.",
-      box,
+      box: options.setup === undefined ? box : { ...box, setup: prepare },
       settle: 20,
       ready: options.ready ?? 20,
+      done: (setup) => setups.push(setup),
+      kept: (call) => kept.push(call),
     }),
   );
 
@@ -209,6 +232,8 @@ const world = (
     runs,
     output,
     api,
+    setups,
+    kept,
     state: () => state,
     asks: (command: Command) => decide(state, quiet, command),
   };
@@ -350,6 +375,175 @@ describe("container tool", () => {
 
     at.runs[0]?.exit(0);
     await first;
+  });
+});
+
+describe("setting the repository up", () => {
+  it("runs setup in a turn of its own before the command, then not again", async () => {
+    const at = world({ setup: ["first command in this sandbox", ""] });
+
+    const first = at.sandbox.run({ command: "npm test" }, "e1", at.api, undefined);
+
+    await drained();
+    at.runs[0]?.say("installed");
+    at.runs[0]?.exit(0);
+    await drained();
+    at.runs[1]?.say("ok");
+    at.runs[1]?.exit(0);
+
+    expect((await first).isError).toBe(false);
+    expect(at.steps).toEqual([
+      "exec_started",
+      "setup:e1-setup",
+      "kill:e1-setup",
+      "pull",
+      "release:pulled",
+      "exec_started",
+      "exec:npm test",
+      "kill:e1",
+      "pull",
+      "release:pulled",
+    ]);
+    expect(at.output.join("")).toBe("installed\n[setup finished in 0 s]\nok\n[exit 0]");
+    expect(at.setups).toMatchObject([
+      { code: 0, reason: "first command in this sandbox", tail: ["installed"] },
+    ]);
+
+    const second = at.sandbox.run({ command: "npm test" }, "e2", at.api, undefined);
+
+    await drained();
+    at.runs[2]?.exit(0);
+    await second;
+
+    expect(at.steps.filter((step) => step.startsWith("setup:"))).toEqual(["setup:e1-setup"]);
+  });
+
+  it("does not run the command after a failed setup, and runs it when told to skip", async () => {
+    const at = world({ setup: ["first command in this sandbox", "still due"] });
+
+    const failing = at.sandbox.run({ command: "npm test" }, "e1", at.api, undefined);
+
+    await drained();
+    at.runs[0]?.say("no such package");
+    at.runs[0]?.exit(3);
+
+    const result = await failing;
+
+    expect(result).toMatchObject({ isError: true, details: { exit: 3 } });
+    expect(at.output.join("")).toContain("no such package");
+    expect(at.output.join("")).toContain('pass setup: "skip"');
+    expect(at.steps).not.toContain("exec:npm test");
+    expect(at.setups).toMatchObject([{ code: 3, tail: ["no such package"] }]);
+    expect(at.lock.host.writable()).toBe(true);
+
+    const skipping = at.sandbox.run({ command: "cat log", setup: "skip" }, "e2", at.api, undefined);
+
+    await drained();
+    at.runs[1]?.exit(0);
+
+    expect((await skipping).isError).toBe(false);
+    expect(at.steps.filter((step) => step.startsWith("setup:"))).toEqual(["setup:e1-setup"]);
+  });
+
+  it("kills setup and never starts the command when the turn is stopped", async () => {
+    const at = world({ setup: ["first command in this sandbox"] });
+
+    const stop = new AbortController();
+
+    const running = at.sandbox.run({ command: "npm test" }, "e1", at.api, stop.signal);
+
+    await drained();
+    stop.abort();
+
+    expect((await running).isError).toBe(true);
+    expect(at.runs[0]?.kills).toEqual(["e1-setup"]);
+    expect(at.steps).not.toContain("exec:npm test");
+    expect(at.setups).toMatchObject([{ code: 143 }]);
+  });
+
+  it("records a setup whose files were lost as unfinished", async () => {
+    const at = world({ setup: ["first command in this sandbox"], pull: "fails" });
+
+    const running = at.sandbox.run({ command: "npm test" }, "e1", at.api, undefined);
+
+    await drained();
+    at.runs[0]?.exit(0);
+
+    expect((await running).isError).toBe(true);
+    expect(at.steps).not.toContain("exec:npm test");
+    expect(at.setups).toMatchObject([{ code: null }]);
+  });
+
+  it("sets up before a server starts, and keeps the call that answered", async () => {
+    const at = world({ setup: ["first command in this sandbox", "again"] });
+
+    const serving = at.sandbox.serve({ command: "npx vite" }, { api: at.api });
+
+    await drained();
+    at.runs[0]?.say("installed");
+    at.runs[0]?.exit(0);
+
+    expect(text(await serving)).toContain("answers 200");
+    expect(at.output.join("")).toContain("installed");
+    expect(at.steps.filter((step) => /^(?:setup|serve):/u.test(step))).toEqual([
+      expect.stringContaining("setup:"),
+      "serve:npx vite",
+    ]);
+    expect(at.kept).toEqual([{ command: "npx vite", port: 5173 }]);
+
+    const failing = at.sandbox.serve({ command: "npx vite" }, { api: at.api });
+
+    await drained();
+    at.runs[2]?.say("registry down");
+    at.runs[2]?.exit(1);
+
+    const result = text(await failing);
+
+    expect(result).toContain("Setup failed, so the server did not start.");
+    expect(result).toContain("registry down");
+    expect(at.kept).toHaveLength(1);
+  });
+
+  it("starts a server without setup when told to skip", async () => {
+    const at = world({ setup: ["first command in this sandbox"], modules: "missing" });
+
+    const result = await at.sandbox.serve({ command: "npx vite", setup: "skip" });
+
+    expect(text(result)).toContain("answers 200");
+    expect(at.steps.filter((step) => /^(?:setup|exec):/u.test(step))).toEqual([]);
+  });
+
+  it("runs on request even when nothing is due, and says when it took the lock", async () => {
+    const at = world({ setup: [] });
+
+    const taken = Promise.withResolvers<undefined>();
+
+    const stop = new AbortController();
+
+    const asked = at.sandbox.setup(() => taken.resolve(undefined), stop.signal);
+
+    await taken.promise;
+
+    expect(at.state()).toMatchObject({ phase: { lock: { command: "setup" } } });
+
+    const second = await at.sandbox.setup(() => undefined, stop.signal);
+
+    expect(text(second)).toContain("holds the workspace");
+
+    await drained();
+    at.runs[0]?.exit(0);
+    await asked;
+
+    expect(at.setups).toMatchObject([{ code: 0, reason: "asked for" }]);
+
+    const stopped = at.sandbox.setup(() => undefined, stop.signal);
+
+    await drained();
+    stop.abort();
+    await stopped;
+
+    expect(at.setups.at(-1)).toMatchObject({ code: 143 });
+    expect(at.lock.host.writable()).toBe(true);
   });
 });
 

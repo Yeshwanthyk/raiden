@@ -115,12 +115,14 @@ const Status = ({
   branch,
   connection,
   sandbox,
+  setup,
   children,
 }: {
   row: Row | undefined;
   branch: string;
   connection: Connection;
   sandbox: SandboxState;
+  setup: ReactNode;
   children: ReactNode;
 }) => {
   const { open, setOpen, rootRef, mounted, menu } = usePopover();
@@ -161,6 +163,7 @@ const Status = ({
             <span>Branch</span>
             <span className="mono">{branch}</span>
           </div>
+          {setup}
           <div className="status-pills">{children}</div>
         </div>
       ) : null}
@@ -181,6 +184,7 @@ export const Rail = ({
   actions,
   connection,
   sandbox,
+  setup,
   status,
 }: {
   row: Row | undefined;
@@ -195,6 +199,7 @@ export const Rail = ({
   actions: RailActions;
   connection: Connection;
   sandbox: SandboxState;
+  setup: ReactNode;
   status: ReactNode;
 }) => {
   const { search } = useLayout();
@@ -295,6 +300,7 @@ export const Rail = ({
           branch={`raiden/${session.slice(0, 8)}`}
           connection={connection}
           sandbox={sandbox}
+          setup={setup}
         >
           {status}
         </Status>

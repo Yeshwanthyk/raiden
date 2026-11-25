@@ -8,6 +8,7 @@ import KILL from "./sandbox/kill.sh?raw";
 import PUSH from "./sandbox/push.sh?raw";
 import RUN from "./sandbox/run.sh?raw";
 import SAVE from "./sandbox/save.sh?raw";
+import SETUP from "./sandbox/setup.sh?raw";
 import WAKE from "./sandbox/wake.sh?raw";
 
 const START_TIMEOUT_MS = 120_000;
@@ -22,13 +23,14 @@ const ENV = {
   GIT_LFS_SKIP_SMUDGE: "1",
 } as const;
 
-const SCRIPTS = {
+export const SCRIPTS = {
   clone: CLONE,
   commit: COMMIT,
   kill: KILL,
   push: PUSH,
   run: RUN,
   save: SAVE,
+  setup: SETUP,
   wake: WAKE,
 } as const;
 

@@ -667,6 +667,13 @@ export const startPreview = async (endpoint: Endpoint, input: BoxServeBody = {})
     "Start preview",
   );
 
+export const runSetup = async (endpoint: Endpoint) =>
+  answered(
+    await call(endpoint, sessionUrl(endpoint, "setup"), "POST", "{}"),
+    sandboxOf,
+    "Run setup",
+  );
+
 export const stopPreview = async (endpoint: Endpoint, port: number) =>
   answered(
     await call(endpoint, sessionUrl(endpoint, `preview-stop/${port}`), "POST", "{}"),
