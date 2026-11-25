@@ -221,7 +221,7 @@ const askWords = (patch: string, current: Current | undefined) =>
   [
     `${SHIP_TAG}The user pressed Ship. Write the title and description of the pull request for the work on this branch, then call describe_pr once and stop.`,
     "If your skills list has one for writing pull request descriptions (it may be a part of a wider skill, such as show-me's pull request reference), load it and follow it. Otherwise say what changes for the person using it, why, how you checked it, and what is left, in plain words with the smallest diagram that helps.",
-    "Claim only what this session did or saw. Don't change files, run commands, spawn subagents, use Boxes or attach files: the workspace is closed until the pull request is open.",
+    "Claim only what this session did or saw. Don't change files, run commands, spawn subagents, ask the owner, report, use Boxes or attach files: the workspace is closed until the pull request is open.",
     ...(current === undefined
       ? []
       : [

@@ -236,6 +236,20 @@ const rows: ReadonlyArray<Row> = [
     path: ["running_turn", "running_turn", "running_turn", "waiting", "settled", "waiting"],
   },
   {
+    name: "a question stays open through a ship, and none is asked while its words are written",
+    protects: "a question can't end the turn that writes the pull request",
+    steps: [
+      on(posed("q1"), changed),
+      cmd(ship("s1"), "append", changed),
+      cmd(ask("q1"), "duplicate", changed),
+      cmd(ask("q2"), "refuse:locked", changed),
+      on(described("s1"), changed),
+      on(committed("s1"), answered),
+      on(opened("s1"), answered),
+    ],
+    path: ["waiting", "shipping", "shipping", "shipping", "shipping", "shipping", "waiting"],
+  },
+  {
     name: "a question stays open through a pull",
     protects: "leaving for a machine answers nothing",
     steps: [

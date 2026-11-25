@@ -423,8 +423,12 @@ export const decide: (state: State, observed: Observed, command: Command) => Dec
         return gate(phase);
       }
 
-      return state.asking?.call === call
-        ? duplicate
+      if (state.asking?.call === call) {
+        return duplicate;
+      }
+
+      return Ship.guards.writing(phase.ship)
+        ? refuse("locked")
         : append(Event.cases.asked.make({ call, asked }));
     },
     stop: () => (Phase.guards.ready(phase) ? go : gate(phase)),
