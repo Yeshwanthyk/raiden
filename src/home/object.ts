@@ -62,6 +62,7 @@ import {
 } from "./mcp.ts";
 import { BoxRow, CreateBoxBody, UpdateBoxBody } from "../protocol/box.ts";
 import { MCP_SERVERS_PATH } from "../protocol/mcp.ts";
+import { Repo } from "../protocol/repo.ts";
 
 export const OWNER = "owner";
 
@@ -174,7 +175,31 @@ const sourceOf = Schema.decodeUnknownOption(Schema.fromJsonString(SkillSource));
 
 const instructionsOf = Schema.decodeUnknownOption(Schema.fromJsonString(Instructions));
 
-const boxRowOf = Schema.decodeUnknownOption(BoxRow);
+const boxRowOf = Schema.decodeUnknownOption(
+  Schema.Struct({
+    ...BoxRow.fields,
+    projects: Schema.fromJsonString(Schema.Array(Repo)),
+  }),
+);
+
+const BOXES =
+  "SELECT id, repo, name, description, setup, command, port, updated, guide, (SELECT json_group_array(repo) FROM (SELECT repo FROM box_projects WHERE box_id = boxes.id ORDER BY repo)) AS projects FROM boxes";
+
+const VISIBLE = "(repo = ? OR id IN (SELECT box_id FROM box_projects WHERE repo = ?))";
+
+const clashOf = (a: BoxRow, b: BoxRow, repo: string) => {
+  if (a.id === b.id) {
+    return undefined;
+  }
+
+  if (a.name === b.name) {
+    return `A Box named "${a.name}" is already visible in ${repo}.`;
+  }
+
+  return a.name === b.id || a.id === b.name
+    ? `Box name "${a.name === b.id ? a.name : b.name}" matches another Box's id in ${repo}.`
+    : undefined;
+};
 
 const createBoxOf = Schema.decodeUnknownOption(Schema.fromJsonString(CreateBoxBody));
 
@@ -208,8 +233,22 @@ export class Home extends DurableObject<Env> {
       "CREATE TABLE IF NOT EXISTS creates (id TEXT PRIMARY KEY, key TEXT NOT NULL UNIQUE, body TEXT NOT NULL)",
     );
     ctx.storage.sql.exec(
-      "CREATE TABLE IF NOT EXISTS boxes (id TEXT PRIMARY KEY, repo TEXT NOT NULL, name TEXT NOT NULL, description TEXT NOT NULL, setup TEXT NOT NULL, command TEXT NOT NULL, port INTEGER NOT NULL, updated INTEGER NOT NULL, UNIQUE(repo, name))",
+      "CREATE TABLE IF NOT EXISTS boxes (id TEXT PRIMARY KEY, repo TEXT NOT NULL, name TEXT NOT NULL, description TEXT NOT NULL, setup TEXT NOT NULL, command TEXT NOT NULL, port INTEGER NOT NULL, updated INTEGER NOT NULL, guide TEXT NOT NULL DEFAULT '', UNIQUE(repo, name))",
     );
+    ctx.storage.sql.exec(
+      "CREATE TABLE IF NOT EXISTS box_projects (box_id TEXT NOT NULL, repo TEXT NOT NULL, PRIMARY KEY (box_id, repo))",
+    );
+
+    const boxCols = new Set(
+      ctx.storage.sql
+        .exec("PRAGMA table_info(boxes)")
+        .toArray()
+        .map((col) => String(col.name)),
+    );
+
+    if (!boxCols.has("guide")) {
+      ctx.storage.sql.exec("ALTER TABLE boxes ADD COLUMN guide TEXT NOT NULL DEFAULT ''");
+    }
 
     ctx.storage.sql.exec(
       "CREATE TABLE IF NOT EXISTS preferences (slot INTEGER PRIMARY KEY, body TEXT NOT NULL)",
@@ -300,19 +339,14 @@ export class Home extends DurableObject<Env> {
 
   #boxes() {
     return this.ctx.storage.sql
-      .exec(
-        "SELECT id, repo, name, description, setup, command, port, updated FROM boxes ORDER BY updated DESC",
-      )
+      .exec(`${BOXES} ORDER BY updated DESC`)
       .toArray()
       .flatMap((raw) => Option.toArray(boxRowOf(raw)));
   }
 
   #boxById(id: string) {
     const [found] = this.ctx.storage.sql
-      .exec(
-        "SELECT id, repo, name, description, setup, command, port, updated FROM boxes WHERE id = ?",
-        id,
-      )
+      .exec(`${BOXES} WHERE id = ?`, id)
       .toArray()
       .flatMap((raw) => Option.toArray(boxRowOf(raw)));
 
@@ -321,38 +355,35 @@ export class Home extends DurableObject<Env> {
 
   boxesForRepo(repo: string) {
     return this.ctx.storage.sql
-      .exec(
-        "SELECT id, repo, name, description, setup, command, port, updated FROM boxes WHERE repo = ? ORDER BY name ASC",
-        repo,
-      )
+      .exec(`${BOXES} WHERE ${VISIBLE} ORDER BY name ASC`, repo, repo)
       .toArray()
       .flatMap((raw) => Option.toArray(boxRowOf(raw)));
   }
 
   boxByRef(repo: string, ref: string) {
     const [found] = this.ctx.storage.sql
-      .exec(
-        "SELECT id, repo, name, description, setup, command, port, updated FROM boxes WHERE repo = ? AND (id = ? OR name = ?)",
-        repo,
-        ref,
-        ref,
-      )
+      .exec(`${BOXES} WHERE ${VISIBLE} AND (id = ? OR name = ?)`, repo, repo, ref, ref)
       .toArray()
       .flatMap((raw) => Option.toArray(boxRowOf(raw)));
 
     return found ?? null;
   }
 
-  createBox(input: CreateBoxBody) {
-    const existing = this.boxByRef(input.repo, input.name);
+  #clash(box: BoxRow, repos: ReadonlyArray<string>) {
+    for (const repo of repos) {
+      for (const other of this.boxesForRepo(repo)) {
+        const reason = clashOf(box, other, repo);
 
-    if (existing !== null) {
-      return {
-        ok: false,
-        reason: `A box named ${input.name} already exists in ${input.repo}.`,
-      } as const;
+        if (reason !== undefined) {
+          return reason;
+        }
+      }
     }
 
+    return undefined;
+  }
+
+  createBox(input: CreateBoxBody) {
     const now = Date.now();
 
     const box = {
@@ -364,11 +395,19 @@ export class Home extends DurableObject<Env> {
       command: input.command?.trim() ?? "",
       port: input.port ?? 5173,
       updated: now,
+      guide: input.guide?.trim() ?? "",
+      projects: [],
     } satisfies BoxRow;
+
+    const clash = this.#clash(box, [input.repo]);
+
+    if (clash !== undefined) {
+      return { ok: false, reason: clash } as const;
+    }
 
     this.ctx.storage.sql.exec("INSERT OR IGNORE INTO projects (repo) VALUES (?)", input.repo);
     this.ctx.storage.sql.exec(
-      "INSERT INTO boxes (id, repo, name, description, setup, command, port, updated) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+      "INSERT INTO boxes (id, repo, name, description, setup, command, port, updated, guide) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
       box.id,
       box.repo,
       box.name,
@@ -377,17 +416,29 @@ export class Home extends DurableObject<Env> {
       box.command,
       box.port,
       box.updated,
+      box.guide,
     );
     this.#broadcastFrame(JSON.stringify(ListFrame.cases.box.make({ box })));
 
     return { ok: true, box } as const;
   }
 
-  updateBox(id: string, input: UpdateBoxBody) {
+  #updateBox(id: string, input: UpdateBoxBody) {
     const current = this.#boxById(id);
 
     if (current === undefined) {
       return null;
+    }
+
+    const projects =
+      input.projects === undefined
+        ? current.projects
+        : [...new Set(input.projects)].filter((repo) => repo !== current.repo).toSorted();
+
+    const clash = this.#clash(current, projects);
+
+    if (clash !== undefined) {
+      return { ok: false, reason: clash } as const;
     }
 
     const next = {
@@ -397,20 +448,32 @@ export class Home extends DurableObject<Env> {
       command: input.command === undefined ? current.command : input.command.trim(),
       port: input.port ?? current.port,
       updated: Date.now(),
+      guide: input.guide === undefined ? current.guide : input.guide.trim(),
+      projects,
     } satisfies BoxRow;
 
-    this.ctx.storage.sql.exec(
-      "UPDATE boxes SET description = ?, setup = ?, command = ?, port = ?, updated = ? WHERE id = ?",
-      next.description,
-      next.setup,
-      next.command,
-      next.port,
-      next.updated,
-      id,
-    );
+    this.ctx.storage.transactionSync(() => {
+      const sql = this.ctx.storage.sql;
+
+      sql.exec(
+        "UPDATE boxes SET description = ?, setup = ?, command = ?, port = ?, updated = ?, guide = ? WHERE id = ?",
+        next.description,
+        next.setup,
+        next.command,
+        next.port,
+        next.updated,
+        next.guide,
+        id,
+      );
+      sql.exec("DELETE FROM box_projects WHERE box_id = ?", id);
+
+      for (const repo of projects) {
+        sql.exec("INSERT INTO box_projects (box_id, repo) VALUES (?, ?)", id, repo);
+      }
+    });
     this.#broadcastFrame(JSON.stringify(ListFrame.cases.box.make({ box: next })));
 
-    return next;
+    return { ok: true, box: next } as const;
   }
 
   async deleteBox(id: string) {
@@ -427,7 +490,11 @@ export class Home extends DurableObject<Env> {
       } as const;
     }
 
-    const written = this.ctx.storage.sql.exec("DELETE FROM boxes WHERE id = ?", id).rowsWritten;
+    const written = this.ctx.storage.transactionSync(() => {
+      this.ctx.storage.sql.exec("DELETE FROM box_projects WHERE box_id = ?", id);
+
+      return this.ctx.storage.sql.exec("DELETE FROM boxes WHERE id = ?", id).rowsWritten;
+    });
 
     if (written > 0) {
       this.#broadcastFrame(JSON.stringify(ListFrame.cases.boxRemoved.make({ id })));
@@ -1325,11 +1392,15 @@ export class Home extends DurableObject<Env> {
           return Response.json({ error: "Invalid box update." }, { status: 400 });
         }
 
-        const updated = this.updateBox(id, body.value);
+        const updated = this.#updateBox(id, body.value);
 
-        return updated === null
-          ? Response.json({ error: "Box not found." }, { status: 404 })
-          : Response.json(updated);
+        if (updated === null) {
+          return Response.json({ error: "Box not found." }, { status: 404 });
+        }
+
+        return updated.ok
+          ? Response.json(updated.box)
+          : Response.json({ error: updated.reason }, { status: 409 });
       }
 
       if (request.method === "DELETE") {

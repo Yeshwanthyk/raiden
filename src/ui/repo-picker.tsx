@@ -2,7 +2,7 @@ import { Link } from "@tanstack/react-router";
 import { Option, Predicate, Schema } from "effect";
 import { useEffect, useId, useState } from "react";
 import { listRepos } from "../protocol/client.ts";
-import { Repo } from "../protocol/home.ts";
+import { Repo } from "../protocol/repo.ts";
 import { Icon } from "./icon.tsx";
 import { PAGE } from "./sessions.tsx";
 

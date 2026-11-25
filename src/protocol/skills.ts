@@ -1,5 +1,5 @@
 import { Schema } from "effect";
-import { Repo } from "./home.ts";
+import { Repo } from "./repo.ts";
 
 export const INSTRUCTIONS_BYTES = 32 * 1024;
 

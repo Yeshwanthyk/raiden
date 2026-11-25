@@ -23,7 +23,8 @@ import {
 import type { Endpoint, Origin } from "../src/protocol/client.ts";
 import { transcript } from "../src/protocol/conversation.ts";
 import type { Line, Transcript } from "../src/protocol/conversation.ts";
-import { ListFrame, Repo, SessionId } from "../src/protocol/home.ts";
+import { ListFrame, SessionId } from "../src/protocol/home.ts";
+import { Repo } from "../src/protocol/repo.ts";
 import type { Row } from "../src/protocol/home.ts";
 import { advance } from "../src/protocol/live.ts";
 import type { Held } from "../src/protocol/live.ts";

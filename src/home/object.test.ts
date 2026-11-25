@@ -1,8 +1,9 @@
 import { evictDurableObject, runInDurableObject, SELF } from "cloudflare:test";
 import { env } from "cloudflare:workers";
-import { Option } from "effect";
+import { Option, Schema } from "effect";
 import { describe, expect, it, vi } from "vitest";
 import { decodeListFrame } from "../protocol/client.ts";
+import { BoxRow } from "../protocol/box.ts";
 import { ListFrame } from "../protocol/home.ts";
 import type { Listing, Refused, Row, ScanAnswer } from "../protocol/home.ts";
 import { Event, Ui } from "../session/state.ts";
@@ -131,7 +132,22 @@ const listen = async () => {
     });
   };
 
-  return { socket, closed, row };
+  const nextBox = (match: (box: BoxRow) => boolean) => {
+    const pending = Promise.withResolvers<BoxRow>();
+
+    const wake = (frame: ListFrame) => {
+      if (ListFrame.guards.box(frame) && match(frame.box)) {
+        waiting.delete(wake);
+        pending.resolve(frame.box);
+      }
+    };
+
+    waiting.add(wake);
+
+    return pending.promise;
+  };
+
+  return { socket, closed, row, nextBox };
 };
 
 describe("Home", () => {
@@ -907,5 +923,185 @@ describe("Captain, Thread and Subagent tiers", () => {
     expect(await metaOf("legacy-child")).toStrictEqual([
       { parent: "cap-legacy", kind: "subagent" },
     ]);
+  });
+});
+
+const boxOf = Schema.decodeUnknownOption(BoxRow);
+
+const boxesOf = Schema.decodeUnknownOption(Schema.Struct({ boxes: Schema.Array(BoxRow) }));
+
+const postBox = async (repo: string, name: string) => {
+  const response = await SELF.fetch(`${ORIGIN}/api/boxes`, {
+    method: "POST",
+    body: JSON.stringify({ repo, name }),
+  });
+
+  return { status: response.status, body: await response.json() };
+};
+
+const madeBox = async (repo: string, name: string) => {
+  const made = await postBox(repo, name);
+
+  expect(made.status).toBe(201);
+
+  return Option.getOrThrow(boxOf(made.body));
+};
+
+const patchBox = async (
+  id: string,
+  body: { readonly guide?: string; readonly projects?: ReadonlyArray<string> },
+  stub = home(),
+) => {
+  const response = await stub.fetch(`${ORIGIN}/api/boxes/${id}`, {
+    method: "PATCH",
+    body: JSON.stringify(body),
+  });
+
+  return { status: response.status, body: await response.json() };
+};
+
+const boxesIn = async (stub = home()) => {
+  const response = await stub.fetch(`${ORIGIN}/api/boxes`);
+
+  return Option.getOrThrow(boxesOf(await response.json())).boxes;
+};
+
+const sharesOf = (id: string) =>
+  runInDurableObject(home(), (_, state) =>
+    state.storage.sql.exec("SELECT repo FROM box_projects WHERE box_id = ?", id).toArray(),
+  );
+
+describe("shared Boxes", () => {
+  it("refuses a create whose name clashes with a Box shared into the project", async () => {
+    const box = await madeBox("acme/clash-a", "mistakes");
+
+    expect((await patchBox(box.id, { projects: ["acme/clash-b"] })).status).toBe(200);
+    expect(await postBox("acme/clash-b", "mistakes")).toStrictEqual({
+      status: 409,
+      body: { error: 'A Box named "mistakes" is already visible in acme/clash-b.' },
+    });
+    expect(await postBox("acme/clash-a", "mistakes")).toStrictEqual({
+      status: 409,
+      body: { error: 'A Box named "mistakes" is already visible in acme/clash-a.' },
+    });
+
+    expect((await patchBox(box.id, { projects: [] })).status).toBe(200);
+    expect((await postBox("acme/clash-b", "mistakes")).status).toBe(201);
+  });
+
+  it("refuses a share whose name clashes with an owned or shared Box, and changes nothing", async () => {
+    const box = await madeBox("acme/share-a", "mistakes");
+
+    const owned = await madeBox("acme/share-b", "mistakes");
+
+    const other = await madeBox("acme/share-c", "mistakes");
+
+    expect((await patchBox(box.id, { projects: ["acme/share-d"] })).status).toBe(200);
+
+    expect(
+      await patchBox(box.id, { guide: "New.", projects: ["acme/share-e", "acme/share-b"] }),
+    ).toStrictEqual({
+      status: 409,
+      body: { error: 'A Box named "mistakes" is already visible in acme/share-b.' },
+    });
+    expect(await patchBox(other.id, { projects: ["acme/share-d"] })).toStrictEqual({
+      status: 409,
+      body: { error: 'A Box named "mistakes" is already visible in acme/share-d.' },
+    });
+
+    const held = (await boxesIn()).find((each) => each.id === box.id);
+
+    expect(held).toMatchObject({ guide: "", projects: ["acme/share-d"] });
+    expect(await home().boxByRef("acme/share-b", "mistakes")).toMatchObject({ id: owned.id });
+    expect((await patchBox(box.id, { projects: ["acme/share-d", "acme/share-e"] })).status).toBe(
+      200,
+    );
+  });
+
+  it("refuses a share that would let a Box's name stand for another Box's id", async () => {
+    const box = await madeBox("acme/alias-a", "tracker");
+
+    const alias = await madeBox("acme/alias-b", box.id);
+
+    const refused = (repo: string) => ({
+      status: 409,
+      body: { error: `Box name "${box.id}" matches another Box's id in ${repo}.` },
+    });
+
+    expect(await patchBox(box.id, { projects: ["acme/alias-b"] })).toStrictEqual(
+      refused("acme/alias-b"),
+    );
+    expect(await patchBox(alias.id, { projects: ["acme/alias-a"] })).toStrictEqual(
+      refused("acme/alias-a"),
+    );
+    expect(await postBox("acme/alias-a", box.id)).toStrictEqual(refused("acme/alias-a"));
+    expect(await home().boxByRef("acme/alias-b", box.id)).toMatchObject({ id: alias.id });
+  });
+
+  it("sends guide and projects to open tabs and lists them", async () => {
+    const box = await madeBox("acme/live-a", "board");
+
+    const list = await listen();
+
+    const next = list.nextBox((found) => found.id === box.id);
+
+    await patchBox(box.id, { guide: "One card per task.", projects: ["acme/live-b"] });
+
+    const changed = { guide: "One card per task.", projects: ["acme/live-b"] };
+
+    expect(await next).toMatchObject(changed);
+    expect((await listing()).boxes?.find((each) => each.id === box.id)).toMatchObject(changed);
+    list.socket.close();
+  });
+
+  it("drops a deleted Box's shares", async () => {
+    const box = await madeBox("acme/drop-a", "board");
+
+    await patchBox(box.id, { projects: ["acme/drop-b"] });
+    expect(await sharesOf(box.id)).toStrictEqual([{ repo: "acme/drop-b" }]);
+
+    const gone = await SELF.fetch(`${ORIGIN}/api/boxes/${box.id}`, { method: "DELETE" });
+
+    expect(await gone.json()).toStrictEqual({ deleted: true });
+    expect(await sharesOf(box.id)).toStrictEqual([]);
+    expect(await home().boxesForRepo("acme/drop-b")).toStrictEqual([]);
+    expect((await patchBox(box.id, { projects: [] })).status).toBe(404);
+  });
+
+  it("loads a Box from before guide and box_projects existed", async () => {
+    const stub = env.Home.getByName("boxes-legacy");
+
+    await runInDurableObject(stub, (_, state) => {
+      state.storage.sql.exec("DROP TABLE IF EXISTS box_projects");
+      state.storage.sql.exec("DROP TABLE boxes");
+      state.storage.sql.exec(
+        "CREATE TABLE boxes (id TEXT PRIMARY KEY, repo TEXT NOT NULL, name TEXT NOT NULL, description TEXT NOT NULL, setup TEXT NOT NULL, command TEXT NOT NULL, port INTEGER NOT NULL, updated INTEGER NOT NULL, UNIQUE(repo, name))",
+      );
+      state.storage.sql.exec(
+        "INSERT INTO boxes (id, repo, name, description, setup, command, port, updated) VALUES ('box_legacy', 'acme/old', 'board', 'Old board', '', '', 5173, 7)",
+      );
+    });
+    await evictDurableObject(stub);
+
+    const legacy = {
+      id: "box_legacy",
+      repo: "acme/old",
+      name: "board",
+      description: "Old board",
+      setup: "",
+      command: "",
+      port: 5173,
+      updated: 7,
+      guide: "",
+      projects: [],
+    };
+
+    expect(await boxesIn(stub)).toStrictEqual([legacy]);
+    expect((await patchBox("box_legacy", { projects: ["acme/new"] }, stub)).status).toBe(200);
+    await evictDurableObject(stub);
+    expect(await stub.boxByRef("acme/new", "board")).toMatchObject({
+      id: "box_legacy",
+      projects: ["acme/new"],
+    });
   });
 });

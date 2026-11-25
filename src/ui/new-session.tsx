@@ -3,7 +3,7 @@ import { Option, Schema } from "effect";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { ClipboardEvent, KeyboardEvent, PointerEvent } from "react";
 import { createSession, upload } from "../protocol/client.ts";
-import { Repo } from "../protocol/home.ts";
+import { Repo } from "../protocol/repo.ts";
 import type { Row } from "../protocol/home.ts";
 import { captainName, captainSubtitle, crewOf, displayName } from "../protocol/list.ts";
 import type { Rows } from "../protocol/list.ts";

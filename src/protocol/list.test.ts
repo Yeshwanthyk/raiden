@@ -1,12 +1,16 @@
-import { Option } from "effect";
+import { Option, Schema } from "effect";
 import { describe, expect, it } from "vitest";
 import { Ui } from "../session/state.ts";
 import { fromOwner, PARENT_TAG, transcript } from "./conversation.ts";
+import { BoxRow } from "./box.ts";
+import { decodeListFrame } from "./client.ts";
 import {
+  boxesFor,
   captainSubtitle,
   captainsOf,
   childrenOf,
   crewOf,
+  foldBoxes,
   groups,
   merge,
   ORPHANED_AFTER,
@@ -270,5 +274,62 @@ describe("the parent marker", () => {
         }
       }
     }
+  });
+});
+
+const oldBox = {
+  id: "box_old",
+  repo: "acme/one",
+  name: "board",
+  description: "",
+  setup: "",
+  command: "",
+  port: 5173,
+  updated: NOW,
+};
+
+const box = (id: string, name: string, repo: string, projects: ReadonlyArray<string>) =>
+  ({ ...oldBox, id, name, repo, guide: "", projects }) satisfies BoxRow;
+
+describe("Boxes", () => {
+  it("decodes a Box row and frame from before guide and projects existed", () => {
+    const row = Schema.decodeUnknownOption(BoxRow)(oldBox);
+
+    expect(Option.getOrThrow(row)).toStrictEqual({ ...oldBox, guide: "", projects: [] });
+
+    const frame = Option.getOrThrow(
+      decodeListFrame(`{"_tag":"box","box":${JSON.stringify(oldBox)}}`),
+    );
+
+    expect(boxesFor(foldBoxes(new Map(), frame), "acme/one")).toStrictEqual([
+      { ...oldBox, guide: "", projects: [] },
+    ]);
+  });
+
+  it("decodes a Box row with guide and projects, and refuses ones out of bounds", () => {
+    const decode = Schema.decodeUnknownOption(BoxRow);
+
+    const held = { ...oldBox, guide: "g".repeat(2000), projects: ["acme/two"] };
+
+    expect(Option.getOrThrow(decode(held))).toStrictEqual(held);
+    expect(Option.isNone(decode({ ...held, guide: "g".repeat(2001) }))).toBe(true);
+    expect(Option.isNone(decode({ ...held, projects: ["not a repo"] }))).toBe(true);
+  });
+
+  it("lists a project's own Boxes and the ones shared with it, by name", () => {
+    const boxes = new Map(
+      [
+        box("box_c", "tracker", "acme/two", []),
+        box("box_a", "mistakes", "acme/one", ["acme/two"]),
+        box("box_b", "board", "acme/one", ["acme/three"]),
+      ].map((each) => [each.id, each]),
+    );
+
+    const names = (repo: string) => boxesFor(boxes, repo).map((each) => each.name);
+
+    expect(names("acme/two")).toStrictEqual(["mistakes", "tracker"]);
+    expect(names("acme/one")).toStrictEqual(["board", "mistakes"]);
+    expect(names("acme/three")).toStrictEqual(["board"]);
+    expect(names("acme/four")).toStrictEqual([]);
   });
 });
