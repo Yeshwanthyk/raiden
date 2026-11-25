@@ -659,7 +659,8 @@ export const NewSession = ({
                 <span className="first-run-text">
                   <span className="first-run-label">Configure models and skills</span>
                   <span className="first-run-sub">
-                    Workers AI is ready now. Add ChatGPT, Anthropic or OpenCode Go in Settings.
+                    Workers AI is ready now. Add ChatGPT, Claude, Anthropic or OpenCode Go in
+                    Settings.
                   </span>
                 </span>
                 <Icon name="chevronRight" size={14} className="first-run-chevron" />

@@ -126,9 +126,9 @@ Three rules sit behind the table.
 ## Model picker and login
 
 - **App login** is Cloudflare Access. There is no login screen and no account menu; Settings shows who is signed in (`SignedIn`, `scotty:components/Settings.tsx:1773`).
-- **Model chip** in the composer bar (`scotty:global.css:1994`) opens a menu grouped by provider: Workers AI (always available, no key), ChatGPT, OpenCode Go, Anthropic. A provider with no credentials is locked and its row links to Settings (`locked`, `scotty:components/Segmented.tsx:16`). The choice is per session and applies from the next turn; a new session starts on the last model used.
+- **Model chip** in the composer bar (`scotty:global.css:1994`) opens a menu grouped by provider: Workers AI (always available, no key), ChatGPT, OpenCode Go, Anthropic, Claude. A provider with no credentials is locked and its row links to Settings (`locked`, `scotty:components/Segmented.tsx:16`). The choice is per session and applies from the next turn; a new session starts on the last model used.
 - **A model that loses its login mid-session** shows a composer note with a link, never a modal (`scotty:components/NewSession.tsx:494-503`); the failed turn's notice says "Sign in again" (`scotty:data/status.ts:138`).
-- **Settings → Models** has one row per provider. ChatGPT uses device login: the code, "Open ChatGPT", "Copy code" and a waiting spinner (`scotty:components/Settings.tsx:351-378`, `ky:ui/Subscriptions.tsx:238-244`). Key providers take a key that is test-called before it is saved; a failed test shows the provider's error on the row.
+- **Settings → Models** has one row per provider. ChatGPT uses device login: the code, "Open ChatGPT", "Copy code" and a waiting spinner (`scotty:components/Settings.tsx:351-378`, `ky:ui/Subscriptions.tsx:238-244`). Key providers take a key (Claude takes a setup token) that is test-called before it is saved; a failed test shows the provider's error on the row.
 - **First run** has no sessions, so the new-session page shows a three-item checklist above the composer: connect GitHub, sign in a model (optional, since Workers AI works), pick a repo.
 
 ## Where this departs from the precedents

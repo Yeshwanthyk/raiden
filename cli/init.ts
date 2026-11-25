@@ -29,6 +29,7 @@ import {
   builtPreview,
   deployConfig,
   Email,
+  imagesIn,
   names,
   owned,
   plan,
@@ -37,7 +38,6 @@ import {
   previewOf,
   refusal,
   routeHost,
-  SANDBOX_IMAGE,
   WorkerName,
   workersUrl,
   ZoneName,
@@ -160,10 +160,10 @@ const readBuilt = Effect.gen(function* () {
   Effect.mapError(() => failure("build", "The build left no Worker config", "pnpm build")),
 );
 
-const sandboxImage = Effect.gen(function* () {
+const pinnedImages = Effect.gen(function* () {
   const fs = yield* FileSystem.FileSystem;
 
-  return (yield* fs.readFileString(join(root, "wrangler.jsonc"))).match(SANDBOX_IMAGE)?.[0] ?? null;
+  return imagesIn(yield* fs.readFileString(join(root, "wrangler.jsonc")));
 }).pipe(
   Effect.provide(NodeServices.layer),
   Effect.mapError(() => failure("build", "wrangler.jsonc is missing", "git status")),
@@ -263,15 +263,15 @@ const runInit = (flags: InitFlags, token: Redacted.Redacted<string>) =>
       );
     }
 
-    const pinned = yield* sandboxImage;
+    const pinned = yield* pinnedImages;
 
-    const image = Option.isSome(flags.env)
-      ? (JSON.stringify(built.raw).match(SANDBOX_IMAGE)?.[0] ?? null)
+    const images = Option.isSome(flags.env)
+      ? imagesIn(JSON.stringify(built.raw))
       : allowed
         ? pinned
         : null;
 
-    if (image !== null && !allowed) {
+    if (images !== null && !allowed) {
       return yield* failure(
         "cloudflare",
         `${name} runs a container sandbox, and this token cannot reach Containers`,
@@ -318,7 +318,7 @@ const runInit = (flags: InitFlags, token: Redacted.Redacted<string>) =>
 
     const url = host === null ? workersUrl(name, sub ?? "") : `https://${host}`;
 
-    const steps = plan({ name, url, email, image, preview }, current);
+    const steps = plan({ name, url, email, images, preview }, current);
 
     yield* say(planLines(steps).join("\n"));
 
@@ -336,7 +336,7 @@ const runInit = (flags: InitFlags, token: Redacted.Redacted<string>) =>
       yield* fs.writeFileString(
         deployPath,
         JSON.stringify(
-          Option.isSome(flags.env) ? built.raw : deployConfig(built.raw, name, image, preview),
+          Option.isSome(flags.env) ? built.raw : deployConfig(built.raw, name, images, preview),
         ),
       );
     }).pipe(
@@ -344,10 +344,10 @@ const runInit = (flags: InitFlags, token: Redacted.Redacted<string>) =>
       Effect.mapError(() => failure("build", `Could not write ${deployPath}`, "pnpm build")),
     );
 
-    if (image !== null) {
-      yield* say(dim("Copying the sandbox image into this account's registry…"));
+    if (images !== null) {
+      yield* say(dim("Copying the container images into this account's registry…"));
       yield* run(
-        "sandbox image",
+        "container images",
         process.execPath,
         ["--experimental-strip-types", "--no-warnings", join("deploy", "image.ts")],
         {
@@ -383,7 +383,7 @@ const runInit = (flags: InitFlags, token: Redacted.Redacted<string>) =>
       ...(preview === null ? [] : [["PREVIEW_SECRET", previewSecret()] as const]),
     ]).pipe(Effect.mapError(refused));
 
-    const sandbox = image === null ? "worker-shell" : "container";
+    const sandbox = images === null ? "worker-shell" : "container";
 
     const saved = { name, accountId, url, sandbox } as const;
 

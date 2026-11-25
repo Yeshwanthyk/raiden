@@ -204,13 +204,24 @@ removes the container application bound to the Worker's `Session` namespace befo
 With `--env dev`, the environment's own containers block decides, and `init` stops if the token
 cannot reach Containers.
 
+The same step adds the `Claude` container, which runs Claude Code for the Claude subscription and
+nothing else. Without Containers, Settings cannot save a setup token and Claude models stay locked.
+To sign in, run `claude setup-token` on your own machine and paste the `sk-ant-oat…` token into
+Settings → Models → Claude. Settings saves it once a test call answers. raiden stops a request that
+Anthropic wants to charge to usage credits. It only learns of an accepted charge when that answer
+ends, so one answer, plus any already running, can be charged first. Turn usage credits off in your
+Claude account to rule that out.
+
 In `wrangler.jsonc`, only `env.dev` has containers. `init` first runs `deploy/image.ts`, which builds the
 sandbox image with no Docker: it copies the pinned `node:22.23.5-trixie` and computerd layers by
 digest, the way scotty's `deploy/image.ts` copies images, adds a layer with Debian's
 `fuse3`/`libfuse3-4` 3.17.2 (computerd needs libfuse 3.17+), and pushes the result to
 `registry.cloudflare.com/<account>/raiden/sandbox`. `wrangler.jsonc` pins that image by digest
 with no account in it. When an input changes, the script stops and prints the new reference; put
-it in `wrangler.jsonc` and deploy again. `node --experimental-strip-types deploy/image.ts --digest`
+it in `wrangler.jsonc` and deploy again. The script also builds the Claude image on the same node
+base: the npm tarball that holds the Claude Code binary, pinned by digest, and a bundle of
+`deploy/claude/main.ts`, pushed to `raiden/claude`. A change to the bridge or its packages changes
+that reference. `node --experimental-strip-types deploy/image.ts --digest`
 prints it without pushing. Container stdout (computerd's startup errors) is in Workers
 Observability under the container's application id, not under `raiden-dev`.
 

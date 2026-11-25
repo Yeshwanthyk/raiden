@@ -7,6 +7,7 @@ import { RUNNER_PATH, RUNNERS_PATH } from "./home/runners.ts";
 import { mcp } from "./mcp/server.ts";
 import { FORK_PATH, SECRETS_SCAN } from "./protocol/home.ts";
 import { MCP_SERVERS_PATH } from "./protocol/mcp.ts";
+import { Vendor } from "./providers/contract.ts";
 import type { Origin } from "./session/preview.ts";
 import { admit, onPreview, previewOrigin } from "./session/preview.ts";
 
@@ -17,6 +18,8 @@ export { Session } from "./session/object.ts";
 export { GithubProxy } from "./github/proxy.ts";
 
 export { Egress } from "./providers/egress.ts";
+
+export { Claude } from "./providers/claude/container.ts";
 
 export { McpProxy } from "./mcp/proxy.ts";
 
@@ -49,8 +52,7 @@ const HOME_PATHS = new Set([
   "/api/repos",
   "/api/models",
   "/api/models/chatgpt",
-  "/api/models/keys/anthropic",
-  "/api/models/keys/opencode-go",
+  ...Vendor.literals.map((vendor) => `/api/models/keys/${vendor}`),
   "/api/skills",
   "/api/skills/sync",
   "/api/instructions",

@@ -14,7 +14,7 @@ export default defineConfig({
             "src/session/exec.test.ts",
             "src/ui/*.test.tsx",
             "tools/oxlint/raiden/*.test.ts",
-            "deploy/*.test.ts",
+            "deploy/**/*.test.ts",
             "cli/*.test.ts",
           ],
         },

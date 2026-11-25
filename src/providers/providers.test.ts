@@ -104,6 +104,14 @@ describe("models", () => {
       ok: true,
       choice: { provider: "chatgpt", model: "gpt-6.2-sol" },
     });
+    expect(modelNamed("claude/claude-opus-5-5")).toEqual({
+      ok: true,
+      choice: { provider: "claude", model: "claude-opus-5-5" },
+    });
+    expect(modelNamed("claude-opus-5-5")).toMatchObject({
+      ok: false,
+      choices: ["anthropic/claude-opus-5-5", "claude/claude-opus-5-5"],
+    });
     expect(modelNamed("cloudflare/@cf/zai-org/glm-5.3")).toMatchObject({ ok: true });
     expect(modelNamed("chatgpt/gpt-1")).toMatchObject({
       ok: false,
@@ -155,6 +163,7 @@ describe("models", () => {
     expect(await status()).toEqual({
       chatgpt: Login.cases.signed_out.make({}),
       anthropic: "signed_out",
+      claude: "signed_out",
       "opencode-go": "signed_out",
     });
   });
@@ -304,6 +313,17 @@ describe("models", () => {
     expect(refusedKey("fetch failed")).toBe(false);
     expect(refusedKey("Request was aborted.")).toBe(false);
     expect(refusedKey("429 rate limited")).toBe(false);
+  });
+
+  it("stores no setup token on a deploy without the Claude container", async () => {
+    const response = await putKey("claude", JSON.stringify({ key: "sk-ant-oat01-untested" }));
+
+    expect(response.status).toBe(422);
+    expect(await response.json()).toEqual({
+      error:
+        "Claude didn't finish the test call (501 This deploy has no Claude container.). Try again.",
+    });
+    expect((await status()).claude).toBe("signed_out");
   });
 
   it("opens the secrets scan only on local dev and the dev stage", () => {

@@ -16,6 +16,7 @@
       { "name": "Home", "class_name": "Home" },
       { "name": "Egress", "class_name": "Egress" },
       { "name": "Box", "class_name": "Box" },
+      { "name": "Claude", "class_name": "Claude" },
     ],
   },
   "migrations": [
@@ -23,6 +24,7 @@
     { "tag": "v2", "new_sqlite_classes": ["Egress"] },
     { "tag": "v3", "new_sqlite_classes": ["Project"] },
     { "tag": "v4", "new_sqlite_classes": ["Box"], "deleted_classes": ["Project"] },
+    { "tag": "v5", "new_sqlite_classes": ["Claude"] },
   ],
   "ai": { "binding": "AI", "remote": true },
   "worker_loaders": [{ "binding": "LOADER" }],
@@ -54,6 +56,7 @@
           { "name": "Home", "class_name": "Home" },
           { "name": "Egress", "class_name": "Egress" },
           { "name": "Box", "class_name": "Box" },
+          { "name": "Claude", "class_name": "Claude" },
         ],
       },
       "worker_loaders": [{ "binding": "LOADER" }],
@@ -85,6 +88,15 @@
             },
           },
         },
+        {
+          "class_name": "Claude",
+          "scheduling_policy": "durable_object",
+          "images": {
+            "app": {
+              "image": "registry.cloudflare.com/raiden/claude@sha256:2af0586250fa10ee05b25f6732fbe2c37a45e149a924dcfd2de869630992b9d5",
+            },
+          },
+        },
       ],
     },
     "prod": {
@@ -98,6 +110,7 @@
           { "name": "Session", "class_name": "Session" },
           { "name": "Home", "class_name": "Home" },
           { "name": "Box", "class_name": "Box" },
+          { "name": "Claude", "class_name": "Claude" },
         ],
       },
       "worker_loaders": [{ "binding": "LOADER" }],

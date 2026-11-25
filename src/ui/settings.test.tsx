@@ -59,6 +59,7 @@ describe("default models", () => {
   const locked = {
     chatgpt: Login.cases.signed_out.make({}),
     anthropic: "signed_out",
+    claude: "signed_out",
     "opencode-go": "signed_out",
   } satisfies ModelsStatus;
 
@@ -97,6 +98,9 @@ describe("default models", () => {
     );
     expect(defaultDetail("Thread", sonnet, { ...locked, anthropic: "active" })).toBe(
       "A new Thread starts on this model unless you pick another.",
+    );
+    expect(defaultDetail("Thread", { ...sonnet, provider: "claude" }, locked)).toBe(
+      "Claude is signed out. A new Thread starts on Workers AI until you sign in.",
     );
     expect(defaultDetail("Thread", first, locked)).not.toContain("signed out");
   });

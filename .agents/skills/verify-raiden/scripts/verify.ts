@@ -1488,6 +1488,13 @@ const OWNER_MODELS = [
   { provider: "chatgpt", model: "gpt-6.1-sol", keychain: undefined },
   { provider: "opencode-go", model: "deepseek-v4.1-flash", keychain: "raiden-opencode-go" },
   { provider: "anthropic", model: "claude-haiku-4-5", keychain: "raiden-anthropic" },
+  { provider: "claude", model: "claude-haiku-4-5", keychain: "raiden-claude" },
+] as const;
+
+const KEYS = [
+  { vendor: "opencode-go", prefix: "sk-", credential: "API key" },
+  { vendor: "anthropic", prefix: "sk-", credential: "API key" },
+  { vendor: "claude", prefix: "sk-ant-oat01-", credential: "Setup token" },
 ] as const;
 
 const modelSteps = async (
@@ -1531,6 +1538,7 @@ const modelSteps = async (
       chatgpt: status.chatgpt._tag,
       anthropic: status.anthropic,
       "opencode-go": status["opencode-go"],
+      claude: status.claude,
     });
 
     if (Login.guards.active(status.chatgpt)) {
@@ -1567,20 +1575,25 @@ const modelSteps = async (
       });
     }
 
-    for (const vendor of ["opencode-go", "anthropic"] as const) {
+    for (const { vendor, prefix, credential } of KEYS) {
       if (status[vendor] === "active") {
         skip(`key-refused-${vendor}`, "a key is already saved");
         continue;
       }
 
+      if (vendor === "claude" && values.stage === undefined) {
+        skip("key-refused-claude", "the Claude container runs only on a stage");
+        continue;
+      }
+
       await check(`key-refused-${vendor}`, async () => {
-        const bad = `sk-raiden-verify-${process.pid}-${vendor}`;
+        const bad = `${prefix}raiden-verify-${process.pid}-${vendor}`;
         const row = page.locator(`.settings-row[data-provider="${vendor}"]`);
         const screenshot = `settings-key-refused-${vendor}.png`;
 
         secrets.add(bad);
         await page.goto(`${base}/settings`);
-        await row.getByLabel(/API key$/u).fill(bad);
+        await row.getByLabel(new RegExp(`${credential}$`, "u")).fill(bad);
         await row.getByRole("button", { name: "Save" }).click();
         await row.locator(".key-form[data-refused]").waitFor({ timeout: 60_000 });
 
@@ -1673,7 +1686,7 @@ const modelSteps = async (
           `turn-${owned.provider}`,
           owned.provider === "chatgpt"
             ? "needs the owner's ChatGPT device sign-in in Settings"
-            : `needs an ${owned.provider} API key in Settings or the ${service} keychain entry`,
+            : `needs ${owned.provider} signed in through Settings or the ${service} keychain entry`,
         );
         continue;
       }

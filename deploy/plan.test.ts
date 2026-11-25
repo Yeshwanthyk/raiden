@@ -6,6 +6,7 @@ import {
   builtPreview,
   bypassZone,
   deployConfig,
+  imagesIn,
   owned,
   plan,
   planLines,
@@ -19,11 +20,15 @@ const target = {
   name: "raiden-try",
   url: "https://raiden-try.someone.workers.dev",
   email: "owner@example.com",
-  image: null,
+  images: null,
   preview: null,
 };
 
-const image = `registry.cloudflare.com/raiden/sandbox@sha256:${"ab".repeat(32)}`;
+const sandbox = `registry.cloudflare.com/raiden/sandbox@sha256:${"ab".repeat(32)}`;
+
+const claude = `registry.cloudflare.com/raiden/claude@sha256:${"cd".repeat(32)}`;
+
+const images = imagesIn(`${claude} ${sandbox}`);
 
 const nothing: Seen = { script: null, bucket: false, apps: [], containers: [], zone: null };
 
@@ -53,6 +58,7 @@ describe("init plan", () => {
       "create bucket  raiden-try-files  R2 bucket for session files",
       "create worker  raiden-try  https://raiden-try.someone.workers.dev",
       'skip   sandbox worker-shell  no container: the token lacks "Containers: Edit", or the account has no Containers',
+      "skip   claude  off  no container: Claude subscription models need one",
       "create access  raiden-try  Access app that admits only owner@example.com",
       "skip   preview off  workers.dev only: previews need a zone (raiden init --zone <your zone>)",
       "set    secrets ACCESS_TEAM_DOMAIN, ACCESS_AUD, ACCESS_EMAILS  Worker secrets on raiden-try",
@@ -60,19 +66,30 @@ describe("init plan", () => {
   });
 
   it("updates what is already there instead of creating it twice", () => {
-    expect(plan({ ...target, image }, mine).map((step) => step.action)).toStrictEqual([
+    expect(plan({ ...target, images }, mine).map((step) => step.action)).toStrictEqual([
       "keep",
       "update",
       "update",
+      "create",
       "update",
       "skip",
       "set",
     ]);
-    expect(plan({ ...target, image }, nothing)[2]).toMatchObject({
-      what: "sandbox",
-      name: "Session",
-      action: "create",
-    });
+    expect(plan({ ...target, images }, nothing).slice(2, 4)).toMatchObject([
+      { what: "sandbox", name: "Session", action: "create" },
+      {
+        what: "claude",
+        name: "Claude",
+        action: "create",
+        detail: "container image sha256:cdcdcdc…",
+      },
+    ]);
+    expect(
+      plan(
+        { ...target, images },
+        { ...mine, script: { ...raiden, classes: [...raiden.classes, "Claude"] } },
+      )[3],
+    ).toMatchObject({ what: "claude", action: "update" });
   });
 
   it("points the built Worker at its own name, bucket and workers.dev only", () => {
@@ -94,10 +111,27 @@ describe("init plan", () => {
     });
   });
 
-  it("gives Session the sandbox container only when there is an image", () => {
-    expect(deployConfig({ name: "raiden" }, "raiden-try", image, null).containers).toStrictEqual([
-      { class_name: "Session", scheduling_policy: "durable_object", images: { app: { image } } },
+  it("gives Session the sandbox container and Claude its own, only when there are images", () => {
+    expect(deployConfig({ name: "raiden" }, "raiden-try", images, null).containers).toStrictEqual([
+      {
+        class_name: "Session",
+        scheduling_policy: "durable_object",
+        images: { app: { image: sandbox } },
+      },
+      {
+        class_name: "Claude",
+        scheduling_policy: "durable_object",
+        images: { app: { image: claude } },
+      },
     ]);
+  });
+
+  it("reads both pinned images out of a config, or none", () => {
+    expect(images).toStrictEqual([
+      { what: "sandbox", className: "Session", image: sandbox },
+      { what: "claude", className: "Claude", image: claude },
+    ]);
+    expect(imagesIn(sandbox)).toBeNull();
   });
 
   it("reads an environment's custom domain for the maintainer path", () => {
@@ -130,7 +164,7 @@ describe("preview hosts", () => {
   };
 
   it("opens a route, a wildcard record and a bypass app on a fresh zone", () => {
-    expect(planLines(plan(zoned, { ...nothing, zone: empty })).slice(4)).toStrictEqual([
+    expect(planLines(plan(zoned, { ...nothing, zone: empty })).slice(5)).toStrictEqual([
       "create route   *-raiden-try-preview.example.dev/*  zone route for preview hosts",
       "create dns     *.example.dev  proxied wildcard record so preview hosts resolve",
       "create access  raiden-try-preview  Access bypass for *-raiden-try-preview.example.dev; raiden's signed links gate previews",
@@ -139,7 +173,7 @@ describe("preview hosts", () => {
   });
 
   it("leaves a wildcard record it did not make alone", () => {
-    expect(plan(zoned, { ...nothing, zone: { ...empty, wildcard: true } })[5]).toMatchObject({
+    expect(plan(zoned, { ...nothing, zone: { ...empty, wildcard: true } })[6]).toMatchObject({
       what: "dns",
       action: "keep",
       detail: "the zone's own wildcard record answers preview hosts; raiden leaves it alone",
@@ -160,7 +194,7 @@ describe("preview hosts", () => {
 
     expect(
       plan(zoned, again)
-        .slice(4)
+        .slice(5)
         .map((step) => step.action),
     ).toStrictEqual(["keep", "keep", "update", "set"]);
     expect(owned(again, "raiden-try")).toMatchObject({ bypass: [bypass], foreign: [] });
@@ -232,7 +266,7 @@ describe("ownership", () => {
   it("matches the Access app by the Worker it guards, not by its name", () => {
     expect(owned(elsewhere, "raiden-try")).toMatchObject({ ours: [], raiden: true });
     expect(owned(elsewhere, "raiden-try").foreign).toHaveLength(1);
-    expect(plan(target, elsewhere)[3]?.action).toBe("create");
+    expect(plan(target, elsewhere)[4]?.action).toBe("create");
   });
 
   it("refuses init over a same-named Access app that guards something else", () => {

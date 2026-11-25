@@ -37,6 +37,7 @@ import {
   PrAnswer,
   SubmitBody,
 } from "../protocol/session.ts";
+import { bridgesOf } from "../providers/bridges.ts";
 import { providers } from "../providers/catalog.ts";
 import { chatgptFrom } from "../providers/egress.ts";
 import {
@@ -385,6 +386,7 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
       for (const provider of providers(
         async (id) => this.env.Home.getByName(OWNER).modelKey(id),
         cloud,
+        bridgesOf(this.env),
       )) {
         models.setProvider(provider);
       }

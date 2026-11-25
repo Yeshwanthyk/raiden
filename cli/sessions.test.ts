@@ -47,6 +47,18 @@ describe("CLI session helpers", () => {
         model: "glm-5.3",
       });
 
+      expect(yield* parseModel("claude/claude-opus-5-5", "new")).toStrictEqual({
+        provider: "claude",
+        model: "claude-opus-5-5",
+      });
+
+      const shared = yield* Effect.exit(parseModel("claude-opus-5-5", "new"));
+
+      expect(Option.getOrUndefined(Exit.findErrorOption(shared))).toMatchObject({
+        message:
+          "Ambiguous model claude-opus-5-5; specify provider: anthropic/claude-opus-5-5, claude/claude-opus-5-5",
+      });
+
       const unknown = yield* Effect.exit(parseModel("nope-99", "new"));
 
       expect(Exit.isFailure(unknown)).toBe(true);

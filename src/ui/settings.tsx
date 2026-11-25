@@ -28,6 +28,7 @@ import type { McpServer, McpServers } from "../protocol/mcp.ts";
 import { INSTRUCTIONS_BYTES } from "../protocol/skills.ts";
 import type { NewCode, RunnerView } from "../runner/contract.ts";
 import type { SkillSource, SkillsStatus } from "../protocol/skills.ts";
+import { CLAUDE_PROMPT } from "../providers/claude/prompt.ts";
 import { DEFAULT_MODEL, Login, nameOf, OFFER, unlocked } from "../providers/contract.ts";
 import type { ModelChoice, ModelsStatus, Vendor } from "../providers/contract.ts";
 import { Icon, Spinner } from "./icon.tsx";
@@ -349,16 +350,24 @@ const DefaultModels = ({ status }: { status: ModelsStatus | undefined }) => {
   );
 };
 
+const apiKeyPrompt = (name: string) => ({
+  credential: "API key",
+  ask: `Paste your ${name} API key. raiden tests it before saving.`,
+  saved: "Key saved.",
+});
+
 const KeyRow = ({
   vendor,
   name,
   active,
   run,
+  prompt = apiKeyPrompt(name),
 }: {
   vendor: Vendor;
   name: string;
   active: boolean;
   run: (request: Promise<ModelsStatus>) => Promise<void>;
+  prompt?: ReturnType<typeof apiKeyPrompt>;
 }) => {
   const [key, setKey] = useState("");
 
@@ -383,14 +392,7 @@ const KeyRow = ({
   };
 
   return (
-    <Row
-      title={name}
-      provider={vendor}
-      detail={
-        refused ??
-        (active ? "Key saved." : `Paste your ${name} API key. raiden tests it before saving.`)
-      }
-    >
+    <Row title={name} provider={vendor} detail={refused ?? (active ? prompt.saved : prompt.ask)}>
       {active ? (
         <button
           type="button"
@@ -410,8 +412,8 @@ const KeyRow = ({
         >
           <input
             type="password"
-            aria-label={`${name} API key`}
-            placeholder="API key"
+            aria-label={`${name} ${prompt.credential}`}
+            placeholder={prompt.credential}
             autoComplete="off"
             value={key}
             onChange={(event) => setKey(event.target.value)}
@@ -1270,6 +1272,13 @@ export const Settings = () => {
                   vendor="anthropic"
                   name="Anthropic"
                   active={status.anthropic === "active"}
+                  run={run}
+                />
+                <KeyRow
+                  vendor="claude"
+                  name="Claude"
+                  prompt={CLAUDE_PROMPT}
+                  active={status.claude === "active"}
                   run={run}
                 />
               </>
