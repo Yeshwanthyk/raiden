@@ -63,6 +63,8 @@ const conversationOf = Schema.decodeUnknownOption(Conversation);
 
 export const PARENT_TAG = "<raiden-parent/>\n";
 
+export const OWNER_TAG = "<raiden-owner/>\n";
+
 const PARENT = /^<raiden-parent\/>\n?/u;
 
 export const SHIP_TAG = "<raiden-ship/>\n";
@@ -75,7 +77,11 @@ const readUser = (raw: string) => {
   const { tiles, text } = readFiles(raw.trim());
 
   if (PARENT.test(text)) {
-    return { tiles, origin: "parent", text: text.replace(PARENT, "") } as const;
+    return {
+      tiles,
+      origin: "parent",
+      text: text.replace(PARENT, "").replace(OWNER_TAG, ""),
+    } as const;
   }
 
   if (SHIP.test(text)) {
@@ -328,7 +334,9 @@ const resultsOf = (entries: ReadonlyArray<typeof Entry.Type>) =>
       ),
   );
 
-export const linesIn = (entries: ReadonlyArray<EntryRecord>) => {
+export type Stored = Pick<EntryRecord, "kind" | "model"> & { readonly id: number };
+
+export const linesIn = (entries: ReadonlyArray<Stored>) => {
   const read = entries.flatMap((entry) => Option.toArray(entryOf(entry)));
 
   const results = resultsOf(read);

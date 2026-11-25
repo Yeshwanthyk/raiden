@@ -177,6 +177,7 @@ const ChildId = Schema.String.check(Schema.isNonEmpty(), Schema.isMaxLength(64))
 const DiffArgs = Schema.Struct({
   id: ChildId,
   path: Schema.optional(Schema.String.check(Schema.isNonEmpty(), Schema.isMaxLength(1024))),
+  list: Schema.optional(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
 });
 
 const ReadArgs = Schema.Struct({
@@ -331,20 +332,32 @@ export const runStatus = async (host: SubagentHost, args: Parameters<typeof stat
 
 const notYours = (id: string) => failed(`No direct child found with id ${id}.`);
 
-const LIST_BYTES = READ_BYTES - PATCH_BYTES - 1024;
+const ROWS_BYTES = READ_BYTES - 1024;
+
+const LIST_BYTES = ROWS_BYTES - PATCH_BYTES;
 
 type Changed = Extract<ChildDiff, { readonly _tag: "changed" }>;
 
 const counted = (count: number) => `${count} file${count === 1 ? "" : "s"}`;
 
-const listOf = ({ files, omitted }: Changed, path: string | undefined) => {
+const listOf = (
+  { files, omitted }: Changed,
+  path: string | undefined,
+  from: number,
+  most: number,
+) => {
   const hidden = new Set(omitted);
 
   const rows: Array<string> = [];
 
-  let left = LIST_BYTES;
+  let left = most;
 
-  for (const file of files) {
+  const ordered = [
+    ...files.filter((file) => hidden.has(file.path)),
+    ...files.filter((file) => !hidden.has(file.path)),
+  ].slice(from);
+
+  for (const file of ordered) {
     const row = `${file.path} +${file.additions} -${file.deletions}${hidden.has(file.path) && path === undefined ? " (not shown; give its path)" : ""}`;
 
     left -= sizeOf(row) + 1;
@@ -356,23 +369,25 @@ const listOf = ({ files, omitted }: Changed, path: string | undefined) => {
     rows.push(row);
   }
 
-  const more = files.length - rows.length;
+  const more = ordered.length - rows.length;
 
   return [
     counted(files.length),
     ...rows,
-    ...(more === 0 ? [] : [`… ${more} more file${more === 1 ? "" : "s"}`]),
+    ...(more === 0
+      ? []
+      : [`… ${more} more file${more === 1 ? "" : "s"}: list ${from + rows.length}`]),
   ];
 };
 
-const changedText = (changed: Changed, path: string | undefined) => {
+const changedText = (changed: Changed, path: string | undefined, list: number | undefined) => {
   const known = path === undefined || changed.files.some((file) => file.path === path);
 
   return [
     `rev ${changed.rev} against ${changed.base}.${changed.working ? " The child is still working; this can change." : ""}`,
     ...(known ? [] : [`${path} is not changed.`]),
-    ...listOf(changed, path),
-    ...(changed.patch === "" ? [] : ["", changed.patch]),
+    ...listOf(changed, path, list ?? 0, list === undefined ? LIST_BYTES : ROWS_BYTES),
+    ...(changed.patch === "" || list !== undefined ? [] : ["", changed.patch]),
   ].join("\n");
 };
 
@@ -388,8 +403,10 @@ export const runDiff = async (host: SubagentHost, args: Parameters<typeof diffOf
   const decoded = diffOf(args);
 
   if (Option.isNone(decoded)) {
-    return failed("Provide `id`, and `path` for one file.");
+    return failed("Provide `id`, and `path` for one file or `list` for more of the file list.");
   }
+
+  const { list } = decoded.value;
 
   const id = decoded.value.id.trim();
 
@@ -403,7 +420,7 @@ export const runDiff = async (host: SubagentHost, args: Parameters<typeof diffOf
 
   return ChildDiff.match(found, {
     clean: ({ base }) => text(`No changes against ${base}.`),
-    changed: (changed) => text(changedText(changed, path)),
+    changed: (changed) => text(changedText(changed, path, list)),
     unreadable: ({ reason }) =>
       failed(`The child's changes could not be read: ${UNREADABLE[reason]}.`),
   });
@@ -556,12 +573,17 @@ export const createSubagentTools = (host: SubagentHost) => {
   const diffTool: ToolRegistration = {
     name: "subagent_diff",
     description:
-      "Read a direct child's changes: the file list with counts, then patches until the output fills. Give path for one file. Returns a rev that names this exact diff.",
+      "Read a direct child's changes: the file list with counts, then patches until the output fills. Files without a patch come first. Give path for one file, or list for more of the file list alone. Returns a rev that names this exact diff.",
     parameters: {
       type: "object",
       properties: {
         id: { type: "string", description: "Direct child id." },
         path: { type: "string", description: "One changed file, as the list names it." },
+        list: {
+          type: "integer",
+          minimum: 0,
+          description: "Position in the file list to go on from.",
+        },
       },
       required: ["id"],
       additionalProperties: false,
@@ -573,7 +595,7 @@ export const createSubagentTools = (host: SubagentHost) => {
   const readTool: ToolRegistration = {
     name: "subagent_read",
     description:
-      "Read a direct child's transcript, newest first. before continues from an earlier page. call returns one tool call's full output.",
+      "Read a direct child's transcript, newest first. before continues from an earlier page. call returns one tool call's output, up to its last 50 KiB.",
     parameters: {
       type: "object",
       properties: {

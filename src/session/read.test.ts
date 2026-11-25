@@ -1,6 +1,19 @@
+import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
+import type { Cursor } from "@earendil-works/pi-durable";
 import { describe, expect, it } from "vitest";
-import type { Line } from "../protocol/conversation.ts";
-import { callText, filesIn, head, narrow, page, PATCH_BYTES, READ_BYTES, tail } from "./read.ts";
+import type { Line, Stored } from "../protocol/conversation.ts";
+import {
+  callText,
+  during,
+  filesIn,
+  head,
+  narrow,
+  newest,
+  page,
+  PATCH_BYTES,
+  READ_BYTES,
+  tail,
+} from "./read.ts";
 
 const size = (text: string) => new TextEncoder().encode(text).length;
 
@@ -86,6 +99,115 @@ describe("a cut", () => {
   });
 });
 
+describe("a read of a child that may be working", () => {
+  it.each([
+    ["stopped meanwhile", true, false, true],
+    ["started meanwhile", false, true, true],
+    ["idle throughout", false, false, false],
+  ])("says so when it %s", async (_, before, after, working) => {
+    let now = before;
+
+    const read = async () => {
+      now = after;
+
+      return "diff";
+    };
+
+    expect(await during(() => now, read)).toStrictEqual({ found: "diff", busy: working });
+  });
+});
+
+const call = (at: number) =>
+  ({
+    id: at * 2 + 1,
+    kind: "pi.assistant",
+    model: [
+      fauxAssistantMessage(fauxToolCall("bash", { command: `run ${at}` }, { id: `call-${at}` })),
+    ],
+  }) satisfies Stored;
+
+const result = (at: number) =>
+  ({
+    id: at * 2 + 2,
+    kind: "pi.tool-result",
+    model: [
+      {
+        role: "toolResult",
+        toolCallId: `call-${at}`,
+        toolName: "bash",
+        content: [{ type: "text", text: `result ${at} ${"z".repeat(900)}` }],
+        isError: false,
+        timestamp: 0,
+      },
+    ],
+  }) satisfies Stored;
+
+const all = Array.from({ length: 1000 }, (_, at) => [call(at), result(at)])
+  .flat()
+  .toReversed();
+
+const back = () => {
+  let read = 0;
+
+  const more = async (count: number, cursor?: Cursor) => {
+    const from = Number(cursor?.from ?? 0);
+
+    const next = from + count;
+
+    const items = all.slice(from, next);
+
+    read += items.length;
+
+    return next < all.length ? { items, next: { from: next } } : { items };
+  };
+
+  return { more, read: () => read };
+};
+
+const pageOf = async (before?: number) => {
+  const source = back();
+
+  const read = await newest(source.more, before, (lines, end) => {
+    const full = page(lines);
+
+    return full.before !== undefined || end ? full : undefined;
+  });
+
+  return { text: read?.text ?? "", before: read?.before, read: source.read() };
+};
+
+describe("reading back through a long transcript", () => {
+  it("stops when the page is full, with each call beside its result", async () => {
+    const first = await pageOf();
+
+    const older = await pageOf(first.before);
+
+    const calls = [first, older].flatMap((each) =>
+      [...each.text.matchAll(/ call-(\d+)\nrun (\d+)\nresult (\d+) /gu)].map((match) =>
+        match.slice(1).map(Number),
+      ),
+    );
+
+    expect(first.read).toBeLessThan(all.length / 4);
+    expect(older.read).toBeLessThan(all.length / 4);
+    expect(calls.map(([id]) => id)).toEqual(calls.map((_, index) => 999 - index));
+    expect(calls.every(([id, run, shown]) => id === run && id === shown)).toBe(true);
+  });
+
+  it("finds one call without reading past it, and reads to the start for a missing one", async () => {
+    const near = back();
+
+    const gone = back();
+
+    expect(await newest(near.more, undefined, (lines) => callText(lines, "call-990"))).toContain(
+      "result 990",
+    );
+    expect(near.read()).toBeLessThan(all.length / 4);
+    expect(await newest(gone.more, undefined, (lines) => callText(lines, "nope"))).toBeUndefined();
+    expect(gone.read()).toBe(all.length);
+  });
+});
+
 describe("a transcript page", () => {
   const lines = [
     line(1, "user", "Fix it", { origin: "parent" }),
@@ -115,7 +237,9 @@ describe("a transcript page", () => {
     let before: number | undefined;
 
     do {
-      const read = page(many, before);
+      const until = before ?? Number.POSITIVE_INFINITY;
+
+      const read = page(many.filter((each) => each.id < until));
 
       expect(size(read.text)).toBeLessThanOrEqual(READ_BYTES);
       seen.push(...[...read.text.matchAll(/^#(\d+) /gmu)].map((match) => Number(match[1])));
@@ -134,7 +258,7 @@ describe("a transcript page", () => {
 
     expect(size(first.text)).toBeLessThanOrEqual(READ_BYTES + 100);
     expect(first.before).toBe(5);
-    expect(page([asked, ...huge], first.before).text).toContain("Go");
+    expect(page([asked]).text).toContain("Go");
   });
 
   it("gives one call's output in full, keeping its end when it is too long", () => {

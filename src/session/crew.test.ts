@@ -4,7 +4,7 @@ import { Option, Schema } from "effect";
 import { describe, expect, it, vi } from "vitest";
 import { OWNER } from "../home/object.ts";
 import { decodeFrame } from "../protocol/client.ts";
-import { PARENT_TAG, transcript } from "../protocol/conversation.ts";
+import { OWNER_TAG, PARENT_TAG, transcript } from "../protocol/conversation.ts";
 import { LiveFrame } from "../protocol/session.ts";
 import { Event, Ui } from "./state.ts";
 import type { Prompt } from "./state.ts";
@@ -213,7 +213,9 @@ describe("the owner's words for a child", () => {
 
     const latest = await enclose("words-a", "words-a-child", "Do it", 1);
 
-    expect(text.startsWith("Do it\n\nThe owner's messages, word for word:\n--- ")).toBe(true);
+    expect(text.startsWith(`Do it\n\n${OWNER_TAG}The owner's messages, word for word:\n--- `)).toBe(
+      true,
+    );
     expect(text.indexOf("Opening ask")).toBeGreaterThan(0);
     expect(text.indexOf(`Z\n${SECOND}`)).toBeGreaterThan(text.indexOf("Opening ask"));
     expect(text).not.toContain("I did the list");
@@ -244,6 +246,36 @@ describe("the owner's words for a child", () => {
     expect(copied?.httpMetadata?.contentType).toBe("video/mp4");
     expect(copied?.customMetadata?.name).toBe("a.mp4");
     expect(await env.FILES.head(`sessions/words-b-child/${parents}`)).not.toBeNull();
+  });
+
+  it("sends a brief without an owner's file that is gone, and says which", async () => {
+    await seed("words-f");
+    await seed("words-f-child", "words-f");
+
+    const kept = await picture("words-f", "a");
+
+    const gone = await picture("words-f", "b");
+
+    await say("words-f", "said-1", "See these", [kept, gone]);
+    await settled("words-f", 1);
+    await env.FILES.delete(`sessions/words-f/${gone}`);
+
+    const sent = await enclose("words-f", "words-f-child", "Do it", 1);
+
+    expect(sent).toMatchObject({ ok: true, files: [kept] });
+    expect(sent.text).toContain("(1 file left out: b.mp4)");
+    expect(
+      await env.Session.getByName("words-f-child").deliver(
+        sent.text,
+        "send:gone",
+        "steer",
+        sent.files,
+      ),
+    ).toMatchObject({ ok: true });
+
+    const [line] = await settled("words-f-child", 1);
+
+    expect(line?.text).toContain("Do it\n\nThe owner's messages, word for word:\n");
   });
 
   it("refuses a file this chat doesn't have", async () => {

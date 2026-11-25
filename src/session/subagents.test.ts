@@ -47,6 +47,17 @@ const DIFFS = new Map<string, ChildDiff>([
       omitted: [],
     }),
   ],
+  [
+    "sub_wide",
+    ChildDiff.cases.changed.make({
+      base: "abc",
+      rev: "0123456789ab",
+      working: false,
+      files: LISTED,
+      patch: "x".repeat(40 * 1024),
+      omitted: LISTED.slice(10).map((file) => file.path),
+    }),
+  ],
   ["sub_full", ChildDiff.cases.unreadable.make({ reason: "too_many_files" })],
 ]);
 
@@ -419,8 +430,8 @@ describe("reading tools", () => {
       [
         "rev 0123456789ab against abc. The child is still working; this can change.",
         "2 files",
-        "a.ts +2 -1",
         "pnpm-lock.yaml +9000 -8000 (not shown; give its path)",
+        "a.ts +2 -1",
         "",
         "Index: a.ts",
         "+one",
@@ -438,7 +449,35 @@ describe("reading tools", () => {
 
     expect(new TextEncoder().encode(text).length).toBeLessThanOrEqual(50 * 1024);
     expect(text).toContain("2000 files");
-    expect(text).toMatch(/\n… \d+ more files\n/u);
+    expect(text).toMatch(/\n… \d+ more files: list \d+\n/u);
+  });
+
+  it("lists every file once, the ones not shown first", async () => {
+    const { host } = makeHost("captain");
+
+    const first = said(await runDiff(host, { id: "sub_wide" }));
+
+    const pages = [first];
+
+    for (
+      let next = /list (\d+)/u.exec(first)?.[1];
+      next !== undefined;
+      next = /: list (\d+)/u.exec(pages.at(-1) ?? "")?.[1]
+    ) {
+      pages.push(said(await runDiff(host, { id: "sub_wide", list: Number(next) })));
+    }
+
+    const rows = pages.flatMap((text) => text.match(/^src\S+ \+\d+ -0.*$/gmu) ?? []);
+
+    const named = rows.filter((row) => row.endsWith("(not shown; give its path)"));
+
+    expect(pages.length).toBeGreaterThan(2);
+    expect(pages.every((text) => new TextEncoder().encode(text).length <= 50 * 1024)).toBe(true);
+    expect(pages.slice(1).every((text) => !text.includes("xxxx"))).toBe(true);
+    expect(rows).toHaveLength(LISTED.length);
+    expect(new Set(rows)).toHaveLength(LISTED.length);
+    expect(named).toHaveLength(LISTED.length - 10);
+    expect(rows.slice(-10).some((row) => row.endsWith("path)"))).toBe(false);
   });
 
   it("tells clean, unreadable and not yours apart", async () => {

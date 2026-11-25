@@ -1,4 +1,6 @@
-import type { Line } from "../protocol/conversation.ts";
+import type { Cursor, Page } from "@earendil-works/pi-durable";
+import { linesIn } from "../protocol/conversation.ts";
+import type { Line, Stored } from "../protocol/conversation.ts";
 
 export const READ_BYTES = 50 * 1024;
 
@@ -154,16 +156,14 @@ const entriesIn = (lines: ReadonlyArray<Line>) => {
   return [...entries].toReversed();
 };
 
-export const page = (lines: ReadonlyArray<Line>, before?: number) => {
+export const page = (lines: ReadonlyArray<Line>) => {
   const shown: Array<string> = [];
 
   let left = READ_BYTES;
 
   let last: number | undefined;
 
-  for (const [id, blocks] of entriesIn(
-    lines.filter((line) => before === undefined || line.id < before),
-  )) {
+  for (const [id, blocks] of entriesIn(lines)) {
     const text = head(blocks.join("\n"), READ_BYTES);
 
     const bytes = sizeOf(text) + 2;
@@ -178,6 +178,38 @@ export const page = (lines: ReadonlyArray<Line>, before?: number) => {
   }
 
   return { text: shown.join("\n\n"), before: undefined };
+};
+
+export const during = async <Found>(busy: () => boolean, read: () => Promise<Found>) => {
+  const before = busy();
+
+  const found = await read();
+
+  return { found, busy: before || busy() };
+};
+
+const BATCH = 200;
+
+export const newest = async <Found>(
+  more: (count: number, cursor?: Cursor) => Promise<Page<Stored, Cursor>>,
+  before: number | undefined,
+  find: (lines: ReadonlyArray<Line>, end: boolean) => Found | undefined,
+) => {
+  const entries: Array<Stored> = [];
+
+  let cursor: Cursor | undefined;
+
+  let found: Found | undefined;
+
+  do {
+    const { items, next } = await more(BATCH, cursor);
+
+    entries.push(...items.filter((entry) => before === undefined || entry.id < before));
+    cursor = next;
+    found = find(linesIn(entries.toReversed()), cursor === undefined);
+  } while (found === undefined && cursor !== undefined);
+
+  return found;
 };
 
 export const callText = (lines: ReadonlyArray<Line>, call: string) => {

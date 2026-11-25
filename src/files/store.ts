@@ -318,14 +318,14 @@ const copyOne = async (bucket: R2Bucket, from: string, to: string) => {
   return true;
 };
 
-export const missingFile = async (
+export const missingFiles = async (
   bucket: R2Bucket,
   session: string,
   files: ReadonlyArray<string>,
 ) => {
   const heads = await Promise.all(files.map(async (file) => bucket.head(keyOf(session, file))));
 
-  return files.find((_, index) => heads[index] === null);
+  return files.filter((_, index) => heads[index] === null);
 };
 
 export const copyListed = async (

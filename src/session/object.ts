@@ -4,7 +4,12 @@ import { WorkerShellBackend } from "@cloudflare/computer/backends/worker-shell";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { createRegistry, Harness } from "@earendil-works/pi-durable";
 import { createCloudflarePhotonImages } from "@earendil-works/pi-durable/images/cloudflare";
-import type { ConversationWatch, EntryRecord, ToolRegistration } from "@earendil-works/pi-durable";
+import type {
+  ConversationWatch,
+  Cursor,
+  EntryRecord,
+  ToolRegistration,
+} from "@earendil-works/pi-durable";
 import { PiHarness, ROOT_SESSION } from "agents/harness/pi";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { Lifecycle } from "agents/lifecycle";
@@ -18,7 +23,7 @@ import {
   callFile,
   copyFiles,
   copyListed,
-  missingFile,
+  missingFiles,
   originals,
   readFile,
   saveCapture,
@@ -28,14 +33,7 @@ import { branchOf, wordsDigest } from "../github/proxy.ts";
 import type { Answered } from "../github/pull.ts";
 import { OWNER } from "../home/object.ts";
 import { sha256 } from "../home/runners.ts";
-import {
-  fromOwner,
-  linesIn,
-  PARENT_TAG,
-  saidIn,
-  SHIP_TAG,
-  transcript,
-} from "../protocol/conversation.ts";
+import { fromOwner, PARENT_TAG, saidIn, SHIP_TAG, transcript } from "../protocol/conversation.ts";
 import type { Transcript } from "../protocol/conversation.ts";
 import { SessionKind } from "../protocol/home.ts";
 import {
@@ -90,7 +88,7 @@ import { BoxServeBody } from "../protocol/box.ts";
 import { createSkillSections, createSkillTool } from "./skills.ts";
 import type { SkillHost } from "./skills.ts";
 import { createBoxesHost, createBoxesSection, createBoxTools } from "./boxes.ts";
-import { callText, filesIn, narrow, page } from "./read.ts";
+import { callText, during, filesIn, narrow, newest, page } from "./read.ts";
 import { ChildDiff, createSubagentTools, kindOf, nounOf } from "./subagents.ts";
 import { createMcpTools } from "./mcp.ts";
 import type { ChildRead, Delivery, ReadAt, Spawned, SubagentSummary } from "./subagents.ts";
@@ -104,13 +102,14 @@ const MODEL = DEFAULT_MODEL.id;
 const PREAMBLE =
   "You are raiden, a coding assistant. The user's repository is checked out at /workspace. Use the tools to read and change its files and to run commands there, then answer plainly and briefly. Each tool's description says what it can run: npm, node, tests and builds need the container tool, and a dev server needs serve (which polls until ready and supports setup: 'auto'); when neither is offered, say this session cannot run them. This project also supports shared Boxes — persistent Durable Objects with their own SQLite database, Container, and live preview URL visible to all threads and Captains on the Box's home repo and the projects it is shared with: use box_list, box_create, box_sql, box_exec, box_serve, and box_fetch to build or tap into them. The user ships your changes as a pull request; raiden then asks you to write its title and description, and once it exists, attach_to_pr posts session screenshots or videos to it.";
 
+const OWNERS_WIN =
+  "A message from your parent can end with the owner's own messages, after a <raiden-owner/> line that only raiden writes: they win over the rest of it.";
+
 const CREW = {
   captain:
     "You are this project's Captain. With subagent_spawn, start a Thread (kind thread) for each workstream, which can spawn its own subagents, or a Subagent (kind subagent) for a focused scout or worker task; each works on its own branch and reports back automatically when done. Brief each with the goal, scope, what to leave alone, code to copy from, and the proof you expect. raiden attaches the owner's own messages: add to them, never restate them, and never narrow the owner's scope. A child's changes are not in your checkout. Read them with subagent_diff, and what it did with subagent_read. Never ask a child to paste its diff. Once a child has a piece of work, do not make that change yourself, including after the owner answers a question: send it to the child. To take it over, stop the child first and tell the owner. A screenshot of a change comes from the child that made it.",
-  session:
-    "You can also spawn parallel subagents on isolated branches with subagent_spawn when a task splits cleanly; they report back automatically when done. When your brief carries the owner's own messages, they win over its other wording.",
-  subagent:
-    "You are a subagent: you cannot spawn further children, and your final reply is reported back to the session that spawned you.",
+  session: `You can also spawn parallel subagents on isolated branches with subagent_spawn when a task splits cleanly; they report back automatically when done. ${OWNERS_WIN}`,
+  subagent: `You are a subagent: you cannot spawn further children, and your final reply is reported back to the session that spawned you. ${OWNERS_WIN}`,
 } as const satisfies Record<SessionKind, string>;
 
 const TITLE_PROMPT =
@@ -1276,6 +1275,12 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
     return read;
   }
 
+  #working() {
+    const ui = view(this.#log.state(), this.#observed());
+
+    return Ui.guards.running_turn(ui) || Ui.guards.running_command(ui) || Ui.guards.resuming(ui);
+  }
+
   async readDiff(path?: string) {
     await this.#lifecycle.start();
 
@@ -1287,12 +1292,10 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
 
     const { base } = phase;
 
-    const found = await diff(this.#workspace, base);
-
-    const ui = view(this.#log.state(), this.#observed());
-
-    const working =
-      Ui.guards.running_turn(ui) || Ui.guards.running_command(ui) || Ui.guards.resuming(ui);
+    const { found, busy: working } = await during(
+      () => this.#working(),
+      async () => diff(this.#workspace, base),
+    );
 
     const rev = Diff.guards.changed(found) ? await sha256(found.patch) : "";
 
@@ -1320,17 +1323,32 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
   async readTranscript({ before, call }: ReadAt) {
     await this.#lifecycle.start();
 
-    const lines = linesIn(await readEntries(await this.#harness.conversation(ROOT_SESSION)));
+    const conversation = await this.#harness.conversation(ROOT_SESSION);
+
+    const more = async (count: number, cursor?: Cursor) =>
+      conversation.entries({ order: "descending" }, count, cursor, BACKGROUND_CONTEXT);
 
     const state = view(this.#log.state(), this.#observed())._tag;
 
     const failure = this.#model?.failure;
 
     if (call === undefined) {
-      return { ok: true, state, failure, ...page(lines, before) } satisfies ChildRead;
+      const shown = await newest(more, before, (lines, end) => {
+        const full = page(lines);
+
+        return full.before !== undefined || end ? full : undefined;
+      });
+
+      return {
+        ok: true,
+        state,
+        failure,
+        text: shown?.text ?? "",
+        before: shown?.before,
+      } satisfies ChildRead;
     }
 
-    const text = callText(lines, call);
+    const text = await newest(more, before, (lines) => callText(lines, call));
 
     return text === undefined
       ? ({ ok: false, detail: `No call ${call} in this child's transcript.` } satisfies ChildRead)
@@ -1369,15 +1387,29 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
 
     const id = this.ctx.id.name ?? "";
 
-    const missing = await missingFile(this.env.FILES, id, files);
+    const [missing] = await missingFiles(this.env.FILES, id, files);
 
     if (missing !== undefined) {
       return { ok: false, detail: `File ${missing} isn't in this chat.` } as const;
     }
 
-    const sent = brief(text, words === 0 ? [] : await this.#said(words), files);
+    const said = words === 0 ? [] : await this.#said(words);
 
-    await copyListed(this.env.FILES, id, childId, sent.files);
+    const gone = await missingFiles(
+      this.env.FILES,
+      id,
+      said.flatMap((each) => each.files.map((tile) => tile.file)),
+    );
+
+    const sent = brief(text, said, files, new Set(gone));
+
+    const copied = await copyListed(this.env.FILES, id, childId, sent.files);
+
+    const lost = sent.files.find((_, index) => copied[index] === false);
+
+    if (lost !== undefined) {
+      return { ok: false, detail: `File ${lost} isn't in this chat.` } as const;
+    }
 
     return { ok: true, ...sent } as const;
   }
