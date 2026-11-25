@@ -158,6 +158,7 @@ import { BOX_EVENT, brief, DESCRIBE, ownersOwn, REPORT, SPAWN, spokenByOwner } f
 import type { Said } from "./words.ts";
 import { createWorkspaceTools, openWorkspace } from "./workspace.ts";
 import { runnerBox } from "./runner.ts";
+import { IDLE_MS } from "../box/idle.ts";
 import { containerSandbox, NO_SANDBOX } from "./sandbox.ts";
 import type { Sandbox } from "./sandbox.ts";
 import type { Part, Saved } from "./save.ts";
@@ -512,6 +513,15 @@ export class Session extends DurableObject<Env> {
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
+
+    const container = ctx.container;
+
+    if (container?.running === true) {
+      void ctx.blockConcurrencyWhile(async () =>
+        container.setInactivityTimeout(IDLE_MS).catch(() => undefined),
+      );
+    }
+
     ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS pings (at INTEGER NOT NULL)");
     ctx.storage.sql.exec("DROP TABLE IF EXISTS preview_tokens");
     ctx.storage.sql.exec(
@@ -2479,10 +2489,14 @@ export class Session extends DurableObject<Env> {
   async #kick() {
     const job = this.#lifecycle.jobs.get(WORK);
 
-    if (
-      owed(this.#log.state()).length > 0 &&
-      (job === undefined || (job.time > Date.now() && Option.contains(this.#waiting, job.time)))
-    ) {
+    const waiting =
+      job !== undefined && job.time > Date.now() && Option.contains(this.#waiting, job.time);
+
+    if (owed(this.#log.state()).length === 0) {
+      if (waiting) {
+        await this.#lifecycle.jobs.cancel(WORK);
+      }
+    } else if (job === undefined || waiting) {
       await this.#lifecycle.jobs.push({ id: WORK, fn: WORK, time: Date.now(), singleflight: true });
     }
   }

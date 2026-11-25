@@ -256,6 +256,9 @@ const start = async (session: string, repo: string, prompt: string) => {
   await env.Session.getByName(session).begin(repo, prompt, "start-1", undefined, MODEL);
 };
 
+const alarmOf = async (session: string) =>
+  runInDurableObject(env.Session.getByName(session), async (_, state) => state.storage.getAlarm());
+
 const kinds = async (session: string) =>
   runInDurableObject(env.Session.getByName(session), (_, state) =>
     state.storage.sql
@@ -312,6 +315,19 @@ describe("a new session", () => {
 
     expect(read?.output).toContain("# seeded");
     expect(await kinds("dies-cloning")).toContain("woke");
+  });
+});
+
+describe("a command that ends", () => {
+  it("leaves no alarm to wake its Session later", async () => {
+    await seed("quiet");
+
+    const [ran] = await asked("quiet", call("container", { command: "echo done" }));
+
+    expect(ran).toMatchObject({ failed: false });
+    await vi.waitFor(async () => {
+      expect(await alarmOf("quiet")).toBeNull();
+    }, WAIT);
   });
 });
 
