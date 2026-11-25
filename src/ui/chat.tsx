@@ -20,7 +20,8 @@ import { useLive } from "./live.ts";
 import { Markdown } from "./markdown.tsx";
 import { LostLogin, ModelPicker } from "./model-picker.tsx";
 import { glide, Reveal, still, usePresence } from "./motion.tsx";
-import { ChecksDot, PrPanel, PrPill, usePr } from "./pr.tsx";
+import { PrPanel, PrPill, usePr } from "./pr.tsx";
+import { ChecksDot } from "./pr-parts.tsx";
 import { Preview } from "./preview.tsx";
 import { BoxesPanel } from "./box.tsx";
 import { Rail } from "./rail.tsx";
@@ -1220,6 +1221,7 @@ export const Chat = ({ session }: { session: string }) => {
                   endpoint={endpoint}
                   loaded={prState.loaded}
                   media={media}
+                  now={now}
                   onRefresh={prState.refresh}
                   onAnswer={prState.accept}
                   onSend={sendFeedback}

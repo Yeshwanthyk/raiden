@@ -4,7 +4,7 @@ import { OWNER } from "../home/object.ts";
 import { checkToken } from "../home/vault.ts";
 import type { AttachRequest } from "../protocol/session.ts";
 import type { ShipFailure } from "../session/state.ts";
-import { attach, markReady, mergePull, pullStatus } from "./pull.ts";
+import { attach, markReady, mergePull, pullDiff, pullStatus } from "./pull.ts";
 import type { Failed, Target } from "./pull.ts";
 
 export type Login = { readonly repo: string | null; readonly token: string | null };
@@ -298,6 +298,12 @@ export class GithubProxy extends WorkerEntrypoint<Env, Partial<{ session: string
     const bound = await this.#target();
 
     return bound === undefined ? unbound : pullStatus(bound.target, number);
+  }
+
+  async pullDiff(number: number) {
+    const bound = await this.#target();
+
+    return bound === undefined ? unbound : pullDiff(bound.target, number);
   }
 
   async markReady(number: number) {

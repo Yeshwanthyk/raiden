@@ -1717,6 +1717,20 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
     return Response.json(changes);
   }
 
+  async #prChanges() {
+    const pr = this.#pr();
+
+    if (pr === undefined) {
+      return refuse("no_pr", 409);
+    }
+
+    const answer = await this.#proxy().pullDiff(pr.number);
+
+    return answer.ok
+      ? Response.json({ diff: answer.diff } satisfies Changes)
+      : refuse(answer.message, answer.status);
+  }
+
   async #live(request: Request) {
     if (request.headers.get("Upgrade") !== "websocket") {
       return new Response("Expected a WebSocket upgrade.", { status: 426 });
@@ -2152,7 +2166,7 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
     }
 
     if (url.pathname.endsWith("/changes") && request.method === "GET") {
-      return this.#changes();
+      return url.searchParams.get("of") === "pr" ? this.#prChanges() : this.#changes();
     }
 
     if (url.pathname.endsWith("/snapshot") && request.method === "GET") {

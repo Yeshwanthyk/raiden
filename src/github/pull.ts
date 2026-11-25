@@ -1,7 +1,18 @@
 import { Option, Schema } from "effect";
 import { baseType, IMAGE_TYPES, VIDEO_TYPES } from "../files/media.ts";
 import { keyOf } from "../files/store.ts";
-import type { AttachRequest, PrAnswer, PrCheck, PrStatus, PrThread } from "../protocol/session.ts";
+import type {
+  AttachRequest,
+  PrAnswer,
+  PrAsset,
+  PrCheck,
+  PrComment,
+  PrCommit,
+  PrPerson,
+  PrReviewer,
+  PrStatus,
+  PrThread,
+} from "../protocol/session.ts";
 import type { Fetch } from "../providers/chatgpt.ts";
 import type { Login } from "./proxy.ts";
 
@@ -45,6 +56,8 @@ const StatusContext = Schema.Struct({
   targetUrl: Schema.NullOr(Schema.String),
 });
 
+const Actor = Schema.NullOr(Schema.Struct({ login: Schema.String, avatarUrl: Schema.String }));
+
 const Comment = Schema.Struct({
   author: Schema.NullOr(Schema.Struct({ login: Schema.String })),
   body: Schema.String,
@@ -64,6 +77,41 @@ const Rollup = Schema.Struct({
   contexts: Schema.Struct({ nodes: Schema.Array(Schema.Union([CheckRun, StatusContext])) }),
 });
 
+const Requested = Schema.NullOr(
+  Schema.Struct({
+    login: Schema.optional(Schema.String),
+    name: Schema.optional(Schema.NullOr(Schema.String)),
+    avatarUrl: Schema.optional(Schema.NullOr(Schema.String)),
+  }),
+);
+
+const Commit = Schema.Struct({
+  oid: Schema.String,
+  messageHeadline: Schema.String,
+  committedDate: Schema.String,
+  url: Schema.String,
+  author: Schema.NullOr(Schema.Struct({ name: Schema.NullOr(Schema.String) })),
+});
+
+const Posted = Schema.Struct({
+  id: Schema.String,
+  author: Actor,
+  body: Schema.String,
+  bodyHTML: Schema.String,
+  url: Schema.String,
+  createdAt: Schema.String,
+});
+
+const Review = Schema.Struct({
+  id: Schema.String,
+  author: Actor,
+  state: Schema.String,
+  body: Schema.String,
+  bodyHTML: Schema.String,
+  url: Schema.String,
+  submittedAt: Schema.NullOr(Schema.String),
+});
+
 const PullNode = Schema.Struct({
   id: Schema.String,
   number: Schema.Number,
@@ -81,6 +129,28 @@ const PullNode = Schema.Struct({
   reviewDecision: Schema.NullOr(Schema.String),
   updatedAt: Schema.String,
   headRepository: Schema.NullOr(Schema.Struct({ nameWithOwner: Schema.String })),
+  author: Actor,
+  bodyHTML: Schema.String,
+  additions: Schema.Number,
+  deletions: Schema.Number,
+  changedFiles: Schema.Number,
+  createdAt: Schema.String,
+  closedAt: Schema.NullOr(Schema.String),
+  labels: Schema.NullOr(
+    Schema.Struct({ nodes: Schema.Array(Schema.Struct({ name: Schema.String })) }),
+  ),
+  reviewRequests: Schema.Struct({
+    nodes: Schema.Array(Schema.Struct({ requestedReviewer: Requested })),
+  }),
+  latestReviews: Schema.Struct({
+    nodes: Schema.Array(Schema.Struct({ author: Actor, state: Schema.String })),
+  }),
+  history: Schema.Struct({
+    totalCount: Schema.Number,
+    nodes: Schema.Array(Schema.Struct({ commit: Commit })),
+  }),
+  comments: Schema.Struct({ nodes: Schema.Array(Posted) }),
+  reviews: Schema.Struct({ nodes: Schema.Array(Review) }),
   commits: Schema.Struct({
     nodes: Schema.Array(
       Schema.Struct({ commit: Schema.Struct({ statusCheckRollup: Schema.NullOr(Rollup) }) }),
@@ -134,6 +204,30 @@ const STATUS = `query($owner: String!, $name: String!, $number: Int!) {
       headRefName headRefOid baseRefName
       mergeable mergeStateStatus reviewDecision updatedAt
       headRepository { nameWithOwner }
+      author { login avatarUrl }
+      bodyHTML additions deletions changedFiles createdAt closedAt
+      labels(first: 20) { nodes { name } }
+      reviewRequests(first: 20) {
+        nodes {
+          requestedReviewer {
+            ... on User { login avatarUrl }
+            ... on Bot { login avatarUrl }
+            ... on Mannequin { login avatarUrl }
+            ... on Team { name avatarUrl }
+          }
+        }
+      }
+      latestReviews(first: 20) { nodes { author { login avatarUrl } state } }
+      history: commits(last: 50) {
+        totalCount
+        nodes { commit { oid messageHeadline committedDate url author { name } } }
+      }
+      comments(last: 50) {
+        nodes { id author { login avatarUrl } body bodyHTML url createdAt }
+      }
+      reviews(last: 50) {
+        nodes { id author { login avatarUrl } state body bodyHTML url submittedAt }
+      }
       commits(last: 1) {
         nodes {
           commit {
@@ -268,6 +362,102 @@ const threadOf = (thread: typeof Thread.Type) => {
       ];
 };
 
+const personOf = (actor: typeof Actor.Type) =>
+  ({
+    login: actor?.login ?? "ghost",
+    avatar: actor?.avatarUrl ?? null,
+  }) satisfies PrPerson;
+
+const VERDICT: ReadonlyMap<string, PrReviewer["verdict"]> = new Map([
+  ["APPROVED", "approved"],
+  ["CHANGES_REQUESTED", "changes_requested"],
+  ["DISMISSED", "dismissed"],
+  ["PENDING", "pending"],
+]);
+
+const verdictOf = (state: string) => VERDICT.get(state) ?? "commented";
+
+const reviewersOf = (pull: PullNode) => {
+  const people = new Map<string, PrReviewer>();
+
+  for (const { author, state } of pull.latestReviews.nodes) {
+    const person = personOf(author);
+
+    people.set(person.login, { ...person, verdict: verdictOf(state) });
+  }
+
+  for (const { requestedReviewer } of pull.reviewRequests.nodes) {
+    const login = requestedReviewer?.login ?? requestedReviewer?.name ?? undefined;
+
+    if (login !== undefined) {
+      people.set(login, {
+        login,
+        avatar: requestedReviewer?.avatarUrl ?? null,
+        verdict: "requested",
+      });
+    }
+  }
+
+  return [...people.values()];
+};
+
+const commitOf = ({ commit }: { readonly commit: typeof Commit.Type }) =>
+  ({
+    sha: commit.oid,
+    title: commit.messageHeadline,
+    author: commit.author?.name ?? "unknown",
+    url: commit.url,
+    at: commit.committedDate,
+  }) satisfies PrCommit;
+
+const commentsOf = (pull: PullNode) => {
+  const posted = pull.comments.nodes.map(
+    (comment) =>
+      ({
+        id: comment.id,
+        author: personOf(comment.author),
+        body: comment.body,
+        url: comment.url,
+        at: comment.createdAt,
+        verdict: null,
+      }) satisfies PrComment,
+  );
+
+  const reviewed = pull.reviews.nodes.flatMap((review) => {
+    const verdict = verdictOf(review.state);
+
+    return review.submittedAt === null || (verdict === "commented" && review.body === "")
+      ? []
+      : [
+          {
+            id: review.id,
+            author: personOf(review.author),
+            body: review.body,
+            url: review.url,
+            at: review.submittedAt,
+            verdict,
+          } satisfies PrComment,
+        ];
+  });
+
+  return [...posted, ...reviewed].toSorted((left, right) => left.at.localeCompare(right.at));
+};
+
+const SIGNED =
+  /https:\/\/private-user-images\.githubusercontent\.com\/\d+\/\d+-([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})[^"\s<]*/gu;
+
+const assetsOf = (pull: PullNode) => {
+  const assets = new Map<string, PrAsset>();
+
+  for (const { bodyHTML } of [pull, ...pull.comments.nodes, ...pull.reviews.nodes]) {
+    for (const [url, id = ""] of bodyHTML.matchAll(SIGNED)) {
+      assets.set(id, { id, url: url.replaceAll("&amp;", "&") });
+    }
+  }
+
+  return [...assets.values()];
+};
+
 export const toStatus = (pull: PullNode) => {
   const rollup = pull.commits.nodes.at(-1)?.commit.statusCheckRollup ?? null;
 
@@ -275,15 +465,30 @@ export const toStatus = (pull: PullNode) => {
     number: pull.number,
     url: pull.url,
     title: pull.title,
+    body: pull.body,
+    author: personOf(pull.author),
     state: stateOf(pull),
+    base: pull.baseRefName,
+    head: pull.headRefName,
     headSha: pull.headRefOid,
+    additions: pull.additions,
+    deletions: pull.deletions,
+    files: pull.changedFiles,
+    labels: (pull.labels?.nodes ?? []).map(({ name }) => name),
+    reviewers: reviewersOf(pull),
+    commits: pull.history.nodes.map(commitOf),
+    commitCount: pull.history.totalCount,
+    comments: commentsOf(pull),
+    assets: assetsOf(pull),
     mergeable: mergeableOf(pull),
     mergeStateStatus: pull.mergeStateStatus.toLowerCase(),
     reviewDecision: pull.reviewDecision?.toLowerCase() ?? null,
     checks: (rollup?.contexts.nodes ?? []).map(checkOf),
     checksRollup: rollupOf(rollup?.state),
     threads: pull.reviewThreads.nodes.filter((thread) => !thread.isResolved).flatMap(threadOf),
+    createdAt: pull.createdAt,
     updatedAt: pull.updatedAt,
+    closedAt: pull.closedAt,
   } satisfies PrStatus;
 };
 
@@ -364,6 +569,38 @@ export const pullStatus = async (target: Target, number: number) => {
   return inspected.ok
     ? ({ ok: true, answer: { pr: toStatus(inspected.pull) } } satisfies Answered)
     : inspected;
+};
+
+export type Diffed = { readonly ok: true; readonly diff: string } | Failed;
+
+export const MAX_PULL_DIFF = 4 * 1024 * 1024;
+
+export const pullDiff = async (target: Target, number: number) => {
+  const inspected = await inspect(target, number);
+
+  if (!inspected.ok) {
+    return inspected;
+  }
+
+  const answer = await target.fetch(`${API}/repos/${inspected.repo}/pulls/${number}`, {
+    headers: { ...headers(inspected.token), accept: "application/vnd.github.diff" },
+  });
+
+  if (answer.status === 406) {
+    await answer.body?.cancel();
+
+    return failed(413, "This PR is too large for GitHub to send as one diff");
+  }
+
+  if (!answer.ok) {
+    return rejected(answer);
+  }
+
+  const diff = await answer.text();
+
+  return diff.length > MAX_PULL_DIFF
+    ? failed(413, "This PR is too large to show here")
+    : ({ ok: true, diff } satisfies Diffed);
 };
 
 const refreshed = async (target: Target, number: number, note: string) => {

@@ -245,8 +245,8 @@ export const settle = async (endpoint: Endpoint, settled: boolean) =>
     settled ? "Settle" : "Unsettle",
   );
 
-export const changes = async (endpoint: Endpoint) => {
-  const response = await fetch(sessionUrl(endpoint, "changes"), {
+export const changes = async (endpoint: Endpoint, of: "session" | "pr" = "session") => {
+  const response = await fetch(sessionUrl(endpoint, of === "pr" ? "changes?of=pr" : "changes"), {
     headers: { ...endpoint.headers, accept: "application/json" },
     credentials: "same-origin",
     cache: "no-store",
