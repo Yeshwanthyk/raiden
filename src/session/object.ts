@@ -1115,7 +1115,7 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
     this.#describing = Option.some({ key, until });
 
     if (Date.now() >= until) {
-      await session.abort().catch(() => undefined);
+      await this.#unask(operationId).catch(() => undefined);
       this.#log.append([Event.cases.ship_described.make({ key })], "describe");
 
       return undefined;
@@ -1163,6 +1163,66 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
       .finally(() => this.#following.delete(operationId));
 
     return until;
+  }
+
+  async #unask(operationId: string) {
+    const session = this.#harness.session();
+
+    const conversation = await this.#harness.conversation(ROOT_SESSION);
+
+    const asked = await conversation.commit(async (tx) => {
+      const live = await tx.doc(LiveDoc, conversation.id);
+
+      const { items } = await tx.doc(InboxDoc, conversation.id);
+
+      const ask = (await tx.submissionByRequest(conversation.id, operationId))?.id;
+
+      const index = items.findIndex(({ id }) => id === ask);
+
+      const queued = items[index];
+
+      if (queued !== undefined) {
+        tx.settleSubmission(queued.id, { status: "unanswered", reason: "aborted" });
+        items.splice(index, 1);
+      }
+
+      if (ask === undefined || live.run?.inputs.includes(ask) !== true) {
+        return { answering: false, waiting: 0 };
+      }
+
+      const messages = items.flatMap((item) => (item.mode === "write" ? [] : [item]));
+
+      for (const message of messages) {
+        message.onAbort = "keep";
+      }
+
+      return { answering: true, waiting: messages.length };
+    }, BACKGROUND_CONTEXT);
+
+    if (!asked.answering) {
+      return;
+    }
+
+    await session.abort();
+
+    if (asked.waiting > 0) {
+      await session.continue({ operationId: `${operationId}:next` });
+    }
+  }
+
+  async #afterAsk(wanted: "steer" | "followUp") {
+    const { phase } = this.#log.state();
+
+    const writing = this.#writing();
+
+    if (writing === undefined || !Phase.guards.ready(phase)) {
+      return wanted;
+    }
+
+    await this.#describe(writing.ship, phase.base).catch(() => undefined);
+    await this.#kick();
+
+    return "followUp";
   }
 
   async #gate() {
@@ -1984,7 +2044,7 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
       .session()
       .submit(input, {
         operationId: key,
-        whenBusy: delivery === "steer" ? "steer" : "followUp",
+        whenBusy: await this.#afterAsk(delivery === "steer" ? "steer" : "followUp"),
       })
       .finally(() => this.#follow(key));
 
@@ -2042,7 +2102,7 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
 
     const submitted = await this.#harness
       .session()
-      .submit(note, { operationId: key })
+      .submit(note, { operationId: key, whenBusy: await this.#afterAsk("followUp") })
       .finally(() => this.#follow(key));
 
     return { accepted: submitted.accepted };
@@ -2087,7 +2147,11 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
     await this.#held();
     await this.#harness
       .session()
-      .submit(input, { operationId: key, whenBusy: "steer", entry: { kind: CHILD_REPORT } })
+      .submit(input, {
+        operationId: key,
+        whenBusy: await this.#afterAsk("steer"),
+        entry: { kind: CHILD_REPORT },
+      })
       .finally(() => this.#follow(key));
 
     return { settled: true };
@@ -2159,7 +2223,11 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
     await this.#mcp();
     await this.#harness
       .session()
-      .submit(text, { operationId: key, whenBusy: "followUp", entry: { kind: BOX_EVENTS } })
+      .submit(text, {
+        operationId: key,
+        whenBusy: await this.#afterAsk("followUp"),
+        entry: { kind: BOX_EVENTS },
+      })
       .finally(() => this.#follow(key));
     this.#events.clear(key);
 
@@ -2881,7 +2949,10 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
 
     const submitted = await this.#harness
       .session()
-      .submit(input.input, { operationId: key.value })
+      .submit(input.input, {
+        operationId: key.value,
+        whenBusy: await this.#afterAsk("followUp"),
+      })
       .finally(() => this.#follow(key.value));
 
     if (submitted.accepted && open !== undefined) {

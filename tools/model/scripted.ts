@@ -94,9 +94,9 @@ const turns = new Map<string, Turn>();
 
 let answers = 0;
 
-const CALL = /^(?:- \S+ · )?call (?<tool>\S+) (?<input>\{.*\})$/gmu;
+const CALL = /^(?:\+|- \S+ · )?call (?<tool>\S+) (?<input>\{.*\})$/gmu;
 
-const HOLD = /^hold (?<id>\S+)$/mu;
+const HOLD = /^\+?hold (?<id>\S+)$/mu;
 
 const turnOf = ({ messages, thread }: typeof Asked.Type) => {
   const text = textOf(messages.findLast((each) => each.role === "user")?.content ?? "");

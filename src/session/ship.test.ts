@@ -1,11 +1,17 @@
-import { evictDurableObject, runInDurableObject, SELF } from "cloudflare:test";
+import {
+  evictDurableObject,
+  runDurableObjectAlarm,
+  runInDurableObject,
+  SELF,
+} from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { Option, Schema } from "effect";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { OWNER } from "../home/object.ts";
 import { decodeFrame } from "../protocol/client.ts";
 import { transcript } from "../protocol/conversation.ts";
 import type { SessionKind } from "../protocol/home.ts";
+import { firstLine } from "../protocol/list.ts";
 import { MCP_VERSION } from "../protocol/mcp.ts";
 import { LiveFrame } from "../protocol/session.ts";
 import { Event, Ui } from "./state.ts";
@@ -197,6 +203,7 @@ const look = async (session: string) => {
   return {
     busy: model?.busy ?? true,
     users: lines.filter(({ role }) => role === "user").length,
+    said: lines.flatMap(({ role, text }) => (text === "" ? [] : [`${role}: ${firstLine(text)}`])),
     tools: lines.flatMap(({ tool }) =>
       tool === undefined ? [] : [{ failed: tool.failed, output: tool.output }],
     ),
@@ -474,6 +481,71 @@ describe("a Box event's turn", () => {
   });
 });
 
+const pressShip = async (session: string) => {
+  const sent = await SELF.fetch(`${ORIGIN}/api/sessions/${session}/ship`, {
+    method: "POST",
+    headers: { "idempotency-key": "ship-1" },
+  });
+
+  expect(sent.status).toBe(202);
+  await sent.text();
+};
+
+const writing = async (session: string) => {
+  await seed(session);
+  await asked(session, "work");
+  await write(
+    session,
+    `# edited, and longer\nhold ${session}-1\ncall describe_pr ${JSON.stringify(WORDS)}\n`,
+  );
+  await evictDurableObject(env.Session.getByName(session));
+  await pressShip(session);
+  await vi.waitFor(async () => {
+    expect(await look(session)).toMatchObject({ busy: true, users: 2 });
+  }, WAIT);
+};
+
+describe("a message sent while the agent writes the pull request", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("waits for the words, then is answered", async () => {
+    await writing("midwords");
+    await say("midwords", "owner-2", "and one more thing");
+    await report("midwords", "a report");
+
+    expect(await look("midwords")).toMatchObject({ busy: true, users: 2 });
+
+    await release("midwords-1");
+    await settled("midwords", 4);
+    expect((await look("midwords")).said.slice(2)).toStrictEqual([
+      "user: Write the pull request",
+      "tool: Say hello",
+      "assistant: Answer: after the call",
+      "user: and one more thing",
+      "assistant: Answer: and one more thing",
+      expect.stringContaining("user: [Report from thread"),
+      expect.stringContaining("assistant: Answer:"),
+    ]);
+    await rowIs("midwords", OPEN);
+    expect(await hub("midwords")).toMatchObject({ pulls: [WORDS] });
+  });
+
+  it("is kept and answered when the words never come", async () => {
+    await writing("nowords");
+    await say("nowords", "owner-2", "and one more thing");
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + 200_000 });
+    await say("nowords", "owner-3", "and a third");
+    await settled("nowords", 4);
+    await vi.waitFor(async () => {
+      await runDurableObjectAlarm(env.Session.getByName("nowords"));
+      expect(await row("nowords")).toStrictEqual({ ui: OPEN });
+    }, WAIT);
+    expect((await hub("nowords")).pulls).toHaveLength(1);
+  });
+});
+
 describe("a ship asked for in chat", () => {
   it("ships and merges in one turn", async () => {
     await seed("both");
@@ -528,6 +600,26 @@ describe("a ship asked for in chat", () => {
       calls: [],
       pulls: [{ title: "The owner's title" }],
     });
+  });
+
+  it("queues a message sent while it pushes, and answers it after the ship", async () => {
+    await seed("queued");
+    await write("queued", "# edited, and longer\n");
+    await hub("queued", { hold: "create" });
+    await say("queued", "owner-1", SHIP);
+    await vi.waitFor(async () => {
+      expect((await hub("queued")).calls).toContain("create");
+    }, WAIT);
+    await say("queued", "owner-2", "and one more thing");
+
+    expect(await look("queued")).toMatchObject({ busy: true, users: 1 });
+
+    await hub("queued", {});
+
+    const tools = await settled("queued", 2);
+
+    expect(tools.map(({ failed }) => failed)).toStrictEqual([false]);
+    await rowIs("queued", OPEN);
   });
 
   it("opens one pull request when the object dies while it opens", async () => {

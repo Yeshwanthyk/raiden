@@ -43,6 +43,10 @@ const quiet = (ready: Ready) =>
 
 const shipping = (ready: Ready) => Lock.guards.commit(ready.lock) || sending(ready);
 
+const pulling = (ready: Ready) =>
+  (Lock.guards.commit(ready.lock) && ready.lock.machine !== undefined) ||
+  (Ship.guards.pushing(ready.ship) && ready.ship.machine !== undefined);
+
 type Draft = Pick<typeof Ship.cases.writing.Type, "words" | "was">;
 
 const linked = (ready: Ready, pr: NonNullable<Ready["pr"]>) =>
@@ -131,7 +135,7 @@ export const fold: (state: State, event: Event) => State = (state, event) => {
       ),
     submitted: (submitted) =>
       inReady(state, (ready) =>
-        ready.turns.includes(submitted.operationId) || shipping(ready)
+        ready.turns.includes(submitted.operationId) || pulling(ready)
           ? undefined
           : { ...ready, turns: [...ready.turns, submitted.operationId] },
       ),
@@ -390,7 +394,7 @@ export const decide: (state: State, observed: Observed, command: Command) => Dec
         return gate(phase);
       }
 
-      if (shipping(phase)) {
+      if (pulling(phase)) {
         return refuse("locked");
       }
 

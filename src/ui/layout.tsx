@@ -8,6 +8,7 @@ import {
   crewOf,
   displayName,
   groups,
+  isRoot,
   orphaned,
   settledRoots,
 } from "../protocol/list.ts";
@@ -20,7 +21,7 @@ import { glide, usePresence, useReorder, useRevisions } from "./motion.tsx";
 import { usePopover } from "./popover.ts";
 import { useKnownPr } from "./pr.tsx";
 import { ChecksDot } from "./pr-parts.tsx";
-import { seenRev, SessionsProvider, useSessions } from "./sessions.tsx";
+import { isFolded, keepFolded, seenRev, SessionsProvider, useSessions } from "./sessions.tsx";
 import { signedIn, useModels } from "./settings.tsx";
 import { useTheme } from "./theme.ts";
 
@@ -149,6 +150,35 @@ export const markOf = (row: Row, current: boolean, now: number) =>
     deleted: () => "quiet" as const,
   });
 
+const STUCK = ["sign_in", "blocked"] as const;
+
+export const needsOwner = (
+  row: Row,
+  crew: ReadonlyArray<Row>,
+  current: string | undefined,
+  now: number,
+) => {
+  const unread = row.id !== current && row.rev > seenRev(row.id);
+
+  const root = isRoot(row);
+
+  return Ui.match(row.ui, {
+    new: () => false,
+    cloning: () => false,
+    ready: () => false,
+    running_turn: () => false,
+    running_command: () => false,
+    settled: () => root && unread && crew.every((each) => markOf(each, false, now) !== "working"),
+    waiting: () => true,
+    shipping: () => false,
+    pr_open: () => false,
+    pulled: () => false,
+    resuming: () => false,
+    error: ({ cause }) => unread && (root || STUCK.some((each) => each === cause)),
+    deleted: () => false,
+  });
+};
+
 const slotToneOf = (row: Row, now: number) =>
   Ui.match(row.ui, {
     new: () => (orphaned(row, now) ? ("failed" as const) : ("quiet" as const)),
@@ -218,21 +248,34 @@ const rowData = (row: Row, mark: Mark) =>
     "data-tier": row.kind === "subagent" ? "subagent" : "thread",
   }) as const;
 
+const sidebarMark = (
+  row: Row,
+  crew: ReadonlyArray<Row>,
+  current: string | undefined,
+  now: number,
+) => {
+  const mark = markOf(row, row.id === current, now);
+
+  return mark === "unseen" && !needsOwner(row, crew, current, now) ? ("quiet" as const) : mark;
+};
+
 const useFlash = (mark: Mark) =>
   (useRevisions(mark === "failed") > 0 && mark === "failed") || undefined;
 
 const SessionRow = ({
   row,
+  crew,
   current,
   now,
   nested,
 }: {
   row: Row;
-  current: boolean;
+  crew: ReadonlyArray<Row>;
+  current: string | undefined;
   now: number;
   nested?: boolean;
 }) => {
-  const mark = markOf(row, current, now);
+  const mark = sidebarMark(row, crew, current, now);
 
   const tone = slotToneOf(row, now);
 
@@ -300,26 +343,26 @@ const subtitleOf = (row: Row, crew: ReadonlyArray<Row>, now: number) => {
 };
 
 const CaptainSignal = ({
-  unseen,
+  asking,
   mark,
   active,
 }: {
-  unseen: number;
+  asking: number;
   mark: Mark;
   active: boolean;
 }) => {
-  const changed = useRevisions(unseen) > 0;
+  const changed = useRevisions(asking) > 0;
 
-  if (unseen > 0) {
+  if (asking > 0) {
     return (
       <span
-        key={unseen}
+        key={asking}
         className="unread-pill tabular"
         data-pop={changed || undefined}
-        aria-label={`${unseen} unseen`}
+        aria-label={`${asking} ${asking === 1 ? "needs" : "need"} you`}
         role="img"
       >
-        {unseen}
+        {asking}
       </span>
     );
   }
@@ -346,11 +389,9 @@ const CaptainRow = ({
   travels: boolean;
   onPick: () => void;
 }) => {
-  const marks = [row, ...crew].flatMap((each) =>
-    each.settled === true ? [] : [markOf(each, each.id === current, now)],
-  );
+  const active = [row, ...crew].filter((each) => each.settled !== true);
 
-  const mark = markOf(row, row.id === current, now);
+  const mark = sidebarMark(row, crew, current, now);
 
   const flash = useFlash(mark);
 
@@ -373,7 +414,6 @@ const CaptainRow = ({
           >
             {displayName(row)}
           </span>
-          <Icon name="chevronRight" size={11} className="captain-chevron" />
         </span>
         <span className="captain-sub" title={captainSubtitle(row, crew)}>
           {subtitleOf(row, crew, now)}
@@ -382,11 +422,10 @@ const CaptainRow = ({
       <span className="captain-side">
         <span className="captain-age tabular">{ago(row.updated, now)}</span>
         <span className="captain-signals">
-          {mark === "waiting" ? <StatusMark mark={mark} /> : null}
           <CaptainSignal
-            unseen={marks.filter((each) => each === "unseen").length}
+            asking={active.filter((each) => needsOwner(each, crew, current, now)).length}
             mark={mark}
-            active={marks.includes("working")}
+            active={active.some((each) => markOf(each, each.id === current, now) === "working")}
           />
         </span>
       </span>
@@ -419,7 +458,7 @@ const Children = ({
     <div className="session-children">
       {(open ? kids : kids.slice(0, SHOWN)).map((kid) => (
         <div key={kid.id} className="session-branch" data-tier={kid.kind}>
-          <SessionRow row={kid} current={kid.id === current} now={now} nested />
+          <SessionRow row={kid} crew={crewOf(rows, kid.id)} current={current} now={now} nested />
           <Children rows={rows} parent={kid.id} current={current} now={now} />
         </div>
       ))}
@@ -429,6 +468,50 @@ const Children = ({
         </button>
       )}
     </div>
+  );
+};
+
+const CrewFold = ({
+  rows,
+  captain,
+  current,
+  now,
+}: {
+  rows: Rows;
+  captain: string;
+  current: string | undefined;
+  now: number;
+}) => {
+  const [open, setOpen] = useState(() => !isFolded(captain));
+
+  const crew = crewOf(rows, captain);
+
+  const working = crew.filter(
+    (each) => each.settled !== true && markOf(each, each.id === current, now) === "working",
+  ).length;
+
+  if (crew.length === 0) {
+    return null;
+  }
+
+  return (
+    <details
+      className="fold-group crew-fold"
+      open={open}
+      onToggle={(event) => {
+        setOpen(event.currentTarget.open);
+        keepFolded(captain, !event.currentTarget.open);
+      }}
+    >
+      <summary className="fold-toggle">
+        <Icon name="chevronRight" size={12} className="fold-chevron" />
+        <span className="fold-name">Crew</span>
+        <span className="fold-count">
+          {open || working === 0 ? crew.length : `${working} working · ${crew.length}`}
+        </span>
+      </summary>
+      <Children rows={rows} parent={captain} current={current} now={now} />
+    </details>
   );
 };
 
@@ -467,7 +550,7 @@ const Fold = ({
       <div className="fold-rows">
         {shown.map((row) => (
           <div key={row.id} className="session-branch">
-            <SessionRow row={row} current={row.id === current} now={now} />
+            <SessionRow row={row} crew={crewOf(rows, row.id)} current={current} now={now} />
             <Children rows={rows} parent={row.id} current={current} now={now} />
           </div>
         ))}
@@ -719,7 +802,7 @@ export const Sidebar = ({
                     <CaptainIdentityMenu row={captain} />
                   </div>
                 </div>
-                <Children rows={sessions.rows} parent={captain.id} current={current} now={now} />
+                <CrewFold rows={sessions.rows} captain={captain.id} current={current} now={now} />
               </div>
             ))}
           </div>
@@ -754,7 +837,12 @@ export const Sidebar = ({
             <div className="fold-rows">
               {settled.map((row) => (
                 <div key={row.id} className="session-branch">
-                  <SessionRow row={row} current={row.id === current} now={now} />
+                  <SessionRow
+                    row={row}
+                    crew={crewOf(sessions.rows, row.id)}
+                    current={current}
+                    now={now}
+                  />
                 </div>
               ))}
             </div>

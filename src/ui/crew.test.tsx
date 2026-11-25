@@ -8,7 +8,7 @@ import { Ui } from "../session/state.ts";
 import { avatarOf } from "./captain.tsx";
 import { asksOf, forkable, Said } from "./chat.tsx";
 import { headlineOf, leadOf, reportOf, rosterOf } from "./crew.tsx";
-import { markOf } from "./layout.tsx";
+import { markOf, needsOwner } from "./layout.tsx";
 import { firstUnseen, workedLabel, workedOf } from "./turns.ts";
 
 const NOW = 1_800_000_000_000;
@@ -394,5 +394,57 @@ describe("firstUnseen", () => {
 
   it("starts at the latest answer when no line was recorded", () => {
     expect(firstUnseen(lines, 0)).toBe(3);
+  });
+});
+
+const finished = (id: string, kind: SessionKind, parent: string | null) => ({
+  ...row(id, kind, parent, 0),
+  rev: 3,
+  ui: Ui.cases.settled.make({}),
+});
+
+const failing = (cause: "run" | "sign_in" | "blocked", parent: string | null) => ({
+  ...row("failing", "session", parent, 0),
+  rev: 3,
+  ui: Ui.cases.error.make({ cause, detail: "It stopped." }),
+});
+
+const needy = (each: Row, crew: ReadonlyArray<Row> = []) => needsOwner(each, crew, undefined, NOW);
+
+describe("what needs the owner", () => {
+  const captain = finished("captain", "captain", null);
+
+  const busy = {
+    ...row("busy", "session", "captain", 0),
+    ui: Ui.cases.running_turn.make({}),
+  };
+
+  it("is a Captain's unread answer once its crew is done", () => {
+    expect(needy(captain)).toBe(true);
+    expect(needy(captain, [busy])).toBe(false);
+    expect(needy({ ...captain, rev: 0 })).toBe(false);
+    expect(needsOwner(captain, [], "captain", NOW)).toBe(false);
+  });
+
+  it("is never a child's finished work, which its Captain reads", () => {
+    expect(needy(finished("thread", "session", "captain"))).toBe(false);
+    expect(needy(finished("scout", "subagent", "thread"))).toBe(false);
+  });
+
+  it("is a question in any tier until it is answered", () => {
+    const question = {
+      ...row("child", "session", "captain", 0),
+      ui: Ui.cases.waiting.make({ question: "Which width?" }),
+    };
+
+    expect(needy(question)).toBe(true);
+    expect(needsOwner(question, [], "child", NOW)).toBe(true);
+  });
+
+  it("is a child's failure only when nobody but the owner can clear it", () => {
+    expect(needy(failing("run", "captain"))).toBe(false);
+    expect(needy(failing("sign_in", "captain"))).toBe(true);
+    expect(needy(failing("blocked", "captain"))).toBe(true);
+    expect(needy(failing("run", null))).toBe(true);
   });
 });

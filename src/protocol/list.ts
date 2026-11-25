@@ -95,7 +95,7 @@ export const displayName = (row: Row) => {
 
 export type Group = { readonly repo: string; readonly rows: ReadonlyArray<Row> };
 
-const isRoot = (row: Row) => row.parent === undefined || row.parent === null;
+export const isRoot = (row: Row) => row.parent === undefined || row.parent === null;
 
 const orderRow = (a: Row, b: Row) => {
   const captainA = a.kind === "captain" ? 0 : 1;
