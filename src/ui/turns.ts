@@ -4,12 +4,14 @@ export type Worked = { readonly steps: number; readonly ms: number | undefined }
 
 const ENDING = new Set(["report", "ask_owner"]);
 
+const told = (line: Line | undefined) => line?.origin === "child" || line?.origin === "box";
+
 const joined = (lines: ReadonlyArray<Line>, index: number) => {
-  if (lines[index]?.origin !== "child") {
+  if (!told(lines[index])) {
     return false;
   }
 
-  const before = lines.slice(0, index).findLast((line) => line.origin !== "child");
+  const before = lines.slice(0, index).findLast((line) => !told(line));
 
   return before?.role === "tool" && !ENDING.has(before.tool?.name ?? "");
 };

@@ -30,7 +30,7 @@ const SESSION_PATH =
 const HOME_BOX_PATH = /^\/api\/boxes\/(box_[A-Za-z0-9_-]{1,56})$/u;
 
 const BOX_OP_PATH =
-  /^\/api\/boxes\/(box_[A-Za-z0-9_-]{1,56})\/(?:status|exec|serve|fetch|sql|sandbox|app-link|stop\/\d{1,5}|preview-link\/\d{1,5})$/u;
+  /^\/api\/boxes\/(box_[A-Za-z0-9_-]{1,56})\/(?:status|exec|serve|fetch|sql|sandbox|app-link|followers(?:\/[A-Za-z0-9_-]{1,64})?|stop\/\d{1,5}|preview-link\/\d{1,5})$/u;
 
 const HOME_SESSION_PATH = /^\/api\/sessions\/([A-Za-z0-9_-]{1,64})(?:\/(?:settle|unsettle))?$/u;
 

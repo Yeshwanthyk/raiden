@@ -14,6 +14,7 @@ import type { Row } from "../protocol/home.ts";
 import { Ui } from "../session/state.ts";
 import {
   draftOf,
+  FollowersList,
   remainingEdits,
   shareable,
   SettingsForm,
@@ -24,7 +25,7 @@ import {
   UnsavedNotice,
   updateOf,
 } from "./box-panels.tsx";
-import type { BoxEdits } from "./box-panels.tsx";
+import type { BoxEdits, BoxPanel } from "./box-panels.tsx";
 import {
   appPrompt,
   BoxesPanel,
@@ -95,6 +96,7 @@ const render = async (node: ReactNode, sessions: Sessions, path: string) => {
       createRoute({ getParentRoute: () => root, path: "/" }),
       createRoute({ getParentRoute: () => root, path: "/new" }),
       createRoute({ getParentRoute: () => root, path: "/b/$boxId" }),
+      createRoute({ getParentRoute: () => root, path: "/s/$sessionId" }),
     ]),
     history: createMemoryHistory({ initialEntries: [path] }),
   });
@@ -104,7 +106,7 @@ const render = async (node: ReactNode, sessions: Sessions, path: string) => {
   return renderToStaticMarkup(<RouterProvider router={router} />);
 };
 
-const screen = (app: BoxApp, panel?: "data" | "commands" | "settings", sessions = SESSIONS) =>
+const screen = (app: BoxApp, panel?: BoxPanel, sessions = SESSIONS) =>
   render(
     <BoxScreen boxId={BOX.id} app={app} panel={panel} onPanel={idle} onRetry={idle} />,
     sessions,
@@ -288,10 +290,16 @@ describe("Box app link", () => {
 });
 
 describe("Box menu", () => {
-  it("lists Data, Files and commands, Settings, then Delete Box in danger", () => {
+  it("lists Data, Files and commands, Followers, Settings, then Delete Box in danger", () => {
     const menu = renderToStaticMarkup(<BoxMenu onPanel={idle} onDelete={idle} />);
 
-    expect(menuItems(menu)).toEqual(["Data", "Files and commands", "Settings", "Delete Box"]);
+    expect(menuItems(menu)).toEqual([
+      "Data",
+      "Files and commands",
+      "Followers",
+      "Settings",
+      "Delete Box",
+    ]);
     expect(menu).toMatch(/data-danger="true">(?:(?!<button).)*Delete Box/u);
     expect(menu.match(/data-danger/gu)).toHaveLength(1);
   });
@@ -300,6 +308,7 @@ describe("Box menu", () => {
     for (const [panel, label] of [
       ["data", "Data"],
       ["commands", "Files and commands"],
+      ["followers", "Followers"],
       ["settings", "Settings"],
     ] as const) {
       const page = await screen(READY, panel);
@@ -315,6 +324,36 @@ describe("Box menu", () => {
 
     expect(page).toContain('data-panel="settings"');
     expect(page).not.toContain("no app yet");
+  });
+});
+
+const followerList = (followers: Parameters<typeof FollowersList>[0]["followers"]) =>
+  render(
+    <FollowersList followers={followers} rows={SESSIONS.rows} busy={false} onRemove={idle} />,
+    SESSIONS,
+    "/",
+  );
+
+describe("Followers panel", () => {
+  it("names each session as a link, its events and a way to remove it", async () => {
+    const page = await followerList([
+      { session: THREAD.id, events: ["added", "claimed"] },
+      { session: "th-elsewhere", events: ["added"] },
+    ]);
+
+    expect(page.match(/href="\/s\/[^"]+"[^>]*>[^<]+/gu)).toEqual([
+      expect.stringMatching(/\/s\/th-1".*>Tidy the sidebar$/u),
+      expect.stringMatching(/\/s\/th-elsewhere".*>th-elsewhere$/u),
+    ]);
+    expect(page).toContain("added, claimed");
+    expect(page.match(/aria-label="Remove [^"]+"/gu)).toEqual([
+      'aria-label="Remove Tidy the sidebar"',
+      'aria-label="Remove th-elsewhere"',
+    ]);
+  });
+
+  it("says how a session comes to follow when none does", async () => {
+    expect(await followerList([])).toContain("No session follows this Box.");
   });
 });
 

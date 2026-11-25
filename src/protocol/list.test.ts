@@ -1,7 +1,7 @@
 import { Option, Schema } from "effect";
 import { describe, expect, it } from "vitest";
 import { Ui } from "../session/state.ts";
-import { fromOwner, PARENT_TAG, SHIP_TAG, transcript } from "./conversation.ts";
+import { BOX_EVENTS, fromOwner, PARENT_TAG, SHIP_TAG, transcript } from "./conversation.ts";
 import { BoxRow } from "./box.ts";
 import { decodeListFrame } from "./client.ts";
 import {
@@ -202,7 +202,7 @@ describe("captainSubtitle", () => {
   });
 });
 
-const said = (kind: "pi.user" | "pi.assistant", text: string) =>
+const said = (kind: "pi.user" | "pi.assistant" | typeof BOX_EVENTS, text: string) =>
   Option.match(
     transcript({
       entries: [{ id: 1, kind, model: [{ role: "user", content: [{ type: "text", text }] }] }],
@@ -236,6 +236,12 @@ describe("the parent marker", () => {
     ]);
     expect(said("pi.user", "What is <raiden-parent/>?")).toStrictEqual([
       { text: "What is <raiden-parent/>?", origin: "user" },
+    ]);
+  });
+
+  it("is not read from a Box's events, which keep their own origin", () => {
+    expect(said(BOX_EVENTS, `${PARENT_TAG}Fix the list`)).toStrictEqual([
+      { text: "Fix the list", origin: "box" },
     ]);
   });
 

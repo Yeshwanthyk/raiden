@@ -2600,6 +2600,15 @@ kbd {
   font-size: 14px;
 }
 
+.crew-event-data {
+  margin: 0;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
 .crew-event-open {
   width: fit-content;
   display: flex;
@@ -7389,6 +7398,29 @@ button.diff-line:active:not(:disabled) {
 .box-start > :first-child {
   flex: 1;
   min-width: 0;
+}
+
+.box-follower {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.box-follower-text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  overflow-wrap: anywhere;
+  font-size: 12px;
+}
+
+.box-follower-name {
+  width: fit-content;
+  max-width: 100%;
+  font-size: 13px;
+  font-weight: 500;
 }
 
 .box-server-actions {

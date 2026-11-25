@@ -1,5 +1,6 @@
 import { Link } from "@tanstack/react-router";
 import { Fragment, useEffect, useRef, useState } from "react";
+import type { ReactNode } from "react";
 import type { Row } from "../protocol/home.ts";
 import { crewOf, displayName, subagentsOf, threadsOf } from "../protocol/list.ts";
 import type { Rows } from "../protocol/list.ts";
@@ -7,6 +8,7 @@ import { reportsIn } from "../protocol/report.ts";
 import { Ui } from "../session/state.ts";
 import { TierBadge } from "./captain.tsx";
 import { DotGrid, Icon } from "./icon.tsx";
+import type { IconName } from "./icon.tsx";
 import { markOf, slotOf, StatusMark } from "./layout.tsx";
 import { Markdown } from "./markdown.tsx";
 import { Reveal, Tick } from "./motion.tsx";
@@ -294,6 +296,44 @@ export const headlineOf = (body: string) =>
     .replaceAll(/[*`]+/gu, "")
     .replaceAll(EMPHASIS, "$2");
 
+const EventLine = ({
+  icon,
+  name,
+  brief,
+  arrived,
+  tier,
+  children,
+}: {
+  icon: IconName;
+  name: string;
+  brief: string;
+  arrived: boolean;
+  tier?: string;
+  children: ReactNode;
+}) => {
+  const [open, setOpen] = useState(false);
+
+  return (
+    <div className="crew-event" data-tier={tier} data-arrived={arrived || undefined}>
+      <button
+        type="button"
+        className="crew-event-line"
+        aria-expanded={open}
+        onClick={() => setOpen((value) => !value)}
+      >
+        <DotGrid />
+        <Icon name={icon} size={13} />
+        <span className="crew-event-name">{name}</span>
+        <span className="crew-event-text">{brief}</span>
+        <Icon name="chevronRight" size={12} className="crew-event-chevron" />
+      </button>
+      <Reveal open={open}>
+        <div className="crew-event-body">{children}</div>
+      </Reveal>
+    </div>
+  );
+};
+
 export const CrewEvent = ({
   report,
   rows,
@@ -303,8 +343,6 @@ export const CrewEvent = ({
   rows: Rows;
   arrived: boolean;
 }) => {
-  const [open, setOpen] = useState(false);
-
   const row =
     report.child === ""
       ? undefined
@@ -313,33 +351,50 @@ export const CrewEvent = ({
   const brief = [report.state ?? "", headlineOf(report.body)].filter((part) => part !== "");
 
   return (
-    <div className="crew-event" data-tier={report.tier} data-arrived={arrived || undefined}>
-      <button
-        type="button"
-        className="crew-event-line"
-        aria-expanded={open}
-        onClick={() => setOpen((value) => !value)}
-      >
-        <DotGrid />
-        <Icon name={report.tier === "subagent" ? "scout" : "thread"} size={13} />
-        <span className="crew-event-name">{report.label}</span>
-        <span className="crew-event-text">{brief.join(" · ")}</span>
-        <Icon name="chevronRight" size={12} className="crew-event-chevron" />
-      </button>
-      <Reveal open={open}>
-        <div className="crew-event-body">
-          <Markdown text={report.body} />
-          {row === undefined ? null : (
-            <Link
-              to="/s/$sessionId"
-              params={{ sessionId: row.id }}
-              className="crew-event-open pressable"
-            >
-              Open {report.tier} <Icon name="arrowRight" size={12} />
-            </Link>
-          )}
-        </div>
-      </Reveal>
-    </div>
+    <EventLine
+      icon={report.tier === "subagent" ? "scout" : "thread"}
+      name={report.label}
+      brief={brief.join(" · ")}
+      arrived={arrived}
+      tier={report.tier}
+    >
+      <Markdown text={report.body} />
+      {row === undefined ? null : (
+        <Link
+          to="/s/$sessionId"
+          params={{ sessionId: row.id }}
+          className="crew-event-open pressable"
+        >
+          Open {report.tier} <Icon name="arrowRight" size={12} />
+        </Link>
+      )}
+    </EventLine>
+  );
+};
+
+const BOX_LINE = /^- (.+? · \S+) (.*)$/u;
+
+export const BoxEvents = ({ text, arrived }: { text: string; arrived: boolean }) => {
+  const read = text.split("\n").flatMap((line) => {
+    const [, name, data] = BOX_LINE.exec(line) ?? [];
+
+    return name === undefined || data === undefined ? [] : [{ name, data }];
+  });
+
+  const events = read.length === 0 ? [{ name: "Box event", data: text }] : read;
+
+  const last = events.at(-1);
+
+  return (
+    <EventLine
+      icon="box"
+      name={events.length === 1 && last !== undefined ? last.name : `${events.length} Box events`}
+      brief={events.length === 1 ? (last?.data ?? "") : `latest ${last?.name ?? ""}`}
+      arrived={arrived}
+    >
+      <pre className="crew-event-data">
+        {events.map(({ name, data }) => `${name} ${data}`).join("\n")}
+      </pre>
+    </EventLine>
   );
 };

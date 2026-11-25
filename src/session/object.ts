@@ -34,6 +34,7 @@ import type { Answered } from "../github/pull.ts";
 import { OWNER } from "../home/object.ts";
 import { sha256 } from "../home/runners.ts";
 import {
+  BOX_EVENTS,
   CHILD_REPORT,
   fromOwner,
   PARENT_TAG,
@@ -105,6 +106,7 @@ import {
   withoutToken,
 } from "./preview.ts";
 import { BoxServeBody } from "../protocol/box.ts";
+import type { BoxEvent } from "../protocol/box.ts";
 import { createSkillSections, createSkillTool } from "./skills.ts";
 import type { SkillHost } from "./skills.ts";
 import { createBoxesHost, createBoxesSection, createBoxTools } from "./boxes.ts";
@@ -123,6 +125,7 @@ import {
   unread,
 } from "./report.ts";
 import type { Closing, Report, ReportHost, Stated } from "./report.ts";
+import { openEvents } from "./events.ts";
 import {
   createReadPrTool,
   createShipTools,
@@ -147,7 +150,7 @@ import { runnerBox } from "./runner.ts";
 const MODEL = DEFAULT_MODEL.id;
 
 const PREAMBLE =
-  "You are raiden, a coding assistant. The user's repository is checked out at /workspace. Use the tools to read and change its files and to run commands there, then answer plainly and briefly. Each tool's description says what it can run: npm, node, tests and builds need the container tool, and a dev server needs serve (which polls until ready and supports setup: 'auto'); when neither is offered, say this session cannot run them. This project also supports shared Boxes — persistent Durable Objects with their own SQLite database, Container, and live preview URL visible to all threads and Captains on the Box's home repo and the projects it is shared with: use box_list, box_create, box_call, box_sql, box_exec, box_serve, and box_fetch to build or tap into them.";
+  "You are raiden, a coding assistant. The user's repository is checked out at /workspace. Use the tools to read and change its files and to run commands there, then answer plainly and briefly. Each tool's description says what it can run: npm, node, tests and builds need the container tool, and a dev server needs serve (which polls until ready and supports setup: 'auto'); when neither is offered, say this session cannot run them. This project also supports shared Boxes — persistent Durable Objects with their own SQLite database, Container, and live preview URL visible to all threads and Captains on the Box's home repo and the projects it is shared with: use box_list, box_create, box_call, box_follow, box_sql, box_exec, box_serve, and box_fetch to build or tap into them.";
 
 const SHIPS =
   'The user ships your changes as a pull request. With the Ship button, raiden then asks you to write its title and description. When the user asks for it in chat ("ship", "merge", a better title), call ship_pr or merge_pr in that same turn; read_pr shows the pull request. These tools are the only way to push, open, edit or merge: never run git push or gh, and never build a merge commit. If one refuses, say why in one line and stop. Once the pull request exists, attach_to_pr posts session screenshots or videos to it.';
@@ -199,6 +202,8 @@ const PUBLISH = "publish";
 const WORK = "work";
 
 const REPORTS = "reports";
+
+const EVENTS = "events";
 
 const REST = "rest";
 
@@ -403,6 +408,8 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
   #log = openLog(this.ctx.storage.sql);
 
   #reports = openReports(this.ctx.storage.sql);
+
+  #events = openEvents(this.ctx.storage.sql);
 
   #binding = { binding: "Session", id: this.ctx.id.toString() };
 
@@ -620,6 +627,7 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
       () => this.#repo(),
       env,
       () => ({ kind: this.#kind(), session: ctx.id.name ?? "" }),
+      (box) => this.#events.forget(box),
     );
 
     const reporting = {
@@ -749,6 +757,7 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
     });
     await this.#kick();
     await this.#hand();
+    await this.#heed();
   }
 
   async #adopt() {
@@ -1940,6 +1949,7 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
     }
 
     await this.#mcp();
+    await this.#held();
 
     const submitted = await this.#harness
       .session()
@@ -1999,6 +2009,7 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
     }
 
     await this.#mcp();
+    await this.#held();
 
     const submitted = await this.#harness
       .session()
@@ -2044,12 +2055,117 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
     const input = found === undefined ? note : await userInput(note, found, this.#images);
 
     await this.#mcp();
+    await this.#held();
     await this.#harness
       .session()
       .submit(input, { operationId: key, whenBusy: "steer", entry: { kind: CHILD_REPORT } })
       .finally(() => this.#follow(key));
 
     return { settled: true };
+  }
+
+  async boxEvents(box: string, events: ReadonlyArray<BoxEvent>) {
+    const repo = this.#repo();
+
+    const home = this.env.Home.getByName(OWNER);
+
+    const found = repo === undefined ? null : await home.boxByRef(repo, box);
+
+    if (found === null || found.id !== box) {
+      return { settled: true, following: false };
+    }
+
+    if (await home.resting(this.ctx.id.name ?? "")) {
+      return { settled: true, following: true };
+    }
+
+    await this.#lifecycle.start();
+    this.#events.take(box, found.name, events);
+    await this.#heed();
+
+    return { settled: true, following: true };
+  }
+
+  async #heed() {
+    if (this.#events.owed(Date.now())) {
+      await this.#lifecycle.jobs.push({
+        id: EVENTS,
+        fn: EVENTS,
+        time: Date.now(),
+        singleflight: true,
+      });
+    }
+  }
+
+  async #roused(id: string) {
+    const batch = this.#events.wake(Date.now());
+
+    if (batch === undefined) {
+      return true;
+    }
+
+    const { key, text } = batch;
+
+    if (await this.env.Home.getByName(OWNER).resting(id)) {
+      this.#events.clear(key);
+
+      return true;
+    }
+
+    const decision = this.#decide(Command.cases.submit.make({ key }));
+
+    if (Decision.guards.refuse(decision)) {
+      if (GONE.has(decision.reason)) {
+        this.#events.clear(key);
+      }
+
+      return GONE.has(decision.reason);
+    }
+
+    if (Decision.guards.append(decision)) {
+      this.#log.append(decision.events, "user", key);
+      this.#publish();
+    }
+
+    await this.#mcp();
+    await this.#harness
+      .session()
+      .submit(text, { operationId: key, whenBusy: "followUp", entry: { kind: BOX_EVENTS } })
+      .finally(() => this.#follow(key));
+    this.#events.clear(key);
+
+    return true;
+  }
+
+  async #held() {
+    const batch = this.#events.note();
+
+    if (batch === undefined) {
+      return;
+    }
+
+    const conversation = await this.#harness.conversation(ROOT_SESSION);
+
+    const written = await conversation
+      .submit(
+        {
+          type: "write",
+          requestId: batch.key,
+          entry: {
+            kind: BOX_EVENTS,
+            model: [{ role: "user", content: batch.text, timestamp: Date.now() }],
+          },
+        },
+        BACKGROUND_CONTEXT,
+      )
+      .then(
+        () => true,
+        () => false,
+      );
+
+    if (written) {
+      this.#events.clear(batch.key);
+    }
   }
 
   #owing() {
@@ -2461,6 +2577,16 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
       return this.#reports.owed() ? "yield" : undefined;
     }
 
+    if (job.id === EVENTS) {
+      const settled = await this.#roused(id).catch(() => false);
+
+      if (!settled) {
+        return { rescheduleAt: retryAt(job, Date.now()) };
+      }
+
+      return this.#events.owed(Date.now()) ? "yield" : undefined;
+    }
+
     if (job.id === REST) {
       const now = Date.now();
 
@@ -2722,6 +2848,7 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
     }
 
     await this.#mcp();
+    await this.#held();
 
     const submitted = await this.#harness
       .session()

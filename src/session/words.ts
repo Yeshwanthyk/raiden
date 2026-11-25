@@ -12,6 +12,8 @@ export const SEND = "send:";
 
 export const REPORT = "subagent-report:";
 
+export const BOX_EVENT = "box-event:";
+
 export type Said = {
   readonly at: number;
   readonly text: string;
@@ -19,7 +21,7 @@ export type Said = {
 };
 
 export const spokenByOwner = (key: string) =>
-  ![SPAWN, SEND, REPORT].some((prefix) => key.startsWith(prefix));
+  ![SPAWN, SEND, REPORT, BOX_EVENT].some((prefix) => key.startsWith(prefix));
 
 export const DESCRIBE = "describe:";
 

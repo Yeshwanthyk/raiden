@@ -3,7 +3,7 @@ import type { WorkerEntrypoint } from "cloudflare:workers";
 import type { Workspace } from "@cloudflare/computer";
 import { JsonSchema, Option, Result, Schema, SchemaRepresentation } from "effect";
 import { sha256 } from "../home/runners.ts";
-import { BoxSqlBody } from "../protocol/box.ts";
+import { BoxCallName, BoxSqlBody } from "../protocol/box.ts";
 import type { BoxCall, BoxCallBody, BoxCaller } from "../protocol/box.ts";
 import { ROOT } from "../session/root.ts";
 
@@ -18,6 +18,10 @@ const MAX_ERROR_CHARS = 4000;
 const MAX_CALLS = 64;
 
 const MAX_BATCH = 64;
+
+const MAX_EVENTS = 16;
+
+const MAX_EVENT_CHARS = 4000;
 
 export const CALL_DEADLINE = 10_000;
 
@@ -54,6 +58,8 @@ export default class extends WorkerEntrypoint {
   }
 
   async run(name, input, caller, store) {
+    const events = [];
+
     try {
       const result = await calls.get(name).run(JSON.parse(input), {
         caller: JSON.parse(caller),
@@ -64,9 +70,12 @@ export default class extends WorkerEntrypoint {
               JSON.stringify(statements.map(([sql, params = []]) => ({ sql, params }))),
             ),
           ),
+        emit: (event, data) => {
+          events.push({ event: String(event), data: JSON.stringify(data ?? null) ?? "null" });
+        },
       });
 
-      return JSON.stringify({ ok: true, output: JSON.stringify(result ?? null) ?? "null" });
+      return JSON.stringify({ ok: true, output: JSON.stringify(result ?? null) ?? "null", events });
     } catch (error) {
       return JSON.stringify({ ok: false, error: String(error?.message ?? error) });
     }
@@ -74,12 +83,10 @@ export default class extends WorkerEntrypoint {
 }
 `;
 
-const CallName = Schema.String.check(Schema.isPattern(/^[a-zA-Z][a-zA-Z0-9_]{0,47}$/u));
-
 const Listed = Schema.fromJsonString(
   Schema.Array(
     Schema.Struct({
-      name: CallName,
+      name: BoxCallName,
       description: Schema.String.check(Schema.isNonEmpty(), Schema.isMaxLength(300)),
       input: Schema.optional(Schema.Record(Schema.String, Schema.MutableJson)),
       run: Schema.Literal("function"),
@@ -89,12 +96,25 @@ const Listed = Schema.fromJsonString(
 
 const Answer = Schema.fromJsonString(
   Schema.Union([
-    Schema.Struct({ ok: Schema.Literal(true), output: Schema.String }),
+    Schema.Struct({
+      ok: Schema.Literal(true),
+      output: Schema.String,
+      events: Schema.Array(Schema.Struct({ event: Schema.String, data: Schema.String })),
+    }),
     Schema.Struct({ ok: Schema.Literal(false), error: Schema.String }),
   ]),
 );
 
 const listedOf = Schema.decodeUnknownResult(Listed);
+
+const eventsOf = Schema.decodeUnknownOption(
+  Schema.Array(
+    Schema.Struct({
+      event: BoxCallName,
+      data: Schema.String.check(Schema.isMaxLength(MAX_EVENT_CHARS)),
+    }),
+  ).check(Schema.isMaxLength(MAX_EVENTS)),
+);
 
 const answerOf = Schema.decodeUnknownOption(Answer);
 
@@ -363,7 +383,15 @@ export const runCall = async (
     return refused(said.error.slice(0, MAX_ERROR_CHARS).toWellFormed());
   }
 
-  return said.output.length > MAX_CALL_CHARS
-    ? refused(`The call answered with more than ${MAX_CALL_CHARS} characters.`)
-    : said;
+  if (said.output.length > MAX_CALL_CHARS) {
+    return refused(`The call answered with more than ${MAX_CALL_CHARS} characters.`);
+  }
+
+  const events = eventsOf(said.events);
+
+  return Option.isNone(events)
+    ? refused(
+        `emit takes an event name and up to ${MAX_EVENT_CHARS} characters of JSON, at most ${MAX_EVENTS} times a call.`,
+      )
+    : ({ ok: true, output: said.output, events: events.value } as const);
 };

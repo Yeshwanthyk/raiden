@@ -94,7 +94,7 @@ const turns = new Map<string, Turn>();
 
 let answers = 0;
 
-const CALL = /^call (?<tool>\S+) (?<input>\{.*\})$/gmu;
+const CALL = /^(?:- \S+ · )?call (?<tool>\S+) (?<input>\{.*\})$/gmu;
 
 const HOLD = /^hold (?<id>\S+)$/mu;
 

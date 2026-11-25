@@ -23,6 +23,7 @@ import {
   BoxAppLink,
   BoxExecResult,
   BoxFetchResult,
+  BoxFollowers,
   BoxRow,
   BoxServeResult,
   BoxSqlResult,
@@ -503,6 +504,8 @@ const boxSqlOf = Schema.decodeUnknownOption(Schema.fromJsonString(BoxSqlResult))
 
 const boxAppLinkOf = Schema.decodeUnknownOption(Schema.fromJsonString(BoxAppLink));
 
+const boxFollowersOf = Schema.decodeUnknownOption(Schema.fromJsonString(BoxFollowers));
+
 const deletedOf = Schema.decodeUnknownOption(
   Schema.fromJsonString(Schema.Struct({ deleted: Schema.Boolean })),
 );
@@ -531,6 +534,31 @@ export const boxStatus = async (origin: Origin, id: string) =>
     await call(origin, new URL(`/api/boxes/${encodeURIComponent(id)}/status`, origin.base), "GET"),
     boxStatusOf,
     "Box status",
+  );
+
+export const boxFollowers = async (origin: Origin, id: string) =>
+  answered(
+    await call(
+      origin,
+      new URL(`/api/boxes/${encodeURIComponent(id)}/followers`, origin.base),
+      "GET",
+    ),
+    boxFollowersOf,
+    "Box followers",
+  );
+
+export const removeBoxFollower = async (origin: Origin, id: string, session: string) =>
+  answered(
+    await call(
+      origin,
+      new URL(
+        `/api/boxes/${encodeURIComponent(id)}/followers/${encodeURIComponent(session)}`,
+        origin.base,
+      ),
+      "DELETE",
+    ),
+    boxFollowersOf,
+    "Remove Box follower",
   );
 
 export const boxExec = async (origin: Origin, id: string, command: string, cwd?: string) =>
