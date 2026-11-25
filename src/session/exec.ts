@@ -51,6 +51,14 @@ const argsOf = Schema.decodeUnknownOption(Args);
 
 export type Call = typeof Args.Type;
 
+const ServeArgs = Schema.Struct({ ...Args.fields, command: Schema.optional(Schema.String) });
+
+const serveArgsOf = Schema.decodeUnknownOption(ServeArgs);
+
+export type ServeCall = typeof ServeArgs.Type;
+
+type Wait = { readonly wait?: number; readonly signal?: AbortSignal | undefined };
+
 const COMMAND = {
   command: { type: "string", description: "The shell command to run." },
   cwd: { type: "string", description: `Directory to run it in. Default ${ROOT}.` },
@@ -64,9 +72,14 @@ const PARAMETERS = {
 } as const;
 
 const SERVE_PARAMETERS = {
-  ...PARAMETERS,
+  type: "object",
   properties: {
     ...COMMAND,
+    command: {
+      type: "string",
+      description:
+        "The shell command that starts the server. Leave it out to wait for one already started on the port.",
+    },
     port: {
       type: "number",
       description: `The port the server listens on. Default ${PREVIEW_PORT}.`,
@@ -82,6 +95,7 @@ const SERVE_PARAMETERS = {
       description: "Optional non-secret environment variables for the dev server.",
     },
   },
+  additionalProperties: false,
 } as const;
 
 const KEPT =
@@ -130,6 +144,8 @@ export type Server = {
   readonly state: "serving" | "stopped";
   readonly tail: ReadonlyArray<string>;
 };
+
+type Served = Server & { readonly run: Run; readonly ended: Promise<number> };
 
 type Start =
   | { readonly kind: "lost" }
@@ -243,6 +259,51 @@ export const boxOf = (workspace: Workspace, container: Pick<Box, "destroy" | "fe
     destroy: container.destroy,
     fetchPort: container.fetchPort,
   }) satisfies Box;
+
+const readyOf = async (
+  box: Pick<Box, "fetchPort">,
+  port: number,
+  ended: Promise<number>,
+  { wait, signal }: { readonly wait: number; readonly signal: AbortSignal | undefined },
+) => {
+  const limits = [AbortSignal.timeout(wait), ...(signal === undefined ? [] : [signal])];
+
+  const over = Promise.withResolvers<{ readonly kind: "starting" }>();
+
+  for (const limit of limits) {
+    limit.addEventListener("abort", () => over.resolve({ kind: "starting" }), { once: true });
+  }
+
+  const gone = ended.then((code) => ({ kind: "exited" as const, code }));
+
+  while (!limits.some((limit) => limit.aborted)) {
+    const probe = await Promise.race([
+      gone,
+      over.promise,
+      box.fetchPort(port, new Request(`http://localhost${PREVIEW_BASE}`)).then(
+        (response) => ({ kind: "answered" as const, status: response.status }),
+        () => ({ kind: "refused" as const }),
+      ),
+    ]);
+
+    if (probe.kind !== "refused") {
+      return probe;
+    }
+
+    await Promise.race([
+      gone,
+      over.promise,
+      new Promise((resolve) => {
+        AbortSignal.timeout(POLL_INTERVAL).addEventListener("abort", resolve, { once: true });
+      }),
+    ]);
+  }
+
+  return { kind: "starting" as const };
+};
+
+const outputOf = (tail: ReadonlyArray<string>) =>
+  tail.length > 0 ? `\nLast output:\n${tail.join("\n")}` : "";
 
 const finish = (api: Output, code: number, backend: string) => {
   api.output(`\n[exit ${code}]`);
@@ -404,12 +465,13 @@ export const createExecTools = (
       readonly box: Box;
       readonly settle: number;
       readonly previews?: boolean;
+      readonly ready?: number;
     }>;
   },
 ) => {
   const live = new Map<string, Live>();
 
-  const served = new Map<number, Server & { readonly run: Run }>();
+  const served = new Map<number, Served>();
 
   const stopped = (port: number, run: Run) => {
     const server = served.get(port);
@@ -469,7 +531,7 @@ export const createExecTools = (
     return true;
   };
 
-  const sandbox = (box: Box, ms: number) => {
+  const sandbox = (box: Box, ms: number, patience: number) => {
     const destroy = async () => {
       for (const [port, server] of served) {
         stopped(port, server.run);
@@ -543,7 +605,41 @@ export const createExecTools = (
       }
     };
 
-    const serve = async (call: Call) => {
+    const ready = async (server: Served, did: string, { wait = patience, signal }: Wait) => {
+      const { port, run: process, ended } = server;
+
+      const answer = await readyOf(box, port, ended, { wait, signal });
+
+      const now = served.get(port);
+
+      const last = outputOf(now?.run === process ? now.tail : []);
+
+      const head = `${did} ${server.command} as ${process.id}; port ${port}`;
+
+      const seen = `The user sees it in the Preview tab, on its own origin, served from ${PREVIEW_BASE}. ${KEPT}`;
+
+      if (answer.kind === "answered") {
+        return { output: say(`${head} answers ${answer.status}. ${seen}`) };
+      }
+
+      if (answer.kind === "starting") {
+        return {
+          output: say(
+            `${head} is starting, not ready: it has not answered yet. Call serve with only the port to wait for it again. ${seen}${last}`,
+          ),
+        };
+      }
+
+      return {
+        output: say(
+          now?.run === process
+            ? `${head} never answered: the server exited ${answer.code}. ${KEPT}${last}`
+            : `${head} never answered: another start on the port replaced it.`,
+        ),
+      };
+    };
+
+    const serve = async (call: ServeCall, limits: Wait = {}) => {
       const open = portOf(String(call.port ?? PREVIEW_PORT));
 
       if (Option.isNone(open)) {
@@ -552,11 +648,27 @@ export const createExecTools = (
 
       const port = open.value;
 
-      const base = PREVIEW_BASE;
-
-      const cwd = directory(call.cwd);
+      const command = call.command?.trim() ?? "";
 
       const before = served.get(port);
+
+      if (command === "") {
+        if (before === undefined) {
+          return refusal(
+            `raiden knows no server on port ${port}. Pass the command that starts it.`,
+          );
+        }
+
+        if (before.state === "stopped") {
+          return refusal(
+            `${before.command} on port ${port} has stopped. Pass a command to start it.${outputOf(before.tail)}`,
+          );
+        }
+
+        return ready(before, "Waited for", limits);
+      }
+
+      const cwd = directory(call.cwd);
 
       const env = { ...call.env, HOST: "0.0.0.0", PORT: String(port) };
 
@@ -606,7 +718,7 @@ export const createExecTools = (
 
         const start: Start = {
           kind: "started",
-          run: await box.exec(call.command, { cwd, base, env }),
+          run: await box.exec(command, { cwd, base: PREVIEW_BASE, env }),
         };
 
         return start;
@@ -637,81 +749,17 @@ export const createExecTools = (
 
       const server = started.value.run;
 
-      served.set(port, { port, command: call.command, state: "serving", tail: [], run: server });
-
       const ended = keep(port, server).catch(() => {
         stopped(port, server);
 
         return -1;
       });
 
-      const pollDeadline = Date.now() + ms;
+      const listed: Served = { port, command, state: "serving", tail: [], run: server, ended };
 
-      let answer = "does not answer yet";
+      served.set(port, listed);
 
-      while (Date.now() < pollDeadline) {
-        const remaining = Math.max(1, pollDeadline - Date.now());
-
-        const probe = await Promise.race([
-          box.fetchPort(port, new Request(`http://localhost${base}`)).then(
-            (response) => ({ kind: "answered" as const, status: response.status }),
-            () => ({ kind: "refused" as const }),
-          ),
-          ended.then((code) => ({ kind: "exited" as const, code })),
-          new Promise<{ readonly kind: "timeout" }>((resolve) => {
-            AbortSignal.timeout(remaining).addEventListener("abort", () =>
-              resolve({ kind: "timeout" }),
-            );
-          }),
-        ]);
-
-        if (probe.kind === "answered") {
-          answer = `answers ${probe.status}`;
-          break;
-        }
-
-        if (probe.kind === "exited") {
-          answer = `never answered: the server exited ${probe.code}`;
-          break;
-        }
-
-        if (probe.kind === "timeout") {
-          break;
-        }
-
-        const wait = Math.min(POLL_INTERVAL, Math.max(0, pollDeadline - Date.now()));
-
-        if (wait <= 0) {
-          break;
-        }
-
-        const paused = await Promise.race([
-          ended.then((code) => ({ kind: "exited" as const, code })),
-          new Promise<{ readonly kind: "next" }>((resolve) => {
-            AbortSignal.timeout(wait).addEventListener("abort", () => resolve({ kind: "next" }), {
-              once: true,
-            });
-          }),
-        ]);
-
-        if (paused.kind === "exited") {
-          answer = `never answered: the server exited ${paused.code}`;
-          break;
-        }
-      }
-
-      const tail = served.get(port)?.tail ?? [];
-
-      const last =
-        !answer.startsWith("answers") && tail.length > 0
-          ? `\nLast output:\n${tail.join("\n")}`
-          : "";
-
-      return {
-        output: say(
-          `${before === undefined ? "Started" : "Restarted"} ${call.command} as ${server.id}; port ${port} ${answer}. The user sees it in the Preview tab, on its own origin, served from ${base}. ${KEPT}${last}`,
-        ),
-      };
+      return ready(listed, before === undefined ? "Started" : "Restarted", limits);
     };
 
     const deadline = async (exec: string, now: number) => {
@@ -761,7 +809,7 @@ export const createExecTools = (
   const container = Option.map(backends.container, (each) => ({
     description: each.description,
     previews: each.previews ?? true,
-    ...sandbox(each.box, each.settle),
+    ...sandbox(each.box, each.settle, each.ready ?? BOOTSTRAP_TIMEOUT),
   }));
 
   const shellRegistration: ToolRegistration = {
@@ -783,14 +831,14 @@ export const createExecTools = (
       const serving: ReadonlyArray<ToolRegistration> = [
         {
           name: "serve",
-          description: `Start a long-running dev server in the container. If package.json exists without node_modules (or setup is given), serve automatically runs dependency setup before starting the server and polls the port until it answers. Serving again on a port stops the server already there. Each preview has its own origin and serves from the root, which is in $PREVIEW_BASE (with HOST=0.0.0.0 and PORT set), for Vite: npx vite --host 0.0.0.0 --port ${PREVIEW_PORT} --strictPort --base $PREVIEW_BASE. ${KEPT}`,
+          description: `Start a dev server in the container and wait until it answers, up to two minutes. With only port, wait for one already started. If package.json exists without node_modules (or setup is given), serve automatically runs dependency setup before starting the server. Serving again on a port stops the server already there. Each preview has its own origin and serves from the root, which is in $PREVIEW_BASE (with HOST=0.0.0.0 and PORT set), for Vite: npx vite --host 0.0.0.0 --port ${PREVIEW_PORT} --strictPort --base $PREVIEW_BASE. ${KEPT}`,
           parameters: SERVE_PARAMETERS,
           replay: "unsafe",
           executionMode: "sequential",
-          execute: async (args) =>
-            Option.match(argsOf(args), {
-              onNone: async () => refusal("Pass a command."),
-              onSome: async (call) => each.serve(call),
+          execute: async (args, _api, context) =>
+            Option.match(serveArgsOf(args), {
+              onNone: async () => refusal("Pass a command, or only a port."),
+              onSome: async (call) => each.serve(call, { signal: context.abortSignal }),
             }),
         },
       ];

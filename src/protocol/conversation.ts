@@ -1,5 +1,5 @@
 import { Option, Predicate, Schema } from "effect";
-import type { ConversationWatch } from "@earendil-works/pi-durable";
+import type { ConversationWatch, EntryRecord } from "@earendil-works/pi-durable";
 import { readFiles } from "../files/media.ts";
 import type { Tile } from "../files/media.ts";
 import type { View } from "./session.ts";
@@ -57,9 +57,13 @@ const Conversation = Schema.Struct({
   docs: Schema.Struct({ "pi.live": Schema.optional(Live) }),
 });
 
+const entryOf = Schema.decodeUnknownOption(Entry);
+
 const conversationOf = Schema.decodeUnknownOption(Conversation);
 
 export const PARENT_TAG = "<raiden-parent/>\n";
+
+export const OWNER_TAG = "<raiden-owner/>\n";
 
 const PARENT = /^<raiden-parent\/>\n?/u;
 
@@ -73,7 +77,11 @@ const readUser = (raw: string) => {
   const { tiles, text } = readFiles(raw.trim());
 
   if (PARENT.test(text)) {
-    return { tiles, origin: "parent", text: text.replace(PARENT, "") } as const;
+    return {
+      tiles,
+      origin: "parent",
+      text: text.replace(PARENT, "").replace(OWNER_TAG, ""),
+    } as const;
   }
 
   if (SHIP.test(text)) {
@@ -86,7 +94,10 @@ const readUser = (raw: string) => {
 export const fromOwner = (text: string) =>
   readUser(text).origin === "user" ? text : `\u200B${text}`;
 
+export const CHILD_REPORT = "raiden.report";
+
 const ROLES = {
+  [CHILD_REPORT]: "user",
   "pi.user": "user",
   "pi.assistant": "assistant",
   "pi.tool-result": "assistant",
@@ -107,7 +118,7 @@ export type Line = {
   readonly id: number;
   readonly role: "user" | "assistant" | "tool";
   readonly text: string;
-  readonly origin?: "parent" | "ship" | "user" | undefined;
+  readonly origin?: "parent" | "child" | "ship" | "user" | undefined;
   readonly tool?: Tool;
   readonly files: ReadonlyArray<Tile>;
   readonly at?: number | undefined;
@@ -123,6 +134,15 @@ const textOf = (content: typeof Content.Type) =>
     : content
         .flatMap((part) => (part.type === "text" && part.text !== undefined ? [part.text] : []))
         .join("");
+
+export const saidIn = (entry: EntryRecord) =>
+  Option.flatMap(entryOf(entry), ({ model = [] }) => {
+    const { text, tiles } = readFiles(model.map((message) => textOf(message.content)).join(""));
+
+    return text === "" && tiles.length === 0
+      ? Option.none()
+      : Option.some({ at: model[0]?.timestamp ?? 0, text, files: tiles });
+  });
 
 const partsOf = (content: typeof Content.Type) => (Predicate.isString(content) ? [] : content);
 
@@ -270,7 +290,10 @@ const linesOf = (
   slots: ReadonlyMap<string, Running>,
 ) => {
   const role =
-    entry.kind === "pi.user" || entry.kind === "pi.assistant" || entry.kind === "pi.tool-result"
+    entry.kind === "pi.user" ||
+    entry.kind === "pi.assistant" ||
+    entry.kind === "pi.tool-result" ||
+    entry.kind === CHILD_REPORT
       ? ROLES[entry.kind]
       : undefined;
 
@@ -290,7 +313,7 @@ const linesOf = (
             id: entry.id,
             role,
             text,
-            origin: user?.origin,
+            origin: entry.kind === CHILD_REPORT ? "child" : user?.origin,
             files: read.tiles,
             at: entry.model?.[0]?.timestamp,
           } satisfies Line,
@@ -316,6 +339,16 @@ const resultsOf = (entries: ReadonlyArray<typeof Entry.Type>) =>
         message.toolCallId === undefined ? [] : [[message.toolCallId, message] as const],
       ),
   );
+
+export type Stored = Pick<EntryRecord, "kind" | "model"> & { readonly id: number };
+
+export const linesIn = (entries: ReadonlyArray<Stored>) => {
+  const read = entries.flatMap((entry) => Option.toArray(entryOf(entry)));
+
+  const results = resultsOf(read);
+
+  return read.flatMap((entry) => linesOf(entry, results, new Map())) satisfies ReadonlyArray<Line>;
+};
 
 export const transcript = (view: View | ConversationWatch["value"]) =>
   Option.map(conversationOf(view), (conversation) => {

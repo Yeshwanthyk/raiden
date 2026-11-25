@@ -723,6 +723,7 @@ export class Home extends DurableObject<Env> {
     text: string,
     childKind: ChildKind = "subagent",
     model?: ModelChoice,
+    brief: { readonly text: string; readonly files: ReadonlyArray<string> } = { text, files: [] },
   ) {
     const parent = this.#row(parentId);
 
@@ -777,12 +778,13 @@ export class Home extends DurableObject<Env> {
 
     const receipt = await this.env.Session.getByName(childId).begin(
       parent.repo,
-      text,
+      brief.text,
       key,
       parentId,
       model,
       this.#row(childId)?.runner ?? undefined,
       childKind,
+      brief.files,
     );
 
     return { ok: true, id: childId, accepted: receipt.accepted } as const;

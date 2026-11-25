@@ -779,6 +779,12 @@ kbd {
   min-width: 22px;
 }
 
+.captain-signals {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
 .captain-age {
   color: var(--quiet);
   font-size: 11.5px;
@@ -1105,6 +1111,10 @@ kbd {
   color: var(--done);
 }
 
+.session-row .slot[data-tone="waiting"] {
+  color: var(--signal);
+}
+
 .session-row .slot[data-tone="failed"] {
   color: var(--danger);
 }
@@ -1195,6 +1205,10 @@ kbd {
 
 .status-mark[data-mark="unseen"] {
   color: var(--done);
+}
+
+.status-mark[data-mark="waiting"] {
+  color: var(--signal);
 }
 
 .status-mark[data-mark="failed"] {
@@ -2236,6 +2250,31 @@ kbd {
   color: var(--danger);
 }
 
+.session-state[data-state="waiting"] {
+  flex-wrap: wrap;
+}
+
+.asked-question {
+  flex: 1 0 100%;
+  max-height: 30dvh;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  background:
+    linear-gradient(var(--raised) 40%, transparent) top / 100% 24px no-repeat local,
+    linear-gradient(transparent, var(--raised) 60%) bottom / 100% 24px no-repeat local,
+    linear-gradient(var(--line-strong), transparent) top / 100% 8px no-repeat scroll,
+    linear-gradient(transparent, var(--line-strong)) bottom / 100% 8px no-repeat scroll;
+}
+
+.asked-question::-webkit-scrollbar {
+  width: 8px;
+}
+
+.asked-question::-webkit-scrollbar-thumb {
+  border-radius: 4px;
+  background: var(--quiet);
+}
+
 .session-state a {
   color: var(--link);
   font-weight: 500;
@@ -2264,6 +2303,14 @@ kbd {
 
 .session-state .state-button {
   margin-left: auto;
+}
+
+.session-state .asked-option {
+  flex: 0 1 auto;
+  height: auto;
+  min-height: 28px;
+  margin-left: 0;
+  text-align: left;
 }
 
 .state-button:disabled {
@@ -5020,6 +5067,10 @@ button.diff-line:active:not(:disabled) {
     min-height: 36px;
   }
 
+  .session-state .asked-option {
+    min-height: 44px;
+  }
+
   .code-block-actions[data-floating] {
     right: 0;
     padding-right: 4px;
@@ -5499,7 +5550,25 @@ button.diff-line:active:not(:disabled) {
   }
 
   .crew-event-line {
+    width: 100%;
+    flex-wrap: wrap;
+    gap: 2px 8px;
     min-height: 36px;
+  }
+
+  .crew-event-name {
+    flex: 0 1 auto;
+    max-width: calc(100% - 72px);
+  }
+
+  .crew-event-text {
+    order: 1;
+    flex: 1 0 100%;
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 6;
+    white-space: normal;
+    overflow-wrap: anywhere;
   }
 
   .captain-field input,

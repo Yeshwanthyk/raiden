@@ -3,6 +3,7 @@ import { Fragment, useEffect, useRef, useState } from "react";
 import type { Row } from "../protocol/home.ts";
 import { crewOf, displayName, subagentsOf, threadsOf } from "../protocol/list.ts";
 import type { Rows } from "../protocol/list.ts";
+import { reportsIn } from "../protocol/report.ts";
 import { Ui } from "../session/state.ts";
 import { TierBadge } from "./captain.tsx";
 import { DotGrid, Icon } from "./icon.tsx";
@@ -21,6 +22,7 @@ export type Report = {
   readonly label: string;
   readonly child: string;
   readonly body: string;
+  readonly state?: string | undefined;
 };
 
 export const reportOf = (text: string) => {
@@ -35,6 +37,21 @@ export const reportOf = (text: string) => {
   return report;
 };
 
+export const childReports = (text: string) => {
+  const found: ReadonlyArray<Report> = reportsIn(text);
+
+  const [first, ...rest] = found;
+
+  const only: Report = reportOf(text) ?? {
+    tier: "thread",
+    label: "Report",
+    child: "",
+    body: text,
+  };
+
+  return [first ?? only, ...rest];
+};
+
 export const rosterOf = (rows: Rows, session: string, now: number) =>
   crewOf(rows, session).filter((row) => {
     if (row.settled === true) {
@@ -47,6 +64,7 @@ export const rosterOf = (rows: Rows, session: string, now: number) =>
       row.kind !== "subagent" ||
       mark === "working" ||
       mark === "unseen" ||
+      mark === "waiting" ||
       now - row.updated < RECENT
     );
   });
@@ -56,6 +74,10 @@ const needs = (row: Row, now: number) => {
 
   if (mark === "unseen") {
     return "finished";
+  }
+
+  if (mark === "waiting") {
+    return "needs you";
   }
 
   if (mark !== "failed" || now - row.updated > RECENT) {
@@ -283,7 +305,12 @@ export const CrewEvent = ({
 }) => {
   const [open, setOpen] = useState(false);
 
-  const row = [...rows.values()].find((each) => each.id.startsWith(report.child));
+  const row =
+    report.child === ""
+      ? undefined
+      : [...rows.values()].find((each) => each.id.startsWith(report.child));
+
+  const brief = [report.state ?? "", headlineOf(report.body)].filter((part) => part !== "");
 
   return (
     <div className="crew-event" data-tier={report.tier} data-arrived={arrived || undefined}>
@@ -296,7 +323,7 @@ export const CrewEvent = ({
         <DotGrid />
         <Icon name={report.tier === "subagent" ? "scout" : "thread"} size={13} />
         <span className="crew-event-name">{report.label}</span>
-        <span className="crew-event-text">{headlineOf(report.body)}</span>
+        <span className="crew-event-text">{brief.join(" · ")}</span>
         <Icon name="chevronRight" size={12} className="crew-event-chevron" />
       </button>
       <Reveal open={open}>

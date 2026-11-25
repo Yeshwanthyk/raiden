@@ -1,7 +1,8 @@
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
-import { commit, inspect } from "./git.ts";
+import { commit, Diff, diff, inspect } from "./git.ts";
+import { filesIn } from "./read.ts";
 import { MAX_UNTRACKED } from "./tree.ts";
 import { openWorkspace, ROOT } from "./workspace.ts";
 
@@ -150,6 +151,83 @@ describe("the project tree", () => {
       inspected: { changes: true, ahead: false },
       refused: { ok: false, reason: "too_many_files" },
       shipped: true,
+    });
+  });
+});
+
+const NASTY = [
+  "Index: c.md",
+  "@@ -1,1 +1,1 @@",
+  "--- a",
+  "+++ b",
+  "a\rIndex: d.md",
+  "",
+  "end",
+].join("\n");
+
+describe("a diff", () => {
+  it("says clean, then lists every changed file with git's own counts", async () => {
+    const seen = await inTree(
+      "diff-kinds",
+      ["edited", "deleted", "same"],
+      async (workspace, base) => {
+        const clean = await diff(workspace, base);
+
+        await write(workspace, ["edited", "dir/added"], NASTY);
+        await write(workspace, ["empty"], "");
+        await workspace.fs.rm(`${ROOT}/deleted`);
+
+        const made = await commit(workspace, base, "work");
+
+        await write(workspace, ["after"], "later\n");
+
+        return {
+          clean,
+          ok: made.ok,
+          changed: await diff(workspace, base),
+          summary: await workspace.git.diffSummary({ dir: ROOT, ref: base }),
+        };
+      },
+    );
+
+    expect(seen.ok).toBe(true);
+    expect(seen.clean).toStrictEqual(Diff.cases.clean.make({}));
+
+    const patch = Diff.guards.changed(seen.changed) ? seen.changed.patch : "";
+
+    expect(
+      filesIn(patch).map(({ path, additions, deletions }) => ({ path, additions, deletions })),
+    ).toStrictEqual(
+      seen.summary.map(({ path, insertions, deletions }) => ({
+        path,
+        additions: insertions,
+        deletions,
+      })),
+    );
+    expect(seen.summary.map((each) => each.path)).toStrictEqual([
+      "after",
+      "deleted",
+      "dir/added",
+      "edited",
+      "empty",
+    ]);
+  });
+
+  it("never passes a tree it could not read as clean", async () => {
+    const seen = await inTree("diff-full", ["README.md"], async (workspace, base) => {
+      const failed = await diff(workspace, "0".repeat(40));
+
+      await write(
+        workspace,
+        Array.from({ length: MAX_UNTRACKED + 50 }, (_, at) => `out/${at}`),
+      );
+
+      return { failed, full: await diff(workspace, base) };
+    });
+
+    expect(seen).toStrictEqual({
+      failed: Diff.cases.unreadable.make({ reason: "failed" }),
+      full: Diff.cases.unreadable.make({ reason: "too_many_files" }),
     });
   });
 });

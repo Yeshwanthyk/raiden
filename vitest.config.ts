@@ -1,5 +1,6 @@
 import { cloudflareTest } from "@cloudflare/vitest-plugin";
 import { defineConfig } from "vitest/config";
+import { scripted } from "./tools/model/scripted.ts";
 
 const OWNER = "owner@raiden.test";
 
@@ -16,6 +17,7 @@ export default defineConfig({
             "tools/oxlint/raiden/*.test.ts",
             "deploy/*.test.ts",
             "cli/*.test.ts",
+            "eval/*.test.ts",
           ],
         },
       },
@@ -25,6 +27,13 @@ export default defineConfig({
             remoteBindings: false,
             wrangler: { configPath: "./wrangler.jsonc" },
             miniflare: {
+              outboundService: async (request) =>
+                scripted({
+                  url: request.url,
+                  method: request.method,
+                  headers: request.headers,
+                  body: await request.arrayBuffer(),
+                }),
               bindings: {
                 RAIDEN_DEV: "1",
                 RAIDEN_DEV_EMAIL: OWNER,

@@ -13,7 +13,7 @@ import { Ui } from "../session/state.ts";
 import type { ShipAction } from "../session/state.ts";
 import { CaptainAvatar, CaptainIdentityMenu, TierBadge } from "./captain.tsx";
 import { CaptainChanges, Changes, useChanges, useCrewChanges } from "./changes.tsx";
-import { CrewBar, CrewEvent, reportOf } from "./crew.tsx";
+import { CrewBar, CrewEvent, childReports, reportOf } from "./crew.tsx";
 import { DotGrid, Icon } from "./icon.tsx";
 import { markOf, SidebarButton, StatusMark, useNow } from "./layout.tsx";
 import { useLive } from "./live.ts";
@@ -66,9 +66,11 @@ const blocksOf = (lines: ReadonlyArray<Line>, split: number) => {
   return blocks;
 };
 
-const asksOf = (lines: ReadonlyArray<Line>) =>
+export const asksOf = (lines: ReadonlyArray<Line>) =>
   lines.flatMap((line, index) =>
-    line.role === "user" && reportOf(line.text) === undefined ? [index] : [],
+    line.role === "user" && line.origin !== "child" && reportOf(line.text) === undefined
+      ? [index]
+      : [],
   );
 
 const earlierOf = (lines: ReadonlyArray<Line>, unseen: number, reached: number | undefined) => {
@@ -193,7 +195,7 @@ const ParentTurn = ({
   );
 };
 
-const Said = ({
+export const Said = ({
   line,
   arrived,
   endpoint,
@@ -223,6 +225,17 @@ const Said = ({
         <Icon name="branch" size={13} />
         <span>raiden asked for the pull request’s title and description</span>
       </div>
+    );
+  }
+
+  if (line.role === "user" && line.origin === "child") {
+    return (
+      <>
+        {childReports(line.text).map((report, index) => (
+          <CrewEvent key={index} report={report} rows={rows} arrived={arrived} />
+        ))}
+        {tiles}
+      </>
     );
   }
 
@@ -384,8 +397,9 @@ const SHIP_LABEL = { ship: "Ship", update: "Push update" } satisfies Record<
 
 const offered = (ui: Ui) => ("ship" in ui ? ui.ship : undefined);
 
-const forkable = (row: Row) =>
-  row.kind !== "subagent" && (Ui.guards.ready(row.ui) || Ui.guards.settled(row.ui));
+export const forkable = (row: Row) =>
+  row.kind !== "subagent" &&
+  (Ui.guards.ready(row.ui) || Ui.guards.settled(row.ui) || Ui.guards.waiting(row.ui));
 
 type Act = (action: string, run: (key: string) => ReturnType<typeof ship>) => void;
 
@@ -417,6 +431,11 @@ const StatusPill = ({ row }: { row: Row }) =>
       </span>
     ),
     settled: () => null,
+    waiting: () => (
+      <span className="pill">
+        <span>Waiting on you</span>
+      </span>
+    ),
     shipping: () => (
       <span className="pill" data-status="working">
         <DotGrid size={11} tone="working" />
@@ -496,6 +515,34 @@ const Failure = ({
   );
 };
 
+const Asked = ({
+  row,
+  asked,
+  act,
+}: {
+  row: Row;
+  asked: typeof Ui.cases.waiting.Type;
+  act: Act;
+}) => (
+  <div className="session-state" data-state="waiting" role="status">
+    <span className="asked-question">Waiting on you: {asked.question}</span>
+    {asked.options?.map(({ label, detail }) => (
+      <button
+        key={label}
+        type="button"
+        className="state-button asked-option pressable"
+        onClick={() =>
+          act(`answer ${row.rev} ${label}`, async (key) =>
+            submit({ base: window.location.origin, session: row.id, headers: {} }, label, key, []),
+          )
+        }
+      >
+        {detail === undefined ? label : `${label} · ${detail}`}
+      </button>
+    ))}
+  </div>
+);
+
 const stated = (ui: Ui) =>
   Ui.match(ui, {
     new: () => false,
@@ -504,6 +551,7 @@ const stated = (ui: Ui) =>
     running_turn: () => false,
     running_command: () => false,
     settled: () => false,
+    waiting: () => true,
     shipping: () => true,
     pr_open: () => true,
     pulled: () => false,
@@ -514,6 +562,7 @@ const stated = (ui: Ui) =>
 
 const State = ({ row, act }: { row: Row; act: Act }) =>
   Ui.match(row.ui, {
+    waiting: (asked) => <Asked row={row} asked={asked} act={act} />,
     new: () => null,
     cloning: () => (
       <div className="session-state">

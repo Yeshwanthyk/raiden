@@ -296,6 +296,45 @@ export const saveScreenshot = async (
   png: Uint8Array,
 ) => saveCapture(bucket, session, file, { bytes: png, type: "image/png", name: "screenshot.png" });
 
+const copyOne = async (bucket: R2Bucket, from: string, to: string) => {
+  const object = await bucket.get(from);
+
+  if (object === null) {
+    return false;
+  }
+
+  const put: R2PutOptions = {};
+
+  if (object.httpMetadata !== undefined) {
+    put.httpMetadata = object.httpMetadata;
+  }
+
+  if (object.customMetadata !== undefined) {
+    put.customMetadata = object.customMetadata;
+  }
+
+  await bucket.put(to, object.body, put);
+
+  return true;
+};
+
+export const missingFiles = async (
+  bucket: R2Bucket,
+  session: string,
+  files: ReadonlyArray<string>,
+) => {
+  const heads = await Promise.all(files.map(async (file) => bucket.head(keyOf(session, file))));
+
+  return files.filter((_, index) => heads[index] === null);
+};
+
+export const copyListed = async (
+  bucket: R2Bucket,
+  from: string,
+  to: string,
+  files: ReadonlyArray<string>,
+) => Promise.all(files.map(async (file) => copyOne(bucket, keyOf(from, file), keyOf(to, file))));
+
 export const copyFiles = async (bucket: R2Bucket, from: string, to: string) => {
   const prefix = keyOf(from, "");
 
@@ -313,26 +352,13 @@ export const copyFiles = async (bucket: R2Bucket, from: string, to: string) => {
     const listed = await bucket.list(options);
 
     for (const listedObject of listed.objects) {
-      const object = await bucket.get(listedObject.key);
+      const moved = await copyOne(
+        bucket,
+        listedObject.key,
+        keyOf(to, listedObject.key.slice(prefix.length)),
+      );
 
-      if (object !== null) {
-        const put: R2PutOptions = {};
-
-        if (object.httpMetadata !== undefined) {
-          put.httpMetadata = object.httpMetadata;
-        }
-
-        if (object.customMetadata !== undefined) {
-          put.customMetadata = object.customMetadata;
-        }
-
-        await bucket.put(
-          keyOf(to, listedObject.key.slice(prefix.length)),
-          await object.arrayBuffer(),
-          put,
-        );
-        copied += 1;
-      }
+      copied += moved ? 1 : 0;
     }
 
     cursor = listed.truncated ? listed.cursor : undefined;

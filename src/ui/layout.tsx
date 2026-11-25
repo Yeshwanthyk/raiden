@@ -97,7 +97,7 @@ export const useNow = () => {
   return now;
 };
 
-export type Mark = "working" | "failed" | "unseen" | "quiet";
+export type Mark = "working" | "failed" | "unseen" | "waiting" | "quiet";
 
 const FAILURES = {
   clone: "Clone failed",
@@ -140,6 +140,7 @@ export const markOf = (row: Row, current: boolean, now: number) =>
     running_command: () => "working" as const,
     settled: () =>
       !current && row.rev > seenRev(row.id) ? ("unseen" as const) : ("quiet" as const),
+    waiting: () => "waiting" as const,
     shipping: () => "working" as const,
     pr_open: () => "quiet" as const,
     pulled: () => "quiet" as const,
@@ -156,6 +157,7 @@ const slotToneOf = (row: Row, now: number) =>
     running_turn: () => "quiet" as const,
     running_command: () => "working" as const,
     settled: () => "quiet" as const,
+    waiting: () => "waiting" as const,
     shipping: () => "working" as const,
     pr_open: () => "done" as const,
     pulled: () => "quiet" as const,
@@ -172,6 +174,7 @@ export const slotOf = (row: Row, now: number) =>
     running_turn: () => ago(row.updated, now),
     running_command: (running) => running.command,
     settled: () => ago(row.updated, now),
+    waiting: () => "Waiting on you",
     shipping: () => "Shipping",
     pr_open: (open) => `#${open.number}`,
     pulled: (pulled) => `↓ ${pulled.machine}`,
@@ -188,11 +191,13 @@ export const StatusMark = ({ mark }: { mark: Mark }) => {
       className="status-mark"
       data-mark={mark}
       data-pop={changed || undefined}
-      aria-label={mark}
+      aria-label={mark === "waiting" ? "needs you" : mark}
       role="img"
     >
       {mark === "working" ? <DotGrid key="dots" size={12} tone="working" /> : null}
-      {mark === "failed" || mark === "unseen" ? <span key={mark} className="dot" /> : null}
+      {mark === "failed" || mark === "unseen" || mark === "waiting" ? (
+        <span key={mark} className="dot" />
+      ) : null}
     </span>
   );
 };
@@ -281,6 +286,7 @@ const subtitleOf = (row: Row, crew: ReadonlyArray<Row>, now: number) => {
     running_turn: () => topic,
     running_command: () => topic,
     settled: () => topic,
+    waiting: ({ question }) => `Waiting on you: ${question}`,
     shipping: () => "Shipping",
     pr_open: (open) => `Pull request #${open.number}`,
     pulled: (pulled) => `Pulled to ${pulled.machine}`,
@@ -372,11 +378,14 @@ const CaptainRow = ({
       </span>
       <span className="captain-side">
         <span className="captain-age tabular">{ago(row.updated, now)}</span>
-        <CaptainSignal
-          unseen={marks.filter((each) => each === "unseen").length}
-          mark={mark}
-          active={marks.includes("working")}
-        />
+        <span className="captain-signals">
+          {mark === "waiting" ? <StatusMark mark={mark} /> : null}
+          <CaptainSignal
+            unseen={marks.filter((each) => each === "unseen").length}
+            mark={mark}
+            active={marks.includes("working")}
+          />
+        </span>
       </span>
     </Link>
   );

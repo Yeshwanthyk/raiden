@@ -129,6 +129,7 @@ export const uiState = (row: Row) =>
     running_turn: () => "working",
     running_command: ({ command }) => `exec: ${command.slice(0, 24)}`,
     settled: () => (row.settled === true ? "settled" : "idle"),
+    waiting: () => "waiting on you",
     shipping: () => "shipping",
     pr_open: ({ number }) => (row.settled === true ? `pr #${number} · settled` : `pr #${number}`),
     pulled: ({ machine }) => `pulled (${machine})`,

@@ -24,6 +24,7 @@
   "include": [
     "src",
     "scripts",
+    "tools/model",
     "tools/oxlint/raiden",
     "env.d.ts",
     "vite.config.ts",

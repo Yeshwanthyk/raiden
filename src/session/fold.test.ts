@@ -94,6 +94,15 @@ const preview = Command.cases.preview.make({});
 const restart = Command.cases.sandbox.make({ action: "restart" });
 const stop = Command.cases.stop.make({});
 const setModel = Command.cases.set_model.make({ model: "workers-ai/llama" });
+const choices = [{ label: "Copy it" }, { label: "Write it anew", detail: "Slower" }];
+const colour = { question: "Which colour?", why: "Both fit.", options: choices };
+
+const ask = (call: string, question = "Which colour?") =>
+  Command.cases.ask.make({ call, asked: { ...colour, question } });
+
+const posed = (call: string) => Event.cases.asked.make({ call, asked: colour });
+const answeredBy = (call: string) => Event.cases.answered.make({ call });
+const waiting = Ui.cases.waiting.make({ question: "Which colour?", options: choices });
 const remove = (key: string) => Command.cases.delete.make({ key });
 
 const ended = (id: string, outcome: "pulled" | "lost") =>
@@ -152,7 +161,10 @@ const pullDown = (key: string, observed: Observed = idle) => [
 
 const ready = fold(apply(initial, cmd(create, "append")).state, cloned);
 
-const pulledDown = pullDown("p1").reduce((state, step) => apply(state, step).state, ready);
+const pulledFrom = (from: State) =>
+  pullDown("p1").reduce((state, step) => apply(state, step).state, from);
+
+const pulledDown = pulledFrom(ready);
 
 const rows: ReadonlyArray<Row> = [
   {
@@ -185,6 +197,68 @@ const rows: ReadonlyArray<Row> = [
       on(drained("m0"), busy),
     ],
     path: ["cloning", "error", "cloning", "running_turn", "running_turn"],
+  },
+  {
+    name: "a question waits for the owner, through a child's report",
+    protects: "only the owner's message clears the question",
+    steps: [
+      cmd(submit("m1"), "append", busy),
+      cmd(ask("q1"), "append", busy),
+      on(turnEnded("m1"), answered),
+      on(Event.cases.submitted.make({ operationId: "subagent-report:child:1" }), busy),
+      on(turnEnded("subagent-report:child:1"), answered),
+      cmd(submit("m2"), "append", busy),
+      on(answeredBy("q1"), busy),
+      on(turnEnded("m2"), answered),
+    ],
+    path: [
+      "running_turn",
+      "running_turn",
+      "waiting",
+      "running_turn",
+      "waiting",
+      "running_turn",
+      "running_turn",
+      "settled",
+    ],
+  },
+  {
+    name: "a newer question replaces an open one",
+    protects: "an answer clears the question it was sent to, and a replayed call asks once",
+    steps: [
+      cmd(ask("q1"), "append", busy),
+      cmd(ask("q1"), "duplicate", busy),
+      cmd(ask("q2"), "append", busy),
+      on(answeredBy("q1"), answered),
+      on(answeredBy("q2"), answered),
+      cmd(ask("q1", "Which size?"), "append", answered),
+    ],
+    path: ["running_turn", "running_turn", "running_turn", "waiting", "settled", "waiting"],
+  },
+  {
+    name: "a question stays open through a ship, and none is asked while its words are written",
+    protects: "a question can't end the turn that writes the pull request",
+    steps: [
+      on(posed("q1"), changed),
+      cmd(ship("s1"), "append", changed),
+      cmd(ask("q1"), "duplicate", changed),
+      cmd(ask("q2"), "refuse:locked", changed),
+      on(described("s1"), changed),
+      on(committed("s1"), answered),
+      on(opened("s1"), answered),
+    ],
+    path: ["waiting", "shipping", "shipping", "shipping", "shipping", "shipping", "waiting"],
+  },
+  {
+    name: "a question stays open through a pull",
+    protects: "leaving for a machine answers nothing",
+    steps: [
+      on(posed("q1"), answered),
+      ...pullDown("p1"),
+      cmd(ask("q2"), "refuse:pulled"),
+      cmd(reclaim("t1"), "append", answered),
+    ],
+    path: ["waiting", "shipping", "shipping", "pulled", "pulled", "waiting"],
   },
   {
     name: "pull with an undrained prompt under a container command",
@@ -825,6 +899,26 @@ describe("session scenarios", () => {
     );
   });
 
+  it("shows an open question under a failure and over an open PR, and still offers Ship", () => {
+    const { uis } = play(fold(ready, posed("q1")), [
+      see(answered),
+      see(changed),
+      see({ ...answered, failure: "boom" }),
+      see(busy),
+      on(linked("l1"), answered),
+      see(changed),
+    ]);
+
+    expect(uis).toStrictEqual([
+      waiting,
+      Ui.cases.waiting.make({ ...waiting, ship: "ship" }),
+      Ui.cases.error.make({ cause: "run", detail: "boom" }),
+      Ui.cases.running_turn.make({}),
+      waiting,
+      Ui.cases.waiting.make({ ...waiting, ship: "update" }),
+    ]);
+  });
+
   it("links a PR once, never while a ship holds the lock, and gates PR actions on it", () => {
     const { state, uis } = play(ready, [
       cmd(prAction, "refuse:no_pr", answered),
@@ -960,6 +1054,12 @@ describe("out-of-phase events change nothing", () => {
       Event.cases.clone_failed.make({ reason: "x", retryable: true }),
     ],
     ["clone_retried while ready", ready, Event.cases.clone_retried.make({ key: "r" })],
+    ["asked twice by one call", fold(ready, posed("q1")), posed("q1")],
+    ["asked before clone", initial, posed("q1")],
+    ["asked while pulled", pulled, posed("q1")],
+    ["asked after delete", deleted, posed("q1")],
+    ["answered with nothing asked", ready, answeredBy("q1")],
+    ["answered for another question", fold(ready, posed("q1")), answeredBy("q2")],
     ["drained for another prompt", prompted, drained("m7")],
     ["drained with no prompt", ready, drained("m0")],
     [
@@ -1075,6 +1175,11 @@ const host: ReadonlyArray<Step> = [
   on(drained("m0")),
   cmd(submit("m1"), ""),
   cmd(submit("m2"), ""),
+  cmd(ask("q1"), ""),
+  cmd(ask("q2"), ""),
+  on(posed("q3")),
+  on(answeredBy("q1")),
+  on(answeredBy("q3")),
   cmd(rerun("m1"), ""),
   cmd(rerun("m3"), ""),
   on(turnEnded("m0")),
@@ -1147,7 +1252,11 @@ const pick = Arbitrary.map(
 
 const reached = new Set<string>();
 
-const placements = (state: State) =>
+const askedIn = (state: State) => (state.asking === undefined ? [] : [`${state.phase._tag}/asked`]);
+
+const placements = (state: State) => [...askedIn(state), ...phasesOf(state)];
+
+const phasesOf = (state: State) =>
   Phase.match(state.phase, {
     new: () => ["new"],
     cloning: (cloning) => ["cloning", ...(cloning.prompt === undefined ? [] : ["cloning/prompt"])],
@@ -1188,6 +1297,7 @@ const everyCommand: ReadonlyArray<Command> = [
   create,
   Command.cases.retry_clone.make({ key: "r9" }),
   submit("m9"),
+  ask("q9"),
   stop,
   setModel,
   write,
@@ -1206,6 +1316,19 @@ const blockedPull = (ready: Phase) =>
   Phase.guards.ready(ready) && (ready.prompt !== undefined || ready.turns.length > 0)
     ? "refuse:busy"
     : "refuse:locked";
+
+const answers = (step: Step, call: string) =>
+  "event" in step && Event.guards.answered(step.event) && step.event.call === call;
+
+const asks = (step: Step) =>
+  ("event" in step && Event.guards.asked(step.event)) ||
+  ("command" in step && Command.guards.ask(step.command));
+
+const stays = (before: State, step: Step, after: State) => {
+  if (before.asking !== undefined && !answers(step, before.asking.call) && !asks(step)) {
+    expect(after.asking).toEqual(before.asking);
+  }
+};
 
 const check = (state: State, observed: Observed) => {
   expect(invariants(state)).toEqual([]);
@@ -1264,6 +1387,12 @@ const check = (state: State, observed: Observed) => {
 
   const offered = view(state, observed);
 
+  if (state.asking === undefined) {
+    expect(offered._tag).not.toBe("waiting");
+  } else {
+    expect(["ready", "settled", "pr_open"]).not.toContain(offered._tag);
+  }
+
   expect("ship" in offered && offered.ship !== undefined).toBe(
     label(decide(state, observed, ship("s9"))) === "append",
   );
@@ -1294,7 +1423,7 @@ it.prop(
   "any host sequence keeps invariants, the Workspace lock, one writer and an owed job",
   [Arbitrary.array(pick, { minLength: 30, maxLength: 80 })],
   ([steps]) => {
-    for (const start of [initial, ready, pulledDown]) {
+    for (const start of [initial, ready, pulledDown, pulledFrom(fold(ready, posed("q1")))]) {
       let state = start;
 
       for (const step of steps) {
@@ -1307,6 +1436,7 @@ it.prop(
         }
 
         check(state, step.observed);
+        stays(before, step, state);
 
         if (result.decision === "append") {
           expect(state).not.toEqual(before);
@@ -1352,6 +1482,8 @@ it("the generated sequences reach every phase, lock, ship and pull placement", (
     "ready/free/pushing/recovering",
     "ready/commit/pull",
     "ready/pushing/pull",
+    "ready/asked",
+    "pulled/asked",
   ]) {
     expect(reached, reachedName).toContain(reachedName);
   }
@@ -1364,6 +1496,8 @@ const uiPool: ReadonlyArray<Ui> = [
   Ui.cases.running_command.make({ command: "pnpm build" }),
   Ui.cases.pr_open.make({ number: 12 }),
   Ui.cases.settled.make({}),
+  Ui.cases.waiting.make({ question: "Which colour?" }),
+  waiting,
 ];
 
 const pickUi = Arbitrary.map(

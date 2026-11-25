@@ -2,8 +2,66 @@ import { describe, expect, it } from "vitest";
 import type { Row, SessionKind } from "../protocol/home.ts";
 import type { ModelChoice } from "../providers/contract.ts";
 import { Ui } from "./state.ts";
-import { kindOf, runCancel, runSend, runSpawn, runStatus } from "./subagents.ts";
+import {
+  ChildDiff,
+  kindOf,
+  runCancel,
+  runDiff,
+  runRead,
+  runSend,
+  runSpawn,
+  runStatus,
+} from "./subagents.ts";
 import type { SpawnKind, SubagentHost } from "./subagents.ts";
+
+const LISTED = Array.from({ length: 2000 }, (_, at) => ({
+  path: `src/generated/file-${at}.ts`,
+  additions: at,
+  deletions: 0,
+}));
+
+const DIFFS = new Map<string, ChildDiff>([
+  ["sub_clean", ChildDiff.cases.clean.make({ base: "abc" })],
+  [
+    "sub_changed",
+    ChildDiff.cases.changed.make({
+      base: "abc",
+      rev: "0123456789ab",
+      working: true,
+      files: [
+        { path: "a.ts", additions: 2, deletions: 1 },
+        { path: "pnpm-lock.yaml", additions: 9000, deletions: 8000 },
+      ],
+      patch: "Index: a.ts\n+one",
+      omitted: ["pnpm-lock.yaml"],
+    }),
+  ],
+  [
+    "sub_many",
+    ChildDiff.cases.changed.make({
+      base: "abc",
+      rev: "0123456789ab",
+      working: false,
+      files: LISTED,
+      patch: "x".repeat(40 * 1024),
+      omitted: [],
+    }),
+  ],
+  [
+    "sub_wide",
+    ChildDiff.cases.changed.make({
+      base: "abc",
+      rev: "0123456789ab",
+      working: false,
+      files: LISTED,
+      patch: "x".repeat(40 * 1024),
+      omitted: LISTED.slice(10).map((file) => file.path),
+    }),
+  ],
+  ["sub_full", ChildDiff.cases.unreadable.make({ reason: "too_many_files" })],
+]);
+
+const said = (result: Awaited<ReturnType<typeof runDiff>>) => result.output[0]?.text ?? "";
 
 const makeHost = (tier: SessionKind = "session", refusing = "") => {
   const spawned: Array<{
@@ -12,14 +70,17 @@ const makeHost = (tier: SessionKind = "session", refusing = "") => {
     readonly prompt: string;
     readonly kind: SpawnKind;
     readonly model: ModelChoice | undefined;
+    readonly words: number;
+    readonly files: ReadonlyArray<string>;
   }> = [];
 
-  const sent: Array<{ readonly id: string; readonly message: string; readonly key: string }> = [];
+  const sent: Array<
+    { readonly id: string; readonly key: string } & Parameters<SubagentHost["send"]>[1]
+  > = [];
 
   const cancelled: Array<string> = [];
 
   const host: SubagentHost = {
-    isSubagent: () => tier === "subagent",
     isCaptain: () => tier === "captain",
     spawn: async (_callId, tasks) =>
       tasks.map((task, index) => {
@@ -55,8 +116,15 @@ const makeHost = (tier: SessionKind = "session", refusing = "") => {
         ? null
         : { id: found.id, title: found.title, state: "settled", excerpt: "Done!" };
     },
+    diff: async (id) => DIFFS.get(id) ?? null,
+    read: async (id, { call }) =>
+      id === "sub_gone"
+        ? null
+        : call === undefined
+          ? { ok: true, state: "error", failure: "Out of quota", text: "#4 parent\nGo", before: 4 }
+          : { ok: false, detail: `No call ${call} in this child's transcript.` },
     send: async (id, message, key) => {
-      sent.push({ id, message, key });
+      sent.push({ id, ...message, key });
 
       return { ok: true, detail: `Sent to ${id}.` };
     },
@@ -108,6 +176,75 @@ describe("subagent tools", () => {
 
     expect(stopped.isError).toBe(false);
     expect(cancelled).toEqual(["sub_1"]);
+  });
+
+  it("attaches the owner's latest message to a Thread, and to a Subagent only when asked", async () => {
+    const { host, spawned } = makeHost("captain");
+
+    const file = "a".repeat(32);
+
+    await runSpawn(
+      host,
+      {
+        tasks: [
+          { title: "Thread", prompt: "Own it", kind: "thread" },
+          { title: "Subagent", prompt: "Look" },
+          { title: "Asked", prompt: "Look", words: 3, files: [file] },
+          { title: "None", prompt: "Own it", kind: "thread", words: 0 },
+        ],
+      },
+      "call_w",
+    );
+    await runSpawn(host, { title: "Single", prompt: "Go", words: 2, files: [file] }, "call_x");
+
+    expect(spawned.map(({ title, words, files }) => ({ title, words, files }))).toStrictEqual([
+      { title: "Thread", words: 1, files: [] },
+      { title: "Subagent", words: 0, files: [] },
+      { title: "Asked", words: 3, files: [file] },
+      { title: "None", words: 0, files: [] },
+      { title: "Single", words: 2, files: [file] },
+    ]);
+  });
+
+  it("joins the running turn unless the message is told to queue", async () => {
+    const { host, sent } = makeHost("captain");
+
+    const file = "b".repeat(32);
+
+    await runSend(host, { id: "sub_0", message: "Now" }, "call_1");
+    await runSend(
+      host,
+      { id: "sub_0", message: "Later", delivery: "queue", words: 1, files: [file] },
+      "call_2",
+    );
+
+    expect(sent).toStrictEqual([
+      { id: "sub_0", message: "Now", delivery: "steer", words: 0, files: [], key: "send:call_1" },
+      {
+        id: "sub_0",
+        message: "Later",
+        delivery: "queue",
+        words: 1,
+        files: [file],
+        key: "send:call_2",
+      },
+    ]);
+  });
+
+  it.each([
+    ["too many words", { words: 21 }],
+    ["part of a message", { words: 1.5 }],
+    ["too many files", { files: Array.from({ length: 5 }, () => "a".repeat(32)) }],
+    ["a path for a file", { files: ["../other/secret"] }],
+  ])("refuses %s", async (_, extra) => {
+    const { host, spawned, sent } = makeHost("captain");
+
+    const started = await runSpawn(host, { title: "T", prompt: "Go", ...extra }, "call_1");
+
+    const told = await runSend(host, { id: "sub_0", message: "Go", ...extra }, "call_2");
+
+    expect([started.isError, told.isError]).toStrictEqual([true, true]);
+    expect([spawned, sent]).toStrictEqual([[], []]);
   });
 
   it("gives each child its own model, the call's model, or none", async () => {
@@ -165,36 +302,6 @@ describe("subagent tools", () => {
     expect(some.output[0]?.text).toContain("Spawned 1 subagent.");
     expect(some.output[0]?.text).toContain("1 not started:\n- Locked: ChatGPT isn't signed in.");
     expect(none.isError).toBe(true);
-  });
-
-  it("refuses spawning grandchildren from inside a subagent", async () => {
-    const { host, spawned } = makeHost("subagent");
-
-    const result = await runSpawn(host, { title: "Nested", prompt: "Try to recurse" }, "call_3");
-
-    expect(result.isError).toBe(true);
-    expect(spawned).toHaveLength(0);
-    expect(result.output[0]?.text).toContain("cannot spawn");
-  });
-
-  it("refuses a subagent asking for a thread or a batch", async () => {
-    const { host, spawned } = makeHost("subagent");
-
-    const thread = await runSpawn(
-      host,
-      { title: "Nested", prompt: "Try", kind: "thread" },
-      "call_4",
-    );
-
-    const batch = await runSpawn(
-      host,
-      { tasks: [{ title: "Nested", prompt: "Try", kind: "subagent" }] },
-      "call_5",
-    );
-
-    expect(thread.isError).toBe(true);
-    expect(batch.isError).toBe(true);
-    expect(spawned).toHaveLength(0);
   });
 
   it("spawns a subagent when no kind is given, from a captain or a thread", async () => {
@@ -278,5 +385,98 @@ describe("subagent tools", () => {
     expect(kindOf(null, "parent_1")).toBe("subagent");
     expect(kindOf("session", "captain_1")).toBe("session");
     expect(kindOf("captain", null)).toBe("captain");
+  });
+});
+
+describe("reading tools", () => {
+  it("puts the rev and every file before the patches, and says what is not shown", async () => {
+    const { host } = makeHost("captain");
+
+    const shown = await runDiff(host, { id: "sub_changed" });
+
+    expect(shown.isError).toBe(false);
+    expect(said(shown)).toBe(
+      [
+        "rev 0123456789ab against abc. The child is still working; this can change.",
+        "2 files",
+        "pnpm-lock.yaml +9000 -8000 (not shown; give its path)",
+        "a.ts +2 -1",
+        "",
+        "Index: a.ts",
+        "+one",
+      ].join("\n"),
+    );
+    expect(said(await runDiff(host, { id: "sub_changed", path: "./other.ts" }))).toContain(
+      "other.ts is not changed.",
+    );
+  });
+
+  it("stays within 50 KB with a long file list", async () => {
+    const { host } = makeHost("captain");
+
+    const text = said(await runDiff(host, { id: "sub_many" }));
+
+    expect(new TextEncoder().encode(text).length).toBeLessThanOrEqual(50 * 1024);
+    expect(text).toContain("2000 files");
+    expect(text).toMatch(/\n… \d+ more files: list \d+\n/u);
+  });
+
+  it("lists every file once, the ones not shown first", async () => {
+    const { host } = makeHost("captain");
+
+    const first = said(await runDiff(host, { id: "sub_wide" }));
+
+    const pages = [first];
+
+    for (
+      let next = /list (\d+)/u.exec(first)?.[1];
+      next !== undefined;
+      next = /: list (\d+)/u.exec(pages.at(-1) ?? "")?.[1]
+    ) {
+      pages.push(said(await runDiff(host, { id: "sub_wide", list: Number(next) })));
+    }
+
+    const rows = pages.flatMap((text) => text.match(/^src\S+ \+\d+ -0.*$/gmu) ?? []);
+
+    const named = rows.filter((row) => row.endsWith("(not shown; give its path)"));
+
+    expect(pages.length).toBeGreaterThan(2);
+    expect(pages.every((text) => new TextEncoder().encode(text).length <= 50 * 1024)).toBe(true);
+    expect(pages.slice(1).every((text) => !text.includes("xxxx"))).toBe(true);
+    expect(rows).toHaveLength(LISTED.length);
+    expect(new Set(rows)).toHaveLength(LISTED.length);
+    expect(named).toHaveLength(LISTED.length - 10);
+    expect(rows.slice(-10).some((row) => row.endsWith("path)"))).toBe(false);
+  });
+
+  it("tells clean, unreadable and not yours apart", async () => {
+    const { host } = makeHost("captain");
+
+    expect(said(await runDiff(host, { id: "sub_clean" }))).toBe("No changes against abc.");
+
+    const full = await runDiff(host, { id: "sub_full" });
+
+    expect(full.isError).toBe(true);
+    expect(said(full)).toBe("The child's changes could not be read: too many files changed.");
+
+    const gone = await runDiff(host, { id: "sub_gone" });
+
+    expect(gone.isError).toBe(true);
+    expect(said(gone)).toBe("No direct child found with id sub_gone.");
+    expect((await runDiff(host, {})).isError).toBe(true);
+  });
+
+  it("reads a page with the state, the failure and where to continue", async () => {
+    const { host } = makeHost("captain");
+
+    expect(said(await runRead(host, { id: "sub_0" }))).toBe(
+      "State: error. Out of quota\n\n#4 parent\nGo\n\nOlder entries: before 4.",
+    );
+
+    const missing = await runRead(host, { id: "sub_0", call: "nope" });
+
+    expect(missing.isError).toBe(true);
+    expect((await runRead(host, { id: "sub_gone" })).isError).toBe(true);
+    expect((await runRead(host, { id: "sub_0", before: -1 })).isError).toBe(true);
   });
 });

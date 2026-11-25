@@ -1,4 +1,5 @@
 import type { Workspace } from "@cloudflare/computer";
+import { Schema } from "effect";
 import type { ShipFailure } from "./state.ts";
 import { projectTree } from "./tree.ts";
 import { ROOT } from "./workspace.ts";
@@ -58,15 +59,28 @@ export const inspect = async (workspace: Workspace, base: string) => {
   }
 };
 
+export const Diff = Schema.TaggedUnion({
+  clean: {},
+  changed: { patch: Schema.String },
+  unreadable: { reason: Schema.Literals(["too_many_files", "failed"]) },
+});
+
 export const diff = async (workspace: Workspace, base: string) => {
+  const tree = await projectTree(workspace);
+
+  const unreadable = () =>
+    Diff.cases.unreadable.make({ reason: tree.full() ? "too_many_files" : "failed" });
+
   try {
-    const tree = await projectTree(workspace);
+    const patch = await tree.git.diff({ dir: ROOT, ref: base });
 
-    const text = await tree.git.diff({ dir: ROOT, ref: base });
+    if (tree.full()) {
+      return unreadable();
+    }
 
-    return tree.full() ? "" : text;
+    return patch === "" ? Diff.cases.clean.make({}) : Diff.cases.changed.make({ patch });
   } catch {
-    return "";
+    return unreadable();
   }
 };
 

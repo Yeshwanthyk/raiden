@@ -92,9 +92,44 @@ export const Phase = Schema.TaggedUnion({
   deleted: { purged: Schema.Boolean },
 });
 
+const said = (chars: number) =>
+  Schema.String.check(Schema.isPattern(/\S/u), Schema.isMaxLength(chars));
+
+export const QUESTION_CHARS = 2000;
+
+export const LABEL_CHARS = 80;
+
+export const MOST_OPTIONS = 4;
+
+const Option = Schema.Struct({
+  label: said(LABEL_CHARS),
+  detail: Schema.optionalKey(said(LABEL_CHARS)),
+});
+
+export const Question = Schema.Struct({
+  question: said(QUESTION_CHARS),
+  why: Schema.optionalKey(said(QUESTION_CHARS)),
+  options: Schema.optionalKey(
+    Schema.Array(Option).check(
+      Schema.isMinLength(2),
+      Schema.isMaxLength(MOST_OPTIONS),
+      Schema.makeFilter(
+        (options: ReadonlyArray<typeof Option.Type>) =>
+          new Set(options.map(({ label }) => label.trim())).size === options.length ||
+          "Two options have the same label.",
+      ),
+    ),
+  ),
+});
+
+export type Question = typeof Question.Type;
+
+const Asked = { call: Key, asked: Question };
+
 export const State = Schema.Struct({
   keys: Schema.Array(Key),
   phase: Phase,
+  asking: Schema.optionalKey(Schema.Struct(Asked)),
 });
 
 export type State = typeof State.Type;
@@ -113,6 +148,8 @@ export const Event = Schema.TaggedUnion({
   drained: { operationId: Key },
   submitted: { operationId: Key },
   turn_ended: { operationId: Key },
+  asked: Asked,
+  answered: { call: Key },
   exec_started: { exec: Schema.String, command: Schema.String },
   exec_settling: { exec: Schema.String },
   exec_ended: { exec: Schema.String, outcome: ExecOutcome },
@@ -156,6 +193,7 @@ export const Command = Schema.TaggedUnion({
   retry_clone: { key: Key },
   submit: { key: Key },
   rerun: { key: Key },
+  ask: Asked,
   stop: {},
   set_model: { model: Schema.String },
   write: {},
@@ -233,6 +271,11 @@ export const Ui = Schema.TaggedUnion({
   running_turn: {},
   running_command: { command: Schema.String },
   settled: { ...Shippable },
+  waiting: {
+    question: Question.fields.question,
+    options: Question.fields.options,
+    ...Shippable,
+  },
   shipping: {},
   pr_open: { number: Schema.Number },
   pulled: { machine: Schema.String },

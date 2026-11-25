@@ -1,9 +1,12 @@
 import type { ToolRegistration } from "@earendil-works/pi-durable";
 import { Option, Schema } from "effect";
+import { FILE, MAX_FILES } from "../files/media.ts";
 import type { Row, SessionKind } from "../protocol/home.ts";
 import { firstLine } from "../protocol/list.ts";
 import { modelNamed, MODELS } from "../providers/contract.ts";
 import type { ModelChoice } from "../providers/contract.ts";
+import { PATCH_BYTES, READ_BYTES, sizeOf } from "./read.ts";
+import { SEND } from "./words.ts";
 
 export type SubagentSummary = {
   readonly id: string;
@@ -23,29 +26,76 @@ export type Spawned =
     }
   | { readonly ok: false; readonly title: string; readonly reason: string };
 
+const FileStat = Schema.Struct({
+  path: Schema.String,
+  additions: Schema.Number,
+  deletions: Schema.Number,
+});
+
+export const ChildDiff = Schema.TaggedUnion({
+  clean: { base: Schema.String },
+  changed: {
+    base: Schema.String,
+    rev: Schema.String,
+    working: Schema.Boolean,
+    files: Schema.Array(FileStat),
+    patch: Schema.String,
+    omitted: Schema.Array(Schema.String),
+  },
+  unreadable: { reason: Schema.Literals(["too_many_files", "not_ready", "failed"]) },
+});
+
+export type ChildDiff = typeof ChildDiff.Type;
+
+export type ChildRead =
+  | {
+      readonly ok: true;
+      readonly state: string;
+      readonly failure: string | undefined;
+      readonly text: string;
+      readonly before: number | undefined;
+    }
+  | { readonly ok: false; readonly detail: string };
+
+export type ReadAt = { readonly before?: number | undefined; readonly call?: string | undefined };
+
+const Delivery = Schema.Literals(["steer", "queue"]);
+
+export type Delivery = typeof Delivery.Type;
+
+type Enclosed = {
+  readonly words: number;
+  readonly files: ReadonlyArray<string>;
+};
+
 export type SubagentHost = {
-  readonly isSubagent: () => boolean;
   readonly isCaptain: () => boolean;
   readonly spawn: (
     callId: string,
-    tasks: ReadonlyArray<{
-      readonly title: string;
-      readonly prompt: string;
-      readonly kind: SpawnKind;
-      readonly model: ModelChoice | undefined;
-    }>,
+    tasks: ReadonlyArray<
+      Enclosed & {
+        readonly title: string;
+        readonly prompt: string;
+        readonly kind: SpawnKind;
+        readonly model: ModelChoice | undefined;
+      }
+    >,
   ) => Promise<ReadonlyArray<Spawned>>;
   readonly children: () => Promise<ReadonlyArray<Row>>;
   readonly inspect: (childId: string) => Promise<SubagentSummary | null>;
+  readonly diff: (childId: string, path?: string) => Promise<ChildDiff | null>;
+  readonly read: (childId: string, at: ReadAt) => Promise<ChildRead | null>;
   readonly send: (
     childId: string,
-    message: string,
+    message: Enclosed & { readonly message: string; readonly delivery: Delivery },
     key: string,
   ) => Promise<{ readonly ok: boolean; readonly detail: string }>;
   readonly cancel: (childId: string) => Promise<{ readonly ok: boolean; readonly detail: string }>;
 };
 
 const MAX_BATCH = 8;
+
+const MAX_WORDS = 20;
 
 const text = (value: string) => ({
   output: [{ type: "text" as const, text: value }],
@@ -80,11 +130,23 @@ const KIND = {
 
 const ModelName = Schema.String.check(Schema.isMaxLength(160));
 
+const WORDS = { session: 1, subagent: 0 } as const satisfies Record<SpawnKind, number>;
+
+const Words = Schema.optional(
+  Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: MAX_WORDS })),
+);
+
+const Files = Schema.optional(
+  Schema.Array(Schema.String.check(Schema.isPattern(FILE))).check(Schema.isMaxLength(MAX_FILES)),
+);
+
 const SpawnTask = Schema.Struct({
   title: Schema.String.check(Schema.isMaxLength(80)),
   prompt: Schema.String.check(Schema.isNonEmpty(), Schema.isMaxLength(20_000)),
   kind: Schema.optional(SpawnAs),
   model: Schema.optional(ModelName),
+  words: Words,
+  files: Files,
 });
 
 const SpawnArgs = Schema.Struct({
@@ -92,6 +154,8 @@ const SpawnArgs = Schema.Struct({
   prompt: Schema.optional(Schema.String.check(Schema.isMaxLength(20_000))),
   kind: Schema.optional(SpawnAs),
   model: Schema.optional(ModelName),
+  words: Words,
+  files: Files,
   tasks: Schema.optional(Schema.Array(SpawnTask).check(Schema.isMaxLength(MAX_BATCH))),
 });
 
@@ -102,6 +166,23 @@ const StatusArgs = Schema.Struct({
 const SendArgs = Schema.Struct({
   id: Schema.String.check(Schema.isNonEmpty(), Schema.isMaxLength(64)),
   message: Schema.String.check(Schema.isNonEmpty(), Schema.isMaxLength(20_000)),
+  delivery: Schema.optional(Delivery),
+  words: Words,
+  files: Files,
+});
+
+const ChildId = Schema.String.check(Schema.isNonEmpty(), Schema.isMaxLength(64));
+
+const DiffArgs = Schema.Struct({
+  id: ChildId,
+  path: Schema.optional(Schema.String.check(Schema.isNonEmpty(), Schema.isMaxLength(1024))),
+  list: Schema.optional(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
+});
+
+const ReadArgs = Schema.Struct({
+  id: ChildId,
+  before: Schema.optional(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
+  call: Schema.optional(Schema.String.check(Schema.isMaxLength(128))),
 });
 
 const CancelArgs = Schema.Struct({
@@ -113,6 +194,10 @@ const spawnOf = Schema.decodeUnknownOption(SpawnArgs);
 const statusOf = Schema.decodeUnknownOption(StatusArgs);
 
 const sendOf = Schema.decodeUnknownOption(SendArgs);
+
+const diffOf = Schema.decodeUnknownOption(DiffArgs);
+
+const readOf = Schema.decodeUnknownOption(ReadArgs);
 
 const cancelOf = Schema.decodeUnknownOption(CancelArgs);
 
@@ -128,10 +213,6 @@ export const runSpawn = async (
   args: Parameters<typeof spawnOf>[0],
   callId: string,
 ) => {
-  if (host.isSubagent()) {
-    return failed("Subagents cannot spawn further children.");
-  }
-
   const decoded = spawnOf(args);
 
   if (Option.isNone(decoded)) {
@@ -150,6 +231,8 @@ export const runSpawn = async (
               prompt: params.prompt,
               kind: params.kind,
               model: params.model,
+              words: params.words,
+              files: params.files,
             },
           ]
         : [];
@@ -158,12 +241,18 @@ export const runSpawn = async (
     return failed("Provide either `prompt` or a non-empty `tasks` array.");
   }
 
-  const tasks = list.map((task) => ({
-    title: task.title,
-    prompt: task.prompt,
-    kind: KIND[task.kind ?? params.kind ?? "subagent"],
-    model: modelOf(task.model ?? params.model),
-  }));
+  const tasks = list.map((task) => {
+    const kind = KIND[task.kind ?? params.kind ?? "subagent"];
+
+    return {
+      title: task.title,
+      prompt: task.prompt,
+      kind,
+      model: modelOf(task.model ?? params.model),
+      words: task.words ?? params.words ?? WORDS[kind],
+      files: task.files ?? params.files ?? [],
+    };
+  });
 
   const misnamed = tasks.flatMap(({ model }) => (model.ok ? [] : [model.reason]))[0];
 
@@ -236,6 +325,132 @@ export const runStatus = async (host: SubagentHost, args: Parameters<typeof stat
   return text(rows.map(formatRow).join("\n"));
 };
 
+const notYours = (id: string) => failed(`No direct child found with id ${id}.`);
+
+const ROWS_BYTES = READ_BYTES - 1024;
+
+const LIST_BYTES = ROWS_BYTES - PATCH_BYTES;
+
+type Changed = Extract<ChildDiff, { readonly _tag: "changed" }>;
+
+const counted = (count: number) => `${count} file${count === 1 ? "" : "s"}`;
+
+const listOf = (
+  { files, omitted }: Changed,
+  path: string | undefined,
+  from: number,
+  most: number,
+) => {
+  const hidden = new Set(omitted);
+
+  const rows: Array<string> = [];
+
+  let left = most;
+
+  const ordered = [
+    ...files.filter((file) => hidden.has(file.path)),
+    ...files.filter((file) => !hidden.has(file.path)),
+  ].slice(from);
+
+  for (const file of ordered) {
+    const row = `${file.path} +${file.additions} -${file.deletions}${hidden.has(file.path) && path === undefined ? " (not shown; give its path)" : ""}`;
+
+    left -= sizeOf(row) + 1;
+
+    if (left < 0) {
+      break;
+    }
+
+    rows.push(row);
+  }
+
+  const more = ordered.length - rows.length;
+
+  return [
+    counted(files.length),
+    ...rows,
+    ...(more === 0
+      ? []
+      : [`… ${more} more file${more === 1 ? "" : "s"}: list ${from + rows.length}`]),
+  ];
+};
+
+const changedText = (changed: Changed, path: string | undefined, list: number | undefined) => {
+  const known = path === undefined || changed.files.some((file) => file.path === path);
+
+  return [
+    `rev ${changed.rev} against ${changed.base}.${changed.working ? " The child is still working; this can change." : ""}`,
+    ...(known ? [] : [`${path} is not changed.`]),
+    ...listOf(changed, path, list ?? 0, list === undefined ? LIST_BYTES : ROWS_BYTES),
+    ...(changed.patch === "" || list !== undefined ? [] : ["", changed.patch]),
+  ].join("\n");
+};
+
+const UNREADABLE = {
+  too_many_files: "too many files changed",
+  not_ready: "its repository is not ready",
+  failed: "git could not compare its tree",
+} as const;
+
+const PREFIX = /^(?:\.\/|\/workspace\/)/u;
+
+export const runDiff = async (host: SubagentHost, args: Parameters<typeof diffOf>[0]) => {
+  const decoded = diffOf(args);
+
+  if (Option.isNone(decoded)) {
+    return failed("Provide `id`, and `path` for one file or `list` for more of the file list.");
+  }
+
+  const { list } = decoded.value;
+
+  const id = decoded.value.id.trim();
+
+  const path = decoded.value.path?.trim().replace(PREFIX, "");
+
+  const found = await host.diff(id, path);
+
+  if (found === null) {
+    return notYours(id);
+  }
+
+  return ChildDiff.match(found, {
+    clean: ({ base }) => text(`No changes against ${base}.`),
+    changed: (changed) => text(changedText(changed, path, list)),
+    unreadable: ({ reason }) =>
+      failed(`The child's changes could not be read: ${UNREADABLE[reason]}.`),
+  });
+};
+
+export const runRead = async (host: SubagentHost, args: Parameters<typeof readOf>[0]) => {
+  const decoded = readOf(args);
+
+  if (Option.isNone(decoded)) {
+    return failed("Provide `id`, and `before` or `call`.");
+  }
+
+  const { before, call } = decoded.value;
+
+  const id = decoded.value.id.trim();
+
+  const read = await host.read(id, { before, call });
+
+  if (read === null) {
+    return notYours(id);
+  }
+
+  if (!read.ok) {
+    return failed(read.detail);
+  }
+
+  return text(
+    [
+      `State: ${read.state}.${read.failure === undefined ? "" : ` ${read.failure}`}`,
+      read.text === "" ? "No entries." : read.text,
+      ...(read.before === undefined ? [] : [`Older entries: before ${read.before}.`]),
+    ].join("\n\n"),
+  );
+};
+
 export const runSend = async (
   host: SubagentHost,
   args: Parameters<typeof sendOf>[0],
@@ -247,7 +462,13 @@ export const runSend = async (
     return failed("Provide `id` and `message`.");
   }
 
-  const result = await host.send(decoded.value.id.trim(), decoded.value.message, `send:${callId}`);
+  const { id, message, delivery = "steer", words = 0, files = [] } = decoded.value;
+
+  const result = await host.send(
+    id.trim(),
+    { message, delivery, words, files },
+    `${SEND}${callId}`,
+  );
 
   return result.ok ? text(result.detail) : failed(result.detail);
 };
@@ -264,11 +485,23 @@ export const runCancel = async (host: SubagentHost, args: Parameters<typeof canc
   return result.ok ? text(result.detail) : failed(result.detail);
 };
 
+const WORDS_PROPERTY = { type: "integer", minimum: 0, maximum: MAX_WORDS } as const;
+
+const WORDS_SPAWN =
+  "How many of the owner's latest messages to attach word for word, with their files; also the default for tasks that set none. By default 1 for a thread, 0 for a subagent.";
+
+const FILES_PROPERTY = {
+  type: "array",
+  items: { type: "string" },
+  maxItems: MAX_FILES,
+  description: "Ids of files in this session to send along.",
+} as const;
+
 export const createSubagentTools = (host: SubagentHost) => {
   const spawnTool: ToolRegistration = {
     name: "subagent_spawn",
     description:
-      "Spawn one or more child sessions on isolated branches of this repository: kind subagent (default) for a focused scout or worker task, or kind thread, which only a Captain can spawn, for a workstream that can spawn its own subagents. They run asynchronously and automatically wake you with their report when they finish — do not poll in a loop.",
+      "Spawn one or more child sessions on isolated branches of this repository: kind subagent (default) for a focused scout or worker task, or kind thread, which only a Captain can spawn, for a workstream that can spawn its own subagents. A child knows only its prompt and the owner's messages you attach with words. They run asynchronously and automatically wake you with their report when they finish — do not poll in a loop.",
     parameters: {
       type: "object",
       properties: {
@@ -277,6 +510,8 @@ export const createSubagentTools = (host: SubagentHost) => {
           type: "string",
           description: "Self-contained instructions for a single child.",
         },
+        words: { ...WORDS_PROPERTY, description: WORDS_SPAWN },
+        files: FILES_PROPERTY,
         kind: {
           type: "string",
           enum: SpawnAs.literals,
@@ -298,6 +533,8 @@ export const createSubagentTools = (host: SubagentHost) => {
               prompt: { type: "string" },
               kind: { type: "string", enum: SpawnAs.literals },
               model: { type: "string", enum: MODEL_NAMES },
+              words: { ...WORDS_PROPERTY, description: "Overrides the call's words." },
+              files: FILES_PROPERTY,
             },
             required: ["title", "prompt"],
             additionalProperties: false,
@@ -313,7 +550,7 @@ export const createSubagentTools = (host: SubagentHost) => {
   const statusTool: ToolRegistration = {
     name: "subagent_status",
     description:
-      "Inspect the state and latest compact report of your direct children without polling or pulling full transcripts.",
+      "State and last report of your direct children. For details use subagent_diff or subagent_read.",
     parameters: {
       type: "object",
       properties: {
@@ -328,14 +565,66 @@ export const createSubagentTools = (host: SubagentHost) => {
     execute: async (args) => runStatus(host, args),
   };
 
+  const diffTool: ToolRegistration = {
+    name: "subagent_diff",
+    description:
+      "Read a direct child's changes: the file list with counts, then patches until the output fills. Files without a patch come first. Give path for one file, or list for more of the file list alone. Returns a rev that names this exact diff.",
+    parameters: {
+      type: "object",
+      properties: {
+        id: { type: "string", description: "Direct child id." },
+        path: { type: "string", description: "One changed file, as the list names it." },
+        list: {
+          type: "integer",
+          minimum: 0,
+          description: "Position in the file list to go on from.",
+        },
+      },
+      required: ["id"],
+      additionalProperties: false,
+    },
+    replay: "safe",
+    execute: async (args) => runDiff(host, args),
+  };
+
+  const readTool: ToolRegistration = {
+    name: "subagent_read",
+    description:
+      "Read a direct child's transcript, newest first. before continues from an earlier page. call returns one tool call's output, up to its last 50 KiB.",
+    parameters: {
+      type: "object",
+      properties: {
+        id: { type: "string", description: "Direct child id." },
+        before: { type: "integer", minimum: 0, description: "Entry to read older than." },
+        call: { type: "string", description: "One tool call's id." },
+      },
+      required: ["id"],
+      additionalProperties: false,
+    },
+    replay: "safe",
+    execute: async (args) => runRead(host, args),
+  };
+
   const sendTool: ToolRegistration = {
     name: "subagent_send",
-    description: "Send a follow-up or steering message to a direct child thread or subagent.",
+    description:
+      "Message a direct child. It joins the child's running turn at the next step, or starts one. queue waits for the turn to end. Also restarts a finished child.",
     parameters: {
       type: "object",
       properties: {
         id: { type: "string", description: "Direct child id." },
         message: { type: "string", description: "Follow-up or steering instruction." },
+        delivery: {
+          type: "string",
+          enum: Delivery.literals,
+          description: "steer (default) joins the running turn; queue waits for it to end.",
+        },
+        words: {
+          ...WORDS_PROPERTY,
+          description:
+            "How many of the owner's latest messages to attach word for word; 0 by default.",
+        },
+        files: FILES_PROPERTY,
       },
       required: ["id", "message"],
       additionalProperties: false,
@@ -346,7 +635,8 @@ export const createSubagentTools = (host: SubagentHost) => {
 
   const cancelTool: ToolRegistration = {
     name: "subagent_cancel",
-    description: "Stop a direct child thread's or subagent's running turn and sandbox.",
+    description:
+      "Stop a direct child thread's or subagent's running turn and sandbox. It sends no report of what you stopped.",
     parameters: {
       type: "object",
       properties: {
@@ -359,5 +649,12 @@ export const createSubagentTools = (host: SubagentHost) => {
     execute: async (args) => runCancel(host, args),
   };
 
-  return [spawnTool, statusTool, sendTool, cancelTool] satisfies ReadonlyArray<ToolRegistration>;
+  return [
+    spawnTool,
+    statusTool,
+    diffTool,
+    readTool,
+    sendTool,
+    cancelTool,
+  ] satisfies ReadonlyArray<ToolRegistration>;
 };

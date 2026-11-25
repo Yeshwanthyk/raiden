@@ -2,9 +2,14 @@ import { DurableObject } from "cloudflare:workers";
 import { ContainerBackend, withWorkspaceContainer } from "@cloudflare/computer/backends/container";
 import { WorkerShellBackend } from "@cloudflare/computer/backends/worker-shell";
 import { createModels } from "@earendil-works/pi-ai/models";
-import { createRegistry, Harness } from "@earendil-works/pi-durable";
+import { createRegistry, Harness, LiveDoc } from "@earendil-works/pi-durable";
 import { createCloudflarePhotonImages } from "@earendil-works/pi-durable/images/cloudflare";
-import type { ConversationWatch, EntryRecord, ToolRegistration } from "@earendil-works/pi-durable";
+import type {
+  ConversationWatch,
+  Cursor,
+  EntryRecord,
+  ToolRegistration,
+} from "@earendil-works/pi-durable";
 import { PiHarness, ROOT_SESSION } from "agents/harness/pi";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { Lifecycle } from "agents/lifecycle";
@@ -17,6 +22,8 @@ import { userInput } from "../files/fit.ts";
 import {
   callFile,
   copyFiles,
+  copyListed,
+  missingFiles,
   originals,
   readFile,
   saveCapture,
@@ -25,7 +32,15 @@ import {
 import { branchOf, wordsDigest } from "../github/proxy.ts";
 import type { Answered } from "../github/pull.ts";
 import { OWNER } from "../home/object.ts";
-import { fromOwner, PARENT_TAG, SHIP_TAG, transcript } from "../protocol/conversation.ts";
+import { sha256 } from "../home/runners.ts";
+import {
+  CHILD_REPORT,
+  fromOwner,
+  PARENT_TAG,
+  saidIn,
+  SHIP_TAG,
+  transcript,
+} from "../protocol/conversation.ts";
 import type { Transcript } from "../protocol/conversation.ts";
 import { SessionKind } from "../protocol/home.ts";
 import {
@@ -59,11 +74,13 @@ import type { Down, ExecFrame } from "../runner/contract.ts";
 import { decide, fold, held, owed, publish, reconcile, view } from "./fold.ts";
 import { copyTree, importEntries, readEntries } from "./fork.ts";
 import { ROOT } from "./root.ts";
+import { createAskTool } from "./ask.ts";
+import type { AskHost, Asking } from "./ask.ts";
 import { CONTAINER, SETTLE, SHELL, boxOf, createExecTools, lockHost, runnerOf } from "./exec.ts";
-import { clone, commit, diff, inspect, push } from "./git.ts";
+import { clone, commit, Diff, diff, inspect, push } from "./git.ts";
 import { openLog } from "./log.ts";
 import { Command, Decision, Event, Lock, Phase, SandboxAction, Ship, Ui } from "./state.ts";
-import type { ExecOutcome, Observed, Published } from "./state.ts";
+import type { ExecOutcome, Observed, Published, Question } from "./state.ts";
 import type { Origin } from "./preview.ts";
 import {
   admit,
@@ -80,9 +97,23 @@ import { BoxServeBody } from "../protocol/box.ts";
 import { createSkillSections, createSkillTool } from "./skills.ts";
 import type { SkillHost } from "./skills.ts";
 import { createBoxesHost, createBoxesSection, createBoxTools } from "./boxes.ts";
-import { createSubagentTools, kindOf, nounOf } from "./subagents.ts";
+import { callText, during, filesIn, narrow, newest, page } from "./read.ts";
+import { ChildDiff, createSubagentTools, kindOf, nounOf } from "./subagents.ts";
 import { createMcpTools } from "./mcp.ts";
-import type { Spawned, SubagentSummary } from "./subagents.ts";
+import type { ChildRead, Delivery, ReadAt, Spawned, SubagentSummary } from "./subagents.ts";
+import {
+  closing,
+  createReportTool,
+  filesIn as proofIn,
+  openReports,
+  owesReport,
+  rendered,
+  standing,
+  unread,
+} from "./report.ts";
+import type { Closing, Report, ReportHost, Stated } from "./report.ts";
+import { brief, REPORT, SPAWN, spokenByOwner } from "./words.ts";
+import type { Said } from "./words.ts";
 import { createWorkspaceTools, openWorkspace, UNSYNCED } from "./workspace.ts";
 import { runnerBox } from "./runner.ts";
 
@@ -91,19 +122,24 @@ const MODEL = DEFAULT_MODEL.id;
 const PREAMBLE =
   "You are raiden, a coding assistant. The user's repository is checked out at /workspace. Use the tools to read and change its files and to run commands there, then answer plainly and briefly. Each tool's description says what it can run: npm, node, tests and builds need the container tool, and a dev server needs serve (which polls until ready and supports setup: 'auto'); when neither is offered, say this session cannot run them. This project also supports shared Boxes — persistent Durable Objects with their own SQLite database, Container, and live preview URL visible to all threads and Captains on the Box's home repo and the projects it is shared with: use box_list, box_create, box_sql, box_exec, box_serve, and box_fetch to build or tap into them. The user ships your changes as a pull request; raiden then asks you to write its title and description, and once it exists, attach_to_pr posts session screenshots or videos to it.";
 
+const OWNERS_WIN =
+  "A message from your parent can end with the owner's own messages, after a <raiden-owner/> line that only raiden writes: they win over the rest of it.";
+
+const THREAD =
+  "If you lack something, report blocked with one question. Do not guess, and do not ask for the brief again. A server that is starting is not broken. Wait for it with serve before you judge the page. End each piece of work with report. Use done only with proof. The Captain can read your diff, so describe changes instead of pasting them.";
+
+const ALONE =
+  "A server that is starting is not broken; wait for it with serve. If you need a decision, call ask_owner.";
+
 const CREW = {
   captain:
-    "You are this project's Captain. With subagent_spawn, start a Thread (kind thread) for each workstream, which can spawn its own subagents, or a Subagent (kind subagent) for a focused scout or worker task; each works on its own branch and reports back automatically when done.",
-  session:
-    "You can also spawn parallel subagents on isolated branches with subagent_spawn when a task splits cleanly; they report back automatically when done.",
-  subagent:
-    "You are a subagent: you cannot spawn further children, and your final reply is reported back to the session that spawned you.",
+    "You are this project's Captain. With subagent_spawn, start a Thread (kind thread) for each workstream, which can spawn its own subagents, or a Subagent (kind subagent) for a focused scout or worker task; each works on its own branch and reports back automatically when done. Brief each with the goal, scope, what to leave alone, code to copy from, and the proof you expect. raiden attaches the owner's own messages: add to them, never restate them, and never narrow the owner's scope. A child's changes are not in your checkout. Read them with subagent_diff, and what it did with subagent_read. Never ask a child to paste its diff. Once a child has a piece of work, do not make that change yourself, including after the owner answers a question: send it to the child. To take it over, stop the child first and tell the owner. A screenshot of a change comes from the child that made it. When a report needs you, answer from the owner's words or the repository. If you cannot, ask the owner. If you need anything from the owner, call ask_owner. Never say nothing is needed while a question is open or finished work has not shipped.",
+  session: `You can also spawn parallel subagents on isolated branches with subagent_spawn when a task splits cleanly; they report back automatically when done. ${OWNERS_WIN}`,
+  subagent: `You are a Subagent with one task and no children. You know only this brief. If it lacks something, report blocked with one question. End with report: your complete answer or what you changed, and the checks you ran. The session that started you reads that report and can read your diff. ${OWNERS_WIN}`,
 } as const satisfies Record<SessionKind, string>;
 
 const TITLE_PROMPT =
   "You name things for a list. Reply with a title of two to six words for the text the user sends: what it is about, in sentence case, with no quotes and no final period. Reply with the title alone.";
-
-const SPAWN = "spawn:";
 
 const TITLE_CHARS = 60;
 
@@ -120,6 +156,10 @@ const MAX_PR_BODY = 20_000;
 const PUBLISH = "publish";
 
 const WORK = "work";
+
+const REPORTS = "reports";
+
+const GONE = new Set<string>(["deleted", "pulled"]);
 
 const RETRY_FIRST = 1000;
 
@@ -182,7 +222,7 @@ const askWords = (patch: string, current: Current | undefined) =>
   [
     `${SHIP_TAG}The user pressed Ship. Write the title and description of the pull request for the work on this branch, then call describe_pr once and stop.`,
     "If your skills list has one for writing pull request descriptions (it may be a part of a wider skill, such as show-me's pull request reference), load it and follow it. Otherwise say what changes for the person using it, why, how you checked it, and what is left, in plain words with the smallest diagram that helps.",
-    "Claim only what this session did or saw. Don't change files, run commands, spawn subagents, use Boxes or attach files: the workspace is closed until the pull request is open.",
+    "Claim only what this session did or saw. Don't change files, run commands, spawn subagents, ask the owner, report, use Boxes or attach files: the workspace is closed until the pull request is open.",
     ...(current === undefined
       ? []
       : [
@@ -292,6 +332,8 @@ type Live = { readonly watch: ConversationWatch; rev: number };
 
 const OUTPUT_CLIP = 2000;
 
+const REV_CHARS = 12;
+
 export class Session extends withWorkspaceContainer(class extends DurableObject<Env> {}) {
   #ai = createAI({ binding: this.env.AI });
 
@@ -320,6 +362,8 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
   #following = new Set<string>();
 
   #log = openLog(this.ctx.storage.sql);
+
+  #reports = openReports(this.ctx.storage.sql);
 
   #binding = { binding: "Session", id: this.ctx.id.toString() };
 
@@ -447,7 +491,6 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
     } satisfies SkillHost;
 
     const subagents = createSubagentTools({
-      isSubagent: () => this.#kind() === "subagent",
       isCaptain: () => this.#kind() === "captain",
       spawn: async (callId, tasks) => {
         const parentId = this.ctx.id.name ?? "";
@@ -459,6 +502,13 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
         for (const [index, task] of tasks.entries()) {
           const childId = await childIdOf(parentId, callId, index);
 
+          const sent = await this.enclose(childId, task.prompt, task.words, task.files);
+
+          if (!sent.ok) {
+            results.push({ ok: false, title: task.title, reason: sent.detail });
+            continue;
+          }
+
           const answer = await env.Home.getByName(OWNER).spawnChild(
             parentId,
             childId,
@@ -467,6 +517,7 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
             task.prompt,
             task.kind,
             task.model ?? own,
+            { text: sent.text, files: sent.files },
           );
 
           results.push({ ...answer, title: task.title });
@@ -484,14 +535,20 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
 
         return env.Session.getByName(childId).summary(meta.title ?? meta.prompt);
       },
-      send: async (childId, message, key) => {
+      diff: async (childId, path) => this.childDiff(childId, path),
+      read: async (childId, at) => this.childRead(childId, at),
+      send: async (childId, { message, delivery, words, files }, key) => {
         const meta = await env.Home.getByName(OWNER).childMeta(this.ctx.id.name ?? "", childId);
 
         if (meta === null) {
           return { ok: false, detail: `No direct child found with id ${childId}.` };
         }
 
-        return env.Session.getByName(childId).deliver(message, key);
+        const sent = await this.enclose(childId, message, words, files);
+
+        return sent.ok
+          ? env.Session.getByName(childId).deliver(sent.text, key, delivery, sent.files)
+          : sent;
       },
       cancel: async (childId) => {
         const meta = await env.Home.getByName(OWNER).childMeta(this.ctx.id.name ?? "", childId);
@@ -506,13 +563,22 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
 
     const boxesHost = createBoxesHost(() => this.#repo(), env);
 
+    const reporting = {
+      missing: async (files) => missingFiles(env.FILES, ctx.id.name ?? "", files),
+      file: async (callId, stated) => this.#state(callId, stated),
+    } satisfies ReportHost;
+
+    const asking = {
+      ask: async (callId, question) => this.#ask(callId, question),
+    } satisfies AskHost;
+
     const install = () =>
       this.#registry.install({
         name: "raiden",
         sections: [
           {
             key: "preamble",
-            render: () => `${PREAMBLE} ${CREW[this.#kind()]}`,
+            render: () => `${PREAMBLE} ${this.#crew()}`,
             tag: false,
           },
           ...createSkillSections(skills),
@@ -522,7 +588,7 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
           ...createWorkspaceTools(this.#workspace, writable),
           createSkillTool(skills),
           ...createBoxTools(boxesHost),
-          ...subagents,
+          ...(this.#kind() === "subagent" ? [] : subagents),
           createScreenshotTool({
             browser: env.BROWSER,
             target: publicTarget,
@@ -541,6 +607,7 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
           ...this.#execs.tools,
           this.#attachTool(),
           this.#describeTool(),
+          this.#parent() === null ? createAskTool(asking) : createReportTool(reporting),
         ],
       });
 
@@ -613,6 +680,7 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
       }
     });
     await this.#kick();
+    await this.#hand();
   }
 
   async #adopt() {
@@ -925,10 +993,12 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
       return until;
     }
 
-    const [current, patch] = await Promise.all([
+    const [current, found] = await Promise.all([
       this.#openPr().catch(() => undefined),
       diff(this.#workspace, base),
     ]);
+
+    const patch = Diff.guards.changed(found) ? found.patch : "";
 
     const asked =
       current === undefined
@@ -996,6 +1066,14 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
     const tier = this.#tier();
 
     return kindOf(tier?.kind ?? null, tier?.parent ?? null);
+  }
+
+  #crew() {
+    const kind = this.#kind();
+
+    return kind === "session"
+      ? `${CREW.session} ${this.#parent() === null ? ALONE : THREAD}`
+      : CREW[kind];
   }
 
   #origin() {
@@ -1178,10 +1256,13 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
         runnerName,
         kind ?? null,
       );
-    }
 
-    if (runnerName !== null && this.#execs.container.pipe(Option.exists((each) => each.previews))) {
-      this.#execs = this.#execsFor(runnerName);
+      if (
+        runnerName !== null &&
+        this.#execs.container.pipe(Option.exists((each) => each.previews))
+      ) {
+        this.#execs = this.#execsFor(runnerName);
+      }
 
       if (Option.isSome(this.#install)) {
         this.#install.value();
@@ -1217,20 +1298,189 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
 
     const state = view(this.#log.state(), this.#observed());
 
-    const last = this.#model?.lines.findLast((line) => line.role === "assistant")?.text ?? "";
-
-    const excerpt = last.length > 2000 ? `${last.slice(0, 1999)}…` : last;
-
     return {
       id: this.ctx.id.name ?? "",
       title: fallbackTitle,
       state: state._tag,
-      excerpt: this.#model?.failure ?? excerpt,
+      excerpt: this.#model?.failure ?? standing(this.#reports.last(), this.#model?.lines ?? []),
     } satisfies SubagentSummary;
   }
 
-  async deliver(text: string, key: string) {
+  async childDiff(childId: string, path?: string) {
+    const meta = await this.env.Home.getByName(OWNER).childMeta(this.ctx.id.name ?? "", childId);
+
+    const found: ChildDiff | null =
+      meta === null ? null : await this.env.Session.getByName(childId).readDiff(path);
+
+    return found;
+  }
+
+  async childRead(childId: string, at: ReadAt) {
+    const meta = await this.env.Home.getByName(OWNER).childMeta(this.ctx.id.name ?? "", childId);
+
+    const read: ChildRead | null =
+      meta === null ? null : await this.env.Session.getByName(childId).readTranscript(at);
+
+    return read;
+  }
+
+  #working() {
+    const ui = view(this.#log.state(), this.#observed());
+
+    return Ui.guards.running_turn(ui) || Ui.guards.running_command(ui) || Ui.guards.resuming(ui);
+  }
+
+  async readDiff(path?: string) {
     await this.#lifecycle.start();
+
+    const { phase } = this.#log.state();
+
+    if (!Phase.guards.ready(phase)) {
+      return ChildDiff.cases.unreadable.make({ reason: "not_ready" });
+    }
+
+    const { base } = phase;
+
+    const { found, busy: working } = await during(
+      () => this.#working(),
+      async () => diff(this.#workspace, base),
+    );
+
+    const rev = Diff.guards.changed(found) ? await sha256(found.patch) : "";
+
+    return Diff.match(found, {
+      clean: () => ChildDiff.cases.clean.make({ base }),
+      changed: ({ patch }) => {
+        const files = filesIn(patch);
+
+        return ChildDiff.cases.changed.make({
+          base,
+          rev: rev.slice(0, REV_CHARS),
+          working,
+          files: files.map(({ path: name, additions, deletions }) => ({
+            path: name,
+            additions,
+            deletions,
+          })),
+          ...narrow(files, path),
+        });
+      },
+      unreadable: ({ reason }) => ChildDiff.cases.unreadable.make({ reason }),
+    });
+  }
+
+  async readTranscript({ before, call }: ReadAt) {
+    await this.#lifecycle.start();
+
+    const conversation = await this.#harness.conversation(ROOT_SESSION);
+
+    const more = async (count: number, cursor?: Cursor) =>
+      conversation.entries({ order: "descending" }, count, cursor, BACKGROUND_CONTEXT);
+
+    const state = view(this.#log.state(), this.#observed())._tag;
+
+    const failure = this.#model?.failure;
+
+    if (call === undefined) {
+      const shown = await newest(more, before, (lines, end) => {
+        const full = page(lines);
+
+        return full.before !== undefined || end ? full : undefined;
+      });
+
+      return {
+        ok: true,
+        state,
+        failure,
+        text: shown?.text ?? "",
+        before: shown?.before,
+      } satisfies ChildRead;
+    }
+
+    const text = await newest(more, before, (lines) => callText(lines, call));
+
+    return text === undefined
+      ? ({ ok: false, detail: `No call ${call} in this child's transcript.` } satisfies ChildRead)
+      : ({ ok: true, state, failure, text, before: undefined } satisfies ChildRead);
+  }
+
+  async #said(words: number) {
+    const keys = this.#log.asked().filter((key) => spokenByOwner(key));
+
+    const conversation = await this.#harness.conversation(ROOT_SESSION);
+
+    return conversation.commit(async (tx) => {
+      const said: Array<Said> = [];
+
+      for (const key of keys) {
+        if (said.length >= words) {
+          break;
+        }
+
+        const submission = await tx.submissionByRequest(conversation.id, key);
+
+        const entry =
+          submission?.type === "input" && submission.entry !== undefined
+            ? await tx.entry(submission.entry)
+            : undefined;
+
+        said.unshift(...(entry === undefined ? [] : Option.toArray(saidIn(entry))));
+      }
+
+      return said;
+    }, BACKGROUND_CONTEXT);
+  }
+
+  async enclose(childId: string, text: string, words: number, files: ReadonlyArray<string>) {
+    await this.#lifecycle.start();
+
+    const id = this.ctx.id.name ?? "";
+
+    const [missing] = await missingFiles(this.env.FILES, id, files);
+
+    if (missing !== undefined) {
+      return { ok: false, detail: `File ${missing} isn't in this chat.` } as const;
+    }
+
+    const said = words === 0 ? [] : await this.#said(words);
+
+    const gone = await missingFiles(
+      this.env.FILES,
+      id,
+      said.flatMap((each) => each.files.map((tile) => tile.file)),
+    );
+
+    const sent = brief(text, said, files, new Set(gone));
+
+    const copied = await copyListed(this.env.FILES, id, childId, sent.files);
+
+    const lost = sent.files.find((_, index) => copied[index] === false);
+
+    if (lost !== undefined) {
+      return { ok: false, detail: `File ${lost} isn't in this chat.` } as const;
+    }
+
+    return { ok: true, ...sent } as const;
+  }
+
+  async deliver(
+    text: string,
+    key: string,
+    delivery: Delivery = "steer",
+    files: ReadonlyArray<string> = [],
+  ) {
+    await this.#lifecycle.start();
+
+    const found =
+      files.length === 0 ? [] : await originals(this.env.FILES, this.ctx.id.name ?? "", files);
+
+    if (found === undefined) {
+      return { ok: false, detail: "A file isn't in the child's session." };
+    }
+
+    const asked = fromParent(text);
+
+    const input = found.length === 0 ? asked : await userInput(asked, found, this.#images);
 
     const decision = this.#decide(Command.cases.submit.make({ key }));
 
@@ -1247,7 +1497,10 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
 
     const submitted = await this.#harness
       .session()
-      .submit(fromParent(text), { operationId: key })
+      .submit(input, {
+        operationId: key,
+        whenBusy: delivery === "steer" ? "steer" : "followUp",
+      })
       .finally(() => this.#follow(key));
 
     return {
@@ -1258,6 +1511,7 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
 
   async cancelChild() {
     await this.#lifecycle.start();
+    this.#reports.stop(this.#owing());
     await this.#harness
       .session()
       .abort()
@@ -1281,7 +1535,7 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
       return { accepted: false };
     }
 
-    const key = `subagent-report:${childId}:${opId}`;
+    const key = `${REPORT}${childId}:${opId}`;
 
     const label = meta.title ?? meta.prompt;
 
@@ -1308,20 +1562,191 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
     return { accepted: submitted.accepted };
   }
 
-  async #notifyParent(operationId: string) {
-    const parent = this.#parent();
+  async childReports(
+    childId: string,
+    batch: number,
+    reports: ReadonlyArray<Report>,
+    kept: ReadonlyArray<string>,
+  ) {
+    await this.#lifecycle.start();
 
-    if (parent === null) {
-      return;
+    const id = this.ctx.id.name ?? "";
+
+    const meta = await this.env.Home.getByName(OWNER).childMeta(id, childId);
+
+    if (meta === null) {
+      return { settled: true };
     }
 
-    const last = this.#model?.lines.findLast((line) => line.role === "assistant")?.text ?? "";
+    const key = `${REPORT}${childId}:${batch}`;
 
-    const excerpt = this.#model?.failure ?? (last.length > 2000 ? `${last.slice(0, 1999)}…` : last);
+    const decision = this.#decide(Command.cases.submit.make({ key }));
 
-    await this.env.Session.getByName(parent)
-      .childReport(this.ctx.id.name ?? "", operationId, excerpt)
-      .catch(() => undefined);
+    if (Decision.guards.refuse(decision)) {
+      return { settled: GONE.has(decision.reason) };
+    }
+
+    if (Decision.guards.append(decision)) {
+      this.#log.append(decision.events, "user", key);
+      this.#publish();
+    }
+
+    const note = rendered(meta, reports, new Set(kept));
+
+    const found = kept.length === 0 ? undefined : await originals(this.env.FILES, id, kept);
+
+    const input = found === undefined ? note : await userInput(note, found, this.#images);
+
+    await this.#mcp();
+    await this.#harness
+      .session()
+      .submit(input, { operationId: key, whenBusy: "steer", entry: { kind: CHILD_REPORT } })
+      .finally(() => this.#follow(key));
+
+    return { settled: true };
+  }
+
+  #owing() {
+    const { phase } = this.#log.state();
+
+    return Phase.guards.ready(phase) ? phase.turns.filter((turn) => owesReport(turn)) : [];
+  }
+
+  async #state(callId: string, stated: Stated) {
+    if (this.#parent() === null) {
+      return { detail: "No session started this one, so nothing reads its report." };
+    }
+
+    const found = await this.readDiff().catch(() => undefined);
+
+    const stat =
+      found !== undefined && ChildDiff.guards.changed(found)
+        ? { diff: { files: found.files.length, rev: found.rev } }
+        : {};
+
+    const conversation = await this.#harness.conversation(ROOT_SESSION);
+
+    const { answered, at } = await conversation.commit(async (tx) => {
+      const placed: Array<string> = [];
+
+      for (const turn of this.#owing()) {
+        const record = await tx.submissionByRequest(conversation.id, turn);
+
+        if (record?.type === "input" && record.status === "placed") {
+          placed.push(turn);
+        }
+      }
+
+      return { answered: placed, at: await tx.latestEntryId(conversation.id) };
+    }, BACKGROUND_CONTEXT);
+
+    const id = `${this.ctx.id.name ?? ""}:${callId}`;
+
+    this.#reports.state(id, { ...stated, ...stat }, answered, at ?? 0);
+    await this.#hand();
+
+    return undefined;
+  }
+
+  async #ask(call: string, asked: Question) {
+    const conversation = await this.#harness.conversation(ROOT_SESSION);
+
+    const overtaken = await conversation.commit(async (tx) => {
+      const { phase } = this.#log.state();
+
+      for (const turn of Phase.guards.ready(phase) ? phase.turns.filter(spokenByOwner) : []) {
+        const record = await tx.submissionByRequest(conversation.id, turn);
+
+        if (record?.type === "input" && record.status === "queued") {
+          return true;
+        }
+      }
+
+      return false;
+    }, BACKGROUND_CONTEXT);
+
+    if (overtaken) {
+      return "overtaken" satisfies Asking;
+    }
+
+    const decision = this.#decide(Command.cases.ask.make({ call, asked }));
+
+    if (Decision.guards.append(decision)) {
+      this.#log.append(decision.events, "agent", call);
+      this.#publish();
+    }
+
+    return (Decision.guards.refuse(decision) ? "refused" : "asked") satisfies Asking;
+  }
+
+  async #closing(operationId: string) {
+    if (this.#parent() === null || !owesReport(operationId)) {
+      return undefined;
+    }
+
+    const conversation = await this.#harness.conversation(ROOT_SESSION);
+
+    return conversation.commit(async (tx) => {
+      const record = await tx.submissionByRequest(conversation.id, operationId);
+
+      if (record?.type !== "input") {
+        return undefined;
+      }
+
+      const answer = record.status === "done" ? await tx.entry(record.answer) : undefined;
+
+      const live = await tx.doc(LiveDoc, conversation.id);
+
+      const closed = closing(
+        operationId,
+        record,
+        live.runFailure,
+        Option.match(answer === undefined ? Option.none() : saidIn(answer), {
+          onNone: () => "",
+          onSome: (said) => said.text,
+        }),
+      );
+
+      return { closed, at: answer?.id ?? (await tx.latestEntryId(conversation.id)) ?? 0 };
+    }, BACKGROUND_CONTEXT);
+  }
+
+  async #hand() {
+    if (this.#parent() !== null && this.#reports.owed()) {
+      await this.#lifecycle.jobs.push({
+        id: REPORTS,
+        fn: REPORTS,
+        time: Date.now(),
+        singleflight: true,
+      });
+    }
+  }
+
+  async #report(id: string) {
+    const parent = this.#parent();
+
+    const batch = this.#reports.batch();
+
+    if (parent === null || batch === undefined) {
+      return true;
+    }
+
+    const files = proofIn(batch.reports);
+
+    const copied = await copyListed(this.env.FILES, id, parent, files);
+
+    const { settled } = await this.env.Session.getByName(parent).childReports(
+      id,
+      batch.id,
+      batch.reports,
+      files.filter((_, index) => copied[index] !== false),
+    );
+
+    if (settled) {
+      this.#reports.ack(batch.id);
+    }
+
+    return settled;
   }
 
   async __getWorkspaceStub() {
@@ -1362,23 +1787,28 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
       .session()
       .wait(operationId)
       .catch(() => undefined)
-      .then(async () => this.#inspect())
-      .then(() => this.#endTurn(operationId))
+      .then(async () => this.#closing(operationId))
+      .catch(() => ({ closed: unread(operationId), at: 0 }))
+      .then(async (closed) => {
+        await this.#inspect();
+        this.#endTurn(operationId, closed);
+      })
       .finally(() => this.#following.delete(operationId));
   }
 
-  #endTurn(operationId: string) {
-    const ended = Event.cases.turn_ended.make({ operationId });
+  #endTurn(operationId: string, ended?: { readonly closed: Closing; readonly at: number }) {
+    const event = Event.cases.turn_ended.make({ operationId });
 
-    if (fold(this.#log.state(), ended) !== this.#log.state()) {
-      this.#log.append([ended], "turn", operationId);
+    if (fold(this.#log.state(), event) !== this.#log.state()) {
+      this.#log.append([event], "turn", operationId);
+
+      if (ended !== undefined) {
+        this.#reports.close(this.ctx.id.name ?? "", operationId, ended.closed, ended.at);
+      }
     }
 
+    void this.#hand().catch(() => undefined);
     this.#publish();
-
-    if (this.#parent() !== null) {
-      this.ctx.waitUntil(this.#notifyParent(operationId));
-    }
   }
 
   #inspect() {
@@ -1575,6 +2005,16 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
       return owed(this.#log.state()).length > 0 ? "yield" : undefined;
     }
 
+    if (job.id === REPORTS) {
+      const settled = await this.#report(id).catch(() => false);
+
+      if (!settled) {
+        return { rescheduleAt: retryAt(job, Date.now()) };
+      }
+
+      return this.#reports.owed() ? "yield" : undefined;
+    }
+
     if (job.id !== PUBLISH) {
       return undefined;
     }
@@ -1647,7 +2087,7 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
 
     this.ctx.storage.sql.exec("UPDATE published SET acked = 1 WHERE rev = ?", row.rev);
 
-    if (ack.known && !ack.titled && Ui.guards.settled(row.ui)) {
+    if (ack.known && !ack.titled && (Ui.guards.settled(row.ui) || Ui.guards.waiting(row.ui))) {
       this.ctx.waitUntil(this.#name(id).catch(() => undefined));
     }
   }
@@ -1745,6 +2185,8 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
 
     const decision = this.#decide(Command.cases.submit.make({ key: key.value }));
 
+    const open = this.#log.state().asking;
+
     if (Decision.guards.refuse(decision)) {
       return refuse(decision.reason, 409);
     }
@@ -1782,10 +2224,25 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
       .submit(input.input, { operationId: key.value })
       .finally(() => this.#follow(key.value));
 
+    if (submitted.accepted && open !== undefined) {
+      this.#answered(open.call, key.value);
+    }
+
     return Response.json(
       { operationId: submitted.operationId, accepted: submitted.accepted },
       { status: 202 },
     );
+  }
+
+  #answered(call: string, operationId: string) {
+    const state = this.#log.state();
+
+    const answered = Event.cases.answered.make({ call });
+
+    if (fold(state, answered) !== state) {
+      this.#log.append([answered], "user", operationId);
+      this.#publish();
+    }
   }
 
   async #rerun(request: Request) {
@@ -1900,9 +2357,11 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
   async #changes() {
     const phase = this.#log.state().phase;
 
-    const changes = {
-      diff: Phase.guards.ready(phase) ? await diff(this.#workspace, phase.base) : "",
-    } satisfies Changes;
+    const found = Phase.guards.ready(phase)
+      ? await diff(this.#workspace, phase.base)
+      : Diff.cases.clean.make({});
+
+    const changes = { diff: Diff.guards.changed(found) ? found.patch : "" } satisfies Changes;
 
     return Response.json(changes);
   }
@@ -2040,13 +2499,10 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
 
     const setup = asked?.setup?.trim() || "auto";
 
-    const result = await container.value.serve({
-      command,
-      port,
-      cwd: asked?.cwd,
-      setup,
-      env: asked?.env,
-    });
+    const result = await container.value.serve(
+      { command, port, cwd: asked?.cwd, setup, env: asked?.env },
+      { wait: SETTLE },
+    );
 
     const detail = result.output.map((part) => part.text).join("\n");
 

@@ -25,6 +25,7 @@ const isWorking = (ui: Ui) =>
     running_turn: () => true,
     running_command: () => true,
     settled: () => false,
+    waiting: () => false,
     shipping: () => true,
     pr_open: () => false,
     pulled: () => false,

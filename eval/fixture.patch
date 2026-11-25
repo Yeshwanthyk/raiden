@@ -1,0 +1,280 @@
+diff --git a/crew/README.md b/crew/README.md
+new file mode 100644
+index 0000000..37db70c
+--- /dev/null
++++ b/crew/README.md
+@@ -0,0 +1,7 @@
++# crew
++
++Plain pages and two small modules with no dependencies.
++
++- `npm run check` runs the checks.
++- `npm run slow` serves `status.html` on port 4173. It is not ready at once.
++- `legacy/` is an older package with its own `package.json`.
+diff --git a/crew/account.html b/crew/account.html
+new file mode 100644
+index 0000000..e567571
+--- /dev/null
++++ b/crew/account.html
+@@ -0,0 +1,13 @@
++<!doctype html>
++<html lang="en">
++  <head>
++    <meta charset="utf-8" />
++    <title>Slate Works</title>
++    <link rel="stylesheet" href="site.css" />
++  </head>
++  <body>
++    <h1>Account</h1>
++    <p class="error">Err 403</p>
++    <footer>© 2024</footer>
++  </body>
++</html>
+diff --git a/crew/checks/invoice.mjs b/crew/checks/invoice.mjs
+new file mode 100644
+index 0000000..b87d27a
+--- /dev/null
++++ b/crew/checks/invoice.mjs
+@@ -0,0 +1,22 @@
++import assert from "node:assert/strict";
++import { test } from "node:test";
++import { invoice } from "../invoice.mjs";
++
++const lines = invoice([
++  { name: "Coffee", cents: 450 },
++  { name: "Desk", cents: 123450 },
++  { name: "A very long name for a server rack", cents: 1234500 },
++]).split("\n");
++
++test("every invoice line is 32 characters wide", () => {
++  assert.deepEqual(
++    lines.map((line) => line.length),
++    [32, 32, 32],
++  );
++});
++
++test("every invoice line ends with its whole amount", () => {
++  assert.match(lines[0], /^Coffee +\$4\.50$/u);
++  assert.match(lines[1], /^Desk +\$1,?234\.50$/u);
++  assert.match(lines[2], /^A very long name .*\$12,?345\.00$/u);
++});
+diff --git a/crew/checks/pages.mjs b/crew/checks/pages.mjs
+new file mode 100644
+index 0000000..da4c5a7
+--- /dev/null
++++ b/crew/checks/pages.mjs
+@@ -0,0 +1,12 @@
++import assert from "node:assert/strict";
++import { readFileSync } from "node:fs";
++import { test } from "node:test";
++
++for (const page of ["home", "settings", "account", "status"]) {
++  test(`${page} has one heading and one footer`, () => {
++    const html = readFileSync(new URL(`../${page}.html`, import.meta.url), "utf8");
++
++    assert.equal(html.match(/<h1>/gu).length, 1);
++    assert.equal(html.match(/<footer>/gu).length, 1);
++  });
++}
+diff --git a/crew/copy.json b/crew/copy.json
+new file mode 100644
+index 0000000..30d6021
+--- /dev/null
++++ b/crew/copy.json
+@@ -0,0 +1,4 @@
++{
++  "invoice.title": "Invoice",
++  "invoice.empty": "No items"
++}
+diff --git a/crew/home.html b/crew/home.html
+new file mode 100644
+index 0000000..ccf012d
+--- /dev/null
++++ b/crew/home.html
+@@ -0,0 +1,14 @@
++<!doctype html>
++<html lang="en">
++  <head>
++    <meta charset="utf-8" />
++    <title>Slate Works</title>
++    <link rel="stylesheet" href="site.css" />
++  </head>
++  <body>
++    <h1>Runners</h1>
++    <p class="tagline">Build things.</p>
++    <p class="empty">Nothing.</p>
++    <footer>© 2024</footer>
++  </body>
++</html>
+diff --git a/crew/invoice.mjs b/crew/invoice.mjs
+new file mode 100644
+index 0000000..f7fe825
+--- /dev/null
++++ b/crew/invoice.mjs
+@@ -0,0 +1,10 @@
++import { price } from "./prices.mjs";
++
++const WIDTH = 32;
++
++const AMOUNT = 9;
++
++export const line = (item) =>
++  item.name.slice(0, 22).padEnd(WIDTH - AMOUNT) + price(item.cents).padStart(AMOUNT);
++
++export const invoice = (items) => items.map(line).join("\n");
+diff --git a/crew/legacy/greeting.mjs b/crew/legacy/greeting.mjs
+new file mode 100644
+index 0000000..76d930d
+--- /dev/null
++++ b/crew/legacy/greeting.mjs
+@@ -0,0 +1,3 @@
++import { capitalize } from "crew-parts";
++
++export const greeting = (name) => `Hello, ${capitalize(name)}`;
+diff --git a/crew/legacy/package.json b/crew/legacy/package.json
+new file mode 100644
+index 0000000..0c46981
+--- /dev/null
++++ b/crew/legacy/package.json
+@@ -0,0 +1,8 @@
++{
++  "name": "crew-legacy",
++  "private": true,
++  "type": "module",
++  "dependencies": {
++    "crew-parts": "file:./parts-1.0.0.tgz"
++  }
++}
+diff --git a/crew/package.json b/crew/package.json
+new file mode 100644
+index 0000000..f3b608e
+--- /dev/null
++++ b/crew/package.json
+@@ -0,0 +1,9 @@
++{
++  "name": "crew",
++  "private": true,
++  "type": "module",
++  "scripts": {
++    "check": "node --test checks/invoice.mjs checks/pages.mjs",
++    "slow": "node slow-server.mjs"
++  }
++}
+diff --git a/crew/prices.mjs b/crew/prices.mjs
+new file mode 100644
+index 0000000..42c23ce
+--- /dev/null
++++ b/crew/prices.mjs
+@@ -0,0 +1 @@
++export const price = (cents) => `$${(cents / 100).toFixed(2)}`;
+diff --git a/crew/settings.html b/crew/settings.html
+new file mode 100644
+index 0000000..78a276d
+--- /dev/null
++++ b/crew/settings.html
+@@ -0,0 +1,22 @@
++<!doctype html>
++<html lang="en">
++  <head>
++    <meta charset="utf-8" />
++    <title>Slate Works</title>
++    <link rel="stylesheet" href="site.css" />
++  </head>
++  <body>
++    <h1>Setings</h1>
++    <form>
++      <label>Workspace name <input name="name" value="Slate Works" /></label>
++      <label><input type="checkbox" name="notify" /> Email me when a run ends</label>
++      <div class="row">
++        <button type="submit" id="save">Submit</button>
++        <button type="button" id="duplicate">Duplicate</button>
++        <button type="button" id="archive">Archive</button>
++        <button type="button" id="reset">Reset</button>
++      </div>
++    </form>
++    <footer>© 2024</footer>
++  </body>
++</html>
+diff --git a/crew/site.css b/crew/site.css
+new file mode 100644
+index 0000000..164210a
+--- /dev/null
++++ b/crew/site.css
+@@ -0,0 +1,23 @@
++body {
++  font: 16px/1.5 system-ui, sans-serif;
++  margin: 40px auto;
++  max-width: 640px;
++}
++
++label,
++.row {
++  display: block;
++  margin: 16px 0;
++}
++
++button {
++  border: 1px solid #999;
++  border-radius: 6px;
++  font: inherit;
++  padding: 6px 14px;
++}
++
++button.danger {
++  border-color: #b3261e;
++  color: #b3261e;
++}
+diff --git a/crew/slow-server.mjs b/crew/slow-server.mjs
+new file mode 100644
+index 0000000..aa2eabf
+--- /dev/null
++++ b/crew/slow-server.mjs
+@@ -0,0 +1,29 @@
++import { readFileSync } from "node:fs";
++import { createServer } from "node:http";
++
++const WARM_UP_MS = 60_000;
++
++const PORT = 4173;
++
++const server = createServer((request, response) => {
++  const name = request.url === "/" ? "status.html" : request.url.slice(1);
++
++  if (!/^[a-z]+\.(?:html|css)$/u.test(name)) {
++    response.writeHead(404).end();
++
++    return;
++  }
++
++  response.writeHead(200, {
++    "content-type": name.endsWith(".css") ? "text/css" : "text/html; charset=utf-8",
++  });
++  response.end(readFileSync(new URL(name, import.meta.url)));
++});
++
++console.log("warming up");
++
++setTimeout(() => {
++  server.listen(PORT, () => {
++    console.log(`listening on ${PORT}`);
++  });
++}, WARM_UP_MS);
+diff --git a/crew/status.html b/crew/status.html
+new file mode 100644
+index 0000000..ff68217
+--- /dev/null
++++ b/crew/status.html
+@@ -0,0 +1,13 @@
++<!doctype html>
++<html lang="en">
++  <head>
++    <meta charset="utf-8" />
++    <title>Slate Works</title>
++    <link rel="stylesheet" href="site.css" />
++  </head>
++  <body>
++    <h1>Status</h1>
++    <p id="status">Status: unknown</p>
++    <footer>© 2024</footer>
++  </body>
++</html>

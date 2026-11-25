@@ -2,8 +2,20 @@ import type { Line } from "../protocol/conversation.ts";
 
 export type Worked = { readonly steps: number; readonly ms: number | undefined };
 
+const ENDING = new Set(["report", "ask_owner"]);
+
+const joined = (lines: ReadonlyArray<Line>, index: number) => {
+  if (lines[index]?.origin !== "child") {
+    return false;
+  }
+
+  const before = lines.slice(0, index).findLast((line) => line.origin !== "child");
+
+  return before?.role === "tool" && !ENDING.has(before.tool?.name ?? "");
+};
+
 const turnStarts = (lines: ReadonlyArray<Line>) =>
-  lines.flatMap((line, index) => (line.role === "user" ? [index] : []));
+  lines.flatMap((line, index) => (line.role === "user" && !joined(lines, index) ? [index] : []));
 
 export const workedOf = (lines: ReadonlyArray<Line>, busy: boolean) => {
   const starts = turnStarts(lines);
