@@ -1140,6 +1140,12 @@ kbd {
   padding-right: 8px;
 }
 
+.crew-settled > .fold-toggle {
+  height: 24px;
+  padding-left: 6px;
+  padding-right: 8px;
+}
+
 .session-child {
   padding: 5px 8px 5px 6px;
 }
@@ -5297,6 +5303,10 @@ button.diff-line:active:not(:disabled) {
   .crew-fold > .fold-toggle {
     height: 40px;
     margin-left: 16px;
+  }
+
+  .crew-settled > .fold-toggle {
+    height: 40px;
   }
 
   .fold-new,

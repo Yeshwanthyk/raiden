@@ -6,6 +6,7 @@ import {
   captainsOf,
   childrenOf,
   crewOf,
+  openCrewOf,
   displayName,
   groups,
   isRoot,
@@ -446,9 +447,13 @@ const Children = ({
 }) => {
   const [all, setAll] = useState(false);
 
-  const kids = childrenOf(rows, parent);
+  const children = childrenOf(rows, parent);
 
-  if (kids.length === 0) {
+  const kids = children.filter((kid) => kid.settled !== true);
+
+  const settled = children.filter((kid) => kid.settled === true);
+
+  if (children.length === 0) {
     return null;
   }
 
@@ -467,6 +472,26 @@ const Children = ({
           Show {kids.length - SHOWN} more
         </button>
       )}
+      {settled.length === 0 ? null : (
+        <details className="fold-group crew-settled">
+          <summary className="fold-toggle">
+            <Icon name="chevronRight" size={12} className="fold-chevron" />
+            <span className="fold-name">Settled</span>
+            <span className="fold-count">{settled.length}</span>
+          </summary>
+          {settled.map((kid) => (
+            <div key={kid.id} className="session-branch" data-tier={kid.kind}>
+              <SessionRow
+                row={kid}
+                crew={crewOf(rows, kid.id)}
+                current={current}
+                now={now}
+                nested
+              />
+            </div>
+          ))}
+        </details>
+      )}
     </div>
   );
 };
@@ -484,13 +509,13 @@ const CrewFold = ({
 }) => {
   const [open, setOpen] = useState(() => !isFolded(captain));
 
-  const crew = crewOf(rows, captain);
+  const crew = openCrewOf(rows, captain);
 
   const working = crew.filter(
-    (each) => each.settled !== true && markOf(each, each.id === current, now) === "working",
+    (each) => markOf(each, each.id === current, now) === "working",
   ).length;
 
-  if (crew.length === 0) {
+  if (childrenOf(rows, captain).length === 0) {
     return null;
   }
 

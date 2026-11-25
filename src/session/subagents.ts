@@ -6,6 +6,7 @@ import { firstLine } from "../protocol/list.ts";
 import { Effort, effortFor, modelNamed, MODELS, unmatched } from "../providers/contract.ts";
 import type { ModelChoice } from "../providers/contract.ts";
 import { PATCH_BYTES, READ_BYTES, sizeOf } from "./read.ts";
+import { Ui } from "./state.ts";
 import { SEND } from "./words.ts";
 
 export type SubagentSummary = {
@@ -82,7 +83,7 @@ export type SubagentHost = {
       }
     >,
   ) => Promise<ReadonlyArray<Spawned>>;
-  readonly children: () => Promise<ReadonlyArray<Row>>;
+  readonly crew: () => Promise<ReadonlyArray<Row>>;
   readonly inspect: (childId: string) => Promise<SubagentSummary | null>;
   readonly diff: (childId: string, path?: string) => Promise<ChildDiff | null>;
   readonly read: (childId: string, at: ReadAt) => Promise<ChildRead | null>;
@@ -92,6 +93,10 @@ export type SubagentHost = {
     key: string,
   ) => Promise<{ readonly ok: boolean; readonly detail: string }>;
   readonly cancel: (childId: string) => Promise<{ readonly ok: boolean; readonly detail: string }>;
+  readonly settle: (
+    childId: string,
+    settled: boolean,
+  ) => Promise<{ readonly ok: boolean; readonly detail: string }>;
 };
 
 const MAX_BATCH = 8;
@@ -119,8 +124,59 @@ export const kindOf = (kind: SessionKind | null, parent: string | null) =>
 
 export const nounOf = (row: Row) => NOUN[row.kind ?? "subagent"];
 
-const formatRow = (row: Row) =>
-  `- ${row.id} · ${row.title ?? firstLine(row.prompt)} · ${nounOf(row)} · ${row.ui._tag}`;
+export const notInCrew = (id: string) => `No session with id ${id} is below yours.`;
+
+const shippable = ({ ship }: { readonly ship?: "ship" | "update" | undefined }) =>
+  ship === undefined ? "" : ", changes to ship";
+
+const stateOf = (row: Row) =>
+  Ui.match(row.ui, {
+    new: () => "starting",
+    cloning: () => "cloning",
+    ready: (ui) => `idle${shippable(ui)}`,
+    running_turn: () => "working",
+    running_command: ({ command }) => `running ${firstLine(command)}`,
+    settled: (ui) => `idle${shippable(ui)}`,
+    waiting: ({ question }) => `waiting for the owner: ${firstLine(question)}`,
+    shipping: () => "shipping",
+    pr_open: ({ number, merged }) => `pull request #${number}${merged === true ? " merged" : ""}`,
+    pulled: ({ machine }) => `pulled to ${machine}`,
+    resuming: () => "resuming",
+    error: ({ cause, detail }) => `failed (${cause}): ${firstLine(detail)}`,
+    deleted: () => "deleted",
+  });
+
+export const unfinished = ({ ui }: Row) => {
+  if (Ui.guards.waiting(ui)) {
+    return "is waiting for the owner's answer";
+  }
+
+  return Ui.isAnyOf(["new", "cloning", "running_turn", "running_command", "shipping", "resuming"])(
+    ui,
+  )
+    ? "is still working, so wait for its report or stop it with subagent_cancel"
+    : undefined;
+};
+
+const formatRow = (row: Row, indent: string) =>
+  `${indent}- ${row.id} · ${row.title ?? firstLine(row.prompt)} · ${nounOf(row)} · ${stateOf(row)}${row.settled === true ? " · settled" : ""}`;
+
+const OPEN_FIRST = (a: Row, b: Row) => Number(a.settled === true) - Number(b.settled === true);
+
+const treeOf = (rows: ReadonlyArray<Row>) => {
+  const ids = new Set(rows.map((row) => row.id));
+
+  const ordered = rows.toSorted(OPEN_FIRST);
+
+  return ordered.flatMap((row) =>
+    ids.has(row.parent ?? "")
+      ? []
+      : [
+          formatRow(row, ""),
+          ...ordered.flatMap((each) => (each.parent === row.id ? [formatRow(each, "  ")] : [])),
+        ],
+  );
+};
 
 const SpawnAs = Schema.Literals(["thread", "subagent"]);
 
@@ -192,6 +248,8 @@ const CancelArgs = Schema.Struct({
   id: Schema.String.check(Schema.isNonEmpty(), Schema.isMaxLength(64)),
 });
 
+const SettleArgs = Schema.Struct({ id: ChildId, settled: Schema.optional(Schema.Boolean) });
+
 const spawnOf = Schema.decodeUnknownOption(SpawnArgs);
 
 const statusOf = Schema.decodeUnknownOption(StatusArgs);
@@ -203,6 +261,8 @@ const diffOf = Schema.decodeUnknownOption(DiffArgs);
 const readOf = Schema.decodeUnknownOption(ReadArgs);
 
 const cancelOf = Schema.decodeUnknownOption(CancelArgs);
+
+const settleOf = Schema.decodeUnknownOption(SettleArgs);
 
 const MODEL_NAMES = MODELS.map((each) => `${each.provider}/${each.model}`);
 
@@ -344,7 +404,7 @@ export const runStatus = async (host: SubagentHost, args: Parameters<typeof stat
     const info = await host.inspect(id);
 
     if (info === null) {
-      return failed(`No direct child found with id ${id}.`);
+      return notYours(id);
     }
 
     return text(
@@ -352,16 +412,16 @@ export const runStatus = async (host: SubagentHost, args: Parameters<typeof stat
     );
   }
 
-  const rows = await host.children();
+  const rows = await host.crew();
 
   if (rows.length === 0) {
     return text("No children spawned in this session yet.");
   }
 
-  return text(rows.map(formatRow).join("\n"));
+  return text(treeOf(rows).join("\n"));
 };
 
-const notYours = (id: string) => failed(`No direct child found with id ${id}.`);
+const notYours = (id: string) => failed(notInCrew(id));
 
 const ROWS_BYTES = READ_BYTES - 1024;
 
@@ -521,6 +581,20 @@ export const runCancel = async (host: SubagentHost, args: Parameters<typeof canc
   return result.ok ? text(result.detail) : failed(result.detail);
 };
 
+export const runSettle = async (host: SubagentHost, args: Parameters<typeof settleOf>[0]) => {
+  const decoded = settleOf(args);
+
+  if (Option.isNone(decoded)) {
+    return failed("Provide `id`, and `settled` false to unsettle.");
+  }
+
+  const { id, settled = true } = decoded.value;
+
+  const result = await host.settle(id.trim(), settled);
+
+  return result.ok ? text(result.detail) : failed(result.detail);
+};
+
 const WORDS_PROPERTY = { type: "integer", minimum: 0, maximum: MAX_WORDS } as const;
 
 const WORDS_SPAWN =
@@ -531,6 +605,11 @@ const FILES_PROPERTY = {
   items: { type: "string" },
   maxItems: MAX_FILES,
   description: "Ids of files in this session to send along.",
+} as const;
+
+const CREW_ID = {
+  type: "string",
+  description: "Id of a Thread or Subagent below you, as subagent_status lists it.",
 } as const;
 
 export const createSubagentTools = (host: SubagentHost) => {
@@ -593,7 +672,7 @@ export const createSubagentTools = (host: SubagentHost) => {
   const statusTool: ToolRegistration = {
     name: "subagent_status",
     description:
-      "State and last report of your direct children. For details use subagent_diff or subagent_read.",
+      "Your whole crew as a tree: every Thread and Subagent below you, what each is doing, what it has to ship, and which are settled. With id, its last report. For details use subagent_diff or subagent_read.",
     parameters: {
       type: "object",
       properties: {
@@ -611,11 +690,11 @@ export const createSubagentTools = (host: SubagentHost) => {
   const diffTool: ToolRegistration = {
     name: "subagent_diff",
     description:
-      "Read a direct child's changes: the file list with counts, then patches until the output fills. Files without a patch come first. Give path for one file, or list for more of the file list alone. Returns a rev that names this exact diff.",
+      "Read the changes of a Thread or Subagent below you: the file list with counts, then patches until the output fills. Files without a patch come first. Give path for one file, or list for more of the file list alone. Returns a rev that names this exact diff.",
     parameters: {
       type: "object",
       properties: {
-        id: { type: "string", description: "Direct child id." },
+        id: CREW_ID,
         path: { type: "string", description: "One changed file, as the list names it." },
         list: {
           type: "integer",
@@ -633,11 +712,11 @@ export const createSubagentTools = (host: SubagentHost) => {
   const readTool: ToolRegistration = {
     name: "subagent_read",
     description:
-      "Read a direct child's transcript, newest first. before continues from an earlier page. call returns one tool call's output, up to its last 50 KiB.",
+      "Read the transcript of a Thread or Subagent below you, newest first. before continues from an earlier page. call returns one tool call's output, up to its last 50 KiB.",
     parameters: {
       type: "object",
       properties: {
-        id: { type: "string", description: "Direct child id." },
+        id: CREW_ID,
         before: { type: "integer", minimum: 0, description: "Entry to read older than." },
         call: { type: "string", description: "One tool call's id." },
       },
@@ -651,11 +730,11 @@ export const createSubagentTools = (host: SubagentHost) => {
   const sendTool: ToolRegistration = {
     name: "subagent_send",
     description:
-      "Message a direct child. It joins the child's running turn at the next step, or starts one. queue waits for the turn to end. Also restarts a finished child.",
+      "Message a Thread or Subagent below you. It joins its running turn at the next step, or starts one. queue waits for the turn to end. Also restarts a finished one and unsettles a settled one. Its report goes to the session that started it.",
     parameters: {
       type: "object",
       properties: {
-        id: { type: "string", description: "Direct child id." },
+        id: CREW_ID,
         message: { type: "string", description: "Follow-up or steering instruction." },
         delivery: {
           type: "string",
@@ -679,17 +758,37 @@ export const createSubagentTools = (host: SubagentHost) => {
   const cancelTool: ToolRegistration = {
     name: "subagent_cancel",
     description:
-      "Stop a direct child thread's or subagent's running turn and sandbox. It sends no report of what you stopped.",
+      "Stop the running turn and sandbox of a Thread or Subagent below you. One you started sends you no report of it; one a Thread started tells that Thread it was stopped.",
     parameters: {
       type: "object",
       properties: {
-        id: { type: "string", description: "Direct child id to stop." },
+        id: CREW_ID,
       },
       required: ["id"],
       additionalProperties: false,
     },
     replay: "safe",
     execute: async (args) => runCancel(host, args),
+  };
+
+  const settleTool: ToolRegistration = {
+    name: "subagent_settle",
+    description:
+      "Settle a finished Thread or Subagent below you: it leaves the owner's active list and its sandbox sleeps, with everything below it. Its chat, branch and changes are kept. Refused while it or anything below it is working or waiting for the owner. settled false brings it back; so does a message.",
+    parameters: {
+      type: "object",
+      properties: {
+        id: CREW_ID,
+        settled: {
+          type: "boolean",
+          description: "true (default) settles; false unsettles it and everything above it.",
+        },
+      },
+      required: ["id"],
+      additionalProperties: false,
+    },
+    replay: "safe",
+    execute: async (args) => runSettle(host, args),
   };
 
   return [
@@ -699,5 +798,6 @@ export const createSubagentTools = (host: SubagentHost) => {
     readTool,
     sendTool,
     cancelTool,
+    settleTool,
   ] satisfies ReadonlyArray<ToolRegistration>;
 };

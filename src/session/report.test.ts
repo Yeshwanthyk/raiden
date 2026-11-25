@@ -74,7 +74,7 @@ describe("a report's text", () => {
         "I think so.",
         "Read its transcript before relying on this.",
         "",
-        "[Report from thread \"The 'list' ' row\" · child-1 · stopped by the owner]",
+        "[Report from thread \"The 'list' ' row\" · child-1 · stopped by the owner or the Captain]",
       ].join("\n"),
     );
   });
@@ -141,7 +141,7 @@ const STATES = {
   done: "done",
   failed: "failed",
   ended: "ended without a report",
-  stopped: "stopped by the owner",
+  stopped: "stopped by the owner or the Captain",
 };
 
 const stateOf = (report: Report) => {

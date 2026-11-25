@@ -23,6 +23,7 @@ const TENSES = new Map<string, readonly [string, string]>([
   ["subagent_send", ["Messaging", "Messaged"]],
   ["subagent_status", ["Checking", "Checked"]],
   ["subagent_cancel", ["Cancelling", "Cancelled"]],
+  ["subagent_settle", ["Settling", "Settled"]],
   ["box_create", ["Creating Box", "Created Box"]],
   ["box_exec", ["Running", "Ran"]],
   ["box_serve", ["Starting", "Started"]],

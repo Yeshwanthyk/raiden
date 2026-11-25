@@ -163,6 +163,13 @@ const topicOf = (text: string) =>
     .replaceAll(/\s+/gu, " ")
     .trim();
 
+const unsettled = (row: Row) => row.settled !== true && alive(row);
+
+export const openCrewOf = (rows: Rows, rootId: string) =>
+  below(rows, rootId)
+    .filter(unsettled)
+    .flatMap((child) => [child, ...below(rows, child.id).filter(unsettled)]);
+
 export const captainSubtitle = (row: Row, crew: ReadonlyArray<Row>) => {
   const summary = row.summary?.trim() ?? "";
 
