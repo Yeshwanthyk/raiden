@@ -8,23 +8,17 @@ import {
 import { Option, Schema } from "effect";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
-import { BoxPage, NewBoxPage } from "./box.tsx";
+import { BoxPage, NEW_BOX_PROMPT } from "./box.tsx";
 import { Chat } from "./chat.tsx";
 import { Layout } from "./layout.tsx";
 import { pageTravel, watchHandoff } from "./motion.tsx";
 import { NewSession } from "./new-session.tsx";
 import { Settings } from "./settings.tsx";
+import { StartScreen, startSearchOf } from "./start.tsx";
 import "./app.css";
 
 const searchOf = Schema.decodeUnknownOption(
   Schema.Struct({ repo: Schema.optional(Schema.String) }),
-);
-
-const startSearchOf = Schema.decodeUnknownOption(
-  Schema.Struct({
-    repo: Schema.optional(Schema.String),
-    kind: Schema.optional(Schema.Literal("captain")),
-  }),
 );
 
 const root = createRootRoute({ component: Layout });
@@ -38,18 +32,19 @@ const home = createRoute({
 });
 
 const StartPage = () => {
-  const { repo, kind } = start.useSearch();
+  const { repo, kind, box } = start.useSearch();
   const navigate = useNavigate();
 
   return (
-    <NewSession
-      key={repo ?? ""}
-      preset={repo}
-      startingKind={kind ?? "session"}
+    <StartScreen
+      key={`${repo ?? ""}\n${box ?? ""}`}
+      repo={repo}
+      kind={kind}
+      box={box}
       onKind={(next) => {
         void navigate({
           to: "/new",
-          search: { repo, kind: next === "captain" ? next : undefined },
+          search: { repo, kind: next === "captain" ? next : undefined, box },
           replace: true,
         });
       }}
@@ -61,7 +56,11 @@ const start = createRoute({
   getParentRoute: () => root,
   path: "/new",
   validateSearch: (search) =>
-    Option.getOrElse(startSearchOf(search), () => ({ repo: undefined, kind: undefined })),
+    Option.getOrElse(startSearchOf(search), () => ({
+      repo: undefined,
+      kind: undefined,
+      box: undefined,
+    })),
   component: StartPage,
 });
 
@@ -80,7 +79,7 @@ const chat = createRoute({
 const NewBoxRoutePage = () => {
   const { repo } = newBox.useSearch();
 
-  return <NewBoxPage key={repo ?? ""} repo={repo} />;
+  return <NewSession key={repo ?? ""} preset={repo} prompt={NEW_BOX_PROMPT} />;
 };
 
 const newBox = createRoute({

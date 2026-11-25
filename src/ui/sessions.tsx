@@ -78,7 +78,7 @@ const openList = (update: (change: (sessions: Sessions) => Sessions) => void) =>
     (connection) => update((sessions) => ({ ...sessions, connection })),
   );
 
-const SessionsContext = createContext(EMPTY);
+export const SessionsContext = createContext(EMPTY);
 
 export const SessionsProvider = ({ children }: { children: ReactNode }) => {
   const [sessions, setSessions] = useState(EMPTY);

@@ -214,10 +214,12 @@ type Attempt = {
 
 export const NewSession = ({
   preset,
+  prompt,
   startingKind,
   onKind,
 }: {
   preset: string | undefined;
+  prompt?: string | undefined;
   startingKind?: Attempt["kind"];
   onKind?: (kind: Attempt["kind"]) => void;
 }) => {
@@ -259,7 +261,9 @@ export const NewSession = ({
 
   const runner = runners?.some((each) => each.name === machine) === true ? machine : null;
 
-  const [draft, setDraft] = useState("");
+  const [written, setWritten] = useState<string>();
+
+  const draft = written ?? prompt ?? "";
 
   const [filled, setFilled] = useState("");
 
@@ -321,7 +325,7 @@ export const NewSession = ({
   };
 
   const typed = (next: string) => {
-    setDraft(next);
+    setWritten(next);
     setTyping(true);
     clearTimeout(typingTimer.current);
     typingTimer.current = setTimeout(() => setTyping(false), 600);
@@ -538,6 +542,11 @@ export const NewSession = ({
               rows={2}
               autoFocus
               value={draft}
+              onFocus={(event) => {
+                if (event.currentTarget.value === prompt) {
+                  event.currentTarget.setSelectionRange(prompt.length, prompt.length);
+                }
+              }}
               onChange={(event) => typed(event.target.value)}
               onKeyDown={onKeyDown}
               onPaste={onPaste}

@@ -382,44 +382,52 @@ export class Box extends withWorkspaceContainer(class extends DurableObject<Env>
         return { kind: "deleted" as const };
       }
 
-      await this.#workspace.ready();
+      try {
+        await this.#workspace.ready();
 
-      const before = this.#served.get(port);
+        const before = this.#served.get(port);
 
-      if (before !== undefined) {
-        this.#served.delete(port);
-        await before.run.kill().catch(() => undefined);
-      }
-
-      if ((await pushed(box, SETTLE)) === "lost") {
-        return { kind: "lost" as const };
-      }
-
-      const missingDeps = !(await box.installed(cwd).catch(() => true));
-
-      const setupCmd = input.setup?.trim() || "auto";
-
-      if (setupCmd !== "" && (setupCmd !== "auto" || missingDeps)) {
-        const setupRun = await box.exec(setupCmd === "auto" ? AUTO_INSTALL : setupCmd, {
-          cwd,
-          env,
-          timeoutMs: BOOTSTRAP_TIMEOUT,
-        });
-
-        const setupResult = await drainRun(setupRun);
-
-        if (setupResult.exit !== 0) {
-          return {
-            kind: "setup_failed" as const,
-            code: setupResult.exit,
-            output: setupResult.output,
-          };
+        if (before !== undefined) {
+          this.#served.delete(port);
+          await before.run.kill().catch(() => undefined);
         }
+
+        if ((await pushed(box, SETTLE)) === "lost") {
+          return { kind: "lost" as const };
+        }
+
+        const missingDeps = !(await box.installed(cwd).catch(() => true));
+
+        const setupCmd = input.setup?.trim() || "auto";
+
+        if (setupCmd !== "" && (setupCmd !== "auto" || missingDeps)) {
+          const setupRun = await box.exec(setupCmd === "auto" ? AUTO_INSTALL : setupCmd, {
+            cwd,
+            env,
+            timeoutMs: BOOTSTRAP_TIMEOUT,
+          });
+
+          const setupResult = await drainRun(setupRun);
+
+          if (setupResult.exit !== 0) {
+            return {
+              kind: "setup_failed" as const,
+              code: setupResult.exit,
+              output: setupResult.output,
+            };
+          }
+        }
+
+        const run = await box.exec(command, { cwd, base: PREVIEW_BASE, env });
+
+        return { kind: "started" as const, run };
+      } catch (error) {
+        if (this.#gone()) {
+          return { kind: "deleted" as const };
+        }
+
+        throw error;
       }
-
-      const run = await box.exec(command, { cwd, base: PREVIEW_BASE, env });
-
-      return { kind: "started" as const, run };
     });
 
     if (started.kind === "deleted" || this.#gone()) {

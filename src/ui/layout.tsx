@@ -196,7 +196,7 @@ export const StatusMark = ({ mark }: { mark: Mark }) => {
   );
 };
 
-const shortRepo = (repo: string) => repo.split("/").at(-1) ?? repo;
+export const shortRepo = (repo: string) => repo.split("/").at(-1) ?? repo;
 
 const branched = (row: Row) => row.forkedFrom !== undefined && row.forkedFrom !== null;
 
@@ -537,36 +537,45 @@ const SidebarMenu = ({
   );
 };
 
-const BoxesFold = ({ boxes }: { boxes: Boxes }) => {
+export const BoxesSection = ({ boxes }: { boxes: Boxes }) => {
   const shown = [...boxes.values()].toSorted(
     (a, b) => a.repo.localeCompare(b.repo) || a.name.localeCompare(b.name),
   );
 
   return (
-    <details className="fold-group boxes-group">
-      <summary className="fold-toggle">
-        <Icon name="chevronRight" size={12} className="fold-chevron" />
-        <span className="fold-name">Boxes</span>
-        <span className="fold-count">{shown.length}</span>
-      </summary>
-      <div className="fold-rows">
-        {shown.map((box) => (
-          <Link
-            key={box.id}
-            to="/b/$boxId"
-            params={{ boxId: box.id }}
-            className="session-row box-row pressable"
-            title={box.description || `${box.name} (${box.repo})`}
-          >
-            <Icon name="box" size={13} className="box-row-icon" />
-            <span className="title mono">{box.name}</span>
-            <span className="slot" title={box.repo}>
-              {shortRepo(box.repo)}
-            </span>
-          </Link>
-        ))}
+    <section className="boxes-section" aria-labelledby="sidebar-boxes">
+      <div className="sidebar-section boxes-head">
+        <h3 id="sidebar-boxes">Boxes</h3>
+        <Link
+          to="/b/new"
+          search={{ repo: undefined }}
+          className="boxes-new pressable"
+          aria-label="New Box"
+          title="New Box"
+        >
+          <Icon name="plus" size={13} />
+        </Link>
       </div>
-    </details>
+      {shown.map((box) => (
+        <Link
+          key={box.id}
+          to="/b/$boxId"
+          params={{ boxId: box.id }}
+          className="session-row box-row pressable"
+        >
+          <Icon name="box" size={13} className="box-row-icon" />
+          <span className="title mono" title={box.description || box.name}>
+            {box.name}
+          </span>
+          <span className="slot" title={[box.repo, ...box.projects].join(", ")}>
+            <span className="box-row-repo">{shortRepo(box.repo)}</span>
+            {box.projects.length === 0 ? null : (
+              <span className="box-row-shared">{` +${box.projects.length}`}</span>
+            )}
+          </span>
+        </Link>
+      ))}
+    </section>
   );
 };
 
@@ -603,7 +612,7 @@ const useArriving = (loaded: boolean) => {
   return arriving;
 };
 
-const Sidebar = ({
+export const Sidebar = ({
   current,
   now,
   onSearch,
@@ -717,11 +726,11 @@ const Sidebar = ({
             </span>
           </Link>
         ) : null}
+        {sessions.loaded ? <BoxesSection boxes={sessions.boxes} /> : null}
         {folds.length === 0 ? null : <h3 className="sidebar-section">Threads</h3>}
         {folds.map((group) => (
           <Fold key={group.repo} group={group} rows={sessions.rows} current={current} now={now} />
         ))}
-        {sessions.boxes.size > 0 ? <BoxesFold boxes={sessions.boxes} /> : null}
         {settled.length > 0 ? (
           <details className="fold-group settled-group">
             <summary className="fold-toggle">

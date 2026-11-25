@@ -28,7 +28,7 @@ import {
   BoxSqlResult,
   BoxStatus,
 } from "./box.ts";
-import type { BoxFetchBody, BoxServeBody, CreateBoxBody, UpdateBoxBody } from "./box.ts";
+import type { BoxFetchBody, BoxServeBody, UpdateBoxBody } from "./box.ts";
 import type { SkillSource } from "./skills.ts";
 import {
   Changes,
@@ -506,13 +506,6 @@ const boxAppLinkOf = Schema.decodeUnknownOption(Schema.fromJsonString(BoxAppLink
 const deletedOf = Schema.decodeUnknownOption(
   Schema.fromJsonString(Schema.Struct({ deleted: Schema.Boolean })),
 );
-
-export const createBox = async (origin: Origin, input: CreateBoxBody) =>
-  answered(
-    await call(origin, new URL("/api/boxes", origin.base), "POST", JSON.stringify(input)),
-    boxRowOf,
-    "Create box",
-  );
 
 export const updateBox = async (origin: Origin, id: string, input: UpdateBoxBody) =>
   answered(

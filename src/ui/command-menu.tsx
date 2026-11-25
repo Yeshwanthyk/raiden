@@ -48,7 +48,7 @@ export const CommandMenu = ({
   renderMark: (id: string) => ReactNode;
   formatAgo: (at: number) => string;
 }) => {
-  const { rows, projects } = useSessions();
+  const { rows, boxes, projects } = useSessions();
 
   const navigate = useNavigate();
 
@@ -78,7 +78,7 @@ export const CommandMenu = ({
       },
       {
         id: "new-box",
-        label: "New shared Box",
+        label: "New Box",
         detail: "",
         section: "Actions",
         mark: <Icon name="box" size={14} />,
@@ -160,14 +160,32 @@ export const CommandMenu = ({
       }
     }
 
+    const shared: Array<Command> = [];
+
+    for (const box of [...boxes.values()].toSorted((a, b) => a.name.localeCompare(b.name))) {
+      const detail = [box.repo, ...box.projects].join(", ");
+
+      if (`${box.name} ${box.description} ${detail}`.toLowerCase().includes(needle)) {
+        shared.push({
+          id: box.id,
+          label: box.name,
+          detail,
+          section: "Boxes",
+          mark: <Icon name="box" size={14} />,
+          run: go(() => navigate({ to: "/b/$boxId", params: { boxId: box.id } })),
+        });
+      }
+    }
+
     const filteredActions = actions.filter(
       (command) =>
         needle === "" || `${command.label} ${command.detail}`.toLowerCase().includes(needle),
     );
 
-    return [...running, ...filteredActions, ...repos, ...matching];
+    return [...running, ...filteredActions, ...shared, ...repos, ...matching];
   }, [
     rows,
+    boxes,
     projects,
     query,
     navigate,
@@ -216,8 +234,8 @@ export const CommandMenu = ({
           <input
             autoFocus
             value={query}
-            placeholder="Search sessions, repos and actions"
-            aria-label="Search sessions, repos and actions"
+            placeholder="Search sessions, Boxes, repos and actions"
+            aria-label="Search sessions, Boxes, repos and actions"
             onChange={(event) => {
               setQuery(event.target.value);
               setActive(0);
