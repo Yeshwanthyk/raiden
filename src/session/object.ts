@@ -147,7 +147,7 @@ import { runnerBox } from "./runner.ts";
 const MODEL = DEFAULT_MODEL.id;
 
 const PREAMBLE =
-  "You are raiden, a coding assistant. The user's repository is checked out at /workspace. Use the tools to read and change its files and to run commands there, then answer plainly and briefly. Each tool's description says what it can run: npm, node, tests and builds need the container tool, and a dev server needs serve (which polls until ready and supports setup: 'auto'); when neither is offered, say this session cannot run them. This project also supports shared Boxes — persistent Durable Objects with their own SQLite database, Container, and live preview URL visible to all threads and Captains on the Box's home repo and the projects it is shared with: use box_list, box_create, box_sql, box_exec, box_serve, and box_fetch to build or tap into them.";
+  "You are raiden, a coding assistant. The user's repository is checked out at /workspace. Use the tools to read and change its files and to run commands there, then answer plainly and briefly. Each tool's description says what it can run: npm, node, tests and builds need the container tool, and a dev server needs serve (which polls until ready and supports setup: 'auto'); when neither is offered, say this session cannot run them. This project also supports shared Boxes — persistent Durable Objects with their own SQLite database, Container, and live preview URL visible to all threads and Captains on the Box's home repo and the projects it is shared with: use box_list, box_create, box_call, box_sql, box_exec, box_serve, and box_fetch to build or tap into them.";
 
 const SHIPS =
   'The user ships your changes as a pull request. With the Ship button, raiden then asks you to write its title and description. When the user asks for it in chat ("ship", "merge", a better title), call ship_pr or merge_pr in that same turn; read_pr shows the pull request. These tools are the only way to push, open, edit or merge: never run git push or gh, and never build a merge commit. If one refuses, say why in one line and stop. Once the pull request exists, attach_to_pr posts session screenshots or videos to it.';
@@ -616,7 +616,11 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
       },
     });
 
-    const boxesHost = createBoxesHost(() => this.#repo(), env);
+    const boxesHost = createBoxesHost(
+      () => this.#repo(),
+      env,
+      () => ({ kind: this.#kind(), session: ctx.id.name ?? "" }),
+    );
 
     const reporting = {
       missing: async (files) => missingFiles(env.FILES, ctx.id.name ?? "", files),

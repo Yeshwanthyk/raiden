@@ -8,6 +8,8 @@ export const APP_INDEX = ["index.html"];
 
 export const BOX_SQL_PATH = "/_box/sql";
 
+export const BOX_CALL_PATH = "/_box/call";
+
 const TYPES = new Map([
   ["html", "text/html; charset=utf-8"],
   ["js", "text/javascript; charset=utf-8"],
