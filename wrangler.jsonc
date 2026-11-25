@@ -93,7 +93,7 @@
           "scheduling_policy": "durable_object",
           "images": {
             "app": {
-              "image": "registry.cloudflare.com/raiden/claude@sha256:2af0586250fa10ee05b25f6732fbe2c37a45e149a924dcfd2de869630992b9d5",
+              "image": "registry.cloudflare.com/raiden/claude@sha256:3431bbc53b478ef237f8d715753f60ef1df6859889620f3c9a261b32bb34c73c",
             },
           },
         },

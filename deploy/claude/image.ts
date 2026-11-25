@@ -1,4 +1,6 @@
+import { execFileSync } from "node:child_process";
 import { join } from "node:path";
+import { gzipSync } from "node:zlib";
 import { rolldown } from "rolldown";
 import {
   assemble,
@@ -8,6 +10,7 @@ import {
   open,
   pinned,
   pulled,
+  sha,
   TAR_GZIP,
   tar,
   utf8,
@@ -15,12 +18,17 @@ import {
 
 const REPOSITORY = "raiden/claude";
 
+const SLIM = {
+  ...BASE,
+  manifest: "sha256:9ae0ccefe9959b44ae8325ba2099ec77d670e8edfce3770d364d425fc1df7d87",
+};
+
 const CLAUDE_CODE = {
   url: "https://registry.npmjs.org/@anthropic-ai/claude-agent-sdk-linux-x64/-/claude-agent-sdk-linux-x64-0.3.332.tgz",
   digest: "sha256:e56d25934eb652425f593f784b949c9d6ae0817b9b0cb1b495acbfa934fb99ee",
-  diffId: "sha256:edeb54cb6668f9af3f4ef50d4e4102523f2787dc14b95da708131d122369dfdb",
-  size: 186_117_264,
 };
+
+const MAX_BINARY_BYTES = 512 * 1024 * 1024;
 
 const bridgeLayer = async () => {
   const bundle = await rolldown({
@@ -41,17 +49,42 @@ const bridgeLayer = async () => {
   ]);
 };
 
-const claudeCode = {
-  layers: [{ mediaType: TAR_GZIP, digest: CLAUDE_CODE.digest, size: CLAUDE_CODE.size }],
-  diffIds: [CLAUDE_CODE.diffId],
-  blob: async () =>
-    pinned(await fetched(CLAUDE_CODE.url, {}, "claude"), CLAUDE_CODE.digest, "claude"),
+const claudeLayer = async () => {
+  const archive = pinned(
+    await fetched(CLAUDE_CODE.url, {}, "claude"),
+    CLAUDE_CODE.digest,
+    "claude",
+  );
+
+  const binary = new Uint8Array(
+    execFileSync("tar", ["-xOzf", "-", "package/claude"], {
+      input: archive,
+      maxBuffer: MAX_BINARY_BYTES,
+    }),
+  );
+
+  const raw = tar([
+    { path: "package/", mode: 0o755 },
+    { path: "package/claude", mode: 0o755, body: binary },
+  ]);
+
+  const compressed = new Uint8Array(gzipSync(raw, { level: 1 }));
+
+  compressed[9] = 3;
+
+  const digest = sha(compressed);
+
+  return {
+    layers: [{ mediaType: TAR_GZIP, digest, size: compressed.byteLength }],
+    diffIds: [sha(raw)],
+    blob: async () => compressed,
+  };
 };
 
 export const claudeImage = async () => {
-  const base = await open(BASE);
+  const [base, claude, bridge] = await Promise.all([open(SLIM), claudeLayer(), bridgeLayer()]);
 
-  return assemble(REPOSITORY, [pulled(base), claudeCode, layerOf(await bridgeLayer())], {
+  return assemble(REPOSITORY, [pulled(base), claude, layerOf(bridge)], {
     Env: base.config.config.Env,
     Entrypoint: ["node", "/srv/claude.mjs"],
     WorkingDir: "/srv",
