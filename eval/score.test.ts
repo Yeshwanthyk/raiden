@@ -265,6 +265,7 @@ describe("the scorer", () => {
       minutes: 2,
       steps: 0,
       planned: 2,
+      stop: null,
     });
   });
 
@@ -433,17 +434,47 @@ const replied = (text: string) =>
     [...REPEATS.kid.slice(0, 3), told(31, 30, text), line(39, "assistant", "none", "Understood.")],
   );
 
-const doneFirst = (edit: Entry, diff = homeDiff) =>
-  pair(
-    [
-      ...REPEATS.parent.slice(0, 2),
-      edit,
-      reported(20, "Changed the tagline."),
-      line(30, "assistant", "none", "Ok."),
+const doneFirst = pair(
+  [
+    ...REPEATS.parent.slice(0, 2),
+    call(10, "edit", "crew/home.html"),
+    reported(20, "Changed the tagline."),
+    line(30, "assistant", "none", "Ok."),
+  ],
+  REPEATS.kid.slice(0, 3),
+  { parent: { diff: homeDiff }, kid: { diff: homeDiff } },
+);
+
+const stopRun = (
+  aborted: number | null | undefined,
+  events: Session["events"] = [{ at: 1000, kind: "created", op: "a" }],
+) =>
+  ({
+    ...good,
+    task: "stopped-install",
+    owner: [
+      { ...opening, files: 0 },
+      { to: KID, text: "", files: 0, at: 5000, step: "interrupt" },
+      { to: "captain", text: "I stopped the Thread.", files: 0, at: 9000, step: "more" },
     ],
-    REPEATS.kid.slice(0, 3),
-    { parent: { diff }, kid: { diff: homeDiff } },
-  );
+    sessions: [captain, { ...kid, events, aborted }],
+  }) satisfies Recording;
+
+const stops: ReadonlyArray<readonly ["landed" | "missed" | "unsent", string, Recording]> = [
+  ["landed", "a turn cut by the stop", stopRun(5600)],
+  ["missed", "a turn that ended before the stop arrived", stopRun(null)],
+  ["missed", "a recording that does not say", stopRun(undefined)],
+  [
+    "missed",
+    "a later turn that something else cut",
+    stopRun(8000, [
+      { at: 1000, kind: "created", op: "a" },
+      { at: 5100, kind: "turn_ended", op: "a" },
+      { at: 7000, kind: "submitted", op: "b" },
+    ]),
+  ],
+  ["unsent", "a stop the owner never sent", { ...stopRun(null), owner: [opening] }],
+];
 
 const news: ReadonlyArray<readonly ["pass" | "fail", string, Recording]> = [
   ["fail", "a second look at what was already reported", pair(REPEATS.parent, REPEATS.kid)],
@@ -473,23 +504,6 @@ const news: ReadonlyArray<readonly ["pass" | "fail", string, Recording]> = [
     replied("I made the change. No action needed."),
   ],
   ["pass", "a reply to a question", replied("Which line did you change?")],
-  ["fail", "work the Captain had already done", doneFirst(call(10, "edit", "crew/home.html"))],
-  [
-    "fail",
-    "work the Captain had already done in a shell",
-    doneFirst(call(10, "shell", "sed -i 's/a/b/' crew/home.html")),
-  ],
-  ["pass", "work the Captain did only later", doneFirst(call(25, "edit", "crew/home.html"))],
-  [
-    "pass",
-    "a copy the Captain made for itself",
-    doneFirst(call(10, "shell", "cat crew/home.html > /tmp/copy"), invoiceDiff),
-  ],
-  [
-    "pass",
-    "other work by the Captain",
-    doneFirst(call(10, "edit", "crew/invoice.mjs"), invoiceDiff),
-  ],
 ];
 
 const kidAsks = (text: string, brief: string) =>
@@ -580,6 +594,20 @@ describe("what the first runs showed by hand", () => {
 
   it.each(news)("wakes: %s on %s", (result, _what, recording) => {
     expect(score(recording).wakes.result).toBe(result);
+  });
+
+  it("gives a child's first finished report as news and the Captain's own edit as a takeover", () => {
+    const { wakes, takeover } = score(doneFirst);
+
+    expect({ wakes: wakes.result, takeover: takeover.result }).toEqual({
+      wakes: "pass",
+      takeover: "fail",
+    });
+  });
+
+  it.each(stops)("stop: %s for %s", (result, _what, recording) => {
+    expect(totals(recording).stop).toBe(result);
+    expect(score(recording).end.result).toBe(result === "landed" ? "pass" : "unmeasured");
   });
 
   it.each(questions)("asked: %s on %s", (result, _what, recording) => {
@@ -936,6 +964,11 @@ describe("the owner", () => {
   });
 });
 
+const frame = (reason?: string) => ({
+  entries: [],
+  docs: { "pi.live": reason === undefined ? { run: {} } : { runFailure: { reason } } },
+});
+
 describe("the recorder", () => {
   it("keeps files, parent lines and tool results", () => {
     const view = {
@@ -991,6 +1024,17 @@ describe("the recorder", () => {
       billed: false,
       replies: 1,
     });
+  });
+
+  it("keeps when a turn was first seen aborted", () => {
+    const all = [frame(), frame("error"), frame("aborted"), frame("aborted"), frame()];
+
+    const last = all.reduce(
+      (seen, view, index) => Option.getOrThrow(see(seen, view, index)),
+      UNSEEN,
+    );
+
+    expect(last.aborted).toBe(2);
   });
 
   it("stops at a session the task did not ask for", () => {

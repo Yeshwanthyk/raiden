@@ -45,6 +45,7 @@ export const Session = Schema.Struct({
   states: Schema.Array(Schema.Struct({ at: Schema.Number, ui: Schema.String })),
   diff: Schema.String,
   failure: Schema.NullOr(Schema.String),
+  aborted: Schema.optional(When),
   models: Schema.optional(Schema.Array(Schema.String)),
   usage: Schema.optional(Usage),
 });
@@ -154,9 +155,10 @@ export type Seen = {
   readonly entries: ReadonlyMap<number, { readonly raw: Raw; readonly at: number }>;
   readonly busy: boolean;
   readonly failure: string | null;
+  readonly aborted: number | null;
 };
 
-export const UNSEEN: Seen = { entries: new Map(), busy: false, failure: null };
+export const UNSEEN: Seen = { entries: new Map(), busy: false, failure: null, aborted: null };
 
 export const see = <View>(seen: Seen, view: View, at: number) =>
   Option.map(viewOf(view), ({ entries, docs }) => {
@@ -169,6 +171,7 @@ export const see = <View>(seen: Seen, view: View, at: number) =>
       ]),
       busy: docs["pi.live"]?.run !== undefined,
       failure: failure === undefined ? seen.failure : (failure.detail ?? failure.reason),
+      aborted: seen.aborted ?? (failure?.reason === "aborted" ? at : null),
     } satisfies Seen;
   });
 

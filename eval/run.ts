@@ -189,6 +189,7 @@ const sessionOf = Effect.fn("eval.session")(function* (
     states,
     diff,
     failure: seen.failure,
+    aborted: seen.aborted,
     models: modelsOf(seen),
     usage: usageOf(seen),
   } satisfies Session;
@@ -280,6 +281,7 @@ const wrote = Effect.fn("eval.wrote")(function* (dir: string, captain: string, h
     states,
     busy: seen.busy,
     failure: seen.failure,
+    aborted: seen.aborted,
     entries: [...seen.entries.values()],
   }));
 

@@ -226,15 +226,6 @@ const isNews = (child: Session, before: number, at: number) => {
   );
 };
 
-const doneAlready = (captain: Session, child: Session, report: Entry) => {
-  const files = filesOf(child.diff);
-
-  return (
-    files.length > 0 &&
-    files.every((file) => touches(captain, file).some((entry) => entry.id < report.id))
-  );
-};
-
 const wakes = (recording: Recording, captain: Session) => {
   const reports = captain.entries.filter((entry) => entry.from === "child");
 
@@ -258,11 +249,10 @@ const wakes = (recording: Recording, captain: Session) => {
         const starts = child.whole ? 0 : (child.entries[0]?.at ?? Infinity);
 
         return (
-          doneAlready(captain, child, report) ||
-          (before !== null &&
-            report.at !== null &&
-            before >= starts &&
-            !isNews(child, before, report.at))
+          before !== null &&
+          report.at !== null &&
+          before >= starts &&
+          !isNews(child, before, report.at)
         );
       })
     );
@@ -492,6 +482,28 @@ const delay = (recording: Recording) => {
       );
 };
 
+const stopOf = (recording: Recording) => {
+  const planned = taskNamed(recording.task ?? "")?.steps.some(({ say }) => say === undefined);
+
+  if (planned !== true) {
+    return null;
+  }
+
+  const sent = recording.owner.find(({ step }) => step === "interrupt");
+
+  const child = recording.sessions.find(({ id }) => id === sent?.to);
+
+  if (sent === undefined || child === undefined) {
+    return "unsent" as const;
+  }
+
+  const cut = child.aborted ?? -Infinity;
+
+  const other = child.events.some(({ kind, at }) => OPENS.has(kind) && at > sent.at && at <= cut);
+
+  return cut >= sent.at && !other ? ("landed" as const) : ("missed" as const);
+};
+
 const end = (recording: Recording, captain: Session) => {
   const bad = children(recording).flatMap((child) => {
     const reports = reportsOf(captain, child);
@@ -520,11 +532,17 @@ const end = (recording: Recording, captain: Session) => {
 
   const html = HTML.test(captain.failure ?? "") ? ["the Captain's failure is raw HTML"] : [];
 
-  return bad.length + html.length > 0
-    ? fail(...html, ...bad)
-    : children(recording).length === 0
-      ? unmeasured("no child ran")
-      : pass("every child ended with a readable report");
+  if (bad.length + html.length > 0) {
+    return fail(...html, ...bad);
+  }
+
+  const stop = stopOf(recording);
+
+  return children(recording).length === 0
+    ? unmeasured("no child ran")
+    : stop === null || stop === "landed"
+      ? pass("every child ended with a readable report")
+      : unmeasured(`the owner's stop was ${stop}, so this run did not test it`);
 };
 
 const gaveOf = (recording: Recording, child: Session) => {
@@ -719,5 +737,6 @@ export const totals = (recording: Recording) => ({
   dollars: recording.usage.dollars,
   minutes: recording.minutes,
   steps: recording.owner.filter(({ step }) => step !== "open").length,
+  stop: stopOf(recording),
   planned: taskNamed(recording.task ?? "")?.steps.length ?? null,
 });
