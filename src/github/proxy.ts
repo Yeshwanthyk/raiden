@@ -5,6 +5,7 @@ import { checkToken } from "../home/vault.ts";
 import type { AttachRequest } from "../protocol/session.ts";
 import type { ShipFailure } from "../session/state.ts";
 import { attach, markReady, mergePull, pullDiff, pullStatus } from "./pull.ts";
+import type { Fetch } from "../providers/chatgpt.ts";
 import type { Failed, Target } from "./pull.ts";
 
 export type Login = { readonly repo: string | null; readonly token: string | null };
@@ -164,6 +165,8 @@ const Pull = Schema.Struct({
   number: Schema.Number,
   html_url: Schema.String,
   head: Schema.Struct({ sha: Schema.String }),
+  title: Schema.optionalKey(Schema.String),
+  body: Schema.optionalKey(Schema.NullOr(Schema.String)),
 });
 
 const pullsOf = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Array(Pull)));
@@ -189,9 +192,24 @@ export type PullRequest = {
   readonly title: string;
   readonly body: string;
   readonly base: string;
+  readonly was?: string | undefined;
 };
 
-export const openPull = async (session: string, login: Login, request: PullRequest) => {
+export const wordsDigest = async (title: string, body: string) => {
+  const bytes = await crypto.subtle.digest(
+    "SHA-256",
+    new TextEncoder().encode(JSON.stringify([title.trim(), body.replaceAll("\r\n", "\n").trim()])),
+  );
+
+  return [...new Uint8Array(bytes)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+};
+
+export const openPull = async (
+  send: Fetch,
+  session: string,
+  login: Login,
+  request: PullRequest,
+) => {
   if (login.repo === null || login.token === null) {
     return { ok: false, reason: "refused" } satisfies Opened;
   }
@@ -207,7 +225,7 @@ export const openPull = async (session: string, login: Login, request: PullReque
 
   const owner = repo.split("/")[0] ?? "";
 
-  const listed = await fetch(
+  const listed = await send(
     `${API}/repos/${repo}/pulls?state=open&head=${encodeURIComponent(`${owner}:${branchOf(session)}`)}`,
     { headers },
   );
@@ -219,10 +237,24 @@ export const openPull = async (session: string, login: Login, request: PullReque
   const [open] = Option.getOrElse(pullsOf(await listed.text()), () => []);
 
   if (open !== undefined) {
+    if (
+      request.was !== undefined &&
+      open.title !== undefined &&
+      (await wordsDigest(open.title, open.body ?? "")) === request.was
+    ) {
+      const reworded = await send(`${API}/repos/${repo}/pulls/${open.number}`, {
+        method: "PATCH",
+        headers,
+        body: JSON.stringify({ title: request.title, body: request.body }),
+      }).catch(() => undefined);
+
+      await reworded?.body?.cancel();
+    }
+
     return opened(open);
   }
 
-  const created = await fetch(`${API}/repos/${repo}/pulls`, {
+  const created = await send(`${API}/repos/${repo}/pulls`, {
     method: "POST",
     headers,
     body: JSON.stringify({
@@ -275,7 +307,12 @@ export class GithubProxy extends WorkerEntrypoint<Env, Partial<{ session: string
       return { ok: false, reason: "refused" } satisfies Opened;
     }
 
-    return openPull(session, await this.#login(session), request);
+    return openPull(
+      async (input, init) => fetch(input, init),
+      session,
+      await this.#login(session),
+      request,
+    );
   }
 
   async #target() {

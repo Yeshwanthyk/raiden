@@ -217,6 +217,15 @@ const Said = ({
     return <ParentTurn text={line.text} parent={parent} arrived={arrived} tiles={tiles} />;
   }
 
+  if (line.role === "user" && line.origin === "ship") {
+    return (
+      <div className="ship-turn" data-arrived={arrived || undefined}>
+        <Icon name="branch" size={13} />
+        <span>raiden asked for the pull request’s title and description</span>
+      </div>
+    );
+  }
+
   const report = line.role === "user" ? reportOf(line.text) : undefined;
 
   if (report !== undefined) {

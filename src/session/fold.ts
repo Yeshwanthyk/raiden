@@ -29,11 +29,17 @@ const inReady = (state: State, update: (ready: Ready) => Phase | undefined, key?
   return phase === undefined ? state : to(state, phase, key);
 };
 
-const quiet = (ready: Ready) =>
-  Lock.guards.free(ready.lock) && !Ship.guards.pushing(ready.ship) && !ready.recovering;
+const sending = (ready: Ready) =>
+  Ship.guards.writing(ready.ship) || Ship.guards.pushing(ready.ship);
 
-const shipping = (ready: Ready) =>
-  Lock.guards.commit(ready.lock) || Ship.guards.pushing(ready.ship);
+const quiet = (ready: Ready) =>
+  Lock.guards.free(ready.lock) && !sending(ready) && !ready.recovering;
+
+const shipping = (ready: Ready) => Lock.guards.commit(ready.lock) || sending(ready);
+
+type Draft = Pick<typeof Ship.cases.writing.Type, "words" | "was">;
+
+const draftOf = ({ words, was }: Draft) => ({ words, was }) satisfies Draft;
 
 const working = (ready: Ready, observed: Observed) =>
   observed.busy || ready.prompt !== undefined || ready.turns.length > 0;
@@ -128,7 +134,7 @@ export const fold: (state: State, event: Event) => State = (state, event) => {
       ),
     exec_started: (started) =>
       inReady(state, (ready) =>
-        Lock.guards.free(ready.lock)
+        Lock.guards.free(ready.lock) && !Ship.guards.writing(ready.ship)
           ? {
               ...ready,
               lock: Lock.cases.exec.make({ exec: started.exec, command: started.command }),
@@ -156,15 +162,47 @@ export const fold: (state: State, event: Event) => State = (state, event) => {
     ship_started: (started) =>
       inReady(
         state,
-        (ready) =>
-          Lock.guards.free(ready.lock) && !Ship.guards.pushing(ready.ship)
-            ? {
+        (ready) => {
+          if (!Lock.guards.free(ready.lock) || sending(ready)) {
+            return undefined;
+          }
+
+          return started.describe === true
+            ? { ...ready, ship: Ship.cases.writing.make({ ship: started.key }) }
+            : {
                 ...ready,
                 lock: Lock.cases.commit.make({ ship: started.key, machine: started.machine }),
                 ship: idle,
-              }
-            : undefined,
+              };
+        },
         started.key,
+      ),
+    ship_asked: (asked) =>
+      inReady(state, (ready) =>
+        Ship.guards.writing(ready.ship) &&
+        ready.ship.ship === asked.key &&
+        ready.ship.was === undefined
+          ? { ...ready, ship: Ship.cases.writing.make({ ...ready.ship, was: asked.was }) }
+          : undefined,
+      ),
+    ship_worded: ({ key, title, body }) =>
+      inReady(state, (ready) =>
+        Ship.guards.writing(ready.ship) && ready.ship.ship === key
+          ? {
+              ...ready,
+              ship: Ship.cases.writing.make({ ...ready.ship, words: { title, body } }),
+            }
+          : undefined,
+      ),
+    ship_described: (described) =>
+      inReady(state, (ready) =>
+        Ship.guards.writing(ready.ship) && ready.ship.ship === described.key
+          ? {
+              ...ready,
+              lock: Lock.cases.commit.make({ ship: described.key, ...draftOf(ready.ship) }),
+              ship: idle,
+            }
+          : undefined,
       ),
     ship_committed: (committed) =>
       inReady(state, (ready) =>
@@ -176,6 +214,7 @@ export const fold: (state: State, event: Event) => State = (state, event) => {
                 ship: committed.key,
                 head: committed.head,
                 machine: ready.lock.machine,
+                ...draftOf(ready.lock),
               }),
             }
           : undefined,
@@ -196,7 +235,8 @@ export const fold: (state: State, event: Event) => State = (state, event) => {
           return { ...ready, lock: free, ship };
         }
 
-        return Ship.guards.pushing(ready.ship) && ready.ship.ship === failed.key
+        return (Ship.guards.writing(ready.ship) || Ship.guards.pushing(ready.ship)) &&
+          ready.ship.ship === failed.key
           ? { ...ready, ship }
           : undefined;
       }),
@@ -244,7 +284,7 @@ export const fold: (state: State, event: Event) => State = (state, event) => {
         : state,
     fork_started: (started) =>
       inReady(state, (ready) =>
-        Lock.guards.free(ready.lock)
+        Lock.guards.free(ready.lock) && !Ship.guards.writing(ready.ship)
           ? { ...ready, lock: Lock.cases.fork.make({ fork: started.fork }) }
           : undefined,
       ),
@@ -376,11 +416,19 @@ export const decide: (state: State, observed: Observed, command: Command) => Dec
         return gate(phase);
       }
 
+      if (Ship.guards.writing(phase.ship)) {
+        return refuse("locked");
+      }
+
       return Lock.guards.free(phase.lock) ? go : wait;
     },
     exec: (exec) => {
       if (!Phase.guards.ready(phase)) {
         return gate(phase);
+      }
+
+      if (Ship.guards.writing(phase.ship)) {
+        return refuse("locked");
       }
 
       return Lock.guards.free(phase.lock)
@@ -402,7 +450,13 @@ export const decide: (state: State, observed: Observed, command: Command) => Dec
       return (
         shippable(phase) ??
         (dirty(observed)
-          ? append(Event.cases.ship_started.make({ key: ship.key }))
+          ? append(
+              Event.cases.ship_started.make(
+                observed.answered && observed.failure === undefined
+                  ? { key: ship.key, describe: true }
+                  : { key: ship.key },
+              ),
+            )
           : refuse("no_changes"))
       );
     },
@@ -534,6 +588,10 @@ const readyView = (ready: Ready, observed: Observed) => {
     return Ui.cases.running_command.make({ command: ready.lock.command });
   }
 
+  if (Ship.guards.writing(ready.ship)) {
+    return Ui.cases.shipping.make({});
+  }
+
   if (working(ready, observed)) {
     return Ui.cases.running_turn.make({});
   }
@@ -583,6 +641,7 @@ export const owed: (state: State) => ReadonlyArray<typeof Job.Type> = (state) =>
       ...when(Lock.guards.commit(ready.lock), "commit"),
       ...when(Ship.guards.pushing(ready.ship), "push"),
       ...when(ready.recovering, "reconcile"),
+      ...when(Ship.guards.writing(ready.ship), "describe"),
     ],
     pulled: (pulled) => when(pulled.importing !== undefined, "import"),
     deleted: (deleted) => when(!deleted.purged, "purge"),
@@ -629,5 +688,10 @@ export const invariants: (state: State) => ReadonlyArray<string> = (state) => [
   Lock.guards.commit(state.phase.lock) &&
   Ship.guards.pushing(state.phase.ship)
     ? ["a commit holds the lock while another ship pushes"]
+    : []),
+  ...(Phase.guards.ready(state.phase) &&
+  Ship.guards.writing(state.phase.ship) &&
+  !Lock.guards.free(state.phase.lock)
+    ? ["something holds the lock while a pull request is being written"]
     : []),
 ];

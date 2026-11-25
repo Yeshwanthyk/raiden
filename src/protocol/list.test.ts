@@ -1,7 +1,7 @@
 import { Option, Schema } from "effect";
 import { describe, expect, it } from "vitest";
 import { Ui } from "../session/state.ts";
-import { fromOwner, PARENT_TAG, transcript } from "./conversation.ts";
+import { fromOwner, PARENT_TAG, SHIP_TAG, transcript } from "./conversation.ts";
 import { BoxRow } from "./box.ts";
 import { decodeListFrame } from "./client.ts";
 import {
@@ -224,6 +224,12 @@ describe("the parent marker", () => {
     ]);
   });
 
+  it("shortens raiden's own ask for the pull request", () => {
+    expect(said("pi.user", `${SHIP_TAG}Write it.\n\ndiff --git a/a b/a`)).toStrictEqual([
+      { text: "Write the pull request", origin: "ship" },
+    ]);
+  });
+
   it("leaves an owner's message alone", () => {
     expect(said("pi.user", "Fix the list")).toStrictEqual([
       { text: "Fix the list", origin: "user" },
@@ -254,6 +260,8 @@ describe("the parent marker", () => {
       `${fileTag}\n`,
       "<raiden-parent/>",
       PARENT_TAG,
+      SHIP_TAG,
+      "<raiden-ship/>",
       "<raiden-pa",
       "rent/>\n",
       "hi",
@@ -261,14 +269,14 @@ describe("the parent marker", () => {
 
     for (const head of pieces) {
       for (const middle of pieces) {
-        for (const tail of ["", PARENT_TAG, "rent/>\nhi", "hi"]) {
+        for (const tail of ["", PARENT_TAG, SHIP_TAG, "rent/>\nhi", "hi"]) {
           const text = `${head}${middle}${tail}`;
 
           const written = fromOwner(text);
 
           for (const candidate of [written, `${written.trim()}\n\n${appended}`]) {
             for (const line of said("pi.user", candidate)) {
-              expect(line.origin).not.toBe("parent");
+              expect(line.origin).toBe("user");
             }
           }
         }

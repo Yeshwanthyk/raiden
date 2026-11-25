@@ -20,6 +20,7 @@ const idle = { busy: false, answered: false, changes: false, ahead: false } sati
 const busy = { ...idle, busy: true } satisfies Observed;
 const answered = { ...idle, answered: true } satisfies Observed;
 const changed = { ...answered, changes: true } satisfies Observed;
+const edited = { ...idle, changes: true } satisfies Observed;
 const unshipped = { ...answered, ahead: true } satisfies Observed;
 const unconfigured = { ...idle, failure: "Provider is not configured: chatgpt" } satisfies Observed;
 
@@ -99,6 +100,10 @@ const ended = (id: string, outcome: "pulled" | "lost") =>
   Event.cases.exec_ended.make({ exec: id, outcome });
 
 const ship = (key: string) => Command.cases.ship.make({ key });
+const asked = (key: string, was: string) => Event.cases.ship_asked.make({ key, was });
+const words = { title: "Fix login", body: "It logs in." };
+const worded = (key: string) => Event.cases.ship_worded.make({ key, ...words });
+const described = (key: string) => Event.cases.ship_described.make({ key });
 const committed = (key: string) => Event.cases.ship_committed.make({ key, head: "h2" });
 const pr = { number: 12, url: "https://github.com/acme/app/pull/12", head: "h2" };
 const opened = (key: string) => Event.cases.ship_opened.make({ key, pr });
@@ -356,7 +361,7 @@ const rows: ReadonlyArray<Row> = [
     name: "ship opens a PR",
     protects: "I5: commit holds the lock, push goes to raiden/<session>",
     steps: [
-      cmd(ship("s1"), "append", changed),
+      cmd(ship("s1"), "append", edited),
       cmd(write, "wait", changed),
       on(committed("s1"), changed),
       on(opened("s1")),
@@ -367,13 +372,61 @@ const rows: ReadonlyArray<Row> = [
     path: ["shipping", "shipping", "shipping", "pr_open", "pr_open", "settled", "settled"],
   },
   {
+    name: "the agent writes the pull request before the commit",
+    protects: "nothing writes, runs, submits or ships while it writes; the words reach the PR",
+    steps: [
+      cmd(ship("s1"), "append", changed),
+      see(busy),
+      cmd(write, "refuse:locked", busy),
+      cmd(exec("e1"), "refuse:locked", busy),
+      cmd(serve, "go", busy),
+      cmd(submit("m1"), "refuse:locked", busy),
+      cmd(rerun("m1"), "refuse:locked", unconfigured),
+      cmd(ship("s2"), "refuse:locked", changed),
+      cmd(pull("p1"), "refuse:locked", changed),
+      cmd(Command.cases.pr.make({}), "refuse:locked", changed),
+      on(Event.cases.submitted.make({ operationId: "m1" }), busy),
+      on(Event.cases.exec_started.make({ exec: "e1", command: "npm test" }), busy),
+      on(worded("s1"), busy),
+      on(described("s1"), changed),
+      cmd(write, "wait", changed),
+      on(committed("s1"), changed),
+      on(opened("s1")),
+      cmd(ship("s1"), "duplicate"),
+    ],
+    path: [...Array.from({ length: 16 }, () => "shipping"), "pr_open", "pr_open"],
+  },
+  {
+    name: "stop while the agent writes the pull request",
+    protects: "nothing was committed or pushed, and a new ship may start",
+    steps: [
+      cmd(ship("s1"), "append", changed),
+      on(Event.cases.ship_failed.make({ key: "s1", reason: "interrupted" }), changed),
+      on(worded("s1"), changed),
+      on(described("s1"), changed),
+      cmd(ship("s2"), "append", changed),
+    ],
+    path: ["shipping", "error", "error", "error", "shipping"],
+  },
+  {
+    name: "redeploy while the agent writes the pull request",
+    protects: "the turn resumes, and the pull request is written once",
+    steps: [
+      cmd(ship("s1"), "append", changed),
+      on(Event.cases.woke.make({ busy: true }), busy),
+      on(Event.cases.recovered.make({}), busy),
+      on(described("s1"), changed),
+    ],
+    path: ["shipping", "resuming", "shipping", "shipping"],
+  },
+  {
     name: "push rejected by the proxy",
     protects: "I5: failure is recorded, a new ship may start",
     steps: [
-      cmd(ship("s1"), "append", changed),
+      cmd(ship("s1"), "append", edited),
       on(committed("s1"), changed),
       on(Event.cases.ship_failed.make({ key: "s1", reason: "refused" }), changed),
-      cmd(ship("s2"), "append", changed),
+      cmd(ship("s2"), "append", edited),
     ],
     path: ["shipping", "shipping", "error", "shipping"],
   },
@@ -391,7 +444,7 @@ const rows: ReadonlyArray<Row> = [
       cmd(ship("s1"), "refuse:busy", changed),
       cmd(pull("p1"), "refuse:busy", changed),
       on(turnEnded("m1"), changed),
-      cmd(ship("s1"), "append", changed),
+      cmd(ship("s1"), "append", edited),
     ],
     path: ["running_turn", "running_turn", "running_turn", "settled", "shipping"],
   },
@@ -404,7 +457,7 @@ const rows: ReadonlyArray<Row> = [
       on(drained("m0"), changed),
       cmd(ship("s1"), "refuse:busy", changed),
       on(turnEnded("m0"), changed),
-      cmd(ship("s1"), "append", changed),
+      cmd(ship("s1"), "append", edited),
     ],
     path: ["cloning", "running_turn", "running_turn", "running_turn", "settled", "shipping"],
   },
@@ -414,11 +467,11 @@ const rows: ReadonlyArray<Row> = [
     steps: [
       cmd(ship("s1"), "refuse:no_changes"),
       cmd(ship("s1"), "refuse:no_changes", answered),
-      cmd(ship("s1"), "append", unshipped),
+      cmd(ship("s1"), "append", { ...idle, ahead: true }),
       on(committed("s1"), unshipped),
       on(opened("s1"), answered),
       cmd(ship("s2"), "refuse:no_changes", answered),
-      cmd(ship("s2"), "append", changed),
+      cmd(ship("s2"), "append", edited),
       on(committed("s2"), answered),
       on(opened("s2"), answered),
       cmd(pull("p1"), "append", answered),
@@ -440,7 +493,7 @@ const rows: ReadonlyArray<Row> = [
     name: "submit while ship pushes",
     protects: "the composer is disabled while shipping; a resumed run's writes still go",
     steps: [
-      cmd(ship("s1"), "append", changed),
+      cmd(ship("s1"), "append", edited),
       cmd(submit("m2"), "refuse:locked", changed),
       on(committed("s1"), changed),
       cmd(submit("m2"), "refuse:locked", changed),
@@ -554,7 +607,7 @@ const rows: ReadonlyArray<Row> = [
     name: "exec while ship commits",
     protects: "I2: the commit is an exclusive holder",
     steps: [
-      cmd(ship("s1"), "append", changed),
+      cmd(ship("s1"), "append", edited),
       cmd(exec("x"), "wait", changed),
       on(committed("s1"), changed),
       cmd(exec("x"), "append", busy),
@@ -565,7 +618,7 @@ const rows: ReadonlyArray<Row> = [
     name: "redeploy during the ship commit",
     protects: "I2: the commit job reruns on wake, before reconcile, and the ship goes on",
     steps: [
-      cmd(ship("s1"), "append", changed),
+      cmd(ship("s1"), "append", edited),
       on(woke(false), changed),
       on(committed("s1"), changed),
       on(recovered, changed),
@@ -577,7 +630,7 @@ const rows: ReadonlyArray<Row> = [
     name: "redeploy while ship pushes",
     protects: "a lock-free push is still owed after a restart",
     steps: [
-      cmd(ship("s1"), "append", changed),
+      cmd(ship("s1"), "append", edited),
       on(committed("s1"), changed),
       on(woke(false)),
       on(recovered),
@@ -599,7 +652,7 @@ const rows: ReadonlyArray<Row> = [
     name: "pull while ship pushes",
     protects: "I6: the cloud finishes its ship first",
     steps: [
-      cmd(ship("s1"), "append", changed),
+      cmd(ship("s1"), "append", edited),
       on(committed("s1")),
       cmd(pull("p1"), "refuse:locked"),
     ],
@@ -663,6 +716,26 @@ describe("session scenarios", () => {
     expect(Phase.guards.ready(state.phase) && state.phase.base).toBe("h9");
   });
 
+  it("a ship carries the words it was given to the commit and the push", () => {
+    const written = [asked("s1", "digest"), worded("s1"), described("s1")].reduce(
+      fold,
+      play(ready, [cmd(ship("s1"), "append", changed)]).state,
+    );
+
+    const draft = { words, was: "digest" };
+
+    expect(Phase.guards.ready(written.phase) && written.phase.lock).toEqual(
+      Lock.cases.commit.make({ ship: "s1", ...draft }),
+    );
+    expect(owed(written)).toEqual(["commit"]);
+
+    const { phase } = fold(written, committed("s1"));
+
+    expect(Phase.guards.ready(phase) && phase.ship).toEqual(
+      Ship.cases.pushing.make({ ship: "s1", head: "h2", ...draft }),
+    );
+  });
+
   it("a pull moves the base to the pushed head and names the machine", () => {
     const { state, uis } = play(ready, pullDown("p1", changed));
 
@@ -674,7 +747,7 @@ describe("session scenarios", () => {
     const { uis } = play(ready, [
       cmd(exec("x"), "append", busy),
       on(ended("x", "pulled")),
-      cmd(ship("s1"), "append", changed),
+      cmd(ship("s1"), "append", edited),
       on(committed("s1")),
       on(opened("s1")),
       see(unconfigured),
@@ -717,7 +790,7 @@ describe("session scenarios", () => {
       see(answered),
       see(changed),
       see(unshipped),
-      cmd(ship("s1"), "append", changed),
+      cmd(ship("s1"), "append", edited),
       on(committed("s1"), changed),
       on(opened("s1"), answered),
       see(changed),
@@ -731,7 +804,7 @@ describe("session scenarios", () => {
     ]).uis;
 
     const failedShip = play(ready, [
-      cmd(ship("s1"), "append", changed),
+      cmd(ship("s1"), "append", edited),
       on(Event.cases.ship_failed.make({ key: "s1", reason: "refused" }), changed),
     ]).uis;
 
@@ -759,7 +832,7 @@ describe("session scenarios", () => {
       cmd(link("l1"), "duplicate", answered),
       cmd(link("l2"), "duplicate", answered),
       cmd(prAction, "go", answered),
-      cmd(ship("s1"), "append", changed),
+      cmd(ship("s1"), "append", edited),
       cmd(link("l3", 35), "refuse:locked", changed),
       cmd(prAction, "refuse:locked", changed),
     ]);
@@ -772,7 +845,7 @@ describe("session scenarios", () => {
   });
 
   it("reruns a commit found locked on wake before it reconciles", () => {
-    const woken = play(ready, [cmd(ship("s1"), "append", changed), on(woke(false), changed)]).state;
+    const woken = play(ready, [cmd(ship("s1"), "append", edited), on(woke(false), changed)]).state;
     const recommitted = fold(woken, committed("s1"));
 
     expect(owed(woken)[0]).toBe("commit");
@@ -864,7 +937,8 @@ describe("session scenarios", () => {
 
 describe("out-of-phase events change nothing", () => {
   const locked = fold(ready, Event.cases.exec_started.make({ exec: "x", command: "npm test" }));
-  const committing = play(ready, [cmd(ship("s1"), "append", changed)]).state;
+  const committing = play(ready, [cmd(ship("s1"), "append", edited)]).state;
+  const writing = play(ready, [cmd(ship("s1"), "append", changed)]).state;
   const pulling = play(ready, [cmd(pull("p1"), "append")]).state;
   const pulled = play(ready, pullDown("p1")).state;
   const importing = play(pulled, [cmd(push("u1", "p1", "a"), "append")]).state;
@@ -898,6 +972,20 @@ describe("out-of-phase events change nothing", () => {
     ["exec_settling for another exec", locked, Event.cases.exec_settling.make({ exec: "y" })],
     ["exec_settling with no lock", ready, Event.cases.exec_settling.make({ exec: "x" })],
     ["ship_started while locked", locked, Event.cases.ship_started.make({ key: "s" })],
+    ["ship_started while writing", writing, Event.cases.ship_started.make({ key: "s3" })],
+    ["submitted while writing", writing, Event.cases.submitted.make({ operationId: "m1" })],
+    [
+      "exec_started while writing",
+      writing,
+      Event.cases.exec_started.make({ exec: "x", command: "ls" }),
+    ],
+    ["fork_started while writing", writing, Event.cases.fork_started.make({ fork: "f1" })],
+    ["ship_committed while writing", writing, committed("s1")],
+    ["ship_worded for another ship", writing, worded("s2")],
+    ["ship_described for another ship", writing, described("s2")],
+    ["ship_worded after the writing ended", committing, worded("s1")],
+    ["ship_described after the writing ended", committing, described("s1")],
+    ["ship_asked twice", fold(writing, asked("s1", "a")), asked("s1", "b")],
     ["ship_committed for another ship", committing, committed("s2")],
     ["ship_opened before commit", committing, opened("s1")],
     ["ship_opened for a pull", pullPushing, opened("p1")],
@@ -1002,8 +1090,15 @@ const host: ReadonlyArray<Step> = [
   cmd(restart, ""),
   on(ended("x", "pulled")),
   on(ended("y", "lost")),
-  cmd(ship("s1"), ""),
-  cmd(ship("s2"), ""),
+  cmd(ship("s1"), "", changed),
+  cmd(ship("s1"), "", edited),
+  cmd(ship("s2"), "", changed),
+  cmd(ship("s2"), "", unshipped),
+  on(asked("s1", "a")),
+  on(worded("s1")),
+  on(worded("s2")),
+  on(described("s1")),
+  on(described("s2")),
   on(committed("s1")),
   on(committed("s2")),
   on(opened("s1")),
@@ -1085,6 +1180,7 @@ const settled = (state: State) =>
       !phase.recovering &&
       !Lock.guards.exec(phase.lock) &&
       !Lock.guards.commit(phase.lock) &&
+      !Ship.guards.writing(phase.ship) &&
       !Ship.guards.pushing(phase.ship),
   });
 
@@ -1143,10 +1239,18 @@ const check = (state: State, observed: Observed) => {
 
   if (
     Phase.guards.ready(state.phase) &&
-    (Lock.guards.commit(state.phase.lock) || Ship.guards.pushing(state.phase.ship))
+    (Lock.guards.commit(state.phase.lock) ||
+      Ship.guards.writing(state.phase.ship) ||
+      Ship.guards.pushing(state.phase.ship))
   ) {
     expect(label(decide(state, observed, submit("m9")))).toBe("refuse:locked");
     expect(label(decide(state, idle, pull("p9")))).toBe(blockedPull(state.phase));
+  }
+
+  if (Phase.guards.ready(state.phase) && Ship.guards.writing(state.phase.ship)) {
+    expect(label(decide(state, observed, write))).toBe("refuse:locked");
+    expect(label(decide(state, observed, exec("z")))).toBe("refuse:locked");
+    expect(label(decide(state, idle, fork("f9")))).toBe(blockedPull(state.phase));
   }
 
   if (Phase.guards.ready(state.phase) && state.phase.prompt !== undefined) {
@@ -1239,6 +1343,8 @@ it("the generated sequences reach every phase, lock, ship and pull placement", (
     "ready/fork/idle/live",
     "ready/fork/idle/recovering",
     "ready/commit/idle/live",
+    "ready/free/writing/live",
+    "ready/free/writing/recovering",
     "ready/free/pushing/live",
     "ready/free/failed/live",
     "ready/exec/idle/recovering",

@@ -2370,6 +2370,14 @@ kbd {
   background: var(--surface);
 }
 
+.ship-turn {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--muted);
+  font-size: 13px;
+}
+
 .parent-head {
   min-width: 0;
   max-width: 100%;

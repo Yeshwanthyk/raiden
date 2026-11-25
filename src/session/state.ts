@@ -3,6 +3,10 @@ import { FILE, MAX_FILES } from "../files/media.ts";
 
 const Key = Schema.String;
 
+export const Words = Schema.Struct({ title: Schema.String, body: Schema.String });
+
+const Draft = { words: Schema.optional(Words), was: Schema.optional(Schema.String) };
+
 export const Lock = Schema.TaggedUnion({
   free: {},
   exec: {
@@ -10,7 +14,7 @@ export const Lock = Schema.TaggedUnion({
     command: Schema.String,
     settles: Schema.optionalKey(Schema.Number),
   },
-  commit: { ship: Key, machine: Schema.optional(Schema.String) },
+  commit: { ship: Key, machine: Schema.optional(Schema.String), ...Draft },
   fork: { fork: Schema.String },
 });
 
@@ -25,7 +29,13 @@ export const ShipFailure = Schema.Literals([
 
 export const Ship = Schema.TaggedUnion({
   idle: {},
-  pushing: { ship: Key, head: Schema.String, machine: Schema.optional(Schema.String) },
+  writing: { ship: Key, ...Draft },
+  pushing: {
+    ship: Key,
+    head: Schema.String,
+    machine: Schema.optional(Schema.String),
+    ...Draft,
+  },
   failed: { ship: Key, reason: ShipFailure },
 });
 
@@ -106,7 +116,14 @@ export const Event = Schema.TaggedUnion({
   exec_started: { exec: Schema.String, command: Schema.String },
   exec_settling: { exec: Schema.String },
   exec_ended: { exec: Schema.String, outcome: ExecOutcome },
-  ship_started: { key: Key, machine: Schema.optional(Schema.String) },
+  ship_started: {
+    key: Key,
+    machine: Schema.optional(Schema.String),
+    describe: Schema.optionalKey(Schema.Boolean),
+  },
+  ship_asked: { key: Key, was: Schema.String },
+  ship_worded: { key: Key, ...Words.fields },
+  ship_described: { key: Key },
   ship_committed: { key: Key, head: Schema.String },
   ship_opened: { key: Key, pr: Pr },
   ship_failed: { key: Key, reason: ShipFailure },
@@ -200,6 +217,7 @@ export const Job = Schema.Literals([
   "commit",
   "push",
   "reconcile",
+  "describe",
   "import",
   "purge",
 ]);
