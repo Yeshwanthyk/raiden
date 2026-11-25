@@ -9,7 +9,9 @@ const START_TIMEOUT_MS = 30_000;
 const waitReady = async (port: Fetcher, deadline: number) => {
   while (Date.now() < deadline) {
     try {
-      const answer = await port.fetch(CLAUDE_HEALTH);
+      const answer = await port.fetch(CLAUDE_HEALTH, {
+        signal: AbortSignal.timeout(deadline - Date.now()),
+      });
 
       if (answer.ok) {
         return;

@@ -12,6 +12,11 @@ export const CLAUDE_HEALTH = "http://claude/health";
 
 export const CLAUDE_BILLING = "Claude Code billing:";
 
+export const CLAUDE_SILENCE_MS = 90_000;
+
+export const silent = (source: string, silenceMs: number) =>
+  `${source} went silent: nothing arrived for ${Math.round(silenceMs / 1000)} seconds, so raiden stopped this request. Retry, or switch models.`;
+
 export const CLAUDE_MODELS = Object.values(ANTHROPIC_MODELS).map(
   ({ compat: _compat, ...model }) => ({
     ...model,
@@ -192,6 +197,12 @@ export const ClaudeEvent = Schema.Union([
 ]);
 
 export type ClaudeEvent = typeof ClaudeEvent.Type;
+
+export const ClaudeAlive = Schema.Struct({ type: Schema.Literal("alive") });
+
+export const ClaudeLine = Schema.Union([ClaudeEvent, ClaudeAlive]);
+
+export type ClaudeLine = typeof ClaudeLine.Type;
 
 export const wireOf = (event: AssistantMessageEvent) => {
   if (event.type === "done" || event.type === "error") {
