@@ -412,9 +412,10 @@ export const NewSession = ({
           id === session
             ? attachments.files
             : await Promise.all(
-                attachments.held.map(
-                  async ({ blob, name }) =>
-                    (await upload({ ...PAGE, session: id }, blob, name)).file,
+                attachments.held.flatMap(({ blob, name }) =>
+                  blob === undefined
+                    ? []
+                    : [(async () => (await upload({ ...PAGE, session: id }, blob, name)).file)()],
                 ),
               ),
       };

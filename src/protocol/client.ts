@@ -40,7 +40,7 @@ import {
   SessionDebug,
   Uploaded,
 } from "./session.ts";
-import type { AttachRequest, PrAction } from "./session.ts";
+import type { AttachRequest, PrAction, QueueChange } from "./session.ts";
 
 export type Origin = {
   readonly base: string;
@@ -236,6 +236,13 @@ export const interrupt = async (endpoint: Endpoint) =>
     await call(endpoint, sessionUrl(endpoint, "interrupt"), "POST", "{}"),
     okOf,
     "Interrupt",
+  );
+
+export const changeQueue = async (endpoint: Endpoint, change: QueueChange) =>
+  answered(
+    await call(endpoint, sessionUrl(endpoint, "queue"), "POST", JSON.stringify(change)),
+    okOf,
+    "The queue",
   );
 
 export const settle = async (endpoint: Endpoint, settled: boolean) =>

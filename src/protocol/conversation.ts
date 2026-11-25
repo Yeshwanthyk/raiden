@@ -52,9 +52,23 @@ const Live = Schema.Struct({
   ),
 });
 
+const Waiting = Schema.Struct({
+  id: Schema.Number,
+  mode: Schema.Literals(["steer", "followUp"]),
+  content: Content,
+  entry: Schema.optional(Schema.Struct({ kind: Schema.String })),
+});
+
+const Inbox = Schema.Struct({
+  items: Schema.Array(Schema.Union([Waiting, Schema.Struct({ mode: Schema.Literal("write") })])),
+});
+
 const Conversation = Schema.Struct({
   entries: Schema.Array(Entry),
-  docs: Schema.Struct({ "pi.live": Schema.optional(Live) }),
+  docs: Schema.Struct({
+    "pi.live": Schema.optional(Live),
+    "pi.inbox": Schema.optional(Inbox),
+  }),
 });
 
 const entryOf = Schema.decodeUnknownOption(Entry);
@@ -122,6 +136,14 @@ export type Line = {
   readonly tool?: Tool;
   readonly files: ReadonlyArray<Tile>;
   readonly at?: number | undefined;
+};
+
+export type Queued = {
+  readonly id: number;
+  readonly mode: "steer" | "followUp";
+  readonly text: string;
+  readonly origin: "parent" | "child" | "ship" | "user";
+  readonly files: ReadonlyArray<Tile>;
 };
 
 type Result = typeof Message.Type;
@@ -350,6 +372,29 @@ export const linesIn = (entries: ReadonlyArray<Stored>) => {
   return read.flatMap((entry) => linesOf(entry, results, new Map())) satisfies ReadonlyArray<Line>;
 };
 
+const queuedOf = ({ id, mode, content, entry }: typeof Waiting.Type) => {
+  const { origin, text, tiles } = readUser(textOf(content));
+
+  return {
+    id,
+    mode,
+    text,
+    origin: entry === undefined ? origin : "child",
+    files: tiles,
+  } satisfies Queued;
+};
+
+const queueOf = (inbox: typeof Inbox.Type | undefined) => {
+  const waiting = (inbox?.items ?? []).flatMap((item) =>
+    item.mode === "write" ? [] : [queuedOf(item)],
+  );
+
+  return [
+    ...waiting.filter(({ mode }) => mode === "steer"),
+    ...waiting.filter(({ mode }) => mode === "followUp"),
+  ] satisfies ReadonlyArray<Queued>;
+};
+
 export const transcript = (view: View | ConversationWatch["value"]) =>
   Option.map(conversationOf(view), (conversation) => {
     const live = conversation.docs["pi.live"];
@@ -366,6 +411,7 @@ export const transcript = (view: View | ConversationWatch["value"]) =>
 
     return {
       lines,
+      queued: queueOf(conversation.docs["pi.inbox"]),
       streaming: textOf(live?.generation?.message?.content ?? []),
       busy: live?.run !== undefined,
       failure: failure === undefined ? undefined : (failure.detail ?? failure.reason),
