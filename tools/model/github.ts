@@ -1,5 +1,6 @@
 import { Option, Schema } from "effect";
 import type { PullNode } from "../../src/github/pull.ts";
+import { refsOf } from "../sandbox/origin.ts";
 
 export const CONTROL_HOST = "github.raiden.test";
 
@@ -11,6 +12,7 @@ const decoder = new TextDecoder("latin1");
 
 const Staged = Schema.Struct({
   hold: Schema.optionalKey(Schema.Literals(["create", "status"])),
+  failPushes: Schema.optionalKey(Schema.Number),
   open: Schema.optionalKey(Schema.Struct({ branch: Schema.String, head: Schema.String })),
   node: Schema.optionalKey(
     Schema.Struct({
@@ -59,6 +61,7 @@ type Repo = {
   readonly pulls: Map<number, PullNode>;
   readonly calls: Array<string>;
   hold: Staged["hold"];
+  failPushes: number;
   release: () => void;
 };
 
@@ -76,6 +79,7 @@ const repoOf = (name: string) => {
     pulls: new Map(),
     calls: [],
     hold: undefined,
+    failPushes: 0,
     release: () => undefined,
   };
 
@@ -185,6 +189,7 @@ const control = (name: string, method: string, text: string) => {
     const staged = Option.getOrThrow(stagedOf(text));
 
     repo.hold = staged.hold;
+    repo.failPushes = staged.failPushes ?? 0;
 
     if (staged.hold === undefined) {
       repo.release();
@@ -219,49 +224,36 @@ const control = (name: string, method: string, text: string) => {
   });
 };
 
-const pkt = (line: string) => `${(line.length + 4).toString(16).padStart(4, "0")}${line}`;
+export const pushes = {
+  fails: (name: string) => {
+    const repo = repoOf(name);
 
-const advertised = ({ refs }: Repo) => {
-  const lines =
-    refs.size === 0
-      ? [[ZERO, "capabilities^{}"] as const]
-      : [...refs].map(([ref, oid]) => [oid, ref] as const);
-
-  return [
-    pkt("# service=git-receive-pack\n"),
-    "0000",
-    ...lines.map(([oid, ref], index) =>
-      pkt(`${oid} ${ref}${index === 0 ? "\0report-status agent=scripted" : ""}\n`),
-    ),
-    "0000",
-  ].join("");
-};
-
-const COMMAND = /^[0-9a-f]{40} (?<oid>[0-9a-f]{40}) (?<ref>[^\0\n]+)/u;
-
-const received = (repo: Repo, body: ArrayBuffer) => {
-  const { oid = ZERO, ref = "" } = COMMAND.exec(decoder.decode(body).slice(4))?.groups ?? {};
-
-  repo.refs.set(ref, oid);
-  repo.calls.push(`push ${ref}`);
-
-  for (const [number, pull] of repo.pulls) {
-    if (!pull.merged && ref === `refs/heads/${pull.headRefName}`) {
-      repo.pulls.set(number, { ...pull, headRefOid: oid });
+    if (repo.failPushes === 0) {
+      return false;
     }
-  }
 
-  return new Response(`${pkt(`\u0001${pkt("unpack ok\n")}${pkt(`ok ${ref}\n`)}0000`)}0000`, {
-    headers: { "content-type": "application/x-git-receive-pack-result" },
-  });
+    repo.failPushes -= 1;
+    repo.calls.push("push failed");
+
+    return true;
+  },
+  landed: (name: string) => {
+    const repo = repoOf(name);
+
+    for (const { ref, oid } of refsOf(name)) {
+      if (ref.startsWith("refs/heads/raiden/") && repo.refs.get(ref) !== oid) {
+        repo.refs.set(ref, oid);
+        repo.calls.push(`push ${ref}`);
+
+        for (const [number, pull] of repo.pulls) {
+          if (!pull.merged && ref === `refs/heads/${pull.headRefName}`) {
+            repo.pulls.set(number, { ...pull, headRefOid: oid });
+          }
+        }
+      }
+    }
+  },
 };
-
-const git = (name: string, route: string, body: ArrayBuffer) =>
-  route === "info/refs"
-    ? new Response(advertised(repoOf(name)), {
-        headers: { "content-type": "application/x-git-receive-pack-advertisement" },
-      })
-    : received(repoOf(name), body);
 
 const rest = ({ number, url, headRefOid, title, body }: PullNode) => ({
   number,
@@ -369,8 +361,6 @@ const status = async (text: string) => {
 
 type Call = { readonly url: string; readonly method: string; readonly body: ArrayBuffer };
 
-const GIT = /^\/(?<name>scripted\/[^/]+?)\.git\/(?<route>info\/refs|git-receive-pack)$/u;
-
 const PULLS = /^\/repos\/(?<name>scripted\/[^/]+)\/pulls(?<route>.*)$/u;
 
 export const github = async ({ url: from, method, body }: Call) => {
@@ -382,12 +372,7 @@ export const github = async ({ url: from, method, body }: Call) => {
     return control(url.pathname.slice(1), method, text);
   }
 
-  const { name = "", route = "" } =
-    (url.host === "github.com" ? GIT : PULLS).exec(url.pathname)?.groups ?? {};
-
-  if (url.host === "github.com" && name !== "") {
-    return git(name, route, body);
-  }
+  const { name = "", route = "" } = PULLS.exec(url.pathname)?.groups ?? {};
 
   if (url.host !== "api.github.com") {
     return undefined;

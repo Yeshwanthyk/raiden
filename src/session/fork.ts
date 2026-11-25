@@ -1,4 +1,3 @@
-import type { Workspace } from "@cloudflare/computer";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type {
   ContextEdit,
@@ -10,62 +9,8 @@ import type {
   EntryRecord,
   Tx,
 } from "@earendil-works/pi-durable";
-import { ROOT, unkept } from "./root.ts";
 
 const PAGE = 500;
-
-const PERMISSIONS = 0o777;
-
-type Dirent = {
-  readonly name: string;
-  readonly isFile: boolean;
-  readonly isDirectory: boolean;
-  readonly isSymbolicLink: boolean;
-};
-
-export type Source = {
-  readonly readdir: (path: string) => Promise<ReadonlyArray<Dirent>>;
-  readonly lstat: (path: string) => Promise<{ readonly mode: number }>;
-  readonly readlink: (path: string) => Promise<string>;
-  readonly readFile: (
-    path: string,
-    options: { readonly byteOffset?: number },
-  ) => Promise<string | ReadableStream<Uint8Array>>;
-};
-
-type Target = Pick<Workspace["fs"], "mkdir" | "rm" | "symlink" | "writeFile">;
-
-export const copyTree = async (source: Source, target: Target) => {
-  await target.rm(ROOT, { recursive: true, force: true });
-  await target.mkdir(ROOT, { recursive: true });
-
-  const pending = [ROOT];
-
-  let copied = 0;
-
-  for (let dir = pending.pop(); dir !== undefined; dir = pending.pop()) {
-    for (const entry of await source.readdir(dir)) {
-      const path = `${dir}/${entry.name}`;
-
-      if (entry.isSymbolicLink) {
-        await target.symlink(await source.readlink(path), path);
-        copied += 1;
-      } else if (entry.isDirectory && !unkept(entry.name)) {
-        await target.mkdir(path, { recursive: true });
-        pending.push(path);
-      } else if (entry.isFile) {
-        const { mode } = await source.lstat(path);
-
-        await target.writeFile(path, await source.readFile(path, { byteOffset: 0 }), {
-          mode: mode & PERMISSIONS,
-        });
-        copied += 1;
-      }
-    }
-  }
-
-  return copied;
-};
 
 export const readEntries = async (conversation: Conversation, at?: number) => {
   const entries: Array<EntryRecord> = [];

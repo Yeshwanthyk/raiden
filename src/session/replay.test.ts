@@ -55,7 +55,7 @@ const snapshot = async (state: DurableObjectState) => {
 };
 
 const call = async (state: DurableObjectState, name: string, args: Args) => {
-  const { execute } = piTools(workspaceOf(state));
+  const { execute } = piTools(workspaceOf(state).fs);
 
   await execute({ id: `call-${name}`, name, arguments: args });
 
@@ -170,7 +170,7 @@ describe("I1 stand-in: replay-safe marks match idempotence, with no mid-call cra
   it("marks safe exactly the tools where running twice across an eviction equals running once", async () => {
     const marked = await runInDurableObject(env.Session.getByName("replay-registry"), (_, state) =>
       Object.fromEntries(
-        createWorkspaceTools(workspaceOf(state), () => true).map((tool) => [
+        createWorkspaceTools(workspaceOf(state).fs, () => true).map((tool) => [
           tool.name,
           tool.replay === "safe",
         ]),

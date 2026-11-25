@@ -1,6 +1,10 @@
 import { cloudflareTest } from "@cloudflare/vitest-plugin";
 import { defineConfig } from "vitest/config";
+import { pushes } from "./tools/model/github.ts";
 import { scripted } from "./tools/model/scripted.ts";
+import { sandboxes } from "./tools/sandbox/host.ts";
+
+const sandbox = sandboxes(pushes);
 
 const OWNER = "owner@raiden.test";
 
@@ -24,16 +28,23 @@ export default defineConfig({
       {
         plugins: [
           cloudflareTest({
+            main: "./tools/sandbox/worker.ts",
             remoteBindings: false,
             wrangler: { configPath: "./wrangler.jsonc" },
             miniflare: {
-              outboundService: async (request) =>
-                scripted({
-                  url: request.url,
-                  method: request.method,
-                  headers: request.headers,
-                  body: await request.arrayBuffer(),
-                }),
+              outboundService: async (request) => {
+                const body = await request.arrayBuffer();
+
+                return (
+                  (await sandbox(new URL(request.url), body)) ??
+                  scripted({
+                    url: request.url,
+                    method: request.method,
+                    headers: request.headers,
+                    body,
+                  })
+                );
+              },
               bindings: {
                 RAIDEN_DEV: "1",
                 RAIDEN_DEV_EMAIL: OWNER,

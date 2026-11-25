@@ -2,6 +2,7 @@ import { evictDurableObject, runInDurableObject, SELF } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { Option, Schema } from "effect";
 import { describe, expect, it, vi } from "vitest";
+import { inCheckout, seedCheckout } from "../../tools/sandbox/seed.ts";
 import { OWNER } from "../home/object.ts";
 import { decodeFrame } from "../protocol/client.ts";
 import { OWNER_TAG, PARENT_TAG, transcript } from "../protocol/conversation.ts";
@@ -9,7 +10,7 @@ import { LiveFrame } from "../protocol/session.ts";
 import { Event, Ui } from "./state.ts";
 import type { Prompt } from "./state.ts";
 import { ChildDiff } from "./subagents.ts";
-import { openWorkspace, ROOT } from "./workspace.ts";
+import { ROOT } from "./root.ts";
 
 const ORIGIN = "https://raiden.test";
 
@@ -21,28 +22,8 @@ const HEAD = "0".repeat(40);
 
 type Asked = typeof Prompt.Type;
 
-const tree = async (session: string) =>
-  runInDurableObject(env.Session.getByName(session), async (_, state) => {
-    const workspace = openWorkspace(state.storage, fetch);
-
-    await workspace.fs.mkdir(ROOT, { recursive: true });
-    await workspace.git.init({ dir: ROOT, defaultBranch: "main" });
-    await workspace.fs.writeFile(`${ROOT}/README.md`, "seeded\n");
-    await workspace.git.add({ dir: ROOT, paths: ["README.md"] });
-
-    const made = await workspace.git.commit({
-      dir: ROOT,
-      message: "seed",
-      author: { name: "seed", email: "seed@example.com" },
-    });
-
-    return made.oid;
-  });
-
 const edit = async (session: string, file: string, text: string) =>
-  runInDurableObject(env.Session.getByName(session), async (_, state) =>
-    openWorkspace(state.storage, fetch).fs.writeFile(`${ROOT}/${file}`, text),
-  );
+  inCheckout(session, async ({ write }) => write(`${ROOT}/${file}`, text));
 
 const seed = async (session: string, parent: string | null = null, prompt?: Asked, head = HEAD) => {
   const stub = env.Session.getByName(session);
@@ -377,7 +358,7 @@ describe("reading a child", () => {
     await seed("read-top");
     await seed("read-a", "read-top");
     await seed("read-other");
-    await seed("read-child", "read-a", undefined, await tree("read-child"));
+    await seed("read-child", "read-a", undefined, await seedCheckout("read-child"));
     await edit("read-child", "README.md", "changed\n");
 
     const parent = env.Session.getByName("read-a");
@@ -411,7 +392,7 @@ describe("reading a child", () => {
   it("names the same changes by the same rev, and new ones by another", async () => {
     await seed("rev-a");
 
-    const base = await tree("rev-child");
+    const base = await seedCheckout("rev-child");
 
     await seed("rev-child", "rev-a", undefined, base);
 

@@ -10,7 +10,9 @@ import { DEFAULT_SOURCE } from "../protocol/skills.ts";
 import type { Fetch } from "../providers/chatgpt.ts";
 import { createSkillSections, loadSkill, SKILLS_DIR } from "./skills.ts";
 import type { SkillHost } from "./skills.ts";
-import { openWorkspace, ROOT } from "./workspace.ts";
+import { ROOT } from "./root.ts";
+import { inCheckout, seedCheckout } from "../../tools/sandbox/seed.ts";
+import type { Opened } from "../../tools/sandbox/seed.ts";
 
 const ORIGIN = "https://raiden.test";
 
@@ -69,11 +71,12 @@ const synced = async () => {
   return sent;
 };
 
-const hostOf = (state: DurableObjectState, writable = true) =>
+const hostOf = ({ checkout, files }: Opened, writable = true) =>
   ({
     context: async () => home().promptContext(),
     bundle: async (key) => env.FILES.get(key).then(async (object) => object?.text()),
-    workspace: openWorkspace(state.storage, fetch),
+    files,
+    agents: async () => checkout.saved()?.agents ?? undefined,
     writable: () => writable,
   }) satisfies SkillHost;
 
@@ -112,12 +115,10 @@ const put = async (text: string) =>
 describe("skill tool", () => {
   it("copies the skill's folder into the workspace and returns SKILL.md", async () => {
     await synced();
+    await seedCheckout("skills-tool");
 
-    await runInDurableObject(env.Session.getByName("skills-tool"), async (_, state) => {
-      const host = hostOf(state);
-
-      await host.workspace.fs.mkdir(`${ROOT}/.git`, { recursive: true });
-      await host.workspace.fs.writeFile(`${ROOT}/.git/HEAD`, "ref: refs/heads/main\n");
+    await inCheckout("skills-tool", async (opened) => {
+      const host = hostOf(opened);
 
       const result = await loadSkill(host, Option.some({ name: "hello" }));
 
@@ -126,35 +127,29 @@ describe("skill tool", () => {
 
       const dir = `${ROOT}/${SKILLS_DIR}/hello`;
 
-      expect(await host.workspace.fs.readFile(`${dir}/SKILL.md`, "utf8")).toBe(MANUAL);
-      expect(await host.workspace.fs.readFile(`${dir}/scripts/hello.sh`, "utf8")).toBe(
-        "echo hello\n",
-      );
-      expect((await host.workspace.fs.stat(`${dir}/scripts/hello.sh`))?.mode).toBe(0o755);
-      expect(await host.workspace.fs.readFile(`${ROOT}/.git/info/exclude`, "utf8")).toBe(
-        "/.raiden/\n",
-      );
+      expect(await opened.read(`${SKILLS_DIR}/hello/SKILL.md`)).toBe(MANUAL);
+      expect(await opened.run(`${dir}/scripts/hello.sh`)).toBe("hello");
 
+      await opened.write(`${dir}/left`, "from an earlier copy");
       await loadSkill(host, Option.some({ name: "hello" }));
 
-      expect(await host.workspace.fs.readFile(`${ROOT}/.git/info/exclude`, "utf8")).toBe(
-        "/.raiden/\n",
-      );
+      expect(await opened.run(`ls ${dir}`)).toBe("SKILL.md\nscripts");
+      expect(await opened.run(`git -C ${ROOT} status --porcelain`)).toBe("");
     });
   });
 
   it("names the skills it has when asked for one it lacks, and waits out a ship lock", async () => {
     await synced();
 
-    await runInDurableObject(env.Session.getByName("skills-missing"), async (_, state) => {
-      expect(await loadSkill(hostOf(state), Option.some({ name: "nope" }))).toMatchObject({
+    await inCheckout("skills-missing", async (opened) => {
+      expect(await loadSkill(hostOf(opened), Option.some({ name: "nope" }))).toMatchObject({
         isError: true,
         output: [{ text: "There is no skill named nope. Skills: hello, other." }],
       });
-      expect(await loadSkill(hostOf(state, false), Option.some({ name: "hello" }))).toMatchObject({
+      expect(await loadSkill(hostOf(opened, false), Option.some({ name: "hello" }))).toMatchObject({
         isError: true,
       });
-      expect(await loadSkill(hostOf(state), Option.none())).toMatchObject({ isError: true });
+      expect(await loadSkill(hostOf(opened), Option.none())).toMatchObject({ isError: true });
     });
   });
 });
@@ -163,12 +158,12 @@ describe("prompt sections", () => {
   it("puts the owner's instructions before the repo's AGENTS.md, then the skills", async () => {
     await synced();
     await put("OWNER-RULE: end every reply with BANANA.");
+    await seedCheckout("skills-order");
 
-    await runInDurableObject(env.Session.getByName("skills-order"), async (_, state) => {
-      const host = hostOf(state);
+    await inCheckout("skills-order", async (opened) => {
+      const host = hostOf(opened);
 
-      await host.workspace.fs.mkdir(ROOT, { recursive: true });
-      await host.workspace.fs.writeFile(`${ROOT}/AGENTS.md`, "REPO-RULE: use pnpm.\n");
+      await opened.write(`${ROOT}/AGENTS.md`, "REPO-RULE: use pnpm.\n");
 
       const sections = await render(host);
 
@@ -189,11 +184,11 @@ describe("prompt sections", () => {
   it("leaves a section out when there is nothing to say, and asks Home once per request", async () => {
     await put("");
 
-    await runInDurableObject(env.Session.getByName("skills-empty"), async (_, state) => {
+    await inCheckout("skills-empty", async (opened) => {
       let calls = 0;
 
       const counted = {
-        ...hostOf(state),
+        ...hostOf(opened),
         context: async () => {
           calls += 1;
 
@@ -214,9 +209,9 @@ describe("prompt sections", () => {
   });
 
   it("fails the Home sections when Home fails, so the harness keeps what was shown", async () => {
-    await runInDurableObject(env.Session.getByName("skills-down"), async (_, state) => {
+    await inCheckout("skills-down", async (opened) => {
       const failing = {
-        ...hostOf(state),
+        ...hostOf(opened),
         context: async () => {
           throw new Error("Home is down");
         },
@@ -237,6 +232,7 @@ describe("token isolation", () => {
     expect(sent).toContain(`Bearer ${CANARY}`);
 
     await put("Plain instructions.");
+    await seedCheckout("skills-canary");
 
     const context = JSON.stringify(await home().promptContext());
 
@@ -248,8 +244,8 @@ describe("token isolation", () => {
       expect(await (await env.FILES.get(object.key))?.text()).not.toContain(CANARY);
     }
 
-    await runInDurableObject(env.Session.getByName("skills-canary"), async (_, state) => {
-      const host = hostOf(state);
+    await inCheckout("skills-canary", async (opened, state) => {
+      const host = hostOf(opened);
 
       const sections = await render(host);
 
@@ -262,7 +258,7 @@ describe("token isolation", () => {
 
       expect(visible).toContain("hello");
       expect(visible).not.toContain(CANARY);
-      expect(dump(state)).toContain("echo hello");
+      expect(await opened.read(`${SKILLS_DIR}/hello/scripts/hello.sh`)).toBe("echo hello\n");
       expect(dump(state)).not.toContain(CANARY);
     });
   });

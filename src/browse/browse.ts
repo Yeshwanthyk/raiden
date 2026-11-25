@@ -892,7 +892,7 @@ export const createBrowseTool = (host: Browsing) => {
     name: "browse",
     description: [
       "Drive a real Chromium page and show the user what happened.",
-      "target opens a page: a full http(s) URL, or {port, path} for a dev server running in the container, which pushes the workspace first.",
+      "target opens a page: a full http(s) URL, or {port, path} for a dev server running in the container.",
       "Leave target out to keep working on the page the last browse call left open.",
       `actions run in order (up to ${MAX_ACTIONS}): click, fill, press, waitFor, scroll, viewport, and snapshot, which lists the page's accessible elements with refs such as e3 for later actions in this call or the next.`,
       "Refs last until the page navigates; an element can also be a CSS selector.",

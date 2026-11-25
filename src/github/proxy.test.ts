@@ -1,8 +1,9 @@
-import { runInDurableObject } from "cloudflare:test";
+import { evictDurableObject, runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
 import { OWNER } from "../home/object.ts";
-import { Ui } from "../session/state.ts";
+import { GIT_HOST } from "../session/root.ts";
+import { Event, Ui } from "../session/state.ts";
 import { branchOf, forwarded, onlyRef, openPull, wordsDigest } from "./proxy.ts";
 import type { Fetch } from "../providers/chatgpt.ts";
 
@@ -51,6 +52,29 @@ const seed = async (session: string, token: string | null) =>
       );
     }
   });
+
+const shipping = async (session: string) => {
+  const stub = env.Session.getByName(session);
+
+  const events = [
+    Event.cases.created.make({ repo: "acme/widget", branch: branchOf(session), key: "seed" }),
+    Event.cases.cloned.make({ head: ONE, defaultBranch: "main" }),
+    Event.cases.ship_started.make({ key: "ship-1" }),
+    Event.cases.ship_committed.make({ key: "ship-1", head: TWO }),
+  ];
+
+  await runInDurableObject(stub, (_, state) => {
+    for (const event of events) {
+      state.storage.sql.exec(
+        "INSERT INTO events (at, src, kind, op, data) VALUES (?, 'seed', ?, NULL, ?)",
+        Date.now(),
+        event._tag,
+        JSON.stringify(event),
+      );
+    }
+  });
+  await evictDurableObject(stub);
+};
 
 const vault = async () =>
   runInDurableObject(home(), (_, state) =>
@@ -212,12 +236,21 @@ describe("GithubProxy", () => {
     expect(elsewhere.status).toBe(404);
   });
 
-  it("lets the session's own push through to the token step", async () => {
+  it("lets the session's own push through to the token step only while it ships", async () => {
     const session = "proxy-own";
 
     await seed(session, null);
 
-    const pushed = await receive(session, "acme/widget", pushBody([[ONE, TWO, own(session)]]));
+    const push = async (host = "github.com") =>
+      through(session, `https://${host}/acme/widget.git/git-receive-pack`, {
+        method: "POST",
+        headers: { "content-type": "application/x-git-receive-pack-request" },
+        body: pushBody([[ONE, TWO, own(session)]]),
+      });
+
+    const early = await push();
+
+    await shipping(session);
 
     const listed = await through(
       session,
@@ -225,7 +258,12 @@ describe("GithubProxy", () => {
       { method: "GET" },
     );
 
-    expect(pushed.status).toBe(401);
+    expect(early).toStrictEqual({
+      status: 403,
+      text: "raiden pushes when the session ships; use the ship tool\n",
+    });
+    expect((await push()).status).toBe(401);
+    expect((await push(GIT_HOST)).status).toBe(401);
     expect(listed.status).toBe(401);
   });
 

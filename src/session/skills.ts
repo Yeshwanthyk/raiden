@@ -1,24 +1,21 @@
-import type { Workspace } from "@cloudflare/computer";
 import type { PromptSection, ToolRegistration } from "@earendil-works/pi-durable";
 import { Option, Result, Schema } from "effect";
 import { Base64 } from "effect/encoding";
 import { bundleKey } from "../home/skills.ts";
 import type { Live } from "../home/skills.ts";
 import { Bundle, INSTRUCTIONS_BYTES } from "../protocol/skills.ts";
+import type { Edit, Files } from "./files.ts";
 import { ROOT } from "./root.ts";
 
 export const SKILLS_DIR = ".raiden/skills";
-
-const EXCLUDE = `${ROOT}/.git/info/exclude`;
-
-const EXCLUDED = "/.raiden/";
 
 export type PromptContext = { readonly instructions: string; readonly skills: Live | null };
 
 export type SkillHost = {
   readonly context: () => Promise<PromptContext>;
   readonly bundle: (key: string) => Promise<string | undefined>;
-  readonly workspace: Workspace;
+  readonly files: Pick<Files, "land">;
+  readonly agents: () => Promise<string | undefined>;
   readonly writable: () => boolean;
 };
 
@@ -31,9 +28,6 @@ const argsOf = Schema.decodeUnknownOption(SkillArgs);
 const text = (value: string) => [{ type: "text", text: value }] as const;
 
 const failed = (value: string) => ({ output: [...text(value)], isError: true });
-
-const readText = async (workspace: Workspace, path: string) =>
-  workspace.fs.readFile(path, "utf8").catch(() => undefined);
 
 const clip = (value: string) => {
   const bytes = new TextEncoder().encode(value);
@@ -86,7 +80,7 @@ export const createSkillSections = (host: SkillHost) => {
   const repo = {
     key: "repo_instructions",
     render: async () => {
-      const found = await readText(host.workspace, `${ROOT}/AGENTS.md`);
+      const found = await host.agents();
 
       return found === undefined || found.trim() === ""
         ? undefined
@@ -95,24 +89,6 @@ export const createSkillSections = (host: SkillHost) => {
   } satisfies PromptSection;
 
   return [owner, repo, skills];
-};
-
-const ensureExcluded = async (workspace: Workspace) => {
-  if ((await readText(workspace, `${ROOT}/.git/HEAD`)) === undefined) {
-    return;
-  }
-
-  const current = (await readText(workspace, EXCLUDE)) ?? "";
-
-  if (current.split("\n").some((line) => line.trim() === EXCLUDED)) {
-    return;
-  }
-
-  await workspace.fs.mkdir(`${ROOT}/.git/info`, { recursive: true });
-  await workspace.fs.writeFile(
-    EXCLUDE,
-    `${current}${current === "" || current.endsWith("\n") ? "" : "\n"}${EXCLUDED}\n`,
-  );
 };
 
 const LOCKED = "The workspace is locked while a ship commits or a fork copies it.";
@@ -151,24 +127,28 @@ export const loadSkill = async (host: SkillHost, asked: Option.Option<typeof Ski
 
   const files = bundle.value.files.filter((file) => safePath(file.path));
 
-  await host.workspace.fs.rm(dir, { recursive: true, force: true });
+  const edits: Array<Edit> = [{ kind: "gone", path: `${SKILLS_DIR}/${name}` }];
+
+  let manual = "";
 
   for (const file of files) {
     const bytes = Base64.decode(file.data);
 
     if (Result.isSuccess(bytes)) {
-      const path = `${dir}/${file.path}`;
-
-      await host.workspace.fs.mkdir(path.slice(0, path.lastIndexOf("/")), { recursive: true });
-      await host.workspace.fs.writeFile(path, bytes.success, {
+      edits.push({
+        kind: "file",
+        path: `${SKILLS_DIR}/${name}/${file.path}`,
         mode: (file.mode & 0o111) === 0 ? 0o644 : 0o755,
+        bytes: bytes.success,
       });
+
+      if (file.path === "SKILL.md") {
+        manual = new TextDecoder().decode(bytes.success);
+      }
     }
   }
 
-  await ensureExcluded(host.workspace);
-
-  const manual = (await readText(host.workspace, `${dir}/SKILL.md`)) ?? "";
+  await host.files.land(edits);
 
   return {
     output: [

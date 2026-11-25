@@ -2258,6 +2258,11 @@ kbd {
   color: var(--danger);
 }
 
+.session-state[data-tone="error"] > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
 .session-state[data-state="waiting"] {
   flex-wrap: wrap;
 }

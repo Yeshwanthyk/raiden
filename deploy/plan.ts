@@ -18,8 +18,8 @@ const CONTAINERS = [
   {
     what: "sandbox",
     className: "Session",
-    off: "worker-shell",
-    without: 'no container: the token lacks "Containers: Edit", or the account has no Containers',
+    off: "off",
+    without: 'no sessions: the token lacks "Containers: Edit", or the account has no Containers',
   },
   {
     what: "claude",

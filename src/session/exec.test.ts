@@ -182,26 +182,15 @@ const world = (
     },
   };
 
-  const tools = createExecTools(lock.host, {
-    shell: {
-      description: "Shell.",
-      exec: async (command) => {
-        steps.push(`shell:${command}`);
-
-        const made = stream("shell");
-
-        made.exit(0);
-
-        return made.run;
-      },
-    },
-    container: Option.some({
+  const tools = createExecTools(
+    lock.host,
+    Option.some({
       description: "Container.",
       box,
       settle: 20,
       ready: options.ready ?? 20,
     }),
-  });
+  );
 
   const output: Array<string> = [];
 
@@ -365,7 +354,7 @@ describe("container tool", () => {
 });
 
 describe("lock while a container command runs", () => {
-  it("refuses file writes, the shell, ship, serve and preview, and frees them after release", async () => {
+  it("refuses file writes, ship, serve and preview, and frees them after release", async () => {
     const at = world();
 
     const running = at.sandbox.run({ command: "npm test" }, "e1", at.api, undefined);
@@ -375,10 +364,6 @@ describe("lock while a container command runs", () => {
     expect(at.lock.host.writable()).toBe(false);
     expect(Decision.guards.wait(at.asks(Command.cases.write.make({})))).toBe(true);
 
-    const shell = await at.tools.shell({ command: "echo hi > note" }, at.api, undefined);
-
-    expect(shell.isError).toBe(true);
-    expect(at.steps.some((step) => step.startsWith("shell:"))).toBe(false);
     expect(Decision.guards.append(at.asks(Command.cases.ship.make({ key: "ship" })))).toBe(false);
     expect(
       await at.lock.preview(

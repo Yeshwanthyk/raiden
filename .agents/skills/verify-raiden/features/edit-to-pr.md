@@ -1,7 +1,7 @@
 # Edit to PR
 
-A session is bound to one GitHub repo. Creating it clones the repo into the Session's Workspace
-through the Worker's `GithubProxy`, the agent edits files with the Workspace tools, the changes
+A session is bound to one GitHub repo. Creating it clones the repo in the session's container
+through the Worker's `GithubProxy`, the agent edits files with its tools, the changes
 panel shows `git diff`, and Ship commits, pushes `raiden/<session>` and opens a pull request.
 The GitHub token lives only in the Home vault; the proxy is the only code that reads it, and it
 lets a session push only to its own branch on its own repo.
@@ -24,7 +24,7 @@ lets a session push only to its own branch on its own repo.
   `main` SHA is the same after the run as before it.
 - R5 (I4): the token never appears in a socket frame the browser received, the live snapshot
   (the transcript), the session listing, the built bundle, or the run's evidence and dev log.
-- R6: a session whose repo can't be cloned lands in `clone_failed` with a Retry button; Retry
+- R6: a session whose repo can't be cloned lands in `clone_failed` with git's own reason and a Retry button; Retry
   clones again and lands in `clone_failed` again, never stuck on Cloning.
 - R7: a session made before repos were cloned (an old `verify/alpha-*` row with a transcript)
   is adopted on its next wake: it gets a `created` event for its repo, tries the clone, and
@@ -102,5 +102,6 @@ every incoming header; `openLog` skipping a row that does not decode; `Repo` tak
   proxy's I5 check is the only narrowing (`docs/decisions.md`).
 - Session state is the fold over the `events` table. A session never created (the ping session
   in steps 03 to 06) answers its own routes but refuses a submit with 409 until it is cloned.
-- R7 needs local state from before repos were cloned. The worktree's state is copied from the
-  main checkout; a fresh state reports the step unrun.
+- R7 needs a stage that holds a session from before repos were cloned; otherwise the step is
+  unrun.
+- These steps need a container, so they run on a stage only; locally the suite prints `unrun`.

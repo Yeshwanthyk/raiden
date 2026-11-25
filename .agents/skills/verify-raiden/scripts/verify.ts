@@ -84,7 +84,6 @@ const SUITES = new Set([
   "models",
   "media",
   "picker",
-  "restart",
   "redeploy",
 ]);
 
@@ -117,6 +116,10 @@ if (unknownSuites.length > 0) {
 const everything = selected.size === 0;
 
 const want = (suite: string) => everything || selected.has(suite);
+
+const containers = values.stage !== undefined;
+
+const NEEDS_CONTAINER = "a session needs a container, and pnpm dev has none";
 
 const browserErrors: Array<string> = [];
 
@@ -210,7 +213,6 @@ const TURN = 180_000;
 const PROMPTS = {
   ui: "In about eighty words, describe how a river reaches the sea.",
   once: "Name three colours of the rainbow.",
-  restart: "Write the numbers from one to sixty in words, one per line.",
   alpha: "In one sentence, explain what a lighthouse does.",
   beta: "Name two prime numbers greater than ten.",
   again: "Now say it again in five words.",
@@ -227,7 +229,6 @@ const EXEC_TURN = 600_000;
 const MARKER = `Raiden preview ${process.pid}`;
 
 const EXEC_PROMPTS = {
-  shell: "Use the shell tool to run ls in /workspace, then tell me what it printed.",
   tests: "Run the tests.",
   after: "Use the container tool to run exactly this: stat -c %Y /proc/1 && cat package.json",
   serve: "Start the dev server.",
@@ -239,7 +240,7 @@ const RULE = "End every reply with the word BANANA.";
 const SKILL_PROMPTS = {
   rule: "In one sentence, what does a compass do?",
   load: (name: string) =>
-    `Call the skill tool with the name "${name}". Then use the shell tool to run exactly: head -n 5 /workspace/.raiden/skills/${name}/SKILL.md`,
+    `Call the skill tool with the name "${name}". Then use the container tool to run exactly: head -n 5 /workspace/.raiden/skills/${name}/SKILL.md`,
 } as const;
 
 const Built = Schema.fromJsonString(Schema.Struct({ name: Schema.String }));
@@ -1610,6 +1611,12 @@ const modelSteps = async (
       });
     }
 
+    if (!containers) {
+      skip("model-switch", NEEDS_CONTAINER);
+
+      return;
+    }
+
     await check("model-switch", async () => {
       const chosen = `${SWITCH.provider}/${SWITCH.model}`;
 
@@ -1984,6 +1991,20 @@ const drive = async (
     await pickerSteps(base, headers, cookies, fixture, token);
   }
 
+  if (!containers) {
+    for (const suite of ["chat", "sidebar", "edit", "subagents", "media"]) {
+      if (want(suite)) {
+        skip(suite, NEEDS_CONTAINER);
+      }
+    }
+
+    if (want("models")) {
+      await modelSteps(base, headers, cookies, fixture, token);
+    }
+
+    return;
+  }
+
   if (want("chat")) {
     await chatSteps(base, headers, cookies, fixture);
 
@@ -2130,6 +2151,13 @@ const skillSteps = async (
       };
     });
 
+    if (!containers) {
+      skip("instructions-obeyed", NEEDS_CONTAINER);
+      skip("skill-loaded", NEEDS_CONTAINER);
+
+      return;
+    }
+
     await check("instructions-obeyed", async () => {
       const before = await readInstructions(origin);
       const endpoint = { base, session: `${session}-rule`, headers };
@@ -2177,7 +2205,7 @@ const skillSteps = async (
           (each) => usersSaying(each, text) > 0 && settled(each),
         );
         const skill = ranIn(model, "skill");
-        const shell = ranIn(model, "shell");
+        const shell = ranIn(model, "container");
         const read = shell.find((each) => each.exit === 0 && each.output.includes("description:"));
 
         return {
@@ -2394,44 +2422,38 @@ const crossSession = async (page: Page, context: BrowserContext, endpoint: Endpo
   };
 };
 
-const shellSteps = async (base: string, fixture: string) => {
-  const endpoint = { base, session: `${session}-shell`, headers: {} };
-  const view = watchView(endpoint);
+const noContainerStep = (base: string, fixture: string) =>
+  check("no-container-here", async () => {
+    const origin = { base, headers: {} };
+    const endpoint = { ...origin, session: `${session}-local` };
+    const list = watchList(origin);
 
-  try {
-    await check("shell-runs", async () => {
+    try {
+      await list.opened;
       await createSession(
-        { base, headers: {} },
-        { id: endpoint.session, repo: fixture, text: EXEC_PROMPTS.shell },
-        `verify-shell-${process.pid}`,
+        origin,
+        { id: endpoint.session, repo: fixture, text: PROMPTS.alpha },
+        `verify-local-${process.pid}`,
       );
 
-      const model = await view.until(
-        "the shell turn to settle",
-        (each) => usersSaying(each, EXEC_PROMPTS.shell) > 0 && settled(each),
-        EXEC_TURN,
+      const rows = await list.until(
+        "the clone to fail",
+        (each) => cloneFailed(each, endpoint.session),
+        60_000,
       );
-      const runs = ranIn(model, "shell");
-
-      return {
-        ok: runs.some((each) => each.exit === 0 && each.output.includes("package.json")),
-        detail: { runs, container: ranIn(model, "container").length },
-      };
-    });
-
-    await check("no-container-here", async () => {
+      const ui = rows.get(endpoint.session)?.ui;
+      const detail = ui !== undefined && Ui.guards.error(ui) ? ui.detail : "";
       const stop = await sandbox(endpoint, "stop");
       const shown = await preview(endpoint);
 
       return {
-        ok: stop.status === 404 && shown.status === 404,
-        detail: { stop, preview: { status: shown.status, body: shown.html.slice(0, 200) } },
+        ok: detail.includes("no containers") && stop.status === 404 && shown.status === 404,
+        detail: { detail, stop, preview: { status: shown.status, body: shown.html.slice(0, 200) } },
       };
-    });
-  } finally {
-    view.close();
-  }
-};
+    } finally {
+      list.close();
+    }
+  });
 
 const containerSteps = async (
   base: string,
@@ -2625,63 +2647,6 @@ const containerSteps = async (
     await browser.close();
   }
 };
-
-const restartMidTurn = (base: string, fixture: string, restart: () => Promise<void>) =>
-  check("restart-mid-turn", async () => {
-    const endpoint = { base, session: `${session}-restart`, headers: {} };
-    const before = watchView(endpoint);
-    let streamed = "";
-
-    try {
-      const receipt = await createSession(
-        { base, headers: {} },
-        { id: endpoint.session, repo: fixture, text: PROMPTS.restart },
-        `verify-restart-${process.pid}`,
-      );
-      const mid = await before.until("streamed text", (model) => model.streaming !== "");
-
-      streamed = mid.streaming;
-
-      if (!receipt.accepted) {
-        return { ok: false, detail: { receipt } };
-      }
-    } finally {
-      before.close();
-    }
-
-    const killedAt = new Date().toISOString();
-
-    await restart();
-
-    const restartedAt = new Date().toISOString();
-    const after = watchView(endpoint);
-
-    try {
-      const opened = await after.until("the first view after restart", () => true, 30_000);
-      const model = await after.until("the turn to finish after restart", settled);
-      const answer = answerAfter(model, PROMPTS.restart);
-
-      return {
-        ok:
-          opened.busy &&
-          usersSaying(model, PROMPTS.restart) === 1 &&
-          answer !== "" &&
-          model.failure === undefined,
-        detail: {
-          streamedBeforeKill: streamed,
-          killedAt,
-          restartedAt,
-          finishedAt: new Date().toISOString(),
-          busyWhenReopened: opened.busy,
-          users: usersSaying(model, PROMPTS.restart),
-          answer,
-          failure: model.failure ?? null,
-        },
-      };
-    } finally {
-      after.close();
-    }
-  });
 
 const run = (
   args: ReadonlyArray<string>,
@@ -3002,11 +2967,7 @@ const local = async () => {
     await drive(base, {}, [], fixture);
 
     if (want("sandbox")) {
-      await shellSteps(base, fixture);
-    }
-
-    if (want("restart")) {
-      skip("restart-mid-turn", "attached to an external --url server");
+      await noContainerStep(base, fixture);
     }
 
     return;
@@ -3022,30 +2983,13 @@ const local = async () => {
   const port = await freePort();
   const base = `http://localhost:${port}`;
   const pids: Array<number | null> = [];
-  let current = launch(port, "dev.log");
+  const current = launch(port, "dev.log");
 
   activeOrigin = { base, headers: {} };
 
   const own = () => {
     pids.push(current.child.pid ?? null);
     writeFileSync(join(evidence, "owned.json"), `${JSON.stringify({ pids, port, scaffolded })}\n`);
-  };
-
-  const restart = async () => {
-    await stop(current, "SIGKILL");
-
-    while (await listening(port)) {
-      await pause(200);
-    }
-
-    current = launch(port, "dev-restarted.log");
-    own();
-
-    if (!(await ready(base, current))) {
-      throw new Error(
-        "pnpm dev never answered /api/health after the restart; see dev-restarted.log",
-      );
-    }
   };
 
   own();
@@ -3057,11 +3001,7 @@ const local = async () => {
       await drive(base, {}, [], fixture);
 
       if (want("sandbox")) {
-        await shellSteps(base, fixture);
-      }
-
-      if (want("restart")) {
-        await restartMidTurn(base, fixture, restart);
+        await noContainerStep(base, fixture);
       }
 
       if (everything) {
@@ -3161,10 +3101,6 @@ const staged = async (stage: string) => {
 
     if (want("sandbox")) {
       await containerSteps(base, headers, cookies, fixture);
-    }
-
-    if (everything) {
-      skip("restart-mid-turn", "a stage cannot be killed from here; redeploy-mid-turn covers it");
     }
   } finally {
     if (liveTail !== undefined) {

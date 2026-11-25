@@ -96,7 +96,7 @@ opens the page, and waits until you enter it.
 | Sign-in | cloudflared has a token for the address                          | `cloudflared access login <url>` |
 | Worker  | `/api/health` answers with a version id and timestamp            | `raiden init --name <name>`      |
 | Home    | The session list answers                                         | `raiden init --name <name>`      |
-| Sandbox | `init` found Containers (skip: worker-shell only)                | add "Containers: Edit", re-init  |
+| Sandbox | `init` found Containers (skip: no session can start)             | add "Containers: Edit", re-init  |
 | Preview | `init` ran with `--zone` (skip: off, workers.dev only)           | `raiden init --zone <zone>`      |
 | GitHub  | The stored token lists repositories                              | `raiden login github`            |
 | Models  | At least one model is usable (Workers AI always is)              | `raiden login chatgpt`           |
@@ -198,8 +198,8 @@ Partitioned`, which raiden does not set yet.
 `init` asks Cloudflare whether the token reaches Containers (`/containers/me`). If it does, the
 plan has a `sandbox Session container` step: `init` gives the `Session` class the container block
 `env.dev` has, pinned to the same image, and runs `deploy/image.ts` before `wrangler deploy`. If
-not, the step is `skip sandbox worker-shell`, the Worker deploys without containers, and chats get
-only the worker-shell tool. `raiden doctor` reports which, from what `init` recorded. `destroy`
+not, the step is `skip sandbox off`, the Worker deploys without containers, and no session can
+start. `raiden doctor` reports which, from what `init` recorded. `destroy`
 removes the container application bound to the Worker's `Session` namespace before the Worker.
 With `--env dev`, the environment's own containers block decides, and `init` stops if the token
 cannot reach Containers.

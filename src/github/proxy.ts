@@ -4,6 +4,7 @@ import { OWNER } from "../home/object.ts";
 import { checkToken } from "../home/vault.ts";
 import { sameRepo } from "../protocol/repo.ts";
 import type { AttachRequest } from "../protocol/session.ts";
+import { GIT_HOST } from "../session/root.ts";
 import type { ShipFailure } from "../session/state.ts";
 import { attach, markReady, mergePull, pullDiff, pullStatus } from "./pull.ts";
 import type { Fetch } from "../providers/chatgpt.ts";
@@ -18,9 +19,11 @@ export type Opened =
 const PATH =
   /^\/([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+?)(?:\.git)?\/(info\/refs|git-upload-pack|git-receive-pack)$/u;
 
+const HOSTS = new Set(["github.com", GIT_HOST]);
+
 const SERVICES = new Set(["git-upload-pack", "git-receive-pack"]);
 
-const FORWARDED = ["accept", "content-type", "git-protocol", "user-agent"];
+const FORWARDED = ["accept", "content-encoding", "content-type", "git-protocol", "user-agent"];
 
 const OID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u;
 
@@ -99,12 +102,17 @@ export const forwarded = (incoming: Headers, token: string) => {
 const rateLimited = (headers: Headers) =>
   headers.has("retry-after") || headers.get("x-ratelimit-remaining") === "0";
 
-export const proxyGit = async (request: Request, session: string, login: Login) => {
+export const proxyGit = async (
+  request: Request,
+  session: string,
+  login: Login,
+  pushing: () => Promise<boolean>,
+) => {
   const url = new URL(request.url);
 
   const [, repo, route] = PATH.exec(url.pathname) ?? [];
 
-  if (url.hostname !== "github.com" || repo === undefined || route === undefined) {
+  if (!HOSTS.has(url.hostname) || repo === undefined || route === undefined) {
     return refuse(404, "Not a git route");
   }
 
@@ -133,6 +141,10 @@ export const proxyGit = async (request: Request, session: string, login: Login) 
 
     if (!onlyRef(bytes, `refs/heads/${branchOf(session)}`)) {
       return refuse(403, `This session pushes only to ${branchOf(session)}`);
+    }
+
+    if (!(await pushing())) {
+      return refuse(403, "raiden pushes when the session ships; use the ship tool");
     }
 
     body = bytes;
@@ -295,7 +307,9 @@ export class GithubProxy extends WorkerEntrypoint<Env, Partial<{ session: string
 
     const login = await this.#login(session);
 
-    const answer = await proxyGit(request, session, login);
+    const answer = await proxyGit(request, session, login, async () =>
+      this.env.Session.getByName(session).pushing(),
+    );
 
     if (answer.status === 401 && login.token !== null && (await checkToken(login.token)) === 401) {
       await this.env.Home.getByName(OWNER).refused(login.token);

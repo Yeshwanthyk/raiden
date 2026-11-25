@@ -57,7 +57,7 @@ describe("init plan", () => {
     expect(planLines(plan(target, nothing))).toStrictEqual([
       "create bucket  raiden-try-files  R2 bucket for session files",
       "create worker  raiden-try  https://raiden-try.someone.workers.dev",
-      'skip   sandbox worker-shell  no container: the token lacks "Containers: Edit", or the account has no Containers',
+      'skip   sandbox off  no sessions: the token lacks "Containers: Edit", or the account has no Containers',
       "skip   claude  off  no container: Claude subscription models need one",
       "create access  raiden-try  Access app that admits only owner@example.com",
       "skip   preview off  workers.dev only: previews need a zone (raiden init --zone <your zone>)",

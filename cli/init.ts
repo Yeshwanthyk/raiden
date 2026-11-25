@@ -383,7 +383,7 @@ const runInit = (flags: InitFlags, token: Redacted.Redacted<string>) =>
       ...(preview === null ? [] : [["PREVIEW_SECRET", previewSecret()] as const]),
     ]).pipe(Effect.mapError(refused));
 
-    const sandbox = images === null ? "worker-shell" : "container";
+    const sandbox = images === null ? "off" : "container";
 
     const saved = { name, accountId, url, sandbox } as const;
 
@@ -396,7 +396,7 @@ const runInit = (flags: InitFlags, token: Redacted.Redacted<string>) =>
         dim(
           sandbox === "container"
             ? "Sessions run in a container sandbox."
-            : `Sessions run in worker-shell; add "${PERMISSIONS.containers}" to the token for a container.`,
+            : `Sessions cannot start without a container; add "${PERMISSIONS.containers}" to the token, then raiden init again.`,
         ),
         dim(
           preview === null

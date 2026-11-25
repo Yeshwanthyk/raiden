@@ -12,8 +12,6 @@ import { Command, Decision, Event } from "./state.ts";
 import type { ExecOutcome, State } from "./state.ts";
 import { ROOT } from "./root.ts";
 
-export const SHELL = "worker-shell";
-
 export const CONTAINER = "container";
 
 export const DEADLINE = 600_000;
@@ -98,8 +96,29 @@ const SERVE_PARAMETERS = {
   additionalProperties: false,
 } as const;
 
-const KEPT =
-  "Files the server writes stay in the container until the next container command pulls its changes back; to keep a file now, write it with a file tool.";
+export type Words = {
+  readonly works: string;
+  readonly kept: string;
+  readonly back: string;
+  readonly lost: string;
+  readonly unreached: string;
+};
+
+const COPIED: Words = {
+  works: `It works on a copy of ${ROOT}: the copy is pushed before the command and its changes come back when it ends, and file tools wait while it runs.`,
+  kept: "Files the server writes stay in the container until the next container command pulls its changes back; to keep a file now, write it with a file tool.",
+  back: "the files it changed came back",
+  lost: "its changes could not all be pulled back; the container restarted, so files it changed may be missing from the Workspace",
+  unreached: "The files did not reach the container",
+};
+
+export const SAVED: Words = {
+  works: `It runs in ${ROOT}, the same files the file tools use. raiden saves the checkout when the command ends, and file tools wait while it runs.`,
+  kept: "Files the server writes are saved when the next container command ends.",
+  back: "the files it changed are saved",
+  lost: "its changes could not be saved; the sandbox restarted from the last save, so files it changed are gone",
+  unreached: "The sandbox did not start",
+};
 
 export type RunEvent =
   | { readonly name: "stdout" | "stderr"; readonly value: string }
@@ -129,6 +148,7 @@ export type Box = {
   readonly pull: (signal: AbortSignal) => Promise<number>;
   readonly destroy: () => Promise<void>;
   readonly fetchPort: (port: number, request: Request) => Promise<Response>;
+  readonly unsaved?: () => Option.Option<string>;
 };
 
 export type ExecHost = {
@@ -227,7 +247,7 @@ export const runnerOf = (workspace: Workspace, backend: string) => {
   return runner;
 };
 
-const INSTALLED = "test ! -f package.json || test -d node_modules";
+export const INSTALLED = "test ! -f package.json || test -d node_modules";
 
 const drain = async (run: Run, api: Output) => {
   const codes: Array<number> = [];
@@ -305,10 +325,10 @@ const readyOf = async (
 const outputOf = (tail: ReadonlyArray<string>) =>
   tail.length > 0 ? `\nLast output:\n${tail.join("\n")}` : "";
 
-const finish = (api: Output, code: number, backend: string) => {
+const finish = (api: Output, code: number) => {
   api.output(`\n[exit ${code}]`);
 
-  return { isError: code !== 0, details: { exit: code, backend } };
+  return { isError: code !== 0, details: { exit: code, backend: CONTAINER } };
 };
 
 const failure = (api: Output, text: string, code: Option.Option<number>) => {
@@ -322,13 +342,17 @@ const watch = (run: Run, signal: AbortSignal | undefined) =>
     once: true,
   });
 
-const within = async <A>(work: Promise<A>, ms: number) =>
-  Promise.race([
-    work,
-    new Promise<never>((_, reject) => {
-      AbortSignal.timeout(ms).addEventListener("abort", () => reject(new Error("timed out")));
-    }),
-  ]);
+const within = async <A>(work: Promise<A>, ms: number) => {
+  const late = Promise.withResolvers<never>();
+
+  const limit = setTimeout(() => late.reject(new Error("timed out")), ms);
+
+  try {
+    return await Promise.race([work, late.promise]);
+  } finally {
+    clearTimeout(limit);
+  }
+};
 
 export const settle = async (box: Box, exec: string, ms: number) => {
   await box.kill(exec).catch(() => undefined);
@@ -461,24 +485,19 @@ export const tailOf = (lines: ReadonlyArray<string>, text: string) =>
       .map((line) => (line.length > LINE ? `${line.slice(0, LINE)}…` : line)),
   ].slice(-TAIL);
 
-const LOST =
-  "its changes could not all be pulled back; the container restarted, so files it changed may be missing from the Workspace";
-
 const EXPIRED =
   "it ran past its deadline and its output never closed, so raiden stopped it, settled its changes and freed the workspace";
 
 export const createExecTools = (
   host: ExecHost,
-  backends: {
-    readonly shell: { readonly description: string; readonly exec: Runner };
-    readonly container: Option.Option<{
-      readonly description: string;
-      readonly box: Box;
-      readonly settle: number;
-      readonly previews?: boolean;
-      readonly ready?: number;
-    }>;
-  },
+  backend: Option.Option<{
+    readonly description: string;
+    readonly box: Box;
+    readonly settle: number;
+    readonly words?: Words;
+    readonly previews?: boolean;
+    readonly ready?: number;
+  }>,
 ) => {
   const live = new Map<string, Live>();
 
@@ -514,21 +533,6 @@ export const createExecTools = (
     return codes.at(-1) ?? -1;
   };
 
-  const shell = async (call: Call, api: Output, signal: AbortSignal | undefined) => {
-    if (!host.writable()) {
-      return refusal("The workspace is locked; run this when the current command or ship ends.");
-    }
-
-    const run = await backends.shell.exec(call.command, {
-      cwd: directory(call.cwd),
-      timeoutMs: DEADLINE,
-    });
-
-    watch(run, signal);
-
-    return finish(api, await drain(run, api), SHELL);
-  };
-
   const stopServer = async (port: number) => {
     const existing = served.get(port);
 
@@ -542,7 +546,7 @@ export const createExecTools = (
     return true;
   };
 
-  const sandbox = (box: Box, ms: number, patience: number) => {
+  const sandbox = (box: Box, ms: number, patience: number, words: Words) => {
     const destroy = async () => {
       for (const [port, server] of served) {
         stopped(port, server.run);
@@ -563,7 +567,9 @@ export const createExecTools = (
         () => false,
       );
 
-      const saved = await within(pull, ms).catch(() => false);
+      const saved =
+        (await within(pull, ms).catch(() => false)) &&
+        Option.isNone(box.unsaved?.() ?? Option.none());
 
       stop.abort();
 
@@ -616,10 +622,23 @@ export const createExecTools = (
         return Option.match(await finalize(exec), {
           onNone: () =>
             failure(api, `The command exited ${code}, but ${EXPIRED}.`, Option.some(code)),
-          onSome: (outcome) =>
-            outcome === "pulled"
-              ? finish(api, code, CONTAINER)
-              : failure(api, `The command exited ${code}, but ${LOST}.`, Option.some(code)),
+          onSome: (outcome) => {
+            if (outcome === "lost") {
+              return failure(
+                api,
+                `The command exited ${code}, but ${words.lost}.`,
+                Option.some(code),
+              );
+            }
+
+            const unsaved = box.unsaved?.() ?? Option.none();
+
+            if (Option.isSome(unsaved)) {
+              api.output(`\n[not saved: ${unsaved.value}]`);
+            }
+
+            return finish(api, code);
+          },
         });
       } catch (error) {
         const said = `The command stopped early (${String(error)})`;
@@ -630,8 +649,8 @@ export const createExecTools = (
             failure(
               api,
               outcome === "pulled"
-                ? `${said}; the files it changed came back. It may have partly run.`
-                : `${said} and ${LOST}. It may have partly run.`,
+                ? `${said}; ${words.back}. It may have partly run.`
+                : `${said} and ${words.lost}. It may have partly run.`,
               Option.none(),
             ),
         });
@@ -651,7 +670,7 @@ export const createExecTools = (
 
       const head = `${did} ${server.command} as ${process.id}; port ${port}`;
 
-      const seen = `The user sees it in the Preview tab, on its own origin, served from ${PREVIEW_BASE}. ${KEPT}`;
+      const seen = `The user sees it in the Preview tab, on its own origin, served from ${PREVIEW_BASE}. ${words.kept}`;
 
       if (answer.kind === "answered") {
         return { output: say(`${head} answers ${answer.status}. ${seen}`) };
@@ -668,7 +687,7 @@ export const createExecTools = (
       return {
         output: say(
           now?.run === process
-            ? `${head} never answered: the server exited ${answer.code}. ${KEPT}${last}`
+            ? `${head} never answered: the server exited ${answer.code}. ${words.kept}${last}`
             : `${head} never answered: another start on the port replaced it.`,
         ),
       };
@@ -764,9 +783,7 @@ export const createExecTools = (
       }
 
       if (started.value.kind === "lost") {
-        return refusal(
-          `The files did not reach the container in ${ms / 1000}s, so raiden restarted it. Serve again.`,
-        );
+        return refusal(`${words.unreached} in ${ms / 1000}s, so raiden restarted it. Serve again.`);
       }
 
       if (started.value.kind === "bare") {
@@ -841,32 +858,20 @@ export const createExecTools = (
     return { run, serve, stopServer, deadline, expire, destroy, rest, push: box.push };
   };
 
-  const container = Option.map(backends.container, (each) => ({
+  const container = Option.map(backend, (each) => ({
     description: each.description,
     previews: each.previews ?? true,
-    ...sandbox(each.box, each.settle, each.ready ?? BOOTSTRAP_TIMEOUT),
+    words: each.words ?? COPIED,
+    ...sandbox(each.box, each.settle, each.ready ?? BOOTSTRAP_TIMEOUT, each.words ?? COPIED),
   }));
 
-  const shellRegistration: ToolRegistration = {
-    name: "shell",
-    description: `${backends.shell.description} It runs on ${ROOT} itself, so its changes land at once.`,
-    parameters: PARAMETERS,
-    replay: "unsafe",
-    outputLimits: { retain: "tail" },
-    execute: async (args, api, context) =>
-      Option.match(argsOf(args), {
-        onNone: async () => refusal("Pass a command."),
-        onSome: async (call) => shell(call, api, context.abortSignal),
-      }),
-  };
-
-  const containerRegistrations = Option.match(container, {
+  const tools = Option.match(container, {
     onNone: () => [],
     onSome: (each) => {
       const serving: ReadonlyArray<ToolRegistration> = [
         {
           name: "serve",
-          description: `Start a dev server in the container and wait until it answers, up to two minutes. With only port, wait for one already started. If package.json exists without node_modules (or setup is given), serve automatically runs dependency setup before starting the server. Serving again on a port stops the server already there. Each preview has its own origin and serves from the root, which is in $PREVIEW_BASE (with HOST=0.0.0.0 and PORT set), for Vite: npx vite --host 0.0.0.0 --port ${PREVIEW_PORT} --strictPort --base $PREVIEW_BASE. ${KEPT}`,
+          description: `Start a dev server in the container and wait until it answers, up to two minutes. With only port, wait for one already started. If package.json exists without node_modules (or setup is given), serve automatically runs dependency setup before starting the server. Serving again on a port stops the server already there. Each preview has its own origin and serves from the root, which is in $PREVIEW_BASE (with HOST=0.0.0.0 and PORT set), for Vite: npx vite --host 0.0.0.0 --port ${PREVIEW_PORT} --strictPort --base $PREVIEW_BASE. ${each.words.kept}`,
           parameters: SERVE_PARAMETERS,
           replay: "unsafe",
           executionMode: "sequential",
@@ -881,7 +886,7 @@ export const createExecTools = (
       const registrations: ReadonlyArray<ToolRegistration> = [
         {
           name: "container",
-          description: `${each.description} It works on a copy of ${ROOT}: the copy is pushed before the command and its changes come back when it ends, and file tools wait while it runs. Use it for npm, node, tests and builds.`,
+          description: `${each.description} ${each.words.works} Use it for npm, node, tests and builds.`,
           parameters: PARAMETERS,
           replay: "unsafe",
           executionMode: "sequential",
@@ -900,8 +905,7 @@ export const createExecTools = (
   });
 
   return {
-    tools: [shellRegistration, ...containerRegistrations],
-    shell,
+    tools,
     container,
     servers: () =>
       Array.from(served.values(), ({ port, command, state, tail }) => ({

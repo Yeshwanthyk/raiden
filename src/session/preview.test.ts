@@ -59,7 +59,7 @@ const traded = async (session: string) => {
   return { origin: url.origin, cookie: pairOf(answer.cookie) };
 };
 
-const NO_CONTAINERS = '{"error":"This stage has no containers."}';
+const OFF = `{"error":"The sandbox is off; start the preview again."}`;
 
 describe("preview origin", () => {
   it("allows ports 1024 to 65535 except the container's control port", () => {
@@ -133,8 +133,8 @@ describe("preview origin", () => {
     const cookie = pairOf(first.cookie);
 
     expect(await visit(`${url.origin}/`, cookie)).toMatchObject({
-      status: 404,
-      body: NO_CONTAINERS,
+      status: 503,
+      body: OFF,
     });
     expect(await visit(url.href)).toMatchObject({
       status: 403,
@@ -152,8 +152,8 @@ describe("preview origin", () => {
 
     for (const path of ["/", "/api/health", "/api/vault", "/api/sessions/pv-only/ping"]) {
       expect(await visit(`${at.origin}${path}`, at.cookie), path).toMatchObject({
-        status: 404,
-        body: NO_CONTAINERS,
+        status: 503,
+        body: OFF,
       });
       expect((await visit(`${at.origin}${path}`)).status, path).toBe(403);
     }
@@ -181,9 +181,9 @@ describe("preview origin", () => {
       "same-site cors 403",
       "same-site no-cors 403",
       "cross-site cors 403",
-      "same-site navigate 404",
-      "same-origin cors 404",
-      "none navigate 404",
+      "same-site navigate 503",
+      "same-origin cors 503",
+      "none navigate 503",
     ]);
   });
 
@@ -274,6 +274,6 @@ describe("preview origin", () => {
     );
 
     expect(answer.cookie).toBeNull();
-    expect(answer.body).not.toContain(NO_CONTAINERS);
+    expect(answer.body).not.toContain(OFF);
   });
 });

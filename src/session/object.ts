@@ -1,6 +1,4 @@
 import { DurableObject } from "cloudflare:workers";
-import { ContainerBackend, withWorkspaceContainer } from "@cloudflare/computer/backends/container";
-import { WorkerShellBackend } from "@cloudflare/computer/backends/worker-shell";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { createRegistry, Harness, InboxDoc, LiveDoc, UserEntry } from "@earendil-works/pi-durable";
 import { createCloudflarePhotonImages } from "@earendil-works/pi-durable/images/cloudflare";
@@ -79,13 +77,18 @@ import type {
 } from "../protocol/session.ts";
 import type { Down, ExecFrame } from "../runner/contract.ts";
 import { decide, fold, held, owed, publish, reconcile, view } from "./fold.ts";
-import { copyTree, importEntries, readEntries } from "./fork.ts";
+import { importEntries, readEntries } from "./fork.ts";
 import { ROOT } from "./root.ts";
 import { createAskTool } from "./ask.ts";
 import type { AskHost, Asking } from "./ask.ts";
-import { CONTAINER, SETTLE, SHELL, boxOf, createExecTools, lockHost, runnerOf } from "./exec.ts";
-import type { Box } from "./exec.ts";
-import { clone, commit, Diff, diff, inspect, push, unshipped } from "./git.ts";
+import { checkoutBox } from "./box.ts";
+import { openCheckout } from "./checkout.ts";
+import type { Legacy } from "./checkout.ts";
+import { Diff } from "./diff.ts";
+import { createExecTools, lockHost, SAVED, SETTLE } from "./exec.ts";
+import { openFiles } from "./files.ts";
+import { clone, commit, diff, inspect, push, unshipped } from "./git.ts";
+import { openLegacy } from "./legacy.ts";
 import { openLog } from "./log.ts";
 import {
   Command,
@@ -153,8 +156,11 @@ import {
 import type { Act, ShipHost, Told, Turn, Words } from "./ship.ts";
 import { BOX_EVENT, brief, DESCRIBE, ownersOwn, REPORT, SPAWN, spokenByOwner } from "./words.ts";
 import type { Said } from "./words.ts";
-import { createWorkspaceTools, openWorkspace, UNSYNCED } from "./workspace.ts";
+import { createWorkspaceTools, openWorkspace } from "./workspace.ts";
 import { runnerBox } from "./runner.ts";
+import { containerSandbox, NO_SANDBOX } from "./sandbox.ts";
+import type { Sandbox } from "./sandbox.ts";
+import type { Part, Saved } from "./save.ts";
 
 const MODEL = DEFAULT_MODEL.id;
 
@@ -224,7 +230,15 @@ const REST = "rest";
 
 const REST_PATIENCE = 2 * 60_000;
 
-const ASLEEP = "The sandbox is asleep; the next command starts it again.";
+const WORKING = "A command started while the sandbox was going to sleep.";
+
+const OFF = "The sandbox is off; start the preview again.";
+
+const BUSY = new Set(["exec", "commit"]);
+
+const SAVE_MS = 120_000;
+
+const SERVE_MS = 180_000;
 
 const GONE = new Set<string>(["deleted", "pulled"]);
 
@@ -394,7 +408,7 @@ const OUTPUT_CLIP = 2000;
 
 const REV_CHARS = 12;
 
-export class Session extends withWorkspaceContainer(class extends DurableObject<Env> {}) {
+export class Session extends DurableObject<Env> {
   #ai = createAI({ binding: this.env.AI });
 
   #registry = createRegistry();
@@ -431,37 +445,30 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
 
   #events = openEvents(this.ctx.storage.sql);
 
-  #binding = { binding: "Session", id: this.ctx.id.toString() };
+  #sandbox = this.openSandbox();
 
-  #shell = new WorkerShellBackend({
-    id: SHELL,
-    loader: this.env.LOADER,
-    workspace: this.#binding,
-    ctx: this.ctx,
+  #old: Legacy["old"] | undefined;
+
+  #checkout = openCheckout({
+    sandbox: Option.getOrElse(this.#sandbox, () => NO_SANDBOX),
+    storage: this.ctx.storage,
+    base: () => {
+      const { phase } = this.#log.state();
+
+      return Phase.guards.ready(phase) ? phase.base : undefined;
+    },
+    quiet: () => !BUSY.has(held(this.#log.state()) ?? "free"),
+    legacy: () => this.#legacy(),
+    saved: (save) =>
+      this.ctx.waitUntil(
+        save
+          .then(async () => this.#inspect())
+          .then(() => this.#publish())
+          .catch(() => undefined),
+      ),
   });
 
-  #container = Option.map(
-    Option.fromUndefinedOr(this.ctx.container),
-    () =>
-      new ContainerBackend({
-        id: CONTAINER,
-        container: () => this,
-        workspace: this.#binding,
-        egress: { mode: "direct" },
-        name: "app",
-        instance: "standard-2",
-        ignore: UNSYNCED,
-      }),
-  );
-
-  #workspace = openWorkspace(
-    this.ctx.storage,
-    async (input, init) =>
-      this.ctx.exports
-        .GithubProxy({ props: { session: this.ctx.id.name ?? "" } })
-        .fetch(input, init),
-    [this.#shell, ...Option.toArray(this.#container)],
-  );
+  #files = openFiles(this.#checkout);
 
   #lock = lockHost({
     state: () => this.#log.state(),
@@ -472,29 +479,6 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
   #waiting = Option.none<number>();
 
   #describing = Option.none<{ readonly key: string; readonly until: number }>();
-
-  #asleep = false;
-
-  #box = Option.map(this.#container, () => {
-    const box = boxOf(this.#workspace, {
-      destroy: async () => this.ctx.container?.destroy().catch(() => undefined),
-      fetchPort: async (port, request) => this.getWorkspaceContainer().fetchPort(port, request),
-    });
-
-    return {
-      ...box,
-      exec: async (command, options) => {
-        this.#asleep = false;
-
-        return box.exec(command, options);
-      },
-      push: async () => {
-        this.#asleep = false;
-
-        return box.push();
-      },
-    } satisfies Box;
-  });
 
   #execs = this.#execsFor(null);
 
@@ -572,7 +556,12 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
     const skills = {
       context: async () => env.Home.getByName(OWNER).promptContext(),
       bundle: async (key) => env.FILES.get(key).then(async (object) => object?.text()),
-      workspace: this.#workspace,
+      files: this.#files,
+      agents: async () => {
+        const old = this.#checkout.legacy();
+
+        return old === undefined ? (this.#checkout.saved()?.agents ?? undefined) : old.agents();
+      },
       writable: () => held(this.#log.state()) === "free",
     } satisfies SkillHost;
 
@@ -692,7 +681,7 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
           ...(this.#kind() === "subagent" ? [] : [createModelsSection(choosing)]),
         ],
         tools: [
-          ...createWorkspaceTools(this.#workspace, writable),
+          ...createWorkspaceTools(this.#files.fs, writable),
           createSkillTool(skills),
           ...createBoxTools(boxesHost),
           ...(this.#kind() === "subagent" ? [] : subagents),
@@ -1131,7 +1120,7 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
 
     const [current, found] = await Promise.all([
       this.#openPr().catch(() => undefined),
-      diff(this.#workspace, base),
+      diff(this.#checkout, base),
     ]);
 
     const patch = Diff.guards.changed(found) ? found.patch : "";
@@ -1562,7 +1551,7 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
       const block = mergeBlock(status, {
         pr: phase.pr,
         base: phase.base,
-        unshipped: await unshipped(this.#workspace, phase.base),
+        unshipped: await unshipped(this.#checkout, phase.base),
       });
 
       if (block !== undefined) {
@@ -1657,12 +1646,19 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
         return { ok: false, reason: "not_ready" } as const;
       }
 
+      const saved = await this.#checkout.flushed();
+
+      if (saved === undefined || saved.note !== null) {
+        return { ok: false, reason: "not_ready" } as const;
+      }
+
       const entries = await readEntries(await this.#harness.conversation(ROOT_SESSION), at);
 
       const begun = await this.env.Session.getByName(child).beginFork(
         this.ctx.id.name ?? "",
         key,
         { repo: phase.repo, defaultBranch: phase.defaultBranch, base: phase.base },
+        saved,
         entries,
       );
 
@@ -1688,6 +1684,7 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
     from: string,
     key: string,
     forking: Forking,
+    saved: Saved,
     entries: ReadonlyArray<EntryRecord>,
   ) {
     await this.#lifecycle.start();
@@ -1716,11 +1713,11 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
       key,
     );
 
-    const source = await this.env.Session.getByName(from).__getWorkspaceStub();
+    const source = this.env.Session.getByName(from);
 
-    await this.#workspace.ready();
-    await copyTree(source.fs, this.#workspace.fs).finally(() => source[Symbol.dispose]());
-    await this.#workspace.git.branch({ dir: ROOT, name: branchOf(id), checkout: true });
+    await this.#checkout.adopt(saved, branchOf(id), async (kind, at) =>
+      source.savedParts(saved.gen, kind, at),
+    );
     await copyFiles(this.env.FILES, from, id);
 
     const conversation = await this.#harness.conversation(ROOT_SESSION);
@@ -1748,6 +1745,48 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
     return { ok: true, accepted: true } as const;
   }
 
+  savedParts(gen: number, kind: Part, from: number) {
+    return this.#checkout.slice(gen, kind, from);
+  }
+
+  pushing() {
+    const { phase } = this.#log.state();
+
+    return Phase.guards.ready(phase) && Ship.guards.pushing(phase.ship);
+  }
+
+  protected openSandbox() {
+    const sandbox: Option.Option<Sandbox> = Option.map(
+      Option.fromUndefinedOr(this.ctx.container),
+      (container) =>
+        containerSandbox(container, () =>
+          this.ctx.exports.GithubProxy({ props: { session: this.ctx.id.name ?? "" } }),
+        ),
+    );
+
+    return sandbox;
+  }
+
+  #legacy() {
+    const { phase } = this.#log.state();
+
+    if (!Phase.guards.ready(phase)) {
+      return undefined;
+    }
+
+    this.#old ??= openLegacy(
+      openWorkspace(this.ctx.storage, async (input, init) =>
+        this.ctx.exports
+          .GithubProxy({ props: { session: this.ctx.id.name ?? "" } })
+          .fetch(input, init),
+      ),
+    );
+
+    const { repo, branch, base, defaultBranch } = phase;
+
+    return { repo, branch, base, defaultBranch, old: this.#old } satisfies Legacy;
+  }
+
   #runner() {
     const [row] = this.ctx.storage.sql
       .exec("SELECT runner FROM meta WHERE slot = 0")
@@ -1763,22 +1802,34 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
       send: async (frame: Down) => this.env.Home.getByName(OWNER).runnerSend(name, frame),
     });
 
-    return createExecTools(this.#lock.host, {
-      shell: { description: this.#shell.description, exec: runnerOf(this.#workspace, SHELL) },
-      container:
-        runner === null
-          ? Option.zipWith(this.#container, this.#box, (backend, box) => ({
-              description: backend.description,
-              box,
-              settle: SETTLE,
-            }))
-          : Option.some({
-              description: `Runs a shell command on the user's own machine, the runner ${runner}, in a directory raiden keeps for this session.`,
-              box: runnerBox(this.#workspace, this.ctx.id.name ?? "", runner, link(runner)),
-              settle: SETTLE,
-              previews: false,
-            }),
-    });
+    return createExecTools(
+      this.#lock.host,
+      runner === null
+        ? Option.map(this.#sandbox, () => ({
+            description: "Runs a shell command in this session's Linux sandbox.",
+            box: checkoutBox(this.#checkout),
+            settle: SAVE_MS,
+            ready: SERVE_MS,
+            words: SAVED,
+          }))
+        : Option.some({
+            description: `Runs a shell command on the user's own machine, the runner ${runner}, in a directory raiden keeps for this session.`,
+            box: runnerBox(this.#files, this.ctx.id.name ?? "", runner, link(runner)),
+            settle: SAVE_MS,
+            previews: false,
+          }),
+    );
+  }
+
+  async #halt() {
+    const container = this.#execs.container;
+
+    if (Option.isSome(container) && container.value.previews) {
+      await container.value.rest(async () => undefined, "drop");
+    } else {
+      await this.#checkout.save().catch(() => undefined);
+      await this.#checkout.destroy();
+    }
   }
 
   async begin(
@@ -1891,7 +1942,7 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
 
     const { found, busy: working } = await during(
       () => this.#working(),
-      async () => diff(this.#workspace, base),
+      async () => diff(this.#checkout, base),
     );
 
     const rev = Diff.guards.changed(found) ? await sha256(found.patch) : "";
@@ -2070,9 +2121,7 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
       .abort()
       .catch(() => undefined);
 
-    if (Option.isSome(this.#box)) {
-      await this.#box.value.destroy().catch(() => undefined);
-    }
+    await this.#halt().catch(() => undefined);
 
     return { ok: true, detail: `Stopped ${this.ctx.id.name ?? ""}.` };
   }
@@ -2416,12 +2465,6 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
     return settled;
   }
 
-  async __getWorkspaceStub() {
-    await this.#workspace.ready();
-
-    return this.#workspace.stub();
-  }
-
   #locked(events: ReadonlyArray<Event>, exec: string) {
     this.#log.append(events, "exec", exec);
     this.#publish();
@@ -2487,7 +2530,7 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
         const phase = this.#log.state().phase;
 
         this.#git = Phase.guards.ready(phase)
-          ? await inspect(this.#workspace, phase.base)
+          ? await inspect(this.#checkout, phase.base)
           : { changes: false, ahead: false };
       });
 
@@ -2527,7 +2570,7 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
     const [job] = owed(state);
 
     if (job === "clone" && Phase.guards.cloning(phase)) {
-      const cloned = await clone(this.#workspace, phase.repo, phase.branch);
+      const cloned = await clone(this.#checkout, phase.repo, phase.branch);
 
       this.#log.append(
         [
@@ -2555,7 +2598,7 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
       const key = phase.lock.ship;
 
       const made = await commit(
-        this.#workspace,
+        this.#checkout,
         phase.base,
         phase.lock.words?.title ?? this.#title(`raiden ${id}`),
       );
@@ -2572,7 +2615,7 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
     } else if (job === "push" && Phase.guards.ready(phase) && Ship.guards.pushing(phase.ship)) {
       const { ship: key, head, words, was } = phase.ship;
 
-      const pushed = await push(this.#workspace, phase.repo, phase.branch);
+      const pushed = await push(this.#checkout, phase.repo, phase.branch, head);
 
       const pull = pushed.ok
         ? await this.ctx.exports.GithubProxy({ props: { session: id } }).openPull({
@@ -2752,18 +2795,10 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
       .catch(() => undefined);
   }
 
-  override getWorkspaceContainer() {
-    if (this.#asleep) {
-      throw new Error(ASLEEP);
-    }
-
-    return super.getWorkspaceContainer();
-  }
-
   async rest() {
     await this.#lifecycle.start();
 
-    if (this.ctx.container?.running === true) {
+    if (this.#checkout.sandbox.running()) {
       await this.#lifecycle.jobs.push({ id: REST, fn: REST, time: Date.now(), singleflight: true });
     }
   }
@@ -2771,23 +2806,39 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
   async #rest(id: string, unsaved: "keep" | "drop") {
     const container = this.#execs.container;
 
-    if (
-      Option.isNone(container) ||
-      !container.value.previews ||
-      this.ctx.container?.running !== true ||
-      this.#working()
-    ) {
+    if (!this.#checkout.sandbox.running() || this.#working()) {
       return true;
     }
 
-    const rested = await this.#lock.rest(async () =>
-      this.#working() || !(await this.env.Home.getByName(OWNER).resting(id))
-        ? true
-        : container.value.rest(async () => {
-            this.#asleep = true;
-            await this.#workspace.close();
-          }, unsaved),
-    );
+    const close = async () => {
+      if (this.#working()) {
+        throw new Error(WORKING);
+      }
+    };
+
+    const rested = await this.#lock.rest(async () => {
+      if (this.#working() || !(await this.env.Home.getByName(OWNER).resting(id))) {
+        return true;
+      }
+
+      if (Option.isSome(container) && container.value.previews) {
+        return container.value.rest(close, unsaved);
+      }
+
+      const kept = await this.#checkout.save().then(
+        () => true,
+        () => false,
+      );
+
+      if (!kept && unsaved === "keep") {
+        return false;
+      }
+
+      await close();
+      await this.#checkout.destroy();
+
+      return true;
+    });
 
     return Option.getOrElse(rested, () => true);
   }
@@ -3125,7 +3176,7 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
     const phase = this.#log.state().phase;
 
     const found = Phase.guards.ready(phase)
-      ? await diff(this.#workspace, phase.base)
+      ? await diff(this.#checkout, phase.base)
       : Diff.cases.clean.make({});
 
     const changes = { diff: Diff.guards.changed(found) ? found.patch : "" } satisfies Changes;
@@ -3185,8 +3236,9 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
   }
 
   async #detectStart() {
-    const raw = await this.#workspace.fs
-      .readFile(`${ROOT}/package.json`, "utf8")
+    const raw = await this.#files
+      .read("package.json")
+      .then((bytes) => new TextDecoder().decode(bytes))
       .catch(() => undefined);
 
     if (raw === undefined) {
@@ -3202,11 +3254,10 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
     }
 
     const hasPnpm =
-      (await this.#workspace.fs.stat(`${ROOT}/pnpm-lock.yaml`).catch(() => undefined)) !==
-      undefined;
+      (await this.#files.fs.stat(`${ROOT}/pnpm-lock.yaml`).catch(() => undefined)) !== undefined;
 
     const hasYarn =
-      (await this.#workspace.fs.stat(`${ROOT}/yarn.lock`).catch(() => undefined)) !== undefined;
+      (await this.#files.fs.stat(`${ROOT}/yarn.lock`).catch(() => undefined)) !== undefined;
 
     const run = hasPnpm ? "pnpm" : hasYarn ? "yarn" : "npm run";
 
@@ -3388,6 +3439,10 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
       return refuse("This session runs on a runner, which has no previews.", 404);
     }
 
+    if (!this.#checkout.sandbox.running()) {
+      return refuse(OFF, 503);
+    }
+
     if (!Decision.guards.go(this.#decide(Command.cases.preview.make({})))) {
       return refuse("A command holds the workspace; the preview opens when it ends.", 409);
     }
@@ -3397,14 +3452,12 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
     const isUpgrade = request.headers.get("Upgrade")?.toLowerCase() === "websocket";
 
     if (!isUpgrade && (dest === null || NAVIGATION.has(dest))) {
-      const pushed = await this.#lock.preview(
-        container.value,
-        SETTLE,
-        () => this.ctx.container?.running === true,
+      const pushed = await this.#lock.preview(container.value, SAVE_MS, () =>
+        this.#checkout.sandbox.running(),
       );
 
       if (pushed === "asleep") {
-        return refuse("The sandbox is off; start the preview again.", 503);
+        return refuse(OFF, 503);
       }
 
       if (pushed === "busy") {
@@ -3413,7 +3466,7 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
 
       if (pushed === "lost") {
         return refuse(
-          "The latest files did not reach the container in time, so raiden restarted it; reload the preview.",
+          "The sandbox did not answer in time, so raiden restarted it; reload the preview.",
           503,
         );
       }
@@ -3423,7 +3476,11 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
 
     headers.set("Cookie", withoutToken(request.headers.get("Cookie")));
 
-    return this.getWorkspaceContainer().fetchPort(
+    if (!this.#checkout.sandbox.running()) {
+      return refuse(OFF, 503);
+    }
+
+    return this.#checkout.sandbox.fetchPort(
       admission.target,
       new Request(new Request(`http://localhost${url.pathname}${url.search}`, request), {
         headers,
@@ -3431,7 +3488,7 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
     );
   }
 
-  async #sandbox(request: Request) {
+  async #control(request: Request) {
     const body = sandboxOf(await request.text());
 
     if (Option.isNone(body)) {
@@ -3450,14 +3507,14 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
       return refuse("This stage has no containers.", 404);
     }
 
-    await container.value.destroy();
+    await this.#halt();
 
     return Response.json({ action: body.value.action, ...this.#sandboxStatus() });
   }
 
   #sandboxStatus() {
     return {
-      running: this.ctx.container?.running ?? false,
+      running: this.#checkout.sandbox.running(),
       servers: this.#execs.servers(),
     } satisfies SandboxStatus;
   }
@@ -3660,10 +3717,6 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
       return this.#preview(request, url, origin.value);
     }
 
-    if (url.pathname === "/api" && Option.isSome(this.#container)) {
-      return this.#container.value.handleFetch(request);
-    }
-
     await this.#lifecycle.start();
 
     const post = request.method === "POST";
@@ -3685,7 +3738,7 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
     }
 
     if (url.pathname.endsWith("/sandbox") && post) {
-      return this.#sandbox(request);
+      return this.#control(request);
     }
 
     if (url.pathname.endsWith("/sandbox") && request.method === "GET") {
