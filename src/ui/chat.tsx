@@ -27,7 +27,7 @@ import { BoxesPanel } from "./box.tsx";
 import { Rail } from "./rail.tsx";
 import type { Panel } from "./rail.tsx";
 import type { PatchSummary } from "./review.ts";
-import { useSandbox, useSandboxActions } from "./sandbox.tsx";
+import { useSandbox } from "./sandbox.tsx";
 import { markSeen, markSeenLine, seenLine, seenRev, useSessions } from "./sessions.tsx";
 import type { Picked } from "./tiles.tsx";
 import { Lightbox, Strip, Tiles, useAttachments } from "./tiles.tsx";
@@ -825,13 +825,12 @@ export const Chat = ({ session }: { session: string }) => {
 
   const sandbox = useSandbox(endpoint, moment);
 
-  const sandboxControls = useSandboxActions({
-    endpoint,
-    status: sandbox.status,
-    running: row !== undefined && Ui.guards.running_command(row.ui),
-    onStatus: sandbox.setStatus,
-    onNote: setNote,
-  });
+  const sandboxState =
+    row !== undefined && Ui.guards.running_command(row.ui)
+      ? "running"
+      : sandbox.status?.running === true
+        ? "on"
+        : "off";
 
   const prState = usePr(endpoint, moment);
 
@@ -1331,7 +1330,7 @@ export const Chat = ({ session }: { session: string }) => {
               : { label: SHIP_LABEL[action], run: runShip, disabled: false },
         }}
         connection={connection}
-        sandbox={sandboxControls}
+        sandbox={sandboxState}
         status={
           <>
             {row === undefined || (pr !== undefined && Ui.guards.pr_open(row.ui)) ? null : (

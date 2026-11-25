@@ -253,6 +253,7 @@ describe("Home", () => {
     expect(await home().publish("stale-1", { rev: 3, ui: settled })).toStrictEqual({
       known: true,
       titled: false,
+      resting: false,
     });
     await home().publish("stale-1", { rev: 2, ui: running });
     await home().publish("stale-1", { rev: 3, ui: running });
@@ -264,6 +265,7 @@ describe("Home", () => {
     expect(await home().publish("missing-1", { rev: 1, ui: settled })).toStrictEqual({
       known: false,
       titled: false,
+      resting: false,
     });
   });
 
@@ -692,6 +694,55 @@ describe("Home", () => {
 
     expect(missing.status).toBe(404);
     list.socket.close();
+  });
+});
+
+describe("resting a settled crew", () => {
+  it("rests every row below a settled Captain, and none below an open one", async () => {
+    await place("cap-rest", { kind: "captain" });
+    await spawn("cap-rest", "rest-thread", "session");
+    await spawn("rest-thread", "rest-worker", "subagent");
+
+    const resting = async () =>
+      Promise.all(["cap-rest", "rest-thread", "rest-worker"].map(async (id) => home().resting(id)));
+
+    expect(await resting()).toEqual([false, false, false]);
+    await SELF.fetch(`${ORIGIN}/api/sessions/cap-rest/settle`, { method: "POST" });
+    expect(await resting()).toEqual([true, true, true]);
+    await SELF.fetch(`${ORIGIN}/api/sessions/cap-rest/unsettle`, { method: "POST" });
+    expect(await resting()).toEqual([false, false, false]);
+    await SELF.fetch(`${ORIGIN}/api/sessions/rest-thread/settle`, { method: "POST" });
+    expect(await resting()).toEqual([false, true, true]);
+    expect(await home().resting("missing-rest")).toBe(false);
+  });
+
+  it("opens a row and every settled row above it when its preview starts", async () => {
+    await place("cap-wake", { kind: "captain" });
+    await spawn("cap-wake", "wake-thread", "session");
+    await spawn("cap-wake", "wake-other", "session");
+
+    await SELF.fetch(`${ORIGIN}/api/sessions/wake-thread/settle`, { method: "POST" });
+    await SELF.fetch(`${ORIGIN}/api/sessions/wake-other/settle`, { method: "POST" });
+    await SELF.fetch(`${ORIGIN}/api/sessions/cap-wake/settle`, { method: "POST" });
+    await home().wake("wake-thread");
+
+    expect(await home().resting("wake-thread")).toBe(false);
+    expect(await home().resting("cap-wake")).toBe(false);
+    expect(await home().resting("wake-other")).toBe(true);
+    await home().wake("missing-wake");
+  });
+
+  it("answers a turn that ends in a settled crew with rest, and a turn that starts with none", async () => {
+    await place("cap-late", { kind: "captain" });
+    await spawn("cap-late", "late-thread", "session");
+    await SELF.fetch(`${ORIGIN}/api/sessions/cap-late/settle`, { method: "POST" });
+
+    expect(
+      await home().publish("late-thread", { rev: 900, ui: Ui.cases.settled.make({}) }),
+    ).toMatchObject({ resting: true });
+    expect(
+      await home().publish("cap-late", { rev: 901, ui: Ui.cases.running_turn.make({}) }),
+    ).toMatchObject({ resting: false });
   });
 });
 

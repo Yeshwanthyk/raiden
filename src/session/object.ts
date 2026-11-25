@@ -77,6 +77,7 @@ import { ROOT } from "./root.ts";
 import { createAskTool } from "./ask.ts";
 import type { AskHost, Asking } from "./ask.ts";
 import { CONTAINER, SETTLE, SHELL, boxOf, createExecTools, lockHost, runnerOf } from "./exec.ts";
+import type { Box } from "./exec.ts";
 import { clone, commit, Diff, diff, inspect, push } from "./git.ts";
 import { openLog } from "./log.ts";
 import { Command, Decision, Event, Lock, Phase, SandboxAction, Ship, Ui } from "./state.ts";
@@ -158,6 +159,12 @@ const PUBLISH = "publish";
 const WORK = "work";
 
 const REPORTS = "reports";
+
+const REST = "rest";
+
+const REST_PATIENCE = 2 * 60_000;
+
+const ASLEEP = "The sandbox is asleep; the next command starts it again.";
 
 const GONE = new Set<string>(["deleted", "pulled"]);
 
@@ -407,12 +414,28 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
 
   #describing = Option.none<{ readonly key: string; readonly until: number }>();
 
-  #box = Option.map(this.#container, () =>
-    boxOf(this.#workspace, {
+  #asleep = false;
+
+  #box = Option.map(this.#container, () => {
+    const box = boxOf(this.#workspace, {
       destroy: async () => this.ctx.container?.destroy().catch(() => undefined),
       fetchPort: async (port, request) => this.getWorkspaceContainer().fetchPort(port, request),
-    }),
-  );
+    });
+
+    return {
+      ...box,
+      exec: async (command, options) => {
+        this.#asleep = false;
+
+        return box.exec(command, options);
+      },
+      push: async () => {
+        this.#asleep = false;
+
+        return box.push();
+      },
+    } satisfies Box;
+  });
 
   #execs = this.#execsFor(null);
 
@@ -2015,6 +2038,16 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
       return this.#reports.owed() ? "yield" : undefined;
     }
 
+    if (job.id === REST) {
+      const now = Date.now();
+
+      const unsaved = now - job.createdAt * 1000 < REST_PATIENCE ? "keep" : "drop";
+
+      const rested = await this.#rest(id, unsaved).catch(() => false);
+
+      return rested ? undefined : { rescheduleAt: retryAt(job, now) };
+    }
+
     if (job.id !== PUBLISH) {
       return undefined;
     }
@@ -2061,6 +2094,46 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
       .catch(() => undefined);
   }
 
+  override getWorkspaceContainer() {
+    if (this.#asleep) {
+      throw new Error(ASLEEP);
+    }
+
+    return super.getWorkspaceContainer();
+  }
+
+  async rest() {
+    await this.#lifecycle.start();
+
+    if (this.ctx.container?.running === true) {
+      await this.#lifecycle.jobs.push({ id: REST, fn: REST, time: Date.now(), singleflight: true });
+    }
+  }
+
+  async #rest(id: string, unsaved: "keep" | "drop") {
+    const container = this.#execs.container;
+
+    if (
+      Option.isNone(container) ||
+      !container.value.previews ||
+      this.ctx.container?.running !== true ||
+      this.#working()
+    ) {
+      return true;
+    }
+
+    const rested = await this.#lock.rest(async () =>
+      this.#working() || !(await this.env.Home.getByName(OWNER).resting(id))
+        ? true
+        : container.value.rest(async () => {
+            this.#asleep = true;
+            await this.#workspace.close();
+          }, unsaved),
+    );
+
+    return Option.getOrElse(rested, () => true);
+  }
+
   async #owe() {
     if (this.#lifecycle.jobs.get(PUBLISH) === undefined) {
       await this.#lifecycle.jobs.push({ id: PUBLISH, fn: PUBLISH, time: Date.now() + RETRY_FIRST });
@@ -2086,6 +2159,10 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
     const ack = await this.env.Home.getByName(OWNER).publish(id, published, excerpt || undefined);
 
     this.ctx.storage.sql.exec("UPDATE published SET acked = 1 WHERE rev = ?", row.rev);
+
+    if (ack.resting) {
+      this.ctx.waitUntil(this.rest().catch(() => undefined));
+    }
 
     if (ack.known && !ack.titled && (Ui.guards.settled(row.ui) || Ui.guards.waiting(row.ui))) {
       this.ctx.waitUntil(this.#name(id).catch(() => undefined));
@@ -2499,6 +2576,8 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
 
     const setup = asked?.setup?.trim() || "auto";
 
+    await this.env.Home.getByName(OWNER).wake(this.ctx.id.name ?? "");
+
     const result = await container.value.serve(
       { command, port, cwd: asked?.cwd, setup, env: asked?.env },
       { wait: SETTLE },
@@ -2628,7 +2707,15 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
     const isUpgrade = request.headers.get("Upgrade")?.toLowerCase() === "websocket";
 
     if (!isUpgrade && (dest === null || NAVIGATION.has(dest))) {
-      const pushed = await this.#lock.preview(container.value, SETTLE);
+      const pushed = await this.#lock.preview(
+        container.value,
+        SETTLE,
+        () => this.ctx.container?.running === true,
+      );
+
+      if (pushed === "asleep") {
+        return refuse("The sandbox is off; start the preview again.", 503);
+      }
 
       if (pushed === "busy") {
         return refuse("A command holds the workspace; the preview opens when it ends.", 409);
