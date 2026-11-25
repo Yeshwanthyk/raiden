@@ -1216,4 +1216,71 @@ describe("shared Boxes", () => {
       projects: ["acme/new"],
     });
   });
+
+  it("is one project however the repo's name is typed", async () => {
+    const box = await madeBox("Acme/Case-One", "board");
+
+    const other = await madeBox("acme/case-two", "notes");
+
+    expect((await place("case-typed", { repo: "acme/case-one" })).status).toBe(202);
+    expect(await rowIn("case-typed")).toMatchObject({ repo: "Acme/Case-One" });
+    expect((await place("case-typed", { repo: "acme/case-one" })).status).toBe(202);
+
+    expect(await home().boxesForRepo("acme/case-one")).toMatchObject([{ id: box.id }]);
+    expect(await home().boxByRef("ACME/CASE-ONE", "board")).toMatchObject({ id: box.id });
+    expect((await postBox("acme/case-one", "board")).status).toBe(409);
+
+    expect(
+      (await patchBox(other.id, { projects: ["acme/CASE-one", "ACME/case-one", "ACME/case-two"] }))
+        .status,
+    ).toBe(200);
+    expect(await sharesOf(other.id)).toStrictEqual([{ repo: "Acme/Case-One" }]);
+
+    const { projects } = await listing();
+
+    expect(projects.filter((repo) => repo.toLowerCase() === "acme/case-one")).toStrictEqual([
+      "Acme/Case-One",
+    ]);
+  });
+
+  it("joins the rows of a repo stored under two spellings", async () => {
+    const stub = env.Home.getByName("repos-legacy");
+
+    await runInDurableObject(stub, (_, state) => {
+      const { sql } = state.storage;
+
+      sql.exec("DROP INDEX IF EXISTS projects_repo");
+      sql.exec("INSERT INTO projects (repo) VALUES ('Acme/Old'), ('acme/old'), ('acme/else')");
+      sql.exec(
+        "INSERT INTO sessions (id, repo, prompt, title, rev, ui, updated, kind) VALUES ('old-captain', 'acme/old', 'Seeded', NULL, 3, ?, 0, 'captain')",
+        JSON.stringify(Ui.cases.new.make({})),
+      );
+      sql.exec(
+        "INSERT INTO boxes (id, repo, name, description, setup, command, port, updated) VALUES ('box_one', 'Acme/Old', 'board', '', '', '', 5173, 7), ('box_two', 'acme/old', 'notes', '', '', '', 5173, 7), ('box_three', 'acme/old', 'board', '', '', '', 5173, 7), ('box_four', 'acme/else', 'shared', '', '', '', 5173, 7)",
+      );
+      sql.exec(
+        "INSERT INTO box_projects (box_id, repo) VALUES ('box_one', 'acme/old'), ('box_four', 'Acme/Old'), ('box_four', 'acme/old')",
+      );
+    });
+    await evictDurableObject(stub);
+
+    const found = await stub.boxesForRepo("acme/old");
+
+    expect(found.map(({ id, repo, projects }) => ({ id, repo, projects }))).toStrictEqual([
+      { id: "box_one", repo: "Acme/Old", projects: [] },
+      { id: "box_three", repo: "acme/old", projects: [] },
+      { id: "box_two", repo: "Acme/Old", projects: [] },
+      { id: "box_four", repo: "acme/else", projects: ["Acme/Old"] },
+    ]);
+    expect(await stub.repo("old-captain")).toBe("Acme/Old");
+
+    await evictDurableObject(stub);
+
+    const response = await stub.fetch(`${ORIGIN}/api/sessions`);
+
+    const body: Listing = await response.json();
+
+    expect(body.projects).toStrictEqual(["Acme/Old", "acme/else"]);
+    expect(await stub.boxesForRepo("acme/old")).toStrictEqual(found);
+  });
 });

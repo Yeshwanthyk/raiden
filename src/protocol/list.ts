@@ -2,6 +2,7 @@ import { Ui } from "../session/state.ts";
 import type { BoxRow } from "./box.ts";
 import { ListFrame } from "./home.ts";
 import type { Row } from "./home.ts";
+import { sameRepo } from "./repo.ts";
 
 export type Rows = ReadonlyMap<string, Row>;
 
@@ -64,7 +65,7 @@ export const foldBoxes = (boxes: Boxes, frame: ListFrame) =>
 
 export const boxesFor = (boxes: Boxes, repo: string) =>
   [...boxes.values()]
-    .filter((box) => box.repo === repo || box.projects.includes(repo))
+    .filter((box) => [box.repo, ...box.projects].some((each) => sameRepo(each, repo)))
     .toSorted((a, b) => a.name.localeCompare(b.name));
 
 export const firstLine = (text: string) =>

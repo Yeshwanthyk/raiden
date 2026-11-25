@@ -344,6 +344,7 @@ describe("Boxes", () => {
     expect(names("acme/two")).toStrictEqual(["mistakes", "tracker"]);
     expect(names("acme/one")).toStrictEqual(["board", "mistakes"]);
     expect(names("acme/three")).toStrictEqual(["board"]);
+    expect(names("Acme/TWO")).toStrictEqual(["mistakes", "tracker"]);
     expect(names("acme/four")).toStrictEqual([]);
   });
 });
