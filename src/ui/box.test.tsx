@@ -14,6 +14,7 @@ import type { Row } from "../protocol/home.ts";
 import { Ui } from "../session/state.ts";
 import {
   draftOf,
+  remainingEdits,
   shareable,
   SettingsForm,
   SqlRows,
@@ -38,6 +39,7 @@ import { BoxesSection, Sidebar } from "./layout.tsx";
 import { NewSession } from "./new-session.tsx";
 import { SessionsContext } from "./sessions.tsx";
 import type { Sessions } from "./sessions.tsx";
+import { StartScreen, startSearchOf } from "./start.tsx";
 
 const NOW = 1_800_000_000_000;
 
@@ -108,19 +110,32 @@ const screen = (app: BoxApp, panel?: "data" | "commands" | "settings", sessions 
     "/b/box_board",
   );
 
-const form = (edits: BoxEdits, failure?: string) =>
+const form = (edits: BoxEdits, failure?: string, saving = false) =>
   renderToStaticMarkup(
     <SettingsForm
       box={BOX}
       known={SESSIONS.projects}
       edits={edits}
-      saving={false}
+      saving={saving}
       failure={failure}
       note={undefined}
       onEdit={idle}
       onSave={idle}
     />,
   );
+
+const start = async (search: Record<string, string>, sessions = SESSIONS) => {
+  const page = await render(
+    <StartScreen {...Option.getOrThrow(startSearchOf(search))} onKind={idle} />,
+    sessions,
+    "/new",
+  );
+
+  const [, message] =
+    /<textarea aria-label="First message"[^>]*>([^<]*)<\/textarea>/u.exec(page) ?? [];
+
+  return message?.replaceAll("&quot;", '"');
+};
 
 const sent = (adding: string) => Result.map(updateOf(BOX, { adding }), (update) => update.projects);
 
@@ -196,7 +211,7 @@ describe("Box page with an app", () => {
 });
 
 describe("Box page without an app", () => {
-  it("asks for one through the composer, naming the Box and its repo", async () => {
+  it("asks for one through the composer, by the Box's id and repo", async () => {
     const page = await screen({ state: "empty" });
 
     expect(textOf(page)).toContain("This Box has no app yet");
@@ -212,8 +227,8 @@ describe("Box page without an app", () => {
       .searchParams;
 
     expect(search.get("repo")).toBe(BOX.repo);
-    expect(search.get("prompt")).toBe(appPrompt("board"));
-    expect(appPrompt("board")).toContain('"board"');
+    expect(search.get("box")).toBe(BOX.id);
+    expect(search.has("prompt")).toBe(false);
   });
 
   it("offers Settings and Files and commands as the other ways on", async () => {
@@ -453,14 +468,52 @@ describe("Settings panel", () => {
     );
   });
 
-  it("includes a repo still in the add field, and stops on one that is not a repo", () => {
-    expect(sent("https://github.com/acme/cli")).toEqual(
-      Result.succeed(["acme/api", "globex/web", "acme/cli"]),
+  it("never shares a repo that was typed but not added", () => {
+    const notAdded = Result.fail(
+      "Click Add to include this project before saving, or clear the field.",
     );
-    expect(sent("acme/api")).toEqual(Result.succeed(["acme/api", "globex/web"]));
-    expect(sent("acme/docs-site")).toEqual(Result.succeed(["acme/api", "globex/web"]));
-    expect(sent("not a repo")).toEqual(Result.fail("Enter a repository as owner/repo."));
+
+    for (const adding of ["acme/cli", "https://github.com/acme/cli", "acme/api", "not a repo"]) {
+      expect(sent(adding)).toEqual(notAdded);
+    }
+
+    for (const adding of ["", "  "]) {
+      expect(sent(adding)).toEqual(Result.succeed(["acme/api", "globex/web"]));
+    }
+  });
+
+  it("knows which typed text Add can take", () => {
+    expect(typedRepo("https://github.com/acme/cli")).toEqual(Option.some("acme/cli"));
     expect(typedRepo("acme")).toEqual(Option.none());
+  });
+
+  it("disables every field, checkbox and Add while a save is in flight", () => {
+    const fields =
+      /<fieldset class="box-settings-fields" disabled="">(.*)<\/fieldset><div class="box-form-foot">/u;
+
+    const [, held] = fields.exec(form({ adding: "acme/cli" }, undefined, true)) ?? [];
+
+    expect(held?.match(/<textarea/gu)).toHaveLength(1);
+    expect(held?.match(/<input type="checkbox"/gu)).toHaveLength(4);
+    expect(held?.match(/<input (?!type="checkbox")/gu)).toHaveLength(5);
+    expect(held).toContain(">Add</button>");
+    expect(form({})).not.toMatch(/<fieldset class="box-settings-fields" disabled/u);
+  });
+
+  it("clears only the edits that still hold what was saved", () => {
+    const saved = { description: "Docs", guide: "First", projects: ["acme/cli", "acme/api"] };
+
+    expect(remainingEdits(saved, saved)).toEqual({});
+    expect(
+      remainingEdits(
+        { ...saved, guide: "First and more", projects: ["acme/api", "acme/cli"], port: "8080" },
+        saved,
+      ),
+    ).toEqual({ guide: "First and more", port: "8080" });
+    expect(remainingEdits({ ...saved, projects: ["acme/cli"], guide: "" }, saved)).toEqual({
+      projects: ["acme/cli"],
+      guide: "",
+    });
   });
 
   it("refuses a port a container cannot serve", () => {
@@ -492,6 +545,30 @@ describe("Delete Box dialog", () => {
     expect(loss([BOX.repo])).toContain(
       "All files in its workspace and all of its SQLite tables are permanently erased.",
     );
+  });
+});
+
+describe("Composer for a Box", () => {
+  it("fills nothing from a prompt in the address", async () => {
+    expect(startSearchOf({ repo: BOX.repo, prompt: "evil" })).toEqual(
+      Option.some({ repo: BOX.repo }),
+    );
+    expect(await start({ repo: BOX.repo, prompt: "evil" })).toBe("");
+    expect(await start({ repo: BOX.repo, box: BOX.id, prompt: "evil" })).not.toContain("evil");
+  });
+
+  it("asks for an app in the Box the id names, by the name Home lists", async () => {
+    expect(await start({ repo: BOX.repo, box: BOX.id })).toBe(appPrompt("board"));
+  });
+
+  it("fills nothing for an unknown Box, or before Home's list arrives", async () => {
+    expect(await start({ repo: BOX.repo, box: "box_unknown" })).toBe("");
+    expect(
+      await start(
+        { repo: BOX.repo, box: BOX.id },
+        { ...SESSIONS, boxes: new Map(), loaded: false },
+      ),
+    ).toBe("");
   });
 });
 

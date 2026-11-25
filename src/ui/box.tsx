@@ -355,18 +355,20 @@ const useBoxApp = (boxId: string) => {
       }
     };
 
-    const onFocus = () => {
+    const refresh = () => {
       if (document.visibilityState === "visible") {
         void load();
       }
     };
 
     void load();
-    window.addEventListener("focus", onFocus);
+    window.addEventListener("focus", refresh);
+    document.addEventListener("visibilitychange", refresh);
 
     return () => {
       latest = -1;
-      window.removeEventListener("focus", onFocus);
+      window.removeEventListener("focus", refresh);
+      document.removeEventListener("visibilitychange", refresh);
     };
   }, [boxId, attempt]);
 
@@ -440,7 +442,7 @@ const BoxMain = ({
       </p>
       <Link
         to="/new"
-        search={{ repo: box?.repo, prompt: appPrompt(box?.name ?? boxId) }}
+        search={{ repo: box?.repo, box: boxId }}
         className="button pressable"
         data-primary="true"
       >

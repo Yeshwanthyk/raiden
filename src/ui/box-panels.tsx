@@ -1,6 +1,6 @@
-import { Option, Predicate, Result, Schema } from "effect";
+import { Option, Predicate, Result, Schema, Struct } from "effect";
 import { useEffect, useId, useState } from "react";
-import type { ReactNode } from "react";
+import type { Dispatch, ReactNode, SetStateAction } from "react";
 import { BOX_GUIDE_CHARS } from "../protocol/box.ts";
 import type { BoxRow, BoxSqlResult, BoxStatus, UpdateBoxBody } from "../protocol/box.ts";
 import {
@@ -505,6 +505,28 @@ export const draftOf = (box: BoxRow, edits: BoxEdits) => ({
   port: edits.port ?? String(box.port),
 });
 
+const FIELDS = [
+  "description",
+  "guide",
+  "adding",
+  "setup",
+  "command",
+  "port",
+] as const satisfies ReadonlyArray<keyof BoxEdits>;
+
+const sameRepos = (one: BoxEdits["projects"], other: BoxEdits["projects"]) =>
+  one === other ||
+  (one !== undefined &&
+    other !== undefined &&
+    one.length === other.length &&
+    one.every((repo) => other.includes(repo)));
+
+export const remainingEdits = (current: BoxEdits, sent: BoxEdits) =>
+  Struct.omit(current, [
+    ...FIELDS.filter((field) => current[field] === sent[field]),
+    ...(sameRepos(current.projects, sent.projects) ? (["projects"] as const) : []),
+  ]) satisfies BoxEdits;
+
 const repoOf = Schema.decodeUnknownOption(Repo);
 
 export const typedRepo = (text: string) => repoOf(fromLink(text).trim());
@@ -513,6 +535,8 @@ export const withRepo = (box: BoxRow, chosen: ReadonlyArray<string>, repo: strin
   repo === box.repo || chosen.includes(repo) ? chosen : [...chosen, repo];
 
 const BAD_REPO = "Enter a repository as owner/repo.";
+
+const NOT_ADDED = "Click Add to include this project before saving, or clear the field.";
 
 export const updateOf = (box: BoxRow, edits: BoxEdits) => {
   const draft = draftOf(box, edits);
@@ -523,20 +547,18 @@ export const updateOf = (box: BoxRow, edits: BoxEdits) => {
     return Result.fail("Port must be between 1024 and 65535.");
   }
 
-  const adding = draft.adding.trim() === "" ? Option.some(box.repo) : typedRepo(draft.adding);
+  if (draft.adding.trim() !== "") {
+    return Result.fail(NOT_ADDED);
+  }
 
-  return Option.match(adding, {
-    onNone: () => Result.fail(BAD_REPO),
-    onSome: (repo) =>
-      Result.succeed({
-        description: draft.description.trim(),
-        guide: draft.guide.trim(),
-        projects: withRepo(box, draft.projects, repo),
-        setup: draft.setup.trim(),
-        command: draft.command.trim(),
-        port,
-      } satisfies UpdateBoxBody),
-  });
+  return Result.succeed({
+    description: draft.description.trim(),
+    guide: draft.guide.trim(),
+    projects: draft.projects,
+    setup: draft.setup.trim(),
+    command: draft.command.trim(),
+    port,
+  } satisfies UpdateBoxBody);
 };
 
 export const shareable = (
@@ -671,76 +693,78 @@ export const SettingsForm = ({
         onSave();
       }}
     >
-      <label className="box-field">
-        <span className="quiet">Description</span>
-        <input
-          value={draft.description}
-          maxLength={240}
-          placeholder="One line on what this Box is for"
-          onChange={(event) => onEdit({ ...edits, description: event.target.value })}
-        />
-      </label>
-      <label className="box-field">
-        <span className="box-field-head">
-          <span className="quiet">Guide</span>
-          <span className="quiet tabular" data-counter="guide">
-            {draft.guide.length} / {BOX_GUIDE_CHARS}
+      <fieldset className="box-settings-fields" disabled={saving}>
+        <label className="box-field">
+          <span className="quiet">Description</span>
+          <input
+            value={draft.description}
+            maxLength={240}
+            placeholder="One line on what this Box is for"
+            onChange={(event) => onEdit({ ...edits, description: event.target.value })}
+          />
+        </label>
+        <label className="box-field">
+          <span className="box-field-head">
+            <span className="quiet">Guide</span>
+            <span className="quiet tabular" data-counter="guide">
+              {draft.guide.length} / {BOX_GUIDE_CHARS}
+            </span>
           </span>
-        </span>
-        <textarea
-          rows={6}
-          value={draft.guide}
-          maxLength={BOX_GUIDE_CHARS}
-          aria-describedby={guideId}
-          placeholder="Check the issues table before you start work. Add a row when you find a bug."
-          onChange={(event) => onEdit({ ...edits, guide: event.target.value })}
+          <textarea
+            rows={6}
+            value={draft.guide}
+            maxLength={BOX_GUIDE_CHARS}
+            aria-describedby={guideId}
+            placeholder="Check the issues table before you start work. Add a row when you find a bug."
+            onChange={(event) => onEdit({ ...edits, guide: event.target.value })}
+          />
+        </label>
+        <p id={guideId} className="quiet box-note">
+          Agents see this with the Box. Say when they should read from it and write to it.
+        </p>
+        <ProjectsField
+          box={box}
+          known={known}
+          chosen={draft.projects}
+          text={draft.adding}
+          onText={(adding) => onEdit({ ...edits, adding })}
+          onChange={(projects, adding) => onEdit({ ...edits, projects, adding })}
         />
-      </label>
-      <p id={guideId} className="quiet box-note">
-        Agents see this with the Box. Say when they should read from it and write to it.
-      </p>
-      <ProjectsField
-        box={box}
-        known={known}
-        chosen={draft.projects}
-        text={draft.adding}
-        onText={(adding) => onEdit({ ...edits, adding })}
-        onChange={(projects, adding) => onEdit({ ...edits, projects, adding })}
-      />
-      <fieldset className="box-container">
-        <legend>Container</legend>
-        <p className="quiet box-note">Only for a Box that runs its own server.</p>
-        <label className="box-field">
-          <span className="quiet">Setup command</span>
-          <input
-            className="mono"
-            value={draft.setup}
-            maxLength={500}
-            placeholder="pnpm install"
-            onChange={(event) => onEdit({ ...edits, setup: event.target.value })}
-          />
-        </label>
-        <label className="box-field">
-          <span className="quiet">Start command</span>
-          <input
-            className="mono"
-            value={draft.command}
-            maxLength={500}
-            placeholder="npx vite --host 0.0.0.0 --port 5173 --strictPort"
-            onChange={(event) => onEdit({ ...edits, command: event.target.value })}
-          />
-        </label>
-        <label className="box-field">
-          <span className="quiet">Primary port</span>
-          <input
-            className="mono tabular"
-            inputMode="numeric"
-            value={draft.port}
-            onChange={(event) =>
-              onEdit({ ...edits, port: event.target.value.replaceAll(/\D/gu, "") })
-            }
-          />
-        </label>
+        <fieldset className="box-container">
+          <legend>Container</legend>
+          <p className="quiet box-note">Only for a Box that runs its own server.</p>
+          <label className="box-field">
+            <span className="quiet">Setup command</span>
+            <input
+              className="mono"
+              value={draft.setup}
+              maxLength={500}
+              placeholder="pnpm install"
+              onChange={(event) => onEdit({ ...edits, setup: event.target.value })}
+            />
+          </label>
+          <label className="box-field">
+            <span className="quiet">Start command</span>
+            <input
+              className="mono"
+              value={draft.command}
+              maxLength={500}
+              placeholder="npx vite --host 0.0.0.0 --port 5173 --strictPort"
+              onChange={(event) => onEdit({ ...edits, command: event.target.value })}
+            />
+          </label>
+          <label className="box-field">
+            <span className="quiet">Primary port</span>
+            <input
+              className="mono tabular"
+              inputMode="numeric"
+              value={draft.port}
+              onChange={(event) =>
+                onEdit({ ...edits, port: event.target.value.replaceAll(/\D/gu, "") })
+              }
+            />
+          </label>
+        </fieldset>
       </fieldset>
       <Failure message={failure} />
       <div className="box-form-foot">
@@ -766,7 +790,7 @@ export const SettingsPanel = ({
   boxId: string;
   box: BoxRow | undefined;
   edits: BoxEdits;
-  onEdit: (edits: BoxEdits) => void;
+  onEdit: Dispatch<SetStateAction<BoxEdits>>;
   onBack: () => void;
 }) => {
   const { projects } = useSessions();
@@ -784,7 +808,7 @@ export const SettingsPanel = ({
       onSuccess: (update) => {
         void run(async () => {
           setSaved(await updateBox(PAGE, boxId, update));
-          onEdit({});
+          onEdit((current) => remainingEdits(current, edits));
         });
       },
     });

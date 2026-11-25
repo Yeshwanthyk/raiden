@@ -6937,8 +6937,26 @@ button.diff-line:active:not(:disabled) {
   gap: 8px;
 }
 
-.box-settings {
+.box-settings,
+.box-settings-fields {
+  display: flex;
+  flex-direction: column;
   gap: 14px;
+}
+
+.box-settings-fields {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.box-settings-fields:disabled {
+  opacity: 0.55;
+}
+
+.box-settings-fields:disabled * {
+  cursor: not-allowed;
 }
 
 .box-projects,
