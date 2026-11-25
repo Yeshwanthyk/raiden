@@ -4,7 +4,7 @@ import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "rea
 import type { ClipboardEvent, KeyboardEvent, ReactNode } from "react";
 import type { Endpoint } from "../protocol/client.ts";
 import { forkSession, rerun, retryClone, settle, ship, submit } from "../protocol/client.ts";
-import type { Line, Transcript } from "../protocol/conversation.ts";
+import type { Line, Queued, Transcript } from "../protocol/conversation.ts";
 import { transcript } from "../protocol/conversation.ts";
 import type { Row } from "../protocol/home.ts";
 import { displayName, threadsOf } from "../protocol/list.ts";
@@ -24,6 +24,7 @@ import { PrPanel, PrPill, usePr } from "./pr.tsx";
 import { ChecksDot } from "./pr-parts.tsx";
 import { Preview } from "./preview.tsx";
 import { BoxesPanel } from "./box.tsx";
+import { QueueTray } from "./queue.tsx";
 import { Rail } from "./rail.tsx";
 import type { Panel } from "./rail.tsx";
 import type { PatchSummary } from "./review.ts";
@@ -817,6 +818,14 @@ export const Chat = ({ session }: { session: string }) => {
     }
   };
 
+  const composer = useRef<HTMLTextAreaElement>(null);
+
+  const takeBack = ({ text, files }: Queued) => {
+    setDraft((now) => [text, now].filter((part) => part.trim() !== "").join("\n\n"));
+    attachments.restore(files);
+    composer.current?.focus();
+  };
+
   const sendable = attachments.ready && (draft.trim() !== "" || attachments.held.length > 0);
 
   const thread = useRef<HTMLDivElement>(null);
@@ -824,6 +833,8 @@ export const Chat = ({ session }: { session: string }) => {
   const model = view === undefined ? Option.none() : transcript(view);
 
   const unseen = useUnseen(session, row, model);
+
+  const queued = Option.match(model, { onNone: () => [], onSome: (value) => value.queued });
 
   const settled = Option.match(model, {
     onNone: () => 0,
@@ -1123,6 +1134,9 @@ export const Chat = ({ session }: { session: string }) => {
               </div>
             </Reveal>
             <LostLogin view={view} />
+            <Reveal open={queued.length > 0}>
+              <QueueTray endpoint={endpoint} queued={queued} onTake={takeBack} onError={setNote} />
+            </Reveal>
             <form
               className="composer"
               data-open="true"
@@ -1146,6 +1160,7 @@ export const Chat = ({ session }: { session: string }) => {
             >
               <Strip held={attachments.held} onRemove={attachments.remove} />
               <textarea
+                ref={composer}
                 aria-label="Message"
                 placeholder={
                   Option.exists(model, (value) => value.lines.length > 0)

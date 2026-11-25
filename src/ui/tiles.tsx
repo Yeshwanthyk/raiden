@@ -65,7 +65,7 @@ export type Attached = {
   readonly name: string;
   readonly kind: "image" | "video";
   readonly preview: string;
-  readonly blob: Blob;
+  readonly blob?: Blob;
   readonly file?: string;
   readonly failed?: string;
 };
@@ -124,6 +124,24 @@ export const useAttachments = (endpoint: Endpoint) => {
     return undefined;
   };
 
+  const restore = (tiles: ReadonlyArray<Tile>) =>
+    setHeld((now) => [
+      ...now,
+      ...tiles.flatMap(({ kind, file, name }) =>
+        now.some((each) => each.file === file)
+          ? []
+          : [
+              {
+                id: file,
+                name,
+                kind: kind === "video" ? "video" : "image",
+                preview: fileUrl(endpoint, file),
+                file,
+              } satisfies Attached,
+            ],
+      ),
+    ]);
+
   const remove = (id: string) => setHeld((now) => now.filter((each) => each.id !== id));
 
   const files = held.flatMap((each) => (each.file === undefined ? [] : [each.file]));
@@ -131,6 +149,7 @@ export const useAttachments = (endpoint: Endpoint) => {
   return {
     held,
     add,
+    restore,
     remove,
     clear: () => setHeld([]),
     files,

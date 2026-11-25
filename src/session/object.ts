@@ -50,6 +50,7 @@ import {
   MAX_ATTACH_FILES,
   PrAction,
   PrAnswer,
+  QueueChange,
   SubmitBody,
 } from "../protocol/session.ts";
 import { bridgesOf } from "../providers/bridges.ts";
@@ -124,6 +125,7 @@ import {
   unread,
 } from "./report.ts";
 import type { Closing, Report, ReportHost, Stated } from "./report.ts";
+import { ownersItem, placeOf } from "./queue.ts";
 import {
   createReadPrTool,
   createShipTools,
@@ -318,6 +320,8 @@ const sandboxOf = Schema.decodeUnknownOption(
 
 const prActionOf = Schema.decodeUnknownOption(Schema.fromJsonString(PrAction));
 
+const queueChangeOf = Schema.decodeUnknownOption(Schema.fromJsonString(QueueChange));
+
 const attachOf = Schema.decodeUnknownOption(AttachRequest);
 
 const prAnswerOf = Schema.decodeUnknownOption(Schema.fromJsonString(PrAnswer));
@@ -326,6 +330,9 @@ const answerRowOf = Schema.decodeUnknownOption(Schema.Struct({ answer: Schema.St
 
 const PR_ACTION =
   'The body must be {"action": "ready"}, {"action": "merge", "confirm": true, "head": <sha>}, {"action": "link", "number": <n>} or {"action": "attach", "files": [<file id>], "comment"?, "place"?}.';
+
+const QUEUE_CHANGE =
+  'The body must be {"action": "mode", "id": <n>, "mode": "steer" or "followUp"}, {"action": "move", "id": <n>, "before": <n> or null} or {"action": "remove", "id": <n>}.';
 
 const PREVIEW_LINK = /\/preview-link\/(\d{1,5})$/u;
 
@@ -3216,6 +3223,57 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
     return Response.json({ ok: true });
   }
 
+  async #queue(request: Request) {
+    const body = queueChangeOf(await request.text());
+
+    if (Option.isNone(body)) {
+      return refuse(QUEUE_CHANGE, 400);
+    }
+
+    const change = body.value;
+
+    const conversation = await this.#harness.conversation(ROOT_SESSION);
+
+    return conversation.commit(async (tx) => {
+      const { items } = await tx.doc(InboxDoc, conversation.id);
+
+      const index = items.findIndex(({ id }) => id === change.id);
+
+      const item = items[index];
+
+      if (item === undefined || item.mode === "write") {
+        return refuse("That message is no longer in the queue.", 409);
+      }
+
+      const record = await tx.submission(item.id);
+
+      if (item.entry !== undefined || !ownersItem(record?.requestId)) {
+        return refuse("Only your own queued messages can be changed.", 403);
+      }
+
+      if (change.action === "remove") {
+        tx.settleSubmission(item.id, { status: "unanswered", reason: "aborted" });
+        items.splice(index, 1);
+
+        return Response.json({ ok: true });
+      }
+
+      const place = placeOf(items, change);
+
+      if (place === -1) {
+        return refuse("The queue changed. Try again.", 409);
+      }
+
+      if (change.action === "mode") {
+        item.mode = change.mode;
+      }
+
+      items.splice(place, 0, ...items.splice(index, 1));
+
+      return Response.json({ ok: true });
+    }, BACKGROUND_CONTEXT);
+  }
+
   async #snapshot() {
     const model =
       this.#model ??
@@ -3319,6 +3377,10 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
 
     if (url.pathname.endsWith("/interrupt") && post) {
       return this.#interrupt();
+    }
+
+    if (url.pathname.endsWith("/queue") && post) {
+      return this.#queue(request);
     }
 
     if (url.pathname.endsWith("/pr") && request.method === "GET") {

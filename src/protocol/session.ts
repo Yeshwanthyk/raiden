@@ -249,6 +249,20 @@ export const PrAction = Schema.Union([
 
 export type PrAction = typeof PrAction.Type;
 
+const Item = Schema.Int.check(Schema.isGreaterThan(0));
+
+export const QueueChange = Schema.Union([
+  Schema.Struct({
+    action: Schema.Literal("mode"),
+    id: Item,
+    mode: Schema.Literals(["steer", "followUp"]),
+  }),
+  Schema.Struct({ action: Schema.Literal("move"), id: Item, before: Schema.NullOr(Item) }),
+  Schema.Struct({ action: Schema.Literal("remove"), id: Item }),
+]);
+
+export type QueueChange = typeof QueueChange.Type;
+
 export const SnapshotLine = Schema.Struct({
   role: Schema.Literals(["user", "assistant", "tool"]),
   text: Schema.String,
