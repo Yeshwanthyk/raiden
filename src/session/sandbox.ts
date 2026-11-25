@@ -1,4 +1,5 @@
 import { Schema } from "effect";
+import { IDLE_MS } from "../box/idle.ts";
 import { GIT_HOST } from "./root.ts";
 import CLONE from "./sandbox/clone.sh?raw";
 import COMMIT from "./sandbox/commit.sh?raw";
@@ -9,8 +10,6 @@ import RUN from "./sandbox/run.sh?raw";
 import SAVE from "./sandbox/save.sh?raw";
 import SETUP from "./sandbox/setup.sh?raw";
 import WAKE from "./sandbox/wake.sh?raw";
-
-const IDLE_MS = 30 * 60_000;
 
 const START_TIMEOUT_MS = 120_000;
 
