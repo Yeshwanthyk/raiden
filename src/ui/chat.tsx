@@ -540,7 +540,8 @@ const Asked = ({
           )
         }
       >
-        {detail === undefined ? label : `${label} · ${detail}`}
+        <span>{label}</span>
+        {detail === undefined ? null : <span className="asked-detail">{detail}</span>}
       </button>
     ))}
   </div>

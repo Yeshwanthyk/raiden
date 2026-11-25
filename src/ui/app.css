@@ -2271,8 +2271,8 @@ kbd {
   background:
     linear-gradient(var(--raised) 40%, transparent) top / 100% 24px no-repeat local,
     linear-gradient(transparent, var(--raised) 60%) bottom / 100% 24px no-repeat local,
-    linear-gradient(var(--line-strong), transparent) top / 100% 8px no-repeat scroll,
-    linear-gradient(transparent, var(--line-strong)) bottom / 100% 8px no-repeat scroll;
+    linear-gradient(var(--line-strong), transparent) 0 1px / 100% 8px no-repeat scroll,
+    linear-gradient(transparent, var(--line-strong)) 0 calc(100% - 1px) / 100% 8px no-repeat scroll;
 }
 
 .asked-question::-webkit-scrollbar {
@@ -2320,6 +2320,15 @@ kbd {
   min-height: 28px;
   margin-left: 0;
   text-align: left;
+}
+
+.asked-detail {
+  color: var(--muted);
+  font-weight: 400;
+}
+
+.asked-detail::before {
+  content: "· ";
 }
 
 .state-button:disabled {
@@ -5007,7 +5016,16 @@ button.diff-line:active:not(:disabled) {
   }
 
   .session-state .asked-option {
+    flex: 1 0 100%;
+    flex-wrap: wrap;
+    justify-content: flex-start;
     min-height: 44px;
+    padding-block: 6px;
+    row-gap: 0;
+  }
+
+  .asked-detail::before {
+    content: none;
   }
 
   .code-block-actions[data-floating] {
