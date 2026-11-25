@@ -52,16 +52,7 @@ const birth = (session: string) => [
   CLONED,
 ];
 
-const seed = async (session: string, parent: string | null, ready = true) => {
-  await record(session, ready ? birth(session) : []);
-  await runInDurableObject(env.Session.getByName(session), (_, state) => {
-    if (parent !== null) {
-      state.storage.sql.exec(
-        "INSERT INTO meta (slot, parent, kind) VALUES (0, ?, 'session')",
-        parent,
-      );
-    }
-  });
+const listed = async (session: string, parent: string | null) => {
   await runInDurableObject(env.Home.getByName(OWNER), (_, state) => {
     state.storage.sql.exec(
       "INSERT INTO sessions (id, repo, prompt, title, rev, ui, updated, parent, kind) VALUES (?, ?, 'Seeded', ?, 0, ?, 0, ?, ?)",
@@ -73,6 +64,19 @@ const seed = async (session: string, parent: string | null, ready = true) => {
       parent === null ? "captain" : "session",
     );
   });
+};
+
+const seed = async (session: string, parent: string | null, ready = true) => {
+  await record(session, ready ? birth(session) : []);
+  await runInDurableObject(env.Session.getByName(session), (_, state) => {
+    if (parent !== null) {
+      state.storage.sql.exec(
+        "INSERT INTO meta (slot, parent, kind) VALUES (0, ?, 'session')",
+        parent,
+      );
+    }
+  });
+  await listed(session, parent);
   await evictDurableObject(env.Session.getByName(session));
   await pick(session);
 };
@@ -456,5 +460,31 @@ describe("stopping a child", () => {
     expect(await states(parent, 1)).toStrictEqual(["stopped by the owner"]);
     await quiet(child);
     await settled(parent, 1);
+  });
+});
+
+describe("a child that has just begun", () => {
+  it("has the tools of its tier without being put to sleep first", async () => {
+    const parent = "fresh-parent";
+
+    const child = "fresh-child";
+
+    await seed(parent, null);
+    await record(child, birth(child));
+    await listed(child, parent);
+    await evictDurableObject(env.Session.getByName(child));
+    await pick(child);
+    await env.Session.getByName(child).begin(
+      REPO,
+      "Start.",
+      "seed",
+      parent,
+      undefined,
+      undefined,
+      "session",
+    );
+    await send(child, "1", `call report ${done("The list is in.")}`);
+
+    expect(await states(parent, 1)).toStrictEqual(["done"]);
   });
 });

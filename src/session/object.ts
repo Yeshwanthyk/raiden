@@ -1257,10 +1257,13 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
         runnerName,
         kind ?? null,
       );
-    }
 
-    if (runnerName !== null && this.#execs.container.pipe(Option.exists((each) => each.previews))) {
-      this.#execs = this.#execsFor(runnerName);
+      if (
+        runnerName !== null &&
+        this.#execs.container.pipe(Option.exists((each) => each.previews))
+      ) {
+        this.#execs = this.#execsFor(runnerName);
+      }
 
       if (Option.isSome(this.#install)) {
         this.#install.value();
