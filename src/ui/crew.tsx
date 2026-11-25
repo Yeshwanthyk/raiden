@@ -102,87 +102,66 @@ const SHORT_LABEL = 40;
 const shortLabel = (text: string) =>
   text.length > SHORT_LABEL ? `${text.slice(0, SHORT_LABEL - 1).trimEnd()}…` : text;
 
-const Attention = ({
-  rows,
-  now,
-  onOpen,
-}: {
-  rows: ReadonlyArray<Row>;
-  now: number;
-  onOpen: () => void;
-}) => {
-  const [only] = rows;
-
-  if (rows.length === 1 && only !== undefined) {
-    return (
-      <p className="crew-line" data-tone="signal">
-        <span className="crew-text">
-          <DotGrid tone="signal" />
-          <Link to="/s/$sessionId" params={{ sessionId: only.id }} className="crew-link">
-            {shortLabel(displayName(only))}
-          </Link>{" "}
-          {needs(only, now)}
-        </span>
-      </p>
-    );
-  }
-
-  const finished = rows.filter((row) => needs(row, now) === "finished").length;
-  const waiting = rows.filter((row) => needs(row, now) === "needs you").length;
-  const failed = rows.length - finished - waiting;
-
-  const parts = [
-    finished > 0 ? `${finished} finished` : "",
-    waiting > 0 ? `${waiting} needs you` : "",
-    failed > 0 ? `${failed} failed` : "",
-  ].filter((part) => part !== "");
-
-  return (
-    <button
-      type="button"
-      className="crew-line crew-summary pressable"
-      data-tone="signal"
-      onClick={onOpen}
-    >
-      <span className="crew-text">
-        <DotGrid tone="signal" />
-        <span>{parts.join(" · ")}</span>
-      </span>
-    </button>
-  );
+type Lead = {
+  readonly tone: "signal" | "working" | undefined;
+  readonly row: Row | undefined;
+  readonly before: string;
+  readonly after: string;
 };
 
-const Waiting = ({ rows, onOpen }: { rows: ReadonlyArray<Row>; onOpen: () => void }) => {
-  const [only] = rows;
+const counted = (count: number, label: string) => (count > 0 ? [`${count} ${label}`] : []);
 
-  if (rows.length === 1 && only !== undefined) {
-    return (
-      <p className="crew-line" data-tone="working">
-        <span className="crew-text">
-          <DotGrid tone="working" />
-          Waiting on{" "}
-          <Link to="/s/$sessionId" params={{ sessionId: only.id }} className="crew-link">
-            {shortLabel(displayName(only))}
-          </Link>
-        </span>
-      </p>
-    );
+export const leadOf = (roster: ReadonlyArray<Row>, waits: boolean, now: number) => {
+  const asking = roster.filter((row) => needs(row, now) !== undefined);
+
+  const active = roster.filter((row) => markOf(row, false, now) === "working");
+
+  const [only, ...more] = asking.length > 0 ? asking : active;
+
+  if (only === undefined) {
+    return undefined;
   }
 
-  return (
-    <button
-      type="button"
-      className="crew-line crew-summary pressable"
-      data-tone="working"
-      onClick={onOpen}
-    >
-      <span className="crew-text">
-        <DotGrid tone="working" />
-        <span>Waiting on {rows.length} active</span>
-      </span>
-    </button>
-  );
+  const row = more.length === 0 ? only : undefined;
+
+  const lead: Lead =
+    asking.length > 0
+      ? {
+          tone: "signal",
+          row,
+          before: "",
+          after:
+            row === undefined
+              ? [
+                  ...["finished", "needs you", "failed"].flatMap((label) =>
+                    counted(asking.filter((each) => needs(each, now) === label).length, label),
+                  ),
+                  ...counted(active.length, "active"),
+                ].join(" · ")
+              : (needs(row, now) ?? ""),
+        }
+      : waits
+        ? {
+            tone: "working",
+            row,
+            before: "Waiting on",
+            after: row === undefined ? `${active.length} active` : "",
+          }
+        : { tone: undefined, row: undefined, before: "", after: `${active.length} active` };
+
+  return lead;
 };
+
+const LeadText = ({ lead }: { lead: Lead }) => (
+  <>
+    {lead.tone === undefined ? null : <DotGrid tone={lead.tone} />}
+    {lead.before === "" ? null : <span className="crew-before">{lead.before}</span>}
+    {lead.row === undefined ? null : (
+      <span className="crew-name">{shortLabel(displayName(lead.row))}</span>
+    )}
+    {lead.after === "" ? null : <span className="crew-after">{lead.after}</span>}
+  </>
+);
 
 export const doingOf = (row: Row, now: number) => {
   const full = slotOf(row, now);
@@ -216,7 +195,17 @@ const DrawerRow = ({ row, now, nested }: { row: Row; now: number; nested: boolea
   );
 };
 
-export const CrewBar = ({ rows, session, now }: { rows: Rows; session: string; now: number }) => {
+export const CrewBar = ({
+  rows,
+  session,
+  waits,
+  now,
+}: {
+  rows: Rows;
+  session: string;
+  waits: boolean;
+  now: number;
+}) => {
   const [open, setOpen] = useState(false);
 
   const roster = rosterOf(rows, session, now);
@@ -238,9 +227,7 @@ export const CrewBar = ({ rows, session, now }: { rows: Rows; session: string; n
 
   const listed = new Set(roster.map((row) => row.id));
 
-  const attention = roster.filter((row) => needs(row, now) !== undefined);
-
-  const waiting = roster.filter((row) => markOf(row, false, now) === "working");
+  const lead = open ? undefined : leadOf(roster, waits, now);
 
   const threads = threadsOf(rows, session).filter((row) => listed.has(row.id));
 
@@ -266,23 +253,36 @@ export const CrewBar = ({ rows, session, now }: { rows: Rows; session: string; n
             ))}
           </div>
         </Reveal>
-        <Reveal open={!open && attention.length > 0}>
-          <Attention rows={attention} now={now} onOpen={() => setOpen(true)} />
-        </Reveal>
-        <Reveal open={!open && waiting.length > 0}>
-          <Waiting rows={waiting} onOpen={() => setOpen(true)} />
-        </Reveal>
-        <button
-          type="button"
-          className="crew-toggle pressable"
-          aria-expanded={open}
-          aria-label={open ? "Hide crew" : "Show crew"}
-          onClick={() => setOpen((value) => !value)}
-        >
-          <DotGrid tone={open && waiting.length > 0 ? "working" : undefined} />
-          <Tick value={roster.length} />
-          <Icon name="chevronUp" size={12} className="crew-chevron" />
-        </button>
+        <div className="crew-pill" data-tone={lead?.tone}>
+          {lead?.row === undefined ? null : (
+            <Link
+              to="/s/$sessionId"
+              params={{ sessionId: lead.row.id }}
+              className="crew-lead pressable"
+            >
+              <LeadText lead={lead} />
+            </Link>
+          )}
+          <button
+            type="button"
+            className="crew-toggle pressable"
+            aria-expanded={open}
+            aria-label={open ? "Hide crew" : `Show crew, ${roster.length}`}
+            onClick={() => setOpen((value) => !value)}
+          >
+            {lead === undefined ? (
+              <>
+                <Tick value={roster.length} />
+                <span>{roster.length === 1 ? "agent" : "agents"}</span>
+              </>
+            ) : lead.row === undefined ? (
+              <LeadText lead={lead} />
+            ) : roster.length === 1 ? null : (
+              <Tick value={roster.length} />
+            )}
+            <Icon name="chevronUp" size={12} className="crew-chevron" />
+          </button>
+        </div>
       </section>
     </Reveal>
   );

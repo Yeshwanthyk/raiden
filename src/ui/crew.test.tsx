@@ -7,7 +7,7 @@ import { told } from "../session/events.ts";
 import { Ui } from "../session/state.ts";
 import { avatarOf } from "./captain.tsx";
 import { asksOf, forkable, Said } from "./chat.tsx";
-import { headlineOf, reportOf, rosterOf } from "./crew.tsx";
+import { headlineOf, leadOf, reportOf, rosterOf } from "./crew.tsx";
 import { markOf } from "./layout.tsx";
 import { firstUnseen, workedLabel, workedOf } from "./turns.ts";
 
@@ -210,6 +210,62 @@ describe("rosterOf", () => {
     );
 
     expect(rosterOf(rows, "captain", NOW).map((each) => each.id)).toEqual(["thread", "fresh"]);
+  });
+});
+
+const child = (id: string, ui: Row["ui"]) => ({ ...row(id, "session", "captain", HOUR), ui });
+
+const working = (id: string) => child(id, Ui.cases.running_turn.make({}));
+
+const asks = (id: string) => child(id, Ui.cases.waiting.make({ question: "Which page?" }));
+
+const quiet = child("quiet", Ui.cases.ready.make({}));
+
+const leadIn = (roster: ReadonlyArray<Row>, waits: boolean) => {
+  const lead = leadOf(roster, waits, NOW);
+
+  return lead === undefined
+    ? undefined
+    : { tone: lead.tone, row: lead.row?.id, text: `${lead.before}|${lead.after}` };
+};
+
+describe("leadOf", () => {
+  it("says nothing when no one works and no one asks", () => {
+    expect(leadIn([], true)).toBeUndefined();
+    expect(leadIn([quiet], true)).toBeUndefined();
+  });
+
+  it("says who the session waits on", () => {
+    expect(leadIn([working("a"), quiet], true)).toEqual({
+      tone: "working",
+      row: "a",
+      text: "Waiting on|",
+    });
+    expect(leadIn([working("a"), working("b")], true)).toEqual({
+      tone: "working",
+      row: undefined,
+      text: "Waiting on|2 active",
+    });
+  });
+
+  it("only counts the crew while the session is busy or waits on the owner", () => {
+    expect(leadIn([working("a")], false)).toEqual({
+      tone: undefined,
+      row: undefined,
+      text: "|1 active",
+    });
+  });
+
+  it("puts a child that needs the owner first, whether or not the session waits", () => {
+    const one = { tone: "signal", row: "a", text: "|needs you" };
+
+    expect(leadIn([asks("a"), working("b")], true)).toEqual(one);
+    expect(leadIn([asks("a"), working("b")], false)).toEqual(one);
+    expect(leadIn([asks("a"), asks("c"), working("b")], true)).toEqual({
+      tone: "signal",
+      row: undefined,
+      text: "|2 needs you · 1 active",
+    });
   });
 });
 

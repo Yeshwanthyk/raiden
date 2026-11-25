@@ -1160,22 +1160,33 @@ export const Chat = ({ session }: { session: string }) => {
             })}
           </div>
           <div className="composer-wrap">
-            {jump.mounted ? (
-              <button
-                type="button"
-                className="jump pressable"
-                data-state={jump.state}
-                inert={jump.state === "closing"}
-                onClick={scrollToBottom}
-              >
-                <Icon name="arrowDown" size={13} />
-                <span>Latest</span>
-              </button>
-            ) : null}
+            <div className="perch">
+              <CrewBar
+                rows={sessions.rows}
+                session={session}
+                waits={
+                  !Option.exists(model, (value) => value.busy) &&
+                  !(row !== undefined && Ui.guards.waiting(row.ui))
+                }
+                now={now}
+              />
+              {jump.mounted ? (
+                <button
+                  type="button"
+                  className="jump pressable"
+                  data-state={jump.state}
+                  inert={jump.state === "closing"}
+                  aria-label="Jump to latest"
+                  title="Latest"
+                  onClick={scrollToBottom}
+                >
+                  <Icon name="arrowDown" size={15} />
+                </button>
+              ) : null}
+            </div>
             <Reveal open={row !== undefined && stated(row.ui)}>
               {row === undefined ? null : <State row={row} act={act} />}
             </Reveal>
-            <CrewBar rows={sessions.rows} session={session} now={now} />
             <Reveal open={trouble !== undefined}>
               <div className="composer-note" data-tone="error" role="alert">
                 <Icon name="alert" size={13} />
