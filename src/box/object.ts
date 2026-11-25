@@ -38,6 +38,18 @@ import { openWorkspace, UNSYNCED } from "../session/workspace.ts";
 
 export const BOX_INTERNAL_PREFIX = "_box_";
 
+export const teardownBox = async (ops: {
+  readonly killServers: () => Promise<void>;
+  readonly destroyContainer: () => Promise<void>;
+  readonly deleteAlarm: () => Promise<void>;
+  readonly deleteAll: () => Promise<void>;
+}) => {
+  await ops.killServers();
+  await ops.destroyContainer();
+  await ops.deleteAlarm();
+  await ops.deleteAll();
+};
+
 const BOOTSTRAP_TIMEOUT = 120_000;
 
 const POLL_INTERVAL = 350;
@@ -516,6 +528,33 @@ export class Box extends withWorkspaceContainer(class extends DurableObject<Env>
       : previewLink(origin.value, this.ctx.id.name ?? "", port, Date.now(), path);
   }
 
+  async #killServers() {
+    const servers = [...this.#served.values()];
+
+    this.#served.clear();
+
+    for (const server of servers) {
+      await server.run.kill();
+    }
+  }
+
+  async remove() {
+    await this.#killServers();
+
+    return this.#chain(async () =>
+      teardownBox({
+        killServers: async () => this.#killServers(),
+        destroyContainer: async () => {
+          if (this.ctx.container !== undefined) {
+            await this.ctx.container.destroy();
+          }
+        },
+        deleteAlarm: async () => this.ctx.storage.deleteAlarm(),
+        deleteAll: async () => this.ctx.storage.deleteAll(),
+      }),
+    );
+  }
+
   async destroyContainer() {
     for (const [port, server] of this.#served) {
       this.#stopped(port, server.run.id);
@@ -529,6 +568,9 @@ export class Box extends withWorkspaceContainer(class extends DurableObject<Env>
   #spend(nonce: string, expires: number) {
     const now = Date.now();
 
+    this.ctx.storage.sql.exec(
+      "CREATE TABLE IF NOT EXISTS _box_spent (nonce TEXT PRIMARY KEY, expires INTEGER NOT NULL)",
+    );
     this.ctx.storage.sql.exec("DELETE FROM _box_spent WHERE expires <= ?", now);
 
     return (

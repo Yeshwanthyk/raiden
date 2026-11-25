@@ -1,5 +1,5 @@
 import { Link, useNavigate } from "@tanstack/react-router";
-import { useEffect, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import type { BoxSqlResult, BoxStatus } from "../protocol/box.ts";
 import {
   boxExec,
@@ -15,6 +15,7 @@ import {
 import { boxesFor } from "../protocol/list.ts";
 import { Icon, Spinner } from "./icon.tsx";
 import { SidebarButton } from "./layout.tsx";
+import { usePopover } from "./popover.ts";
 import { PAGE, useSessions } from "./sessions.tsx";
 
 type Tab = "preview" | "sql" | "exec" | "config";
@@ -167,12 +168,12 @@ export const NewBoxPage = ({ repo }: { repo: string | undefined }) => {
   const target = repo ?? sessions.projects[0] ?? "";
 
   return (
-    <main className="chat project-page">
-      <header className="header chat-header">
+    <main className="project-page">
+      <header className="header box-header">
         <SidebarButton />
         <div className="header-title">
-          <h1 className="chat-title">New Box</h1>
-          {target === "" ? null : <div className="header-sub chat-repo">{target}</div>}
+          <h1>New Box</h1>
+          {target === "" ? null : <div className="box-sub quiet">{target}</div>}
         </div>
       </header>
       <div className="project-page-body" data-scroll>
@@ -183,6 +184,193 @@ export const NewBoxPage = ({ repo }: { repo: string | undefined }) => {
         )}
       </div>
     </main>
+  );
+};
+
+const BoxActions = ({ onDelete }: { onDelete: () => void }) => {
+  const { open, setOpen, rootRef, mounted, menu } = usePopover();
+
+  const triggerRef = useRef<HTMLButtonElement>(null);
+
+  return (
+    <div className="popover" ref={rootRef}>
+      <button
+        type="button"
+        ref={triggerRef}
+        className="icon-button pressable"
+        aria-label="Actions"
+        title="Actions"
+        aria-haspopup="menu"
+        aria-expanded={open}
+        onClick={() => setOpen((value) => !value)}
+      >
+        <Icon name="more" />
+      </button>
+      {mounted ? (
+        <div className="popover-menu" data-align="end" role="menu" {...menu}>
+          <button
+            type="button"
+            role="menuitem"
+            className="popover-item"
+            data-danger="true"
+            onClick={() => {
+              triggerRef.current?.focus();
+              setOpen(false);
+              onDelete();
+            }}
+          >
+            <Icon name="x" size={15} />
+            <span>Delete Box</span>
+          </button>
+        </div>
+      ) : null}
+    </div>
+  );
+};
+
+const DeleteBoxDialog = ({
+  boxId,
+  name,
+  repo,
+  onClose,
+  onDeleted,
+}: {
+  boxId: string;
+  name: string;
+  repo: string | undefined;
+  onClose: () => void;
+  onDeleted: () => void;
+}) => {
+  const titleId = useId();
+
+  const lossId = useId();
+
+  const dialogRef = useRef<HTMLDialogElement>(null);
+
+  const cancelRef = useRef<HTMLButtonElement>(null);
+
+  const deleteRef = useRef<HTMLButtonElement>(null);
+
+  const [deleting, setDeleting] = useState(false);
+
+  const [failure, setFailure] = useState<string>();
+
+  const [target] = useState({ name, repo });
+
+  useLayoutEffect(() => {
+    const dialog = dialogRef.current;
+
+    dialog?.showModal();
+    cancelRef.current?.focus();
+
+    return () => dialog?.close();
+  }, []);
+
+  useEffect(() => {
+    if (deleting) {
+      dialogRef.current?.focus();
+    } else if (failure !== undefined) {
+      deleteRef.current?.focus();
+    }
+  }, [deleting, failure]);
+
+  const dismiss = () => {
+    if (!deleting) {
+      onClose();
+    }
+  };
+
+  const remove = async () => {
+    setDeleting(true);
+    setFailure(undefined);
+
+    try {
+      await deleteBox(PAGE, boxId);
+      onDeleted();
+    } catch (error) {
+      setFailure(error instanceof Error ? error.message : String(error));
+      setDeleting(false);
+    }
+  };
+
+  return (
+    <dialog
+      ref={dialogRef}
+      className="box-confirm"
+      role="alertdialog"
+      aria-modal="true"
+      aria-labelledby={titleId}
+      aria-describedby={lossId}
+      aria-busy={deleting}
+      tabIndex={-1}
+      onKeyDown={(event) => {
+        event.stopPropagation();
+
+        if (event.key === "Escape") {
+          event.preventDefault();
+          dismiss();
+        }
+      }}
+      onCancel={(event) => {
+        event.preventDefault();
+        dismiss();
+      }}
+      onClose={(event) => {
+        if (!event.currentTarget.open) {
+          onClose();
+        }
+      }}
+      onMouseDown={(event) => {
+        if (event.target === event.currentTarget) {
+          dismiss();
+        }
+      }}
+    >
+      <div className="box-confirm-body">
+        <h2 id={titleId}>
+          Delete <span className="mono">{target.name}</span>?
+        </h2>
+        <div id={lossId} className="box-confirm-loss">
+          <p>
+            All files in its workspace and all of its SQLite tables are permanently erased. This
+            can’t be undone.
+          </p>
+          <p>
+            Sessions on{" "}
+            {target.repo === undefined ? "its repo" : <span className="mono">{target.repo}</span>}{" "}
+            will lose access to it.
+          </p>
+        </div>
+        {failure === undefined ? null : (
+          <div className="notice" data-tone="error" role="alert">
+            <Icon name="alert" size={14} />
+            <span>{failure}</span>
+          </div>
+        )}
+        <div className="box-confirm-actions">
+          <button
+            type="button"
+            ref={cancelRef}
+            className="button pressable"
+            disabled={deleting}
+            onClick={dismiss}
+          >
+            Cancel
+          </button>
+          <button
+            type="button"
+            ref={deleteRef}
+            className="button pressable"
+            data-danger="true"
+            disabled={deleting}
+            onClick={() => void remove()}
+          >
+            {deleting ? <Spinner size={12} /> : null}
+            <span>{deleting ? "Deleting…" : "Delete Box"}</span>
+          </button>
+        </div>
+      </div>
+    </dialog>
   );
 };
 
@@ -224,6 +412,18 @@ export const BoxPage = ({ boxId }: { boxId: string }) => {
   const [failure, setFailure] = useState<string>();
 
   const [note, setNote] = useState<string>();
+
+  const [confirming, setConfirming] = useState(false);
+
+  const held = useRef(false);
+
+  useEffect(() => {
+    if (box !== undefined) {
+      held.current = true;
+    } else if (held.current) {
+      void navigate({ to: "/", replace: true });
+    }
+  }, [box, navigate]);
 
   const description = editedDesc ?? box?.description ?? "";
 
@@ -390,35 +590,25 @@ export const BoxPage = ({ boxId }: { boxId: string }) => {
     }
   };
 
-  const remove = async () => {
-    setBusy(true);
-
-    try {
-      await deleteBox(PAGE, boxId);
-      await navigate({ to: "/" });
-    } catch (error) {
-      setFailure(error instanceof Error ? error.message : String(error));
-      setBusy(false);
-    }
-  };
-
   const activeServer =
     status?.servers.find((each) => each.state === "serving") ?? status?.servers[0];
 
   return (
-    <main className="chat project-page">
-      <header className="header chat-header">
+    <main className="project-page">
+      <header className="header box-header">
         <SidebarButton />
         <div className="header-title">
-          <h1 className="chat-title mono">{box?.name ?? boxId}</h1>
-          <div className="header-sub chat-repo">
+          <h1 className="mono" title={box?.name ?? boxId}>
+            {box?.name ?? boxId}
+          </h1>
+          <div className="box-sub quiet">
             {box === undefined ? boxId : `${box.repo} · ${box.id} · :${box.port}`}
           </div>
         </div>
         <div className="header-actions">
           <button
             type="button"
-            className="header-button button pressable"
+            className="button pressable"
             data-primary="true"
             disabled={busy || command.trim() === ""}
             onClick={() => void start()}
@@ -429,7 +619,7 @@ export const BoxPage = ({ boxId }: { boxId: string }) => {
           {activeServer?.state === "serving" ? (
             <button
               type="button"
-              className="header-button button pressable"
+              className="button pressable"
               disabled={busy}
               onClick={() => void stop()}
             >
@@ -438,19 +628,15 @@ export const BoxPage = ({ boxId }: { boxId: string }) => {
             </button>
           ) : null}
           {previewUrl === undefined ? null : (
-            <a
-              className="header-button button pressable"
-              href={previewUrl}
-              target="_blank"
-              rel="noreferrer"
-            >
+            <a className="button pressable" href={previewUrl} target="_blank" rel="noreferrer">
               <Icon name="external" size={13} />
               <span>Open</span>
             </a>
           )}
+          <BoxActions onDelete={() => setConfirming(true)} />
         </div>
       </header>
-      <div className="project-subtabs box-tabs" role="tablist">
+      <div className="panel-tabs box-tabs" role="tablist">
         <button
           type="button"
           role="tab"
@@ -501,12 +687,11 @@ export const BoxPage = ({ boxId }: { boxId: string }) => {
       {tab === "preview" ? (
         <div className="changes preview" data-device={device}>
           <div className="preview-bar">
-            <span className="quiet mono">
+            <span className="quiet mono box-command" title={activeServer?.command}>
               {activeServer === undefined
                 ? `port ${port} (not running)`
                 : `:${activeServer.port} · ${activeServer.command}`}
             </span>
-            <div className="composer-spacer" />
             {activeServer !== undefined ? (
               <button
                 type="button"
@@ -701,9 +886,10 @@ export const BoxPage = ({ boxId }: { boxId: string }) => {
               <div className="board-form-actions">
                 <button
                   type="button"
-                  className="button pressable"
+                  className="button pressable box-delete"
+                  data-danger="true"
                   disabled={busy}
-                  onClick={() => void remove()}
+                  onClick={() => setConfirming(true)}
                 >
                   Delete Box
                 </button>
@@ -719,6 +905,15 @@ export const BoxPage = ({ boxId }: { boxId: string }) => {
             </form>
           </div>
         </div>
+      ) : null}
+      {confirming ? (
+        <DeleteBoxDialog
+          boxId={boxId}
+          name={box?.name ?? boxId}
+          repo={box?.repo}
+          onClose={() => setConfirming(false)}
+          onDeleted={() => void navigate({ to: "/", replace: true })}
+        />
       ) : null}
     </main>
   );

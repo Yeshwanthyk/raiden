@@ -1,5 +1,6 @@
 import type { PromptSection, ToolRegistration } from "@earendil-works/pi-durable";
 import { Option, Schema } from "effect";
+import { OWNER } from "../home/object.ts";
 import { BoxName, SqlParam } from "../protocol/box.ts";
 import type {
   BoxExecResult,
@@ -46,6 +47,77 @@ export type BoxesHost = {
     | { readonly ok: true; readonly result: BoxSqlResult }
     | { readonly ok: false; readonly error: string }
   >;
+};
+
+export const createBoxesHost = (
+  repoOf: () => string | undefined,
+  env: Pick<Env, "Home" | "Box">,
+) => {
+  const resolveBox = async (ref: string) => {
+    const repo = repoOf();
+
+    return repo === undefined ? null : env.Home.getByName(OWNER).boxByRef(repo, ref);
+  };
+
+  return {
+    list: async () => {
+      const repo = repoOf();
+
+      return repo === undefined ? [] : env.Home.getByName(OWNER).boxesForRepo(repo);
+    },
+    create: async (input) => {
+      const repo = repoOf();
+
+      if (repo === undefined) {
+        return { ok: false, reason: "Repository is not ready yet." } as const;
+      }
+
+      return env.Home.getByName(OWNER).createBox({
+        repo,
+        name: input.name,
+        description: input.description,
+        setup: input.setup,
+        command: input.command,
+        port: input.port,
+      });
+    },
+    exec: async (ref: string, command: string, cwd?: string) => {
+      const found = await resolveBox(ref);
+
+      return found === null
+        ? ({ ok: false, error: `Box ${ref} not found in this project.` } as const)
+        : env.Box.getByName(found.id).exec(command, cwd);
+    },
+    serve: async (ref, input) => {
+      const found = await resolveBox(ref);
+
+      if (found === null) {
+        return { ok: false, detail: `Box ${ref} not found in this project.` };
+      }
+
+      return env.Box.getByName(found.id).serve({
+        command: input.command ?? found.command,
+        port: input.port ?? found.port,
+        setup: input.setup ?? found.setup,
+        cwd: input.cwd,
+        env: input.env,
+      });
+    },
+    fetch: async (ref, input) => {
+      const found = await resolveBox(ref);
+
+      return found === null
+        ? ({ ok: false, error: `Box ${ref} not found in this project.` } as const)
+        : env.Box.getByName(found.id).callPort(input);
+    },
+    sql: async (ref, sql, params) => {
+      const found = await resolveBox(ref);
+
+      return found === null
+        ? ({ ok: false, error: `Box ${ref} not found in this project.` } as const)
+        : env.Box.getByName(found.id).querySql(sql, params);
+    },
+  } satisfies BoxesHost;
 };
 
 const say = (text: string) => ({ output: [{ type: "text" as const, text }], isError: false });

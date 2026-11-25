@@ -65,6 +65,34 @@ import { MCP_SERVERS_PATH } from "../protocol/mcp.ts";
 
 export const OWNER = "owner";
 
+export const removeBoxRow = async (
+  exists: () => boolean,
+  erase: () => Promise<void>,
+  drop: () => number,
+  broadcast: () => void,
+) => {
+  if (!exists()) {
+    return { ok: true, deleted: false } as const;
+  }
+
+  try {
+    await erase();
+  } catch (error) {
+    return {
+      ok: false,
+      error: error instanceof Error ? error.message : String(error),
+    } as const;
+  }
+
+  const written = drop();
+
+  if (written > 0) {
+    broadcast();
+  }
+
+  return { ok: true, deleted: written > 0 } as const;
+};
+
 export const LIST_READ_ONLY = "The session list is read-only.";
 
 const dbRowOf = Schema.decodeUnknownOption(
@@ -414,16 +442,12 @@ export class Home extends DurableObject<Env> {
   }
 
   async deleteBox(id: string) {
-    const written = this.ctx.storage.sql.exec("DELETE FROM boxes WHERE id = ?", id).rowsWritten;
-
-    if (written > 0) {
-      await this.env.Box.getByName(id)
-        .destroyContainer()
-        .catch(() => undefined);
-      this.#broadcastFrame(JSON.stringify(ListFrame.cases.boxRemoved.make({ id })));
-    }
-
-    return { deleted: written > 0 };
+    return removeBoxRow(
+      () => this.#boxById(id) !== undefined,
+      async () => this.env.Box.getByName(id).remove(),
+      () => this.ctx.storage.sql.exec("DELETE FROM boxes WHERE id = ?", id).rowsWritten,
+      () => this.#broadcastFrame(JSON.stringify(ListFrame.cases.boxRemoved.make({ id }))),
+    );
   }
 
   #listing() {
@@ -1323,7 +1347,11 @@ export class Home extends DurableObject<Env> {
       }
 
       if (request.method === "DELETE") {
-        return Response.json(await this.deleteBox(id));
+        const answer = await this.deleteBox(id);
+
+        return answer.ok
+          ? Response.json({ deleted: answer.deleted })
+          : Response.json({ error: answer.error }, { status: 502 });
       }
     }
 
