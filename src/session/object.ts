@@ -27,7 +27,15 @@ import {
 import { branchOf, wordsDigest } from "../github/proxy.ts";
 import type { Answered } from "../github/pull.ts";
 import { OWNER } from "../home/object.ts";
-import { fromOwner, PARENT_TAG, saidIn, SHIP_TAG, transcript } from "../protocol/conversation.ts";
+import { sha256 } from "../home/runners.ts";
+import {
+  fromOwner,
+  linesIn,
+  PARENT_TAG,
+  saidIn,
+  SHIP_TAG,
+  transcript,
+} from "../protocol/conversation.ts";
 import type { Transcript } from "../protocol/conversation.ts";
 import { SessionKind } from "../protocol/home.ts";
 import {
@@ -62,7 +70,7 @@ import { decide, fold, held, owed, publish, reconcile, view } from "./fold.ts";
 import { copyTree, importEntries, readEntries } from "./fork.ts";
 import { ROOT } from "./root.ts";
 import { CONTAINER, SETTLE, SHELL, boxOf, createExecTools, lockHost, runnerOf } from "./exec.ts";
-import { clone, commit, diff, inspect, push } from "./git.ts";
+import { clone, commit, Diff, diff, inspect, push } from "./git.ts";
 import { openLog } from "./log.ts";
 import { Command, Decision, Event, Lock, Phase, SandboxAction, Ship, Ui } from "./state.ts";
 import type { ExecOutcome, Observed, Published } from "./state.ts";
@@ -82,9 +90,10 @@ import { BoxServeBody } from "../protocol/box.ts";
 import { createSkillSections, createSkillTool } from "./skills.ts";
 import type { SkillHost } from "./skills.ts";
 import { createBoxesHost, createBoxesSection, createBoxTools } from "./boxes.ts";
-import { createSubagentTools, kindOf, nounOf } from "./subagents.ts";
+import { callText, filesIn, narrow, page } from "./read.ts";
+import { ChildDiff, createSubagentTools, kindOf, nounOf } from "./subagents.ts";
 import { createMcpTools } from "./mcp.ts";
-import type { Delivery, Spawned, SubagentSummary } from "./subagents.ts";
+import type { ChildRead, Delivery, ReadAt, Spawned, SubagentSummary } from "./subagents.ts";
 import { brief, REPORT, SPAWN, spokenByOwner } from "./words.ts";
 import type { Said } from "./words.ts";
 import { createWorkspaceTools, openWorkspace, UNSYNCED } from "./workspace.ts";
@@ -97,7 +106,7 @@ const PREAMBLE =
 
 const CREW = {
   captain:
-    "You are this project's Captain. With subagent_spawn, start a Thread (kind thread) for each workstream, which can spawn its own subagents, or a Subagent (kind subagent) for a focused scout or worker task; each works on its own branch and reports back automatically when done. Brief each with the goal, scope, what to leave alone, code to copy from, and the proof you expect. raiden attaches the owner's own messages: add to them, never restate them, and never narrow the owner's scope.",
+    "You are this project's Captain. With subagent_spawn, start a Thread (kind thread) for each workstream, which can spawn its own subagents, or a Subagent (kind subagent) for a focused scout or worker task; each works on its own branch and reports back automatically when done. Brief each with the goal, scope, what to leave alone, code to copy from, and the proof you expect. raiden attaches the owner's own messages: add to them, never restate them, and never narrow the owner's scope. A child's changes are not in your checkout. Read them with subagent_diff, and what it did with subagent_read. Never ask a child to paste its diff. Once a child has a piece of work, do not make that change yourself, including after the owner answers a question: send it to the child. To take it over, stop the child first and tell the owner. A screenshot of a change comes from the child that made it.",
   session:
     "You can also spawn parallel subagents on isolated branches with subagent_spawn when a task splits cleanly; they report back automatically when done. When your brief carries the owner's own messages, they win over its other wording.",
   subagent:
@@ -293,6 +302,8 @@ const receipt = (key: string, decision: Decision) =>
 type Live = { readonly watch: ConversationWatch; rev: number };
 
 const OUTPUT_CLIP = 2000;
+
+const REV_CHARS = 12;
 
 export class Session extends withWorkspaceContainer(class extends DurableObject<Env> {}) {
   #ai = createAI({ binding: this.env.AI });
@@ -494,6 +505,8 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
 
         return env.Session.getByName(childId).summary(meta.title ?? meta.prompt);
       },
+      diff: async (childId, path) => this.childDiff(childId, path),
+      read: async (childId, at) => this.childRead(childId, at),
       send: async (childId, { message, delivery, words, files }, key) => {
         const meta = await env.Home.getByName(OWNER).childMeta(this.ctx.id.name ?? "", childId);
 
@@ -939,10 +952,12 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
       return until;
     }
 
-    const [current, patch] = await Promise.all([
+    const [current, found] = await Promise.all([
       this.#openPr().catch(() => undefined),
       diff(this.#workspace, base),
     ]);
+
+    const patch = Diff.guards.changed(found) ? found.patch : "";
 
     const asked =
       current === undefined
@@ -1241,6 +1256,85 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
       state: state._tag,
       excerpt: this.#model?.failure ?? excerpt,
     } satisfies SubagentSummary;
+  }
+
+  async childDiff(childId: string, path?: string) {
+    const meta = await this.env.Home.getByName(OWNER).childMeta(this.ctx.id.name ?? "", childId);
+
+    const found: ChildDiff | null =
+      meta === null ? null : await this.env.Session.getByName(childId).readDiff(path);
+
+    return found;
+  }
+
+  async childRead(childId: string, at: ReadAt) {
+    const meta = await this.env.Home.getByName(OWNER).childMeta(this.ctx.id.name ?? "", childId);
+
+    const read: ChildRead | null =
+      meta === null ? null : await this.env.Session.getByName(childId).readTranscript(at);
+
+    return read;
+  }
+
+  async readDiff(path?: string) {
+    await this.#lifecycle.start();
+
+    const { phase } = this.#log.state();
+
+    if (!Phase.guards.ready(phase)) {
+      return ChildDiff.cases.unreadable.make({ reason: "not_ready" });
+    }
+
+    const { base } = phase;
+
+    const found = await diff(this.#workspace, base);
+
+    const ui = view(this.#log.state(), this.#observed());
+
+    const working =
+      Ui.guards.running_turn(ui) || Ui.guards.running_command(ui) || Ui.guards.resuming(ui);
+
+    const rev = Diff.guards.changed(found) ? await sha256(found.patch) : "";
+
+    return Diff.match(found, {
+      clean: () => ChildDiff.cases.clean.make({ base }),
+      changed: ({ patch }) => {
+        const files = filesIn(patch);
+
+        return ChildDiff.cases.changed.make({
+          base,
+          rev: rev.slice(0, REV_CHARS),
+          working,
+          files: files.map(({ path: name, additions, deletions }) => ({
+            path: name,
+            additions,
+            deletions,
+          })),
+          ...narrow(files, path),
+        });
+      },
+      unreadable: ({ reason }) => ChildDiff.cases.unreadable.make({ reason }),
+    });
+  }
+
+  async readTranscript({ before, call }: ReadAt) {
+    await this.#lifecycle.start();
+
+    const lines = linesIn(await readEntries(await this.#harness.conversation(ROOT_SESSION)));
+
+    const state = view(this.#log.state(), this.#observed())._tag;
+
+    const failure = this.#model?.failure;
+
+    if (call === undefined) {
+      return { ok: true, state, failure, ...page(lines, before) } satisfies ChildRead;
+    }
+
+    const text = callText(lines, call);
+
+    return text === undefined
+      ? ({ ok: false, detail: `No call ${call} in this child's transcript.` } satisfies ChildRead)
+      : ({ ok: true, state, failure, text, before: undefined } satisfies ChildRead);
   }
 
   async #said(words: number) {
@@ -1988,9 +2082,11 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
   async #changes() {
     const phase = this.#log.state().phase;
 
-    const changes = {
-      diff: Phase.guards.ready(phase) ? await diff(this.#workspace, phase.base) : "",
-    } satisfies Changes;
+    const found = Phase.guards.ready(phase)
+      ? await diff(this.#workspace, phase.base)
+      : Diff.cases.clean.make({});
+
+    const changes = { diff: Diff.guards.changed(found) ? found.patch : "" } satisfies Changes;
 
     return Response.json(changes);
   }

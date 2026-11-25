@@ -8,6 +8,8 @@ import { PARENT_TAG, transcript } from "../protocol/conversation.ts";
 import { LiveFrame } from "../protocol/session.ts";
 import { Event, Ui } from "./state.ts";
 import type { Prompt } from "./state.ts";
+import { ChildDiff } from "./subagents.ts";
+import { openWorkspace, ROOT } from "./workspace.ts";
 
 const ORIGIN = "https://raiden.test";
 
@@ -19,12 +21,35 @@ const HEAD = "0".repeat(40);
 
 type Asked = typeof Prompt.Type;
 
-const seed = async (session: string, parent: string | null = null, prompt?: Asked) => {
+const tree = async (session: string) =>
+  runInDurableObject(env.Session.getByName(session), async (_, state) => {
+    const workspace = openWorkspace(state.storage, fetch);
+
+    await workspace.fs.mkdir(ROOT, { recursive: true });
+    await workspace.git.init({ dir: ROOT, defaultBranch: "main" });
+    await workspace.fs.writeFile(`${ROOT}/README.md`, "seeded\n");
+    await workspace.git.add({ dir: ROOT, paths: ["README.md"] });
+
+    const made = await workspace.git.commit({
+      dir: ROOT,
+      message: "seed",
+      author: { name: "seed", email: "seed@example.com" },
+    });
+
+    return made.oid;
+  });
+
+const edit = async (session: string, file: string, text: string) =>
+  runInDurableObject(env.Session.getByName(session), async (_, state) =>
+    openWorkspace(state.storage, fetch).fs.writeFile(`${ROOT}/${file}`, text),
+  );
+
+const seed = async (session: string, parent: string | null = null, prompt?: Asked, head = HEAD) => {
   const stub = env.Session.getByName(session);
 
   const events = [
     Event.cases.created.make({ repo: REPO, branch: `raiden/${session}`, key: "seed", prompt }),
-    Event.cases.cloned.make({ head: HEAD, defaultBranch: "main" }),
+    Event.cases.cloned.make({ head, defaultBranch: "main" }),
   ];
 
   await runInDurableObject(stub, (_, state) => {
@@ -311,5 +336,104 @@ describe("a message to a working child", () => {
       expect(await reports("steer-a")).toContain("steered");
     });
     expect(await reports("steer-a")).toStrictEqual(["first", "steered"]);
+  });
+});
+
+describe("reading a child", () => {
+  it("shows a child's changes to its own parent alone", async () => {
+    await seed("read-top");
+    await seed("read-a", "read-top");
+    await seed("read-other");
+    await seed("read-child", "read-a", undefined, await tree("read-child"));
+    await edit("read-child", "README.md", "changed\n");
+
+    const parent = env.Session.getByName("read-a");
+
+    const shown = await parent.childDiff("read-child");
+
+    const changed = shown !== null && ChildDiff.guards.changed(shown) ? shown : undefined;
+
+    expect(changed).toMatchObject({
+      working: false,
+      files: [{ path: "README.md", additions: 1, deletions: 1 }],
+      omitted: [],
+    });
+    expect(changed?.rev).toMatch(/^[0-9a-f]{12}$/u);
+    expect(changed?.patch).toContain("+changed");
+    expect(await parent.childRead("read-child", {})).toMatchObject({ ok: true });
+
+    for (const stranger of ["read-top", "read-other", "read-child"]) {
+      const session = env.Session.getByName(stranger);
+
+      expect(await session.childDiff("read-child")).toBeNull();
+      expect(await session.childRead("read-child", {})).toBeNull();
+    }
+  });
+
+  it("names the same changes by the same rev, and new ones by another", async () => {
+    await seed("rev-a");
+
+    const base = await tree("rev-child");
+
+    await seed("rev-child", "rev-a", undefined, base);
+
+    const parent = env.Session.getByName("rev-a");
+
+    const revOf = async (path?: string) => {
+      const shown = await parent.childDiff("rev-child", path);
+
+      return shown !== null && ChildDiff.guards.changed(shown) ? shown.rev : undefined;
+    };
+
+    expect(await parent.childDiff("rev-child")).toMatchObject(ChildDiff.cases.clean.make({ base }));
+    await edit("rev-child", "README.md", "changed\n");
+    await edit("rev-child", "new.md", "new\n");
+
+    const first = await revOf();
+
+    await evictDurableObject(env.Session.getByName("rev-child"));
+
+    expect(await revOf()).toBe(first);
+    expect(await revOf("new.md")).toBe(first);
+    await edit("rev-child", "new.md", "newer\n");
+    expect(await revOf()).not.toBe(first);
+  });
+
+  it("says a child can't be read instead of calling it clean", async () => {
+    await seed("blind-a");
+    await seed("blind-child", "blind-a");
+    await runInDurableObject(env.Home.getByName(OWNER), (_, state) => {
+      state.storage.sql.exec(
+        "INSERT INTO sessions (id, repo, prompt, title, rev, ui, updated, parent, kind) VALUES ('blind-new', ?, 'Seeded', 'New', 0, ?, 0, 'blind-a', 'session')",
+        REPO,
+        JSON.stringify(Ui.cases.new.make({})),
+      );
+    });
+
+    const parent = env.Session.getByName("blind-a");
+
+    expect(await parent.childDiff("blind-child")).toMatchObject(
+      ChildDiff.cases.unreadable.make({ reason: "failed" }),
+    );
+    expect(await parent.childDiff("blind-new")).toMatchObject(
+      ChildDiff.cases.unreadable.make({ reason: "not_ready" }),
+    );
+  });
+
+  it("reads a failed child's last steps after it was put to sleep", async () => {
+    await seed("steps-a");
+    await seed("steps-child", "steps-a");
+    await env.Session.getByName("steps-child").deliver("Do the list", "send:steps-1");
+    await settled("steps-child", 1);
+    await evictDurableObject(env.Session.getByName("steps-child"));
+
+    const read = await env.Session.getByName("steps-a").childRead("steps-child", {});
+
+    expect(read).toMatchObject({ ok: true, state: "error", before: undefined });
+    expect(read?.ok === true ? read.text : "").toMatch(/^#\d+ parent\nDo the list$/u);
+    expect(read?.ok === true ? (read.failure ?? "") : "").not.toBe("");
+    expect(
+      await env.Session.getByName("steps-a").childRead("steps-child", { call: "nope" }),
+    ).toMatchObject({ ok: false, detail: "No call nope in this child's transcript." });
   });
 });

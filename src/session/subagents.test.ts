@@ -2,8 +2,55 @@ import { describe, expect, it } from "vitest";
 import type { Row, SessionKind } from "../protocol/home.ts";
 import type { ModelChoice } from "../providers/contract.ts";
 import { Ui } from "./state.ts";
-import { kindOf, runCancel, runSend, runSpawn, runStatus } from "./subagents.ts";
+import {
+  ChildDiff,
+  kindOf,
+  runCancel,
+  runDiff,
+  runRead,
+  runSend,
+  runSpawn,
+  runStatus,
+} from "./subagents.ts";
 import type { SpawnKind, SubagentHost } from "./subagents.ts";
+
+const LISTED = Array.from({ length: 2000 }, (_, at) => ({
+  path: `src/generated/file-${at}.ts`,
+  additions: at,
+  deletions: 0,
+}));
+
+const DIFFS = new Map<string, ChildDiff>([
+  ["sub_clean", ChildDiff.cases.clean.make({ base: "abc" })],
+  [
+    "sub_changed",
+    ChildDiff.cases.changed.make({
+      base: "abc",
+      rev: "0123456789ab",
+      working: true,
+      files: [
+        { path: "a.ts", additions: 2, deletions: 1 },
+        { path: "pnpm-lock.yaml", additions: 9000, deletions: 8000 },
+      ],
+      patch: "Index: a.ts\n+one",
+      omitted: ["pnpm-lock.yaml"],
+    }),
+  ],
+  [
+    "sub_many",
+    ChildDiff.cases.changed.make({
+      base: "abc",
+      rev: "0123456789ab",
+      working: false,
+      files: LISTED,
+      patch: "x".repeat(40 * 1024),
+      omitted: [],
+    }),
+  ],
+  ["sub_full", ChildDiff.cases.unreadable.make({ reason: "too_many_files" })],
+]);
+
+const said = (result: Awaited<ReturnType<typeof runDiff>>) => result.output[0]?.text ?? "";
 
 const makeHost = (tier: SessionKind = "session", refusing = "") => {
   const spawned: Array<{
@@ -59,6 +106,13 @@ const makeHost = (tier: SessionKind = "session", refusing = "") => {
         ? null
         : { id: found.id, title: found.title, state: "settled", excerpt: "Done!" };
     },
+    diff: async (id) => DIFFS.get(id) ?? null,
+    read: async (id, { call }) =>
+      id === "sub_gone"
+        ? null
+        : call === undefined
+          ? { ok: true, state: "error", failure: "Out of quota", text: "#4 parent\nGo", before: 4 }
+          : { ok: false, detail: `No call ${call} in this child's transcript.` },
     send: async (id, message, key) => {
       sent.push({ id, ...message, key });
 
@@ -351,5 +405,70 @@ describe("subagent tools", () => {
     expect(kindOf(null, "parent_1")).toBe("subagent");
     expect(kindOf("session", "captain_1")).toBe("session");
     expect(kindOf("captain", null)).toBe("captain");
+  });
+});
+
+describe("reading tools", () => {
+  it("puts the rev and every file before the patches, and says what is not shown", async () => {
+    const { host } = makeHost("captain");
+
+    const shown = await runDiff(host, { id: "sub_changed" });
+
+    expect(shown.isError).toBe(false);
+    expect(said(shown)).toBe(
+      [
+        "rev 0123456789ab against abc. The child is still working; this can change.",
+        "2 files",
+        "a.ts +2 -1",
+        "pnpm-lock.yaml +9000 -8000 (not shown; give its path)",
+        "",
+        "Index: a.ts",
+        "+one",
+      ].join("\n"),
+    );
+    expect(said(await runDiff(host, { id: "sub_changed", path: "./other.ts" }))).toContain(
+      "other.ts is not changed.",
+    );
+  });
+
+  it("stays within 50 KB with a long file list", async () => {
+    const { host } = makeHost("captain");
+
+    const text = said(await runDiff(host, { id: "sub_many" }));
+
+    expect(new TextEncoder().encode(text).length).toBeLessThanOrEqual(50 * 1024);
+    expect(text).toContain("2000 files");
+    expect(text).toMatch(/\n… \d+ more files\n/u);
+  });
+
+  it("tells clean, unreadable and not yours apart", async () => {
+    const { host } = makeHost("captain");
+
+    expect(said(await runDiff(host, { id: "sub_clean" }))).toBe("No changes against abc.");
+
+    const full = await runDiff(host, { id: "sub_full" });
+
+    expect(full.isError).toBe(true);
+    expect(said(full)).toBe("The child's changes could not be read: too many files changed.");
+
+    const gone = await runDiff(host, { id: "sub_gone" });
+
+    expect(gone.isError).toBe(true);
+    expect(said(gone)).toBe("No direct child found with id sub_gone.");
+    expect((await runDiff(host, {})).isError).toBe(true);
+  });
+
+  it("reads a page with the state, the failure and where to continue", async () => {
+    const { host } = makeHost("captain");
+
+    expect(said(await runRead(host, { id: "sub_0" }))).toBe(
+      "State: error. Out of quota\n\n#4 parent\nGo\n\nOlder entries: before 4.",
+    );
+
+    const missing = await runRead(host, { id: "sub_0", call: "nope" });
+
+    expect(missing.isError).toBe(true);
+    expect((await runRead(host, { id: "sub_gone" })).isError).toBe(true);
+    expect((await runRead(host, { id: "sub_0", before: -1 })).isError).toBe(true);
   });
 });

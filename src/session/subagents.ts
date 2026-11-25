@@ -5,6 +5,7 @@ import type { Row, SessionKind } from "../protocol/home.ts";
 import { firstLine } from "../protocol/list.ts";
 import { modelNamed, MODELS } from "../providers/contract.ts";
 import type { ModelChoice } from "../providers/contract.ts";
+import { PATCH_BYTES, READ_BYTES, sizeOf } from "./read.ts";
 import { SEND } from "./words.ts";
 
 export type SubagentSummary = {
@@ -24,6 +25,39 @@ export type Spawned =
       readonly accepted: boolean;
     }
   | { readonly ok: false; readonly title: string; readonly reason: string };
+
+const FileStat = Schema.Struct({
+  path: Schema.String,
+  additions: Schema.Number,
+  deletions: Schema.Number,
+});
+
+export const ChildDiff = Schema.TaggedUnion({
+  clean: { base: Schema.String },
+  changed: {
+    base: Schema.String,
+    rev: Schema.String,
+    working: Schema.Boolean,
+    files: Schema.Array(FileStat),
+    patch: Schema.String,
+    omitted: Schema.Array(Schema.String),
+  },
+  unreadable: { reason: Schema.Literals(["too_many_files", "not_ready", "failed"]) },
+});
+
+export type ChildDiff = typeof ChildDiff.Type;
+
+export type ChildRead =
+  | {
+      readonly ok: true;
+      readonly state: string;
+      readonly failure: string | undefined;
+      readonly text: string;
+      readonly before: number | undefined;
+    }
+  | { readonly ok: false; readonly detail: string };
+
+export type ReadAt = { readonly before?: number | undefined; readonly call?: string | undefined };
 
 const Delivery = Schema.Literals(["steer", "queue"]);
 
@@ -50,6 +84,8 @@ export type SubagentHost = {
   ) => Promise<ReadonlyArray<Spawned>>;
   readonly children: () => Promise<ReadonlyArray<Row>>;
   readonly inspect: (childId: string) => Promise<SubagentSummary | null>;
+  readonly diff: (childId: string, path?: string) => Promise<ChildDiff | null>;
+  readonly read: (childId: string, at: ReadAt) => Promise<ChildRead | null>;
   readonly send: (
     childId: string,
     message: Enclosed & { readonly message: string; readonly delivery: Delivery },
@@ -136,6 +172,19 @@ const SendArgs = Schema.Struct({
   files: Files,
 });
 
+const ChildId = Schema.String.check(Schema.isNonEmpty(), Schema.isMaxLength(64));
+
+const DiffArgs = Schema.Struct({
+  id: ChildId,
+  path: Schema.optional(Schema.String.check(Schema.isNonEmpty(), Schema.isMaxLength(1024))),
+});
+
+const ReadArgs = Schema.Struct({
+  id: ChildId,
+  before: Schema.optional(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
+  call: Schema.optional(Schema.String.check(Schema.isMaxLength(128))),
+});
+
 const CancelArgs = Schema.Struct({
   id: Schema.String.check(Schema.isNonEmpty(), Schema.isMaxLength(64)),
 });
@@ -145,6 +194,10 @@ const spawnOf = Schema.decodeUnknownOption(SpawnArgs);
 const statusOf = Schema.decodeUnknownOption(StatusArgs);
 
 const sendOf = Schema.decodeUnknownOption(SendArgs);
+
+const diffOf = Schema.decodeUnknownOption(DiffArgs);
+
+const readOf = Schema.decodeUnknownOption(ReadArgs);
 
 const cancelOf = Schema.decodeUnknownOption(CancelArgs);
 
@@ -276,6 +329,116 @@ export const runStatus = async (host: SubagentHost, args: Parameters<typeof stat
   return text(rows.map(formatRow).join("\n"));
 };
 
+const notYours = (id: string) => failed(`No direct child found with id ${id}.`);
+
+const LIST_BYTES = READ_BYTES - PATCH_BYTES - 1024;
+
+type Changed = Extract<ChildDiff, { readonly _tag: "changed" }>;
+
+const counted = (count: number) => `${count} file${count === 1 ? "" : "s"}`;
+
+const listOf = ({ files, omitted }: Changed, path: string | undefined) => {
+  const hidden = new Set(omitted);
+
+  const rows: Array<string> = [];
+
+  let left = LIST_BYTES;
+
+  for (const file of files) {
+    const row = `${file.path} +${file.additions} -${file.deletions}${hidden.has(file.path) && path === undefined ? " (not shown; give its path)" : ""}`;
+
+    left -= sizeOf(row) + 1;
+
+    if (left < 0) {
+      break;
+    }
+
+    rows.push(row);
+  }
+
+  const more = files.length - rows.length;
+
+  return [
+    counted(files.length),
+    ...rows,
+    ...(more === 0 ? [] : [`… ${more} more file${more === 1 ? "" : "s"}`]),
+  ];
+};
+
+const changedText = (changed: Changed, path: string | undefined) => {
+  const known = path === undefined || changed.files.some((file) => file.path === path);
+
+  return [
+    `rev ${changed.rev} against ${changed.base}.${changed.working ? " The child is still working; this can change." : ""}`,
+    ...(known ? [] : [`${path} is not changed.`]),
+    ...listOf(changed, path),
+    ...(changed.patch === "" ? [] : ["", changed.patch]),
+  ].join("\n");
+};
+
+const UNREADABLE = {
+  too_many_files: "too many files changed",
+  not_ready: "its repository is not ready",
+  failed: "git could not compare its tree",
+} as const;
+
+const PREFIX = /^(?:\.\/|\/workspace\/)/u;
+
+export const runDiff = async (host: SubagentHost, args: Parameters<typeof diffOf>[0]) => {
+  const decoded = diffOf(args);
+
+  if (Option.isNone(decoded)) {
+    return failed("Provide `id`, and `path` for one file.");
+  }
+
+  const id = decoded.value.id.trim();
+
+  const path = decoded.value.path?.trim().replace(PREFIX, "");
+
+  const found = await host.diff(id, path);
+
+  if (found === null) {
+    return notYours(id);
+  }
+
+  return ChildDiff.match(found, {
+    clean: ({ base }) => text(`No changes against ${base}.`),
+    changed: (changed) => text(changedText(changed, path)),
+    unreadable: ({ reason }) =>
+      failed(`The child's changes could not be read: ${UNREADABLE[reason]}.`),
+  });
+};
+
+export const runRead = async (host: SubagentHost, args: Parameters<typeof readOf>[0]) => {
+  const decoded = readOf(args);
+
+  if (Option.isNone(decoded)) {
+    return failed("Provide `id`, and `before` or `call`.");
+  }
+
+  const { before, call } = decoded.value;
+
+  const id = decoded.value.id.trim();
+
+  const read = await host.read(id, { before, call });
+
+  if (read === null) {
+    return notYours(id);
+  }
+
+  if (!read.ok) {
+    return failed(read.detail);
+  }
+
+  return text(
+    [
+      `State: ${read.state}.${read.failure === undefined ? "" : ` ${read.failure}`}`,
+      read.text === "" ? "No entries." : read.text,
+      ...(read.before === undefined ? [] : [`Older entries: before ${read.before}.`]),
+    ].join("\n\n"),
+  );
+};
+
 export const runSend = async (
   host: SubagentHost,
   args: Parameters<typeof sendOf>[0],
@@ -375,7 +538,7 @@ export const createSubagentTools = (host: SubagentHost) => {
   const statusTool: ToolRegistration = {
     name: "subagent_status",
     description:
-      "Inspect the state and latest compact report of your direct children without polling or pulling full transcripts.",
+      "State and last report of your direct children. For details use subagent_diff or subagent_read.",
     parameters: {
       type: "object",
       properties: {
@@ -388,6 +551,41 @@ export const createSubagentTools = (host: SubagentHost) => {
     },
     replay: "safe",
     execute: async (args) => runStatus(host, args),
+  };
+
+  const diffTool: ToolRegistration = {
+    name: "subagent_diff",
+    description:
+      "Read a direct child's changes: the file list with counts, then patches until the output fills. Give path for one file. Returns a rev that names this exact diff.",
+    parameters: {
+      type: "object",
+      properties: {
+        id: { type: "string", description: "Direct child id." },
+        path: { type: "string", description: "One changed file, as the list names it." },
+      },
+      required: ["id"],
+      additionalProperties: false,
+    },
+    replay: "safe",
+    execute: async (args) => runDiff(host, args),
+  };
+
+  const readTool: ToolRegistration = {
+    name: "subagent_read",
+    description:
+      "Read a direct child's transcript, newest first. before continues from an earlier page. call returns one tool call's full output.",
+    parameters: {
+      type: "object",
+      properties: {
+        id: { type: "string", description: "Direct child id." },
+        before: { type: "integer", minimum: 0, description: "Entry to read older than." },
+        call: { type: "string", description: "One tool call's id." },
+      },
+      required: ["id"],
+      additionalProperties: false,
+    },
+    replay: "safe",
+    execute: async (args) => runRead(host, args),
   };
 
   const sendTool: ToolRegistration = {
@@ -433,5 +631,12 @@ export const createSubagentTools = (host: SubagentHost) => {
     execute: async (args) => runCancel(host, args),
   };
 
-  return [spawnTool, statusTool, sendTool, cancelTool] satisfies ReadonlyArray<ToolRegistration>;
+  return [
+    spawnTool,
+    statusTool,
+    diffTool,
+    readTool,
+    sendTool,
+    cancelTool,
+  ] satisfies ReadonlyArray<ToolRegistration>;
 };

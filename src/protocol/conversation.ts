@@ -328,6 +328,14 @@ const resultsOf = (entries: ReadonlyArray<typeof Entry.Type>) =>
       ),
   );
 
+export const linesIn = (entries: ReadonlyArray<EntryRecord>) => {
+  const read = entries.flatMap((entry) => Option.toArray(entryOf(entry)));
+
+  const results = resultsOf(read);
+
+  return read.flatMap((entry) => linesOf(entry, results, new Map())) satisfies ReadonlyArray<Line>;
+};
+
 export const transcript = (view: View | ConversationWatch["value"]) =>
   Option.map(conversationOf(view), (conversation) => {
     const live = conversation.docs["pi.live"];
