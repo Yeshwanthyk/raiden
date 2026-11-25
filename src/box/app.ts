@@ -78,7 +78,14 @@ export const appResponse = async (files: Files, request: Request, pathname: stri
     return refuse("Not found.", 404);
   }
 
-  return new Response(request.method === "HEAD" ? null : await files.readFile(file.value), {
+  const body =
+    request.method === "HEAD" ? null : await files.readFile(file.value).catch(() => undefined);
+
+  if (body === undefined) {
+    return refuse("Not found.", 404);
+  }
+
+  return new Response(body, {
     headers: {
       "Content-Type": typeOf(file.value),
       "X-Content-Type-Options": "nosniff",
