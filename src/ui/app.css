@@ -2253,7 +2253,7 @@ kbd {
   width: 100%;
   max-width: var(--thread-width);
   margin: 0 auto;
-  padding: var(--header-space) 20px 28px;
+  padding: var(--header-space) 20px 44px;
   display: flex;
   flex-direction: column;
   gap: 28px;
@@ -3257,6 +3257,24 @@ button.diff-line:active:not(:disabled) {
   color: var(--muted);
   font-size: 12px;
   font-weight: 500;
+}
+
+.composer-wrap:has(.jump)::before {
+  content: "";
+  position: absolute;
+  right: 14px;
+  bottom: 100%;
+  left: 0;
+  z-index: 3;
+  height: 64px;
+  background: linear-gradient(to top, var(--bg) 36px, transparent);
+  pointer-events: none;
+  animation: appear 200ms var(--ease-out);
+}
+
+.composer-wrap:has(.jump[data-state="closing"])::before {
+  opacity: 0;
+  transition: opacity 130ms var(--ease-out);
 }
 
 .composer-wrap {
@@ -5194,6 +5212,23 @@ button.diff-line:active:not(:disabled) {
     height: 42px;
   }
 
+  .title-pill:has(.title-identity .popover-menu) {
+    background: linear-gradient(var(--frost), var(--frost)), var(--bg);
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+
+  .title-identity > .captain-identity-menu {
+    position: static;
+  }
+
+  .title-identity .popover-menu {
+    top: calc(100% - 10px);
+    inset-inline: 12px 4px;
+    margin-inline: auto;
+    transform-origin: top center;
+  }
+
   .chat-header .tier-badge > span {
     display: none;
   }
@@ -5240,7 +5275,7 @@ button.diff-line:active:not(:disabled) {
   }
 
   .thread-inner {
-    padding: var(--header-space) 6px 20px 16px;
+    padding: var(--header-space) 6px 44px 16px;
   }
 
   .fork-crumb {
@@ -5254,6 +5289,10 @@ button.diff-line:active:not(:disabled) {
 
   .answer {
     font-size: 16px;
+  }
+
+  .composer-wrap:has(.jump)::before {
+    right: 0;
   }
 
   .composer-wrap {

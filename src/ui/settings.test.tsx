@@ -3,6 +3,7 @@ import { DEFAULT_SOURCE, INSTRUCTIONS_BYTES } from "../protocol/skills.ts";
 import type { SkillsStatus } from "../protocol/skills.ts";
 import type { ModelChoice, ModelsStatus } from "../providers/contract.ts";
 import { DEFAULT_MODEL, Login } from "../providers/contract.ts";
+import { roomAbove } from "./model-picker.tsx";
 import {
   ago,
   defaultDetail,
@@ -98,6 +99,29 @@ describe("default models", () => {
       "A new Thread starts on this model unless you pick another.",
     );
     expect(defaultDetail("Thread", first, locked)).not.toContain("signed out");
+  });
+});
+
+const chip = (top: number) => ({ top, bottom: top + 36 });
+
+describe("default model menu placement", () => {
+  it("opens below while the menu fits there", () => {
+    expect(roomAbove(chip(400), 186, 48, 844)).toBeUndefined();
+    expect(roomAbove(chip(602), 186, 48, 844)).toBeUndefined();
+  });
+
+  it("opens above when below would clip and above has more room", () => {
+    expect(roomAbove(chip(603), 186, 48, 844)).toBe(535);
+    expect(roomAbove(chip(808), 186, 48, 844)).toBe(740);
+  });
+
+  it("stays below when both sides are short and below has more room", () => {
+    expect(roomAbove(chip(100), 186, 48, 300)).toBeUndefined();
+  });
+
+  it("counts only the room under the header", () => {
+    expect(roomAbove(chip(150), 186, 0, 330)).toBe(130);
+    expect(roomAbove(chip(150), 186, 48, 330)).toBeUndefined();
   });
 });
 

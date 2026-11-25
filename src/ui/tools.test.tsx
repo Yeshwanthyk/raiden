@@ -94,9 +94,9 @@ describe("a tool call's main argument", () => {
     expect(textOf("box_fetch", { box: "dev-db", path: "/api/items" })).toBe("/api/items");
   });
 
-  it("names the Box and the query of box_sql", () => {
+  it("puts the query before the Box name of box_sql", () => {
     expect(textOf("box_sql", { box: "dev-db", sql: "SELECT 1", params: [1] })).toBe(
-      "dev-db · SELECT 1",
+      "SELECT 1 · dev-db",
     );
   });
 
@@ -142,7 +142,7 @@ describe("WorkRows", () => {
     const out = html({ name: "box_sql", arguments: { box: "dev-db", sql } });
 
     expect(out).toContain('<span class="verb">Queried</span>');
-    expect(out).toContain(">dev-db · SELECT * FROM items WHERE");
+    expect(out).toContain(">SELECT * FROM items WHERE");
     expect(out).toContain("…</span>");
     expect(out).toContain('aria-expanded="false"');
   });
