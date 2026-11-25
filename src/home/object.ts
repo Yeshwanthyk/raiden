@@ -819,7 +819,7 @@ export class Home extends DurableObject<Env> {
     const stored = this.#row(id);
 
     if (stored === undefined) {
-      return { known: false, titled: false };
+      return { known: false, titled: false, resting: false };
     }
 
     if (keep({ rev: stored.rev, ui: stored.ui }, incoming) === incoming) {
@@ -843,7 +843,48 @@ export class Home extends DurableObject<Env> {
       this.#broadcast(row);
     }
 
-    return { known: true, titled: stored.title !== null };
+    return { known: true, titled: stored.title !== null, resting: this.resting(id) };
+  }
+
+  resting(id: string) {
+    return (
+      this.ctx.storage.sql
+        .exec(
+          "WITH RECURSIVE above(id, parent, settled) AS (SELECT id, parent, settled FROM sessions WHERE id = ? UNION SELECT s.id, s.parent, s.settled FROM sessions s JOIN above a ON s.id = a.parent) SELECT 1 FROM above WHERE settled = 1 LIMIT 1",
+          id,
+        )
+        .toArray().length > 0
+    );
+  }
+
+  wake(id: string) {
+    const above = this.ctx.storage.sql
+      .exec(
+        "WITH RECURSIVE above(id, parent) AS (SELECT id, parent FROM sessions WHERE id = ? UNION SELECT s.id, s.parent FROM sessions s JOIN above a ON s.id = a.parent) SELECT id FROM above",
+        id,
+      )
+      .toArray();
+
+    for (const each of above) {
+      const stored = this.#row(String(each["id"]));
+
+      if (stored?.settled === true) {
+        const row = { ...stored, settled: false };
+
+        this.#write(row);
+        this.#broadcast(row);
+      }
+    }
+  }
+
+  #crew(id: string) {
+    return this.ctx.storage.sql
+      .exec(
+        "WITH RECURSIVE crew(id) AS (SELECT id FROM sessions WHERE id = ? UNION SELECT s.id FROM sessions s JOIN crew c ON s.parent = c.id) SELECT id FROM crew",
+        id,
+      )
+      .toArray()
+      .map((row) => String(row["id"]));
   }
 
   tokenForProxy(id: string) {
@@ -1248,6 +1289,14 @@ export class Home extends DurableObject<Env> {
 
     this.#write(row);
     this.#broadcast(row);
+
+    if (settled) {
+      this.ctx.waitUntil(
+        Promise.allSettled(
+          this.#crew(id).map(async (each) => this.env.Session.getByName(each).rest()),
+        ),
+      );
+    }
 
     return Response.json(row);
   }

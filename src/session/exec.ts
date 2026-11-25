@@ -7,7 +7,7 @@ import type {
 import type { ToolRegistration } from "@earendil-works/pi-durable";
 import { Option, Schema } from "effect";
 import { PREVIEW_BASE, portOf } from "./preview.ts";
-import { fold } from "./fold.ts";
+import { fold, held } from "./fold.ts";
 import { Command, Decision, Event } from "./state.ts";
 import type { ExecOutcome, State } from "./state.ts";
 import { ROOT } from "./root.ts";
@@ -427,18 +427,29 @@ export const lockHost = (log: {
       ),
   };
 
-  const preview = async (box: Pick<Box, "push" | "destroy">, ms: number) =>
+  const preview = async (box: Pick<Box, "push" | "destroy">, ms: number, running: () => boolean) =>
     chain(async () => {
       if (!Decision.guards.go(log.decide(Command.cases.preview.make({})))) {
-        const busy: Pushed = "busy";
+        const busy: Pushed | "asleep" = "busy";
 
         return busy;
+      }
+
+      if (!running()) {
+        const asleep: Pushed | "asleep" = "asleep";
+
+        return asleep;
       }
 
       return pushed(box, ms);
     });
 
-  return { host, preview };
+  const rest = async <A>(work: () => Promise<A>) =>
+    chain(async () =>
+      (held(log.state()) ?? "free") === "free" ? Option.some(await work()) : Option.none(),
+    );
+
+  return { host, preview, rest };
 };
 
 export const tailOf = (lines: ReadonlyArray<string>, text: string) =>
@@ -541,6 +552,30 @@ export const createExecTools = (
     };
 
     const settled = { ...box, destroy };
+
+    const rest = async (close: () => Promise<void>, unsaved: "keep" | "drop") => {
+      await within(Promise.all(Array.from(served.keys(), stopServer)), ms).catch(() => undefined);
+
+      const stop = new AbortController();
+
+      const pull = box.pull(stop.signal).then(
+        () => true,
+        () => false,
+      );
+
+      const saved = await within(pull, ms).catch(() => false);
+
+      stop.abort();
+
+      if (!saved && unsaved === "keep") {
+        return false;
+      }
+
+      await close();
+      await destroy();
+
+      return true;
+    };
 
     const finalize = async (exec: string) => {
       const entry = live.get(exec);
@@ -803,7 +838,7 @@ export const createExecTools = (
       return outcome;
     };
 
-    return { run, serve, stopServer, deadline, expire, destroy, push: box.push };
+    return { run, serve, stopServer, deadline, expire, destroy, rest, push: box.push };
   };
 
   const container = Option.map(backends.container, (each) => ({

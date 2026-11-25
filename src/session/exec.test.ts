@@ -380,9 +380,15 @@ describe("lock while a container command runs", () => {
     expect(shell.isError).toBe(true);
     expect(at.steps.some((step) => step.startsWith("shell:"))).toBe(false);
     expect(Decision.guards.append(at.asks(Command.cases.ship.make({ key: "ship" })))).toBe(false);
-    expect(await at.lock.preview({ push: async () => 1, destroy: async () => undefined }, 20)).toBe(
-      "busy",
-    );
+    expect(
+      await at.lock.preview(
+        { push: async () => 1, destroy: async () => undefined },
+        20,
+        () => true,
+      ),
+    ).toBe("busy");
+    expect(Option.isNone(await at.lock.rest(async () => at.steps.push("rest")))).toBe(true);
+    expect(at.steps).not.toContain("rest");
     expect(text(await at.sandbox.serve({ command: "npx vite" }))).toContain("holds the workspace");
 
     at.runs[0]?.exit(0);
@@ -411,6 +417,7 @@ describe("lock while a container command runs", () => {
         destroy: async () => undefined,
       },
       1000,
+      () => true,
     );
 
     const running = at.sandbox.run({ command: "npm test" }, "e1", at.api, undefined);
@@ -444,11 +451,81 @@ describe("lock while a container command runs", () => {
         },
       },
       20,
+      () => true,
     );
 
     expect(pushed).toBe("lost");
     expect(steps).toEqual(["destroy"]);
     expect(await at.lock.host.take("e1", "npm test")).toBe(true);
+  });
+
+  it("never pushes a preview into a sandbox that is off", async () => {
+    const at = world();
+
+    const pushed = await at.lock.preview(
+      {
+        push: async () => at.steps.push("push"),
+        destroy: async () => undefined,
+      },
+      20,
+      () => false,
+    );
+
+    expect(pushed).toBe("asleep");
+    expect(at.steps).toEqual([]);
+  });
+
+  it("stops servers, pulls files and closes before it destroys a resting sandbox", async () => {
+    const at = world();
+
+    await at.sandbox.serve({ command: "npx vite" });
+    at.steps.length = 0;
+
+    const rested = await at.lock.rest(async () =>
+      at.sandbox.rest(async () => {
+        at.steps.push("close");
+      }, "keep"),
+    );
+
+    expect(rested).toStrictEqual(Option.some(true));
+    expect(at.runs[0]?.kills).toEqual(["server-0"]);
+    expect(at.steps).toEqual(["pull", "close", "destroy"]);
+    expect(at.tools.servers().map((server) => server.state)).toEqual(["stopped"]);
+  });
+
+  it.each(["fails", "stuck"] as const)(
+    "keeps a resting sandbox whose pull %s until its files may be dropped",
+    async (pull) => {
+      const at = world({ pull });
+
+      const close = async () => {
+        at.steps.push("close");
+      };
+
+      expect(await at.sandbox.rest(close, "keep")).toBe(false);
+      expect(at.steps).toEqual(["pull"]);
+      expect(await at.sandbox.rest(close, "drop")).toBe(true);
+      expect(at.steps).toEqual(["pull", "pull", "close", "destroy"]);
+    },
+  );
+
+  it("makes a command wait for a rest that passed its check", async () => {
+    const at = world();
+
+    const resting = Promise.withResolvers<boolean>();
+
+    const rest = at.lock.rest(async () => resting.promise);
+
+    const running = at.sandbox.run({ command: "npm test" }, "e1", at.api, undefined);
+
+    await drained();
+    expect(at.steps).toEqual([]);
+    resting.resolve(true);
+    await rest;
+    await drained();
+    expect(at.steps).toEqual(["exec_started", "exec:npm test"]);
+    at.runs[0]?.exit(0);
+    await running;
   });
 
   it("logs exec_ended once when two settlers release the same command", async () => {

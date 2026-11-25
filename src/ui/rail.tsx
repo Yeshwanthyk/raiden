@@ -3,13 +3,13 @@ import type { ReactNode } from "react";
 import type { Row } from "../protocol/home.ts";
 import type { PrStatus } from "../protocol/session.ts";
 import type { Connection } from "./live.ts";
-import { DotGrid, Icon, Spinner } from "./icon.tsx";
+import { Icon, Spinner } from "./icon.tsx";
 import { useLayout } from "./layout.tsx";
 import { glide } from "./motion.tsx";
 import { usePopover } from "./popover.ts";
 import { ChecksDot } from "./pr-parts.tsx";
 import { SANDBOX_LABEL } from "./sandbox.tsx";
-import type { SandboxControls } from "./sandbox.tsx";
+import type { SandboxState } from "./sandbox.tsx";
 import { useTheme } from "./theme.ts";
 
 export type Panel = "changes" | "preview" | "pr" | "boxes";
@@ -22,57 +22,7 @@ export type RailActions = {
   readonly ship: Action | undefined;
 };
 
-const SANDBOX_ACTIONS = [
-  { action: "restart", icon: "refresh", label: "Restart sandbox" },
-  { action: "stop", icon: "stop", label: "Stop sandbox" },
-] as const;
-
-const SandboxSection = ({ state, changing, disabled, act }: SandboxControls) => {
-  const label = `Sandbox · ${SANDBOX_LABEL[state]}`;
-
-  return (
-    <>
-      <div className="popover-sep" role="separator" />
-      <div className="popover-section" role="group" aria-label={label}>
-        <div className="popover-status" data-sandbox={state} role="presentation">
-          {state === "running" ? (
-            <DotGrid size={12} tone="working" />
-          ) : (
-            <span className="sandbox-mark" aria-hidden="true" />
-          )}
-          <span>{label}</span>
-        </div>
-        {SANDBOX_ACTIONS.map((each) => (
-          <button
-            type="button"
-            role="menuitem"
-            key={each.action}
-            className="popover-item"
-            data-action={each.action}
-            aria-busy={changing === each.action || undefined}
-            disabled={disabled}
-            onClick={() => act(each.action)}
-          >
-            {changing === each.action ? (
-              <DotGrid size={12} tone="working" />
-            ) : (
-              <Icon name={each.icon} size={15} />
-            )}
-            <span>{each.label}</span>
-          </button>
-        ))}
-      </div>
-      <div className="popover-sep" role="separator" />
-    </>
-  );
-};
-
-const Actions = ({
-  settle,
-  fork,
-  ship,
-  sandbox,
-}: RailActions & { readonly sandbox: SandboxControls }) => {
+const Actions = ({ settle, fork, ship }: RailActions) => {
   const { open, setOpen, rootRef, mounted, menu } = usePopover();
 
   const { resolved, toggleTheme } = useTheme();
@@ -129,7 +79,7 @@ const Actions = ({
               <span>{fork.label}</span>
             </button>
           )}
-          <SandboxSection {...sandbox} />
+          <div className="popover-sep" role="separator" />
           <button
             type="button"
             role="menuitem"
@@ -170,7 +120,7 @@ const Status = ({
   row: Row | undefined;
   branch: string;
   connection: Connection;
-  sandbox: SandboxControls;
+  sandbox: SandboxState;
   children: ReactNode;
 }) => {
   const { open, setOpen, rootRef, mounted, menu } = usePopover();
@@ -181,14 +131,14 @@ const Status = ({
         type="button"
         className="rail-button pressable"
         aria-label="Status"
-        title={`${CONNECTION[connection]} · sandbox ${SANDBOX_LABEL[sandbox.state].toLowerCase()}`}
+        title={`${CONNECTION[connection]} · sandbox ${SANDBOX_LABEL[sandbox].toLowerCase()}`}
         aria-expanded={open}
         onClick={() => setOpen((value) => !value)}
       >
         <span
           className="connection"
           data-state={connection}
-          data-awake={sandbox.state !== "off" || undefined}
+          data-awake={sandbox !== "off" || undefined}
         />
       </button>
       {mounted ? (
@@ -199,7 +149,7 @@ const Status = ({
           </div>
           <div className="status-row">
             <span>Sandbox</span>
-            <span>{SANDBOX_LABEL[sandbox.state]}</span>
+            <span>{SANDBOX_LABEL[sandbox]}</span>
           </div>
           {row === undefined ? null : (
             <div className="status-row">
@@ -244,7 +194,7 @@ export const Rail = ({
   shipping: boolean;
   actions: RailActions;
   connection: Connection;
-  sandbox: SandboxControls;
+  sandbox: SandboxState;
   status: ReactNode;
 }) => {
   const { search } = useLayout();
@@ -255,12 +205,7 @@ export const Rail = ({
         <Link to="/" className="back round-button pressable mobile-only" aria-label="Sessions">
           <Icon name="chevronLeft" />
         </Link>
-        <Actions
-          settle={actions.settle}
-          fork={actions.fork}
-          ship={actions.ship}
-          sandbox={sandbox}
-        />
+        <Actions settle={actions.settle} fork={actions.fork} ship={actions.ship} />
         <Link
           to="/new"
           search={{ repo: row?.repo }}

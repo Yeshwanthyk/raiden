@@ -70,7 +70,7 @@ Raiden stores only facts no library records. Turn state belongs to pi-durable an
 
 Ready, Settled and Error carry `ship` exactly when `decide(ship)` would append: `ship` ("Ship") with no PR, `update` ("Push update") with one; a clean tree carries none and the button is hidden. Error (clone) never carries it.
 
-The sandbox chip is container status, not session phase, and is not modeled here. It reads `GET /api/sessions/<id>/sandbox` (`running`, and each dev server's port, command, `serving` or `stopped`, and last 40 output lines) after each settled tool call and each phase change: off, on, or a spinner while its action runs. Its Stop and Restart go through `decide` as `sandbox`; both destroy the container. The agent starts it, so the chip has no Start.
+The sandbox chip is container status, not session phase, and is not modeled here. It reads `GET /api/sessions/<id>/sandbox` (`running`, and each dev server's port, command, `serving` or `stopped`, and last 40 output lines) after each settled tool call and each phase change: off, on, or a command running. The app shows it in Status and has no Stop or Restart; settling the row turns the sandbox off (`docs/decisions.md`). `raiden sandbox <id> stop|restart` goes through `decide` as `sandbox`; both destroy the container.
 
 ## Transitions
 
