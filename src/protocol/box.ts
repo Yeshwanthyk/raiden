@@ -127,6 +127,7 @@ export const BoxStatus = Schema.Struct({
   running: Schema.Boolean,
   servers: Schema.Array(Server),
   tables: Schema.Array(Schema.String),
+  unsavedFilesLost: Schema.optional(Schema.Boolean),
 });
 
 export type BoxStatus = typeof BoxStatus.Type;

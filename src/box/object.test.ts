@@ -1,4 +1,9 @@
-import { evictDurableObject, runInDurableObject, SELF } from "cloudflare:test";
+import {
+  evictDurableObject,
+  runDurableObjectAlarm,
+  runInDurableObject,
+  SELF,
+} from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { Option, Result, Schema } from "effect";
 import { describe, expect, it } from "vitest";
@@ -18,7 +23,7 @@ import {
   previewLink,
 } from "../session/preview.ts";
 import { openWorkspace, ROOT } from "../session/workspace.ts";
-import { BOX_INTERNAL_PREFIX } from "./object.ts";
+import { BOX_INTERNAL_PREFIX, IDLE_MS } from "./object.ts";
 
 const ORIGIN = "https://raiden.test";
 
@@ -32,11 +37,15 @@ const GONE = { error: "Box was deleted." };
 
 const boxesOf = Schema.decodeUnknownOption(Schema.Struct({ boxes: Schema.Array(BoxRow) }));
 
-const createBox = async (repo: string, name: string) => {
+const createBox = async (
+  repo: string,
+  name: string,
+  extra: Readonly<Record<string, string | number>> = {},
+) => {
   const response = await SELF.fetch(`${ORIGIN}/api/boxes`, {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ repo, name }),
+    body: JSON.stringify({ repo, name, ...extra }),
   });
 
   expect(response.status).toBe(201);
@@ -121,6 +130,8 @@ const PAGE = "<!doctype html><title>Notes</title><script src=/app.js></script>";
 const SECRET = "outside-the-app";
 
 const NO_CONTAINERS = '{"error":"This stage has no containers."}';
+
+const STOPPED = '{"error":"Box server is stopped."}';
 
 const appLinkOf = Schema.decodeUnknownOption(
   Schema.Struct({ url: Schema.String, ready: Schema.Boolean }),
@@ -527,20 +538,346 @@ describe("Box app", () => {
 
     const port = pairOf(traded.headers.get("Set-Cookie"));
 
-    expect(await visit(`${link.origin}/`, port)).toMatchObject({
-      status: 404,
-      body: NO_CONTAINERS,
-    });
+    expect(await visit(`${link.origin}/`, port)).toMatchObject({ status: 503, body: STOPPED });
     expect(
       await visit(`${link.origin}/_box/sql`, port, {
         method: "POST",
         headers: { Origin: link.origin },
         body: JSON.stringify({ sql: "SELECT 1" }),
       }),
-    ).toMatchObject({ status: 404, body: NO_CONTAINERS });
+    ).toMatchObject({ status: 503, body: STOPPED });
     expect((await visit(`${link.origin}/`, at.cookie)).status).toBe(403);
     expect((await visit(`${at.origin}/`, port)).status).toBe(403);
     expect((await visit(`${at.origin}/`, at.cookie)).body).toBe(PAGE);
+  });
+});
+
+const alarmOf = async (stub: ReturnType<typeof env.Box.getByName>) =>
+  runInDurableObject(stub, async (_, state) => state.storage.getAlarm());
+
+const setAlarm = async (stub: ReturnType<typeof env.Box.getByName>) =>
+  runInDurableObject(stub, async (_, state) => state.storage.setAlarm(Date.now() + 60_000));
+
+const openPort = async (id: string, port: number) => {
+  const link = await previewLink(PREVIEW, id, port, Date.now());
+
+  const answer = await visit(link, "");
+
+  expect(answer.status).toBe(302);
+
+  return { origin: new URL(link).origin, cookie: pairOf(answer.headers.get("Set-Cookie")) };
+};
+
+const NAVIGATE = { headers: { "Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "document" } };
+
+describe("Box idle stop", () => {
+  it("never sets an alarm for the app page, SQL, status, or an app link", async () => {
+    const created = await createBox("acme/idle-none", "none");
+
+    const stub = env.Box.getByName(created.id);
+
+    await seedApp(created.id);
+
+    const at = await openApp(created.id);
+
+    expect((await visit(`${at.origin}/`, at.cookie, NAVIGATE)).body).toBe(PAGE);
+    expect((await query(at, "SELECT 1 AS one")).status).toBe(200);
+    expect((await stub.querySql("SELECT 1 AS one")).ok).toBe(true);
+    expect((await SELF.fetch(`${ORIGIN}/api/boxes/${created.id}/status`)).status).toBe(200);
+    await appLink(created.id);
+
+    expect(await alarmOf(stub)).toBeNull();
+  });
+
+  it("comes back at the last use plus the limit when it fires early, and stops when due", async () => {
+    const created = await createBox("acme/idle-early", "early");
+
+    const stub = env.Box.getByName(created.id);
+
+    const before = Date.now();
+
+    expect((await stub.exec("ls")).ok).toBe(false);
+
+    const after = Date.now();
+
+    expect(await alarmOf(stub)).toBeNull();
+
+    await setAlarm(stub);
+
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+
+    const early = await alarmOf(stub);
+
+    expect(early).toBeGreaterThanOrEqual(before + IDLE_MS);
+    expect(early).toBeLessThanOrEqual(after + IDLE_MS);
+
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    expect(await alarmOf(stub)).toBe(early);
+
+    await evictDurableObject(stub);
+
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    expect(await alarmOf(stub)).toBeNull();
+    expect((await stub.status()).servers).toStrictEqual([]);
+    expect(await runDurableObjectAlarm(stub)).toBe(false);
+  });
+
+  it("is not put off by app pages, SQL, or requests to a stopped port", async () => {
+    const created = await createBox("acme/idle-quiet", "quiet");
+
+    const stub = env.Box.getByName(created.id);
+
+    await seedApp(created.id);
+
+    const at = await openApp(created.id);
+
+    const port = await openPort(created.id, 5173);
+
+    await setAlarm(stub);
+    await visit(`${at.origin}/`, at.cookie, NAVIGATE);
+    await query(at, "SELECT 1 AS one");
+    await visit(`${port.origin}/`, port.cookie);
+    await stub.status();
+
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    expect(await alarmOf(stub)).toBeNull();
+  });
+
+  it("keeps files, tables and the app when it stops", async () => {
+    const created = await createBox("acme/idle-keeps", "keeps");
+
+    const stub = env.Box.getByName(created.id);
+
+    await seed(stub);
+    await seedApp(created.id);
+
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    expect(await remnantsOf(stub)).toMatchObject({ alarm: null, file: "kept" });
+    expect(await stub.querySql("SELECT body FROM notes")).toMatchObject({
+      ok: true,
+      result: { rows: [{ body: "hello" }] },
+    });
+
+    const at = await openApp(created.id);
+
+    expect((await visit(`${at.origin}/`, at.cookie)).body).toBe(PAGE);
+  });
+
+  it("comes back instead of stopping when it fires beside a command", async () => {
+    const stub = env.Box.getByName(newBoxId());
+
+    const fired = await runInDurableObject(stub, async (box, state) => {
+      const before = Date.now();
+
+      const [answer] = await Promise.all([box.exec("ls"), box.alarm()]);
+
+      return { answer, before, alarm: await state.storage.getAlarm() };
+    });
+
+    expect(fired.answer.ok).toBe(false);
+    expect(fired.alarm).toBeGreaterThanOrEqual(fired.before + IDLE_MS);
+  });
+
+  it("leaves nothing behind when it fires while remove runs, and nothing when remove runs while it stops", async () => {
+    const late = env.Box.getByName((await createBox("acme/idle-remove", "late")).id);
+
+    await seed(late);
+    await late.exec("ls");
+    await runInDurableObject(late, async (box) => {
+      const removing = box.remove();
+
+      await box.alarm();
+      await box.alarm({ isRetry: true, retryCount: 3, scheduledTime: Date.now() });
+      await removing;
+    });
+
+    expect(await remnantsOf(late)).toStrictEqual({
+      tables: ["_box_deleted"],
+      alarm: null,
+      file: undefined,
+    });
+
+    const first = env.Box.getByName((await createBox("acme/idle-remove", "first")).id);
+
+    await seed(first);
+    await runInDurableObject(first, async (box) => {
+      const fired = box.alarm();
+
+      await Promise.all([fired, box.remove()]);
+    });
+
+    expect(await remnantsOf(first)).toStrictEqual({
+      tables: ["_box_deleted"],
+      alarm: null,
+      file: undefined,
+    });
+  });
+
+  it("does nothing on a deleted Box, before or after it is evicted", async () => {
+    const stub = env.Box.getByName((await createBox("acme/idle-deleted", "deleted")).id);
+
+    await seed(stub);
+    await stub.exec("ls");
+    await stub.remove();
+
+    for (const evicted of [false, true]) {
+      if (evicted) {
+        await evictDurableObject(stub);
+      }
+
+      await setAlarm(stub);
+
+      expect(await runDurableObjectAlarm(stub)).toBe(true);
+      expect(await runInDurableObject(stub, (_, state) => tablesOf(state))).toStrictEqual([
+        "_box_deleted",
+      ]);
+      expect(await alarmOf(stub)).toBeNull();
+    }
+  });
+
+  it("says unsaved files were lost only while that stands", async () => {
+    const stub = env.Box.getByName(newBoxId());
+
+    expect((await stub.status()).unsavedFilesLost).toBeUndefined();
+
+    await runInDurableObject(stub, async (_, state) => {
+      state.storage.kv.put("unsavedFilesLost", true);
+    });
+
+    expect((await stub.status()).unsavedFilesLost).toBe(true);
+
+    await evictDurableObject(stub);
+
+    expect((await stub.status()).unsavedFilesLost).toBe(true);
+
+    await stub.remove();
+
+    expect((await stub.status()).unsavedFilesLost).toBeUndefined();
+  });
+});
+
+describe("a stopped Box port", () => {
+  const SAVED = { command: "npx vite --port 5173", port: 5173 };
+
+  it("answers 503 to anything but a top-level navigation, sets no alarm, and starts nothing", async () => {
+    const created = await createBox("acme/stopped-plain", "plain", SAVED);
+
+    const stub = env.Box.getByName(created.id);
+
+    const at = await openPort(created.id, 5173);
+
+    for (const evicted of [false, true]) {
+      if (evicted) {
+        await evictDurableObject(stub);
+      }
+
+      const answers = await Promise.all([
+        visit(`${at.origin}/`, at.cookie),
+        visit(`${at.origin}/app.js`, at.cookie, { headers: { "Sec-Fetch-Mode": "cors" } }),
+        visit(`${at.origin}/`, at.cookie, { headers: { "Sec-Fetch-Dest": "document" } }),
+        visit(`${at.origin}/`, at.cookie, { ...NAVIGATE, method: "POST", body: "{}" }),
+        visit(`${at.origin}/`, at.cookie, { ...NAVIGATE, method: "HEAD" }),
+        visit(`${at.origin}/`, at.cookie, {
+          headers: { "Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "iframe" },
+        }),
+        visit(`${at.origin}/`, at.cookie, {
+          headers: { Upgrade: "websocket", "Sec-Fetch-Mode": "websocket" },
+        }),
+      ]);
+
+      expect(answers.map(({ status }) => status)).toStrictEqual(answers.map(() => 503));
+      expect(new Set(answers.map(({ body }) => body))).toStrictEqual(new Set([STOPPED, ""]));
+      expect(await alarmOf(stub)).toBeNull();
+      expect(await stub.status()).toMatchObject({ running: false, servers: [] });
+    }
+  });
+
+  it("starts the saved server for a navigation with the cookie, after an eviction too", async () => {
+    const created = await createBox("acme/stopped-open", "open", SAVED);
+
+    const stub = env.Box.getByName(created.id);
+
+    const at = await openPort(created.id, 5173);
+
+    for (const evicted of [false, true]) {
+      if (evicted) {
+        await evictDurableObject(stub);
+      }
+
+      const answers = await Promise.all([
+        visit(`${at.origin}/`, at.cookie, NAVIGATE),
+        visit(`${at.origin}/deep/page`, at.cookie, NAVIGATE),
+      ]);
+
+      for (const answer of answers) {
+        expect(answer).toMatchObject({ status: 503, body: NO_CONTAINERS });
+      }
+
+      expect((await visit(`${at.origin}/`, "", NAVIGATE)).status).toBe(403);
+      expect(await alarmOf(stub)).toBeNull();
+    }
+  });
+
+  it("never starts another port, a Box with no command, or a Box Home does not know", async () => {
+    const other = await createBox("acme/stopped-other", "other", SAVED);
+
+    const blank = await createBox("acme/stopped-other", "blank", { command: "   ", port: 5173 });
+
+    const none = await createBox("acme/stopped-other", "none", { command: "", port: 5173 });
+
+    const unknown = newBoxId();
+
+    for (const [id, port] of [
+      [other.id, 5174],
+      [blank.id, 5173],
+      [none.id, 5173],
+      [unknown, 5173],
+    ] as const) {
+      const at = await openPort(id, port);
+
+      expect(await visit(`${at.origin}/`, at.cookie, NAVIGATE)).toMatchObject({
+        status: 503,
+        body: STOPPED,
+      });
+      expect(await alarmOf(env.Box.getByName(id))).toBeNull();
+    }
+  });
+
+  it("does not start the server while its link is traded for a cookie", async () => {
+    const created = await createBox("acme/stopped-link", "link", SAVED);
+
+    const link = await previewLink(PREVIEW, created.id, 5173, Date.now());
+
+    expect((await visit(link, "", NAVIGATE)).status).toBe(302);
+    expect((await visit(link, "", NAVIGATE)).status).toBe(403);
+    expect(await alarmOf(env.Box.getByName(created.id))).toBeNull();
+  });
+
+  it("answers 410 when the Box is removed while a navigation is being answered", async () => {
+    const created = await createBox("acme/stopped-gone", "gone", SAVED);
+
+    const at = await openPort(created.id, 5173);
+
+    const stub = env.Box.getByName(created.id);
+
+    const status = await runInDurableObject(stub, async (box) => {
+      const opening = box.fetch(
+        new Request(`${at.origin}/`, {
+          headers: { ...NAVIGATE.headers, Cookie: at.cookie },
+        }),
+      );
+
+      await box.remove();
+
+      return (await opening).status;
+    });
+
+    expect(status).toBe(410);
+    expect(await remnantsOf(stub)).toStrictEqual({
+      tables: ["_box_deleted"],
+      alarm: null,
+      file: undefined,
+    });
   });
 });
 

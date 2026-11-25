@@ -1,6 +1,7 @@
 import { DurableObject } from "cloudflare:workers";
 import { ContainerBackend, withWorkspaceContainer } from "@cloudflare/computer/backends/container";
 import { Option, Schema } from "effect";
+import { OWNER } from "../home/object.ts";
 import { BoxExecBody, BoxFetchBody, BoxServeBody, BoxSqlBody } from "../protocol/box.ts";
 import type {
   BoxAppLink,
@@ -38,12 +39,23 @@ import {
 import { ROOT } from "../session/root.ts";
 import { openWorkspace, UNSYNCED } from "../session/workspace.ts";
 import { APP_INDEX, appFile, appResponse, BOX_SQL_PATH } from "./app.ts";
+import { arm, comeBack, IDLE_MS, losesFiles, navigates, shared } from "./idle.ts";
+
+export { IDLE_MS };
 
 export const BOX_INTERNAL_PREFIX = "_box_";
 
 const DELETED = "Box was deleted.";
 
 const DELETED_STATUS = 410;
+
+const STOPPED = "Box server is stopped.";
+
+const ASLEEP = "Box container is stopped.";
+
+const UNSAVED = "Box files did not reach storage before the idle stop.";
+
+const FILES_LOST = "unsavedFilesLost";
 
 const BOOTSTRAP_TIMEOUT = 120_000;
 
@@ -144,6 +156,14 @@ export class Box extends withWorkspaceContainer(class extends DurableObject<Env>
 
   #removing: Promise<void> | undefined;
 
+  #lastUsed = 0;
+
+  #busy = 0;
+
+  #asleep = false;
+
+  #restarting = new Map<number, Promise<BoxServeResult>>();
+
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     this.#deleted =
@@ -180,7 +200,133 @@ export class Box extends withWorkspaceContainer(class extends DurableObject<Env>
       throw new Error(DELETED);
     }
 
+    if (this.#asleep) {
+      throw new Error(ASLEEP);
+    }
+
     return super.getWorkspaceContainer();
+  }
+
+  async #working<A>(work: () => Promise<A>) {
+    this.#busy += 1;
+    this.#lastUsed = Date.now();
+
+    try {
+      return await work();
+    } finally {
+      this.#busy -= 1;
+      this.#lastUsed = Date.now();
+    }
+  }
+
+  async #wake() {
+    await arm(this.ctx.storage, Date.now() + IDLE_MS);
+    this.#asleep = false;
+  }
+
+  #comeBack() {
+    return Option.getOrUndefined(
+      comeBack({ now: Date.now(), lastUsed: this.#lastUsed, busy: this.#busy }),
+    );
+  }
+
+  #filesLost() {
+    return this.ctx.storage.kv.get(FILES_LOST) === true;
+  }
+
+  #filesKept() {
+    if (!this.#gone() && this.#filesLost()) {
+      this.ctx.storage.kv.delete(FILES_LOST);
+    }
+  }
+
+  async #saved() {
+    const box = Option.getOrUndefined(this.#box);
+
+    if (box === undefined) {
+      return true;
+    }
+
+    const signal = AbortSignal.timeout(SETTLE);
+
+    const cut = new Promise<boolean>((resolve) => {
+      signal.addEventListener("abort", () => resolve(false), { once: true });
+    });
+
+    return Promise.race([
+      this.#workspace
+        .ready()
+        .then(async () => box.pull(signal))
+        .then(
+          () => !signal.aborted,
+          () => false,
+        ),
+      cut,
+    ]);
+  }
+
+  async #sleep(retryCount: number) {
+    if (this.#gone()) {
+      return;
+    }
+
+    const later = this.#comeBack();
+
+    if (later !== undefined) {
+      await this.ctx.storage.setAlarm(later);
+
+      return;
+    }
+
+    this.#killServers();
+    this.#asleep = false;
+
+    if (this.ctx.container?.running === true) {
+      const saved = await this.#saved();
+
+      if (this.#gone()) {
+        return;
+      }
+
+      if (saved) {
+        this.#filesKept();
+      } else if (losesFiles(retryCount)) {
+        this.ctx.storage.kv.put(FILES_LOST, true);
+      } else {
+        throw new Error(UNSAVED);
+      }
+    }
+
+    this.#asleep = true;
+    await this.#opened?.close();
+
+    if (this.#gone()) {
+      return;
+    }
+
+    if (this.ctx.container?.running === true) {
+      await this.ctx.container.destroy();
+    }
+
+    if (!this.#gone()) {
+      await this.ctx.storage.deleteAlarm();
+    }
+  }
+
+  override async alarm(alarmInfo?: AlarmInvocationInfo) {
+    if (this.#gone()) {
+      return;
+    }
+
+    const later = this.#comeBack();
+
+    if (later !== undefined) {
+      await this.ctx.storage.setAlarm(later);
+
+      return;
+    }
+
+    await this.#chain(async () => this.#sleep(alarmInfo?.retryCount ?? 0));
   }
 
   #servers() {
@@ -221,6 +367,7 @@ export class Box extends withWorkspaceContainer(class extends DurableObject<Env>
       running: this.ctx.container?.running ?? false,
       servers: this.#servers(),
       tables: this.#tables(),
+      unsavedFilesLost: this.#filesLost() || undefined,
     } satisfies BoxStatus;
   }
 
@@ -261,6 +408,10 @@ export class Box extends withWorkspaceContainer(class extends DurableObject<Env>
       return { ok: false, error: DELETED } as const;
     }
 
+    return this.#working(async () => this.#exec(command, cwd));
+  }
+
+  async #exec(command: string, cwd?: string) {
     const box = Option.getOrUndefined(this.#box);
 
     if (box === undefined) {
@@ -273,6 +424,7 @@ export class Box extends withWorkspaceContainer(class extends DurableObject<Env>
       }
 
       try {
+        await this.#wake();
         await this.#workspace.ready();
 
         if ((await pushed(box, SETTLE)) === "lost") {
@@ -288,6 +440,7 @@ export class Box extends withWorkspaceContainer(class extends DurableObject<Env>
         }
 
         await box.pull(AbortSignal.timeout(SETTLE)).catch(() => undefined);
+        this.#filesKept();
 
         return { ok: true, result: result satisfies BoxExecResult } as const;
       } catch (error) {
@@ -344,6 +497,10 @@ export class Box extends withWorkspaceContainer(class extends DurableObject<Env>
       return { ok: false, detail: DELETED } satisfies BoxServeResult;
     }
 
+    return this.#working(async () => this.#serve(input));
+  }
+
+  async #serve(input: BoxServeBody) {
     const box = Option.getOrUndefined(this.#box);
 
     if (box === undefined) {
@@ -383,6 +540,7 @@ export class Box extends withWorkspaceContainer(class extends DurableObject<Env>
       }
 
       try {
+        await this.#wake();
         await this.#workspace.ready();
 
         const before = this.#served.get(port);
@@ -451,6 +609,7 @@ export class Box extends withWorkspaceContainer(class extends DurableObject<Env>
     const server = started.run;
 
     this.#served.set(port, { port, command, state: "serving", tail: [], run: server });
+    this.#filesKept();
 
     const ended = this.#keep(port, server).catch(() => {
       this.#stopped(port, server.id);
@@ -756,6 +915,40 @@ export class Box extends withWorkspaceContainer(class extends DurableObject<Env>
     return this.#sql(request);
   }
 
+  #serving(port: number) {
+    return this.#served.get(port)?.state === "serving";
+  }
+
+  async #reopen(request: Request, port: number) {
+    if (!navigates(request)) {
+      return refuse(STOPPED, 503);
+    }
+
+    const saved = await this.env.Home.getByName(OWNER).boxById(this.ctx.id.name ?? "");
+
+    if (this.#gone()) {
+      return refuse(DELETED, DELETED_STATUS);
+    }
+
+    if (this.#serving(port) && !this.#restarting.has(port)) {
+      return undefined;
+    }
+
+    if (saved === undefined || saved.port !== port || saved.command.trim() === "") {
+      return refuse(STOPPED, 503);
+    }
+
+    const result = await shared(this.#restarting, port, async () =>
+      this.serve({ command: saved.command, setup: saved.setup.trim() || "auto", port }),
+    );
+
+    if (this.#gone()) {
+      return refuse(DELETED, DELETED_STATUS);
+    }
+
+    return result.ok ? undefined : refuse(result.detail, 503);
+  }
+
   async #preview(request: Request, url: URL, origin: Origin) {
     const now = Date.now();
 
@@ -815,6 +1008,16 @@ export class Box extends withWorkspaceContainer(class extends DurableObject<Env>
       return this.#gone() ? refuse(DELETED, DELETED_STATUS) : response;
     }
 
+    const port = admission.target;
+
+    if (!this.#serving(port) || (this.#restarting.has(port) && navigates(request))) {
+      const refused = await this.#reopen(request, port);
+
+      if (refused !== undefined) {
+        return refused;
+      }
+    }
+
     const box = Option.getOrUndefined(this.#box);
 
     if (box === undefined) {
@@ -825,9 +1028,13 @@ export class Box extends withWorkspaceContainer(class extends DurableObject<Env>
 
     const isUpgrade = request.headers.get("Upgrade")?.toLowerCase() === "websocket";
 
+    if (!isUpgrade) {
+      this.#lastUsed = Date.now();
+    }
+
     if (!isUpgrade && (dest === null || NAVIGATION.has(dest))) {
       await this.#chain(async () => {
-        if (!this.#gone()) {
+        if (!this.#gone() && this.#serving(port)) {
           await pushed(box, SETTLE);
         }
       });
@@ -837,12 +1044,16 @@ export class Box extends withWorkspaceContainer(class extends DurableObject<Env>
       return refuse(DELETED, DELETED_STATUS);
     }
 
+    if (!this.#serving(port)) {
+      return refuse(STOPPED, 503);
+    }
+
     const headers = new Headers(request.headers);
 
     headers.set("Cookie", withoutToken(request.headers.get("Cookie")));
 
     return this.getWorkspaceContainer().fetchPort(
-      admission.target,
+      port,
       new Request(new Request(`http://localhost${url.pathname}${url.search}`, request), {
         headers,
       }),

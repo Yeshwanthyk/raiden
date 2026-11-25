@@ -338,6 +338,13 @@ export const ServerControls = ({
     </div>
   );
 
+export const UnsavedNotice = ({ status }: { status: BoxStatus | undefined }) =>
+  status?.unsavedFilesLost === true ? (
+    <div className="notice" data-tone="error" role="alert">
+      Unsaved container files were lost on idle stop after pull retries failed.
+    </div>
+  ) : null;
+
 export const CommandsPanel = ({
   boxId,
   box,
@@ -368,6 +375,7 @@ export const CommandsPanel = ({
       const result = await boxExec(PAGE, boxId, command);
 
       setOutput(`${result.output}\n[exit ${result.exit}]`);
+      setStatus(await boxStatus(PAGE, boxId));
     });
 
   const start = (target: BoxRow) =>
@@ -405,6 +413,7 @@ export const CommandsPanel = ({
 
   return (
     <PanelFrame panel="commands" onBack={onBack}>
+      <UnsavedNotice status={status} />
       <h3 className="box-panel-heading">Run a command</h3>
       <form
         className="board-form"
