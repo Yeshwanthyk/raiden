@@ -84,6 +84,9 @@ describe("CLI session helpers", () => {
     expect(uiState(makeRow("a", Ui.cases.settled.make({}), true))).toBe("settled");
     expect(uiState(makeRow("a", Ui.cases.running_turn.make({}), false))).toBe("working");
     expect(uiState(makeRow("a", Ui.cases.pr_open.make({ number: 42 }), false))).toBe("pr #42");
+    expect(uiState(makeRow("a", Ui.cases.pr_open.make({ number: 42, merged: true }), false))).toBe(
+      "pr #42 merged",
+    );
     expect(uiState(makeRow("a", Ui.cases.pr_open.make({ number: 42 }), true))).toBe(
       "pr #42 · settled",
     );

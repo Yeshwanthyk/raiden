@@ -131,7 +131,11 @@ export const uiState = (row: Row) =>
     settled: () => (row.settled === true ? "settled" : "idle"),
     waiting: () => "waiting on you",
     shipping: () => "shipping",
-    pr_open: ({ number }) => (row.settled === true ? `pr #${number} · settled` : `pr #${number}`),
+    pr_open: ({ number, merged }) => {
+      const pr = merged === true ? `pr #${number} merged` : `pr #${number}`;
+
+      return row.settled === true ? `${pr} · settled` : pr;
+    },
     pulled: ({ machine }) => `pulled (${machine})`,
     resuming: () => "resuming",
     error: ({ cause }) => `error (${cause})`,

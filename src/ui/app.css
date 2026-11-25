@@ -465,6 +465,11 @@ kbd {
   background: color-mix(in srgb, var(--done) 12%, transparent);
 }
 
+.pill[data-merged] {
+  color: var(--merged);
+  background: color-mix(in srgb, var(--merged) 12%, transparent);
+}
+
 .pill[data-status="asleep"] {
   color: var(--quiet);
   background: transparent;
@@ -1109,6 +1114,10 @@ kbd {
 
 .session-row .slot[data-tone="done"] {
   color: var(--done);
+}
+
+.session-row .slot[data-tone="merged"] {
+  color: var(--merged);
 }
 
 .session-row .slot[data-tone="waiting"] {
