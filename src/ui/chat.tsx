@@ -3,12 +3,21 @@ import { Option, Predicate } from "effect";
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ClipboardEvent, KeyboardEvent, ReactNode } from "react";
 import type { Endpoint } from "../protocol/client.ts";
-import { forkSession, rerun, retryClone, settle, ship, submit } from "../protocol/client.ts";
-import type { Line, Queued, Transcript } from "../protocol/conversation.ts";
+import {
+  forkSession,
+  interrupt,
+  rerun,
+  retryClone,
+  settle,
+  ship,
+  submit,
+} from "../protocol/client.ts";
+import type { Line, Transcript } from "../protocol/conversation.ts";
 import { transcript } from "../protocol/conversation.ts";
 import type { Row } from "../protocol/home.ts";
 import { displayName, threadsOf } from "../protocol/list.ts";
 import type { Rows } from "../protocol/list.ts";
+import type { HandedBack } from "../protocol/session.ts";
 import { Ui } from "../session/state.ts";
 import type { ShipAction, ShipStage } from "../session/state.ts";
 import { CaptainAvatar, CaptainIdentityMenu, TierBadge } from "./captain.tsx";
@@ -30,6 +39,7 @@ import type { Panel } from "./rail.tsx";
 import type { PatchSummary } from "./review.ts";
 import { useSandbox } from "./sandbox.tsx";
 import { markSeen, markSeenLine, seenLine, seenRev, useSessions } from "./sessions.tsx";
+import { runs, StopButton } from "./stop.tsx";
 import type { Picked } from "./tiles.tsx";
 import { Lightbox, Strip, Tiles, useAttachments } from "./tiles.tsx";
 import { briefOf, WorkRows } from "./tools.tsx";
@@ -363,6 +373,7 @@ const Thread = ({
           <span className="shimmer">Working</span>
         </div>
       ) : null}
+      {!model.busy && model.stopped ? <p className="turn-stopped">Stopped</p> : null}
       {!model.busy && model.failure !== undefined ? (
         <div className="notice" data-tone="error">
           <Icon name="alert" size={14} />
@@ -706,6 +717,8 @@ export const Chat = ({ session }: { session: string }) => {
 
   const [draft, setDraft] = useState("");
 
+  const [stopping, setStopping] = useState(false);
+
   const [note, setNote] = useState<string>();
 
   const [panel, setPanel] = useState<Panel>();
@@ -820,9 +833,11 @@ export const Chat = ({ session }: { session: string }) => {
 
   const composer = useRef<HTMLTextAreaElement>(null);
 
-  const takeBack = ({ text, files }: Queued) => {
-    setDraft((now) => [text, now].filter((part) => part.trim() !== "").join("\n\n"));
-    attachments.restore(files);
+  const takeBack = (back: ReadonlyArray<HandedBack>) => {
+    setDraft((now) =>
+      [...back.map(({ text }) => text), now].filter((part) => part.trim() !== "").join("\n\n"),
+    );
+    attachments.restore(back.flatMap(({ files }) => files));
     composer.current?.focus();
   };
 
@@ -835,6 +850,16 @@ export const Chat = ({ session }: { session: string }) => {
   const unseen = useUnseen(session, row, model);
 
   const queued = Option.match(model, { onNone: () => [], onSome: (value) => value.queued });
+
+  const stoppable =
+    draft.trim() === "" &&
+    attachments.held.length === 0 &&
+    (stopping ||
+      (row !== undefined &&
+        runs(
+          row.ui,
+          Option.exists(model, ({ busy }) => busy),
+        )));
 
   const settled = Option.match(model, {
     onNone: () => 0,
@@ -969,6 +994,23 @@ export const Chat = ({ session }: { session: string }) => {
       failed.current = { text, files: joined, key };
       setDraft(text);
       setNote(String(error));
+    }
+  };
+
+  const stop = async () => {
+    setStopping(true);
+    setNote(undefined);
+
+    try {
+      takeBack((await interrupt(endpoint)).back);
+    } catch (error) {
+      if (!Predicate.hasProperty(error, "status")) {
+        takeBack(queued.filter(({ origin }) => origin === "user"));
+      }
+
+      setNote(error instanceof Error ? error.message : String(error));
+    } finally {
+      setStopping(false);
     }
   };
 
@@ -1135,7 +1177,12 @@ export const Chat = ({ session }: { session: string }) => {
             </Reveal>
             <LostLogin view={view} />
             <Reveal open={queued.length > 0}>
-              <QueueTray endpoint={endpoint} queued={queued} onTake={takeBack} onError={setNote} />
+              <QueueTray
+                endpoint={endpoint}
+                queued={queued}
+                onTake={(item) => takeBack([item])}
+                onError={setNote}
+              />
             </Reveal>
             <form
               className="composer"
@@ -1198,14 +1245,18 @@ export const Chat = ({ session }: { session: string }) => {
                 </label>
                 <div className="composer-spacer" />
                 <ModelPicker endpoint={endpoint} view={view} onError={setNote} />
-                <button
-                  className="send-button pressable"
-                  type="submit"
-                  disabled={!sendable}
-                  aria-label="Send"
-                >
-                  <Icon name="arrowUp" size={16} />
-                </button>
+                {stoppable ? (
+                  <StopButton busy={stopping} onStop={() => void stop()} />
+                ) : (
+                  <button
+                    className="send-button pressable"
+                    type="submit"
+                    disabled={!sendable}
+                    aria-label="Send"
+                  >
+                    <Icon name="arrowUp" size={16} />
+                  </button>
+                )}
               </div>
             </form>
           </div>

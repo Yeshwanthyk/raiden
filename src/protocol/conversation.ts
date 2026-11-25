@@ -1,5 +1,5 @@
 import { Option, Predicate, Schema } from "effect";
-import type { ConversationWatch, EntryRecord } from "@earendil-works/pi-durable";
+import type { ConversationWatch, EntryRecord, InboxItem } from "@earendil-works/pi-durable";
 import { readFiles } from "../files/media.ts";
 import type { Tile } from "../files/media.ts";
 import type { View } from "./session.ts";
@@ -62,6 +62,8 @@ const Waiting = Schema.Struct({
 const Inbox = Schema.Struct({
   items: Schema.Array(Schema.Union([Waiting, Schema.Struct({ mode: Schema.Literal("write") })])),
 });
+
+const inboxOf = Schema.decodeUnknownOption(Inbox);
 
 const Conversation = Schema.Struct({
   entries: Schema.Array(Entry),
@@ -395,11 +397,16 @@ const queueOf = (inbox: typeof Inbox.Type | undefined) => {
   ] satisfies ReadonlyArray<Queued>;
 };
 
+export const queuedAmong = (items: ReadonlyArray<InboxItem>) =>
+  Option.match(inboxOf({ items }), { onNone: () => [], onSome: queueOf });
+
 export const transcript = (view: View | ConversationWatch["value"]) =>
   Option.map(conversationOf(view), (conversation) => {
     const live = conversation.docs["pi.live"];
 
     const failure = live?.runFailure;
+
+    const stopped = failure?.reason === "aborted" && (failure.detail ?? "") === "";
 
     const results = resultsOf(conversation.entries);
 
@@ -414,7 +421,8 @@ export const transcript = (view: View | ConversationWatch["value"]) =>
       queued: queueOf(conversation.docs["pi.inbox"]),
       streaming: textOf(live?.generation?.message?.content ?? []),
       busy: live?.run !== undefined,
-      failure: failure === undefined ? undefined : (failure.detail ?? failure.reason),
+      stopped,
+      failure: failure === undefined || stopped ? undefined : (failure.detail ?? failure.reason),
     };
   });
 

@@ -490,7 +490,7 @@ describe("Session", () => {
     });
 
     expect(response.status).toBe(200);
-    expect(await response.json()).toStrictEqual({ ok: true });
+    expect(await response.json()).toStrictEqual({ ok: true, back: [] });
   });
 
   it("keeps owner text starting with the parent marker as user, while parent briefs read as parent", async () => {

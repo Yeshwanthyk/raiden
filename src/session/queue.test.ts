@@ -317,3 +317,101 @@ describe("messages queued behind a running turn", () => {
     );
   });
 });
+
+const stop = async (session: string) => {
+  const answer = await SELF.fetch(`${ORIGIN}/api/sessions/${session}/interrupt`, {
+    method: "POST",
+    body: "{}",
+  });
+
+  return { status: answer.status, body: await answer.json() };
+};
+
+const backOf = (...back: ReadonlyArray<string>) => ({
+  status: 200,
+  body: { ok: true, back: back.map((text) => ({ text, files: [] })) },
+});
+
+const STILL = Ui.cases.ready.make({});
+
+describe("stopping a turn", () => {
+  it("hands back the owner's queued messages, steers first, and runs none of them", async () => {
+    await held("stops", "hold stops", "one", "two", "now");
+    await change("stops", { action: "mode", id: await idOf("stops", "now"), mode: "steer" });
+    expect(await stop("stops")).toStrictEqual(backOf("now", "one", "two"));
+    await release("stops");
+    await uiIs("stops", STILL);
+    expect(await queuedIn("stops")).toStrictEqual([]);
+    await say("stops", "stops-after", "after");
+    await uiIs("stops", Ui.cases.settled.make({}));
+    expect(await asked("stops")).toStrictEqual(["hold stops", "after"]);
+  });
+
+  it("hands back nothing the second time", async () => {
+    await held("twice", "hold twice", "one");
+    expect(await stop("twice")).toStrictEqual(backOf("one"));
+    expect(await stop("twice")).toStrictEqual(backOf());
+    await release("twice");
+    await uiIs("twice", STILL);
+  });
+
+  it("does nothing to a chat that is not running", async () => {
+    await held("rests", "first");
+    await uiIs("rests", Ui.cases.settled.make({}));
+    expect(await stop("rests")).toStrictEqual(backOf());
+    await uiIs("rests", Ui.cases.settled.make({}));
+  });
+
+  it("keeps the messages out of the queue when the object dies after a Stop", async () => {
+    await held("stopdies", "hold stopdies", "one");
+    expect(await stop("stopdies")).toStrictEqual(backOf("one"));
+    await evictDurableObject(env.Session.getByName("stopdies"));
+    await release("stopdies");
+    expect(await queuedIn("stopdies")).toStrictEqual([]);
+    await say("stopdies", "stopdies-after", "after");
+    await uiIs("stopdies", Ui.cases.settled.make({}));
+    expect(await asked("stopdies")).toStrictEqual(["hold stopdies", "after"]);
+  });
+
+  it("puts a waiting Thread report in the chat without starting a turn", async () => {
+    await held("captain", "hold captain", "mine");
+    await runInDurableObject(env.Home.getByName(OWNER), (_, state) => {
+      state.storage.sql.exec(
+        "INSERT INTO sessions (id, repo, prompt, title, rev, ui, updated, parent, kind) VALUES ('captain-child', ?, 'Seeded', 'Child', 0, ?, 0, 'captain', 'subagent')",
+        REPO,
+        JSON.stringify(Ui.cases.new.make({})),
+      );
+    });
+    await env.Session.getByName("captain").childReports(
+      "captain-child",
+      1,
+      [{ status: "done", summary: "The list is in.", proof: [] }],
+      [],
+    );
+    expect(await queuedIn("captain")).toMatchObject([{ origin: "child" }, { text: "mine" }]);
+    expect(await stop("captain")).toStrictEqual(backOf("mine"));
+    await release("captain");
+    await uiIs("captain", STILL);
+    expect(await queuedIn("captain")).toStrictEqual([]);
+    expect(await asked("captain")).toMatchObject([
+      "hold captain",
+      expect.stringContaining("The list is in."),
+    ]);
+
+    const before = (await shown("captain")).lines.length;
+
+    await say("captain", "captain-after", "after");
+    await uiIs("captain", Ui.cases.settled.make({}));
+    expect((await shown("captain")).lines.length).toBeGreaterThan(before + 1);
+  });
+
+  it("takes back what a Captain queued, as before", async () => {
+    await held("told", "hold told", "mine");
+    await env.Session.getByName("told").deliver("Do this next.", "send:parent:1", "queue");
+    expect(await stop("told")).toStrictEqual(backOf("mine"));
+    await release("told");
+    await uiIs("told", STILL);
+    expect(await queuedIn("told")).toStrictEqual([]);
+    expect(await asked("told")).toStrictEqual(["hold told"]);
+  });
+});
