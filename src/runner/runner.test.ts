@@ -7,8 +7,8 @@ import { OWNER } from "../home/object.ts";
 import { sha256 } from "../home/runners.ts";
 import { runnerBox } from "../session/runner.ts";
 import { ROOT } from "../session/root.ts";
-import { openWorkspace } from "../session/workspace.ts";
 import type { RunEvent } from "../session/exec.ts";
+import { inCheckout, seedCheckout } from "../../tools/sandbox/seed.ts";
 import { Down, downOf, NewCode, Paired, REVOKED, RunnerList, Up } from "./contract.ts";
 
 const ORIGIN = "https://raiden.test";
@@ -295,19 +295,15 @@ describe("runner exec", () => {
       });
     });
 
-    const result = await runInDurableObject(
-      env.Session.getByName("runner-roundtrip"),
-      async (_, state) => {
-        const workspace = openWorkspace(state.storage, fetch);
+    await seedCheckout("runner-roundtrip");
 
-        await workspace.fs.mkdir(ROOT, { recursive: true });
-        await workspace.fs.writeFile(`${ROOT}/kept.txt`, "keep me\n");
-        await workspace.fs.writeFile(`${ROOT}/gone.txt`, "delete me\n");
-        await workspace.fs.mkdir(`${ROOT}/.git`, { recursive: true });
-        await workspace.fs.writeFile(`${ROOT}/.git/config`, "[core]\n");
-        await workspace.fs.writeFile(`${ROOT}/.git/HEAD`, "ref: refs/heads/main\n");
+    const result = await inCheckout(
+      "runner-roundtrip",
+      async ({ files, read, run: shell, write }) => {
+        await write(`${ROOT}/kept.txt`, "keep me\n");
+        await write(`${ROOT}/gone.txt`, "delete me\n");
 
-        const box = runnerBox(workspace, "runner-roundtrip", "roundtrip", {
+        const box = runnerBox(files, "runner-roundtrip", "roundtrip", {
           exec: async (frame) => home().runnerExec("roundtrip", frame),
           send: async (frame) => home().runnerSend("roundtrip", frame),
         });
@@ -322,13 +318,15 @@ describe("runner exec", () => {
 
         const landed = await box.pull(new AbortController().signal);
 
-        const names = (await workspace.fs.readdir(ROOT)).map((entry) => entry.name).toSorted();
+        const names = (await shell(`ls -A ${ROOT}`)).split("\n").toSorted();
 
-        const made = await new Response(await workspace.fs.readFile(`${ROOT}/made.txt`)).text();
+        const head = await shell(`cat ${ROOT}/.git/HEAD`);
 
-        const mode = (await workspace.fs.stat(`${ROOT}/made.txt`)).mode & 0o777;
+        const made = await read("made.txt");
 
-        return { events, landed, names, made, mode };
+        const mode = (await files.list()).find(({ path }) => path === "made.txt")?.mode;
+
+        return { events, landed, names, head, made, mode };
       },
     );
 
@@ -336,7 +334,8 @@ describe("runner exec", () => {
       { name: "stdout", value: "built\n" },
       { name: "exit", code: 0 },
     ]);
-    expect(result.names).toEqual([".git", "kept.txt", "made.txt"]);
+    expect(result.names).toEqual([".git", "README.md", "kept.txt", "made.txt"]);
+    expect(result.head).toBe("ref: refs/heads/raiden/runner-roundtrip");
     expect(result.made).toBe("new");
     expect(result.mode).toBe(0o755);
     expect(result.landed).toBe(2);
@@ -346,6 +345,7 @@ describe("runner exec", () => {
     expect(execs).toHaveLength(1);
     expect(execs[0]).toMatchObject({ command: "make", cwd: "", session: "runner-roundtrip" });
     expect(execs[0]?.manifest.map((entry) => entry.path).toSorted()).toEqual([
+      "README.md",
       "gone.txt",
       "kept.txt",
     ]);
@@ -373,32 +373,28 @@ describe("runner exec", () => {
       }
     });
 
-    const outcome = await runInDurableObject(
-      env.Session.getByName("runner-dropper"),
-      async (_, state) => {
-        const workspace = openWorkspace(state.storage, fetch);
+    await seedCheckout("runner-dropper");
 
-        await workspace.fs.mkdir(ROOT, { recursive: true });
-        await workspace.fs.writeFile(`${ROOT}/kept.txt`, "keep me\n");
+    const outcome = await inCheckout("runner-dropper", async ({ files, read, write }) => {
+      await write(`${ROOT}/kept.txt`, "keep me\n");
 
-        const box = runnerBox(workspace, "runner-dropper", "dropper", {
-          exec: async (frame) => home().runnerExec("dropper", frame),
-          send: async (frame) => home().runnerSend("dropper", frame),
-        });
+      const box = runnerBox(files, "runner-dropper", "dropper", {
+        exec: async (frame) => home().runnerExec("dropper", frame),
+        send: async (frame) => home().runnerSend("dropper", frame),
+      });
 
-        const run = await box.exec("make", { cwd: ROOT });
+      const run = await box.exec("make", { cwd: ROOT });
 
-        for await (const event of run.events()) {
-          expect(event.name).not.toBe("exit");
-        }
+      for await (const event of run.events()) {
+        expect(event.name).not.toBe("exit");
+      }
 
-        const pulled = await box.pull(new AbortController().signal).then(() => "landed", String);
+      const pulled = await box.pull(new AbortController().signal).then(() => "landed", String);
 
-        const kept = await new Response(await workspace.fs.readFile(`${ROOT}/kept.txt`)).text();
+      const kept = await read("kept.txt");
 
-        return { pulled, kept };
-      },
-    );
+      return { pulled, kept };
+    });
 
     expect(outcome.pulled).toContain("disconnected");
     expect(outcome.kept).toBe("keep me\n");
@@ -418,21 +414,16 @@ describe("runner exec", () => {
   it("says the runner is offline when it is not connected", async () => {
     await paired("sleeper");
 
-    const refused = await runInDurableObject(
-      env.Session.getByName("runner-sleeper"),
-      async (_, state) => {
-        const workspace = openWorkspace(state.storage, fetch);
+    await seedCheckout("runner-sleeper");
 
-        await workspace.fs.mkdir(ROOT, { recursive: true });
+    const refused = await inCheckout("runner-sleeper", async ({ files }) => {
+      const box = runnerBox(files, "runner-sleeper", "sleeper", {
+        exec: async (frame) => home().runnerExec("sleeper", frame),
+        send: async (frame) => home().runnerSend("sleeper", frame),
+      });
 
-        const box = runnerBox(workspace, "runner-sleeper", "sleeper", {
-          exec: async (frame) => home().runnerExec("sleeper", frame),
-          send: async (frame) => home().runnerSend("sleeper", frame),
-        });
-
-        return box.exec("make", { cwd: ROOT }).then(() => "ran", String);
-      },
-    );
+      return box.exec("make", { cwd: ROOT }).then(() => "ran", String);
+    });
 
     expect(refused).toContain("offline");
   });

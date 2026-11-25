@@ -1,10 +1,11 @@
-import type { Workspace } from "@cloudflare/computer";
 import { Option, Result } from "effect";
-import { Base64, Hex } from "effect/encoding";
+import { Base64 } from "effect/encoding";
 import { CHUNK_BYTES, Down, kept, Relay, relative, relayOf } from "../runner/contract.ts";
 import type { ExecFrame, FileEntry, FilePart } from "../runner/contract.ts";
+import { joined } from "./checkout.ts";
 import type { Box, RunEvent } from "./exec.ts";
-import { ROOT, UNKEPT } from "./root.ts";
+import type { Edit, Files } from "./files.ts";
+import { ROOT } from "./root.ts";
 
 export type RunnerLink = {
   readonly exec: (frame: ExecFrame) => Promise<ReadableStream<Uint8Array> | null>;
@@ -27,27 +28,6 @@ type Flight = {
   readonly incoming: Map<string, Incoming>;
   readonly ended: PromiseWithResolvers<Ending>;
   bad: boolean;
-};
-
-const EXCLUDE = [".git", ...UNKEPT].flatMap((name) => [name, `**/${name}`]);
-
-const bytesOf = async (workspace: Workspace, path: string) =>
-  new Uint8Array(await new Response(await workspace.fs.readFile(path)).arrayBuffer());
-
-const digest = async (bytes: Uint8Array<ArrayBuffer>) =>
-  Hex.encode(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)));
-
-const joined = (chunks: ReadonlyArray<Uint8Array>) => {
-  const out = new Uint8Array(chunks.reduce((total, chunk) => total + chunk.length, 0));
-
-  let at = 0;
-
-  for (const chunk of chunks) {
-    out.set(chunk, at);
-    at += chunk.length;
-  }
-
-  return out;
 };
 
 const lines = async function* (stream: ReadableStream<Uint8Array>) {
@@ -80,60 +60,36 @@ const relativeCwd = (cwd: string) =>
       : Option.none();
 
 export const runnerBox = (
-  workspace: Workspace,
+  files: Pick<Files, "list" | "read" | "land">,
   session: string,
   name: string,
   link: RunnerLink,
 ) => {
-  const hashes = new Map<
-    string,
-    { readonly size: number; readonly mtime: number; readonly hash: string }
-  >();
-
   const records = new Map<string, Flight>();
 
   const manifest = async () => {
-    const found = await workspace.fs.find(ROOT, undefined, { exclude: EXCLUDE });
+    const found = await files.list();
 
-    const entries: Array<FileEntry> = [];
-
-    for (const entry of found) {
-      const path = entry.path.slice(ROOT.length + 1);
-
-      if (
-        entry.type === "file" &&
-        entry.path.startsWith(`${ROOT}/`) &&
-        relative(path) &&
-        kept(path)
-      ) {
-        const stat = await workspace.fs.lstat(entry.path);
-
-        if (stat.isFile) {
-          const cached = hashes.get(path);
-
-          const hash =
-            cached?.size === stat.size && cached.mtime === stat.mtime
-              ? cached.hash
-              : await digest(await bytesOf(workspace, entry.path));
-
-          hashes.set(path, { size: stat.size, mtime: stat.mtime, hash });
-          entries.push({ path, hash, mode: stat.mode & 0o777 });
-        }
-      }
-    }
-
-    return entries;
+    return found.filter(
+      ({ path }) => relative(path) && kept(path),
+    ) satisfies ReadonlyArray<FileEntry>;
   };
 
-  const supply = async (id: string, paths: ReadonlyArray<string>, listed: ReadonlySet<string>) => {
+  const supply = async (
+    id: string,
+    paths: ReadonlyArray<string>,
+    listed: ReadonlyMap<string, number>,
+  ) => {
     const parts: Array<FilePart> = [];
 
-    for (const path of paths.filter((each) => listed.has(each))) {
-      const stat = await workspace.fs.stat(`${ROOT}/${path}`);
+    for (const path of paths) {
+      const mode = listed.get(path);
 
-      const bytes = await bytesOf(workspace, `${ROOT}/${path}`);
+      if (mode === undefined) {
+        continue;
+      }
 
-      const mode = stat.mode & 0o777;
+      const bytes = await files.read(path);
 
       if (bytes.length === 0) {
         parts.push({ path, mode, data: "", done: true });
@@ -185,7 +141,7 @@ export const runnerBox = (
   const follow = async function* (
     record: Flight,
     stream: ReadableStream<Uint8Array>,
-    listed: ReadonlySet<string>,
+    listed: ReadonlyMap<string, number>,
   ) {
     const events: Array<RunEvent> = [];
 
@@ -235,20 +191,23 @@ export const runnerBox = (
       return Option.none();
     }
 
+    const edits: Array<Edit> = deleted.map((path) => ({ kind: "gone", path }));
+
     for (const path of changed) {
       const incoming = record.incoming.get(path);
 
       if (incoming !== undefined) {
-        const target = `${ROOT}/${path}`;
-
-        await workspace.fs.mkdir(target.slice(0, target.lastIndexOf("/")), { recursive: true });
-        await workspace.fs.writeFile(target, joined(incoming.chunks), { mode: incoming.mode });
+        edits.push({
+          kind: "file",
+          path,
+          mode: incoming.mode,
+          bytes: joined(incoming.chunks),
+        });
       }
     }
 
-    for (const path of deleted) {
-      await workspace.fs.rm(`${ROOT}/${path}`, { force: true });
-      hashes.delete(path);
+    if (edits.length > 0) {
+      await files.land(edits);
     }
 
     return Option.some(changed.length + deleted.length);
@@ -290,7 +249,7 @@ export const runnerBox = (
 
       records.set(id, record);
 
-      const listed = new Set(entries.map((entry) => entry.path));
+      const listed = new Map(entries.map(({ path, mode }) => [path, mode]));
 
       return {
         id,

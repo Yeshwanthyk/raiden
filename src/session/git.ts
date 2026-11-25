@@ -1,167 +1,163 @@
-import type { Workspace } from "@cloudflare/computer";
-import { Schema } from "effect";
+import { persist } from "./checkout.ts";
+import type { Checkout } from "./checkout.ts";
+import { Diff } from "./diff.ts";
+import { GIT_HOST, ROOT } from "./root.ts";
+import { isScriptFailed, said } from "./sandbox.ts";
 import type { ShipFailure } from "./state.ts";
-import { projectTree } from "./tree.ts";
-import { ROOT } from "./workspace.ts";
+import { MAX_UNTRACKED } from "./tree.ts";
 
-const AUTHOR = { name: "raiden", email: "raiden@users.noreply.github.com" };
+const TOO_MANY_FILES = 6;
 
-const BATCH = 200;
+const NOTHING = 7;
 
-const remote = (repo: string) => `https://github.com/${repo}.git`;
+const ENDED = /has no default branch|did not finish in/u;
 
-export const clone = async (workspace: Workspace, repo: string, branch: string) => {
+const failure = (text: string) => {
+  const reason: typeof ShipFailure.Type = /\b429\b|rate limit/iu.test(text)
+    ? "rate_limited"
+    : /\b40[134]\b|not found|forbidden|unauthori[sz]ed/iu.test(text)
+      ? "refused"
+      : /\[rejected\]|non-fast-forward/iu.test(text)
+        ? "rejected"
+        : "error";
+
+  return reason;
+};
+
+const lasting = (text: string) => failure(text) !== "error" || ENDED.test(text);
+
+const reasonIn = (text: string) =>
+  text
+    .replaceAll(`http://${GIT_HOST}/`, "https://github.com/")
+    .split("\n")
+    .map((line) => line.replace(/^(?:(?:Error|fatal|error|remote): )+/u, "").trim())
+    .filter((line) => line !== "")
+    .join("\n");
+
+export const clone = async (checkout: Checkout, repo: string, branch: string) => {
   try {
-    await workspace.fs.rm(ROOT, { recursive: true, force: true });
-    await workspace.git.clone({ url: remote(repo), dir: ROOT, singleBranch: true, noTags: true });
+    await checkout.sandbox.start();
 
-    const defaultBranch = await workspace.git.currentBranch({ dir: ROOT });
+    const answer = await persist(
+      async () => said(checkout.sandbox, "clone", [ROOT, repo, branch]),
+      lasting,
+    );
 
-    if (defaultBranch === undefined) {
-      return { ok: false, reason: `${repo} has no default branch to start from.` } as const;
+    const [head, defaultBranch] = answer.split(" ");
+
+    if (head === undefined || defaultBranch === undefined) {
+      return { ok: false, reason: `The clone of ${repo} said nothing.` } as const;
     }
 
-    await workspace.git.branch({ dir: ROOT, name: branch, checkout: true });
-
-    const head = await workspace.git.revParse({ dir: ROOT, ref: "HEAD" });
+    checkout.cloned(repo, branch, head, defaultBranch);
+    checkout.touch();
+    await checkout.save().catch(() => undefined);
 
     return { ok: true, head, defaultBranch } as const;
   } catch (error) {
-    return { ok: false, reason: String(error) } as const;
+    return { ok: false, reason: reasonIn(String(error)) } as const;
   }
 };
 
-const changesIn = async (workspace: Workspace) => {
-  const tree = await projectTree(workspace);
+export const inspect = async (checkout: Checkout, base: string) => {
+  const old = checkout.legacy();
 
-  try {
-    const status = await tree.git.status({ dir: ROOT });
-
-    return { status, full: tree.full() };
-  } catch (error) {
-    if (!tree.full()) {
-      throw error;
-    }
-
-    return { status: [], full: true };
+  if (old !== undefined) {
+    return old.inspect(base);
   }
+
+  const row = await checkout.latest();
+
+  return row === undefined
+    ? { changes: false, ahead: false }
+    : { changes: row.changes === 1, ahead: row.head !== base };
 };
 
-const read = async (workspace: Workspace, base: string) => {
-  const { status, full } = await changesIn(workspace);
+export const unshipped = async (checkout: Checkout, base: string) => {
+  const old = checkout.legacy();
 
-  const head = await workspace.git.revParse({ dir: ROOT, ref: "HEAD" });
-
-  return { changes: full || status.length > 0, ahead: head !== base };
-};
-
-export const inspect = async (workspace: Workspace, base: string) => {
-  try {
-    return await read(workspace, base);
-  } catch {
-    return { changes: false, ahead: false };
+  if (old !== undefined) {
+    return old.unshipped(base);
   }
-};
 
-export const unshipped = async (workspace: Workspace, base: string) => {
   try {
-    const { changes, ahead } = await read(workspace, base);
+    const { head, changes } = await checkout.fresh();
 
-    return changes || ahead ? ("changed" as const) : ("clean" as const);
+    return changes === 1 || head !== base ? ("changed" as const) : ("clean" as const);
   } catch {
     return "unreadable" as const;
   }
 };
 
-export const Diff = Schema.TaggedUnion({
-  clean: {},
-  changed: { patch: Schema.String },
-  unreadable: { reason: Schema.Literals(["too_many_files", "failed"]) },
-});
+const patchOf = async (checkout: Checkout, base: string) => {
+  const found = await checkout.fresh();
 
-export const diff = async (workspace: Workspace, base: string) => {
-  const tree = await projectTree(workspace);
-
-  const unreadable = () =>
-    Diff.cases.unreadable.make({ reason: tree.full() ? "too_many_files" : "failed" });
-
-  try {
-    const patch = await tree.git.diff({ dir: ROOT, ref: base });
-
-    if (tree.full()) {
-      return unreadable();
-    }
-
-    return patch === "" ? Diff.cases.clean.make({}) : Diff.cases.changed.make({ patch });
-  } catch {
-    return unreadable();
+  if (found.head === base && found.changes === 0) {
+    return Diff.cases.clean.make({});
   }
-};
 
-const failure = (text: string) => {
-  const reason: typeof ShipFailure.Type = /\b429\b|rate limit/iu.test(text)
-    ? "rate_limited"
-    : /\b40[134]\b|forbidden|unauthori[sz]ed/iu.test(text)
-      ? "refused"
-      : "error";
-
-  return reason;
-};
-
-const stage = async (workspace: Workspace, status: ReadonlyArray<{ readonly path: string }>) => {
-  for (let at = 0; at < status.length; at += BATCH) {
-    const present: Array<string> = [];
-    const gone: Array<string> = [];
-
-    for (const { path } of status.slice(at, at + BATCH)) {
-      const stat = await workspace.fs.lstat(`${ROOT}/${path}`).catch(() => undefined);
-
-      (stat === undefined || stat.isDirectory ? gone : present).push(path);
-    }
-
-    await workspace.git.rm({ dir: ROOT, paths: gone });
-    await workspace.git.add({ dir: ROOT, paths: present });
+  if (found.base !== base) {
+    await checkout.wake();
   }
+
+  const row = found.base === base ? found : await checkout.fresh();
+
+  if (row.base !== base) {
+    return Diff.cases.unreadable.make({ reason: "failed" });
+  }
+
+  if (row.full === 1) {
+    return Diff.cases.unreadable.make({ reason: "too_many_files" });
+  }
+
+  const patch = checkout.patch(row);
+
+  return patch === "" ? Diff.cases.clean.make({}) : Diff.cases.changed.make({ patch });
 };
 
-export const commit = async (workspace: Workspace, base: string, message: string) => {
-  try {
-    const { status, full } = await changesIn(workspace);
+export const diff = async (checkout: Checkout, base: string) => {
+  const old = checkout.legacy();
 
-    if (full) {
+  if (old !== undefined) {
+    return old.diff(base);
+  }
+
+  return patchOf(checkout, base).catch(() => Diff.cases.unreadable.make({ reason: "failed" }));
+};
+
+export const commit = async (checkout: Checkout, base: string, message: string) => {
+  try {
+    await checkout.wake();
+    checkout.touch();
+
+    const head = await said(checkout.sandbox, "commit", [
+      ROOT,
+      base,
+      String(MAX_UNTRACKED),
+      message,
+    ]);
+
+    checkout.touch();
+    await checkout.save();
+
+    return { ok: true, head } as const;
+  } catch (error) {
+    if (isScriptFailed(error) && error.exit === TOO_MANY_FILES) {
       return { ok: false, reason: "too_many_files" } as const;
     }
 
-    if (status.length > 0) {
-      await stage(workspace, status);
-
-      const made = await workspace.git.commit({ dir: ROOT, message, author: AUTHOR });
-
-      return { ok: true, head: made.oid } as const;
-    }
-
-    const head = await workspace.git.revParse({ dir: ROOT, ref: "HEAD" });
-
-    return head === base
+    return isScriptFailed(error) && error.exit === NOTHING
       ? ({ ok: false, reason: "rejected" } as const)
-      : ({ ok: true, head } as const);
-  } catch (error) {
-    return { ok: false, reason: failure(String(error)) } as const;
+      : ({ ok: false, reason: failure(String(error)) } as const);
   }
 };
 
-export const push = async (workspace: Workspace, repo: string, branch: string) => {
+export const push = async (checkout: Checkout, repo: string, branch: string, head: string) => {
   try {
-    const pushed = await workspace.git.push({
-      dir: ROOT,
-      url: remote(repo),
-      ref: branch,
-      remoteRef: branch,
-    });
+    await checkout.wake();
+    await persist(async () => said(checkout.sandbox, "push", [ROOT, repo, branch, head]), lasting);
 
-    return pushed.ok
-      ? ({ ok: true } as const)
-      : ({ ok: false, reason: failure(pushed.error ?? "") } as const);
+    return { ok: true } as const;
   } catch (error) {
     return { ok: false, reason: failure(String(error)) } as const;
   }

@@ -730,13 +730,15 @@ const rows: ReadonlyArray<Row> = [
   },
   {
     name: "redeploy during the clone",
-    protects: "a cut clone is a retryable failure",
+    protects: "a cut clone runs again by itself, and one cut every time is a retryable failure",
     steps: [
       cmd(create, "append"),
       on(woke(false)),
+      on(woke(false)),
+      on(woke(false)),
       cmd(Command.cases.retry_clone.make({ key: "r1" }), "append"),
     ],
-    path: ["cloning", "error", "cloning"],
+    path: ["cloning", "cloning", "cloning", "error", "cloning"],
   },
   {
     name: "pull while ship pushes",

@@ -30,9 +30,8 @@ Then open the address in a browser, sign in with your email, pick a repo and sta
 `init` needs a Cloudflare API token in `CLOUDFLARE_API_TOKEN` (`wrangler login` cannot manage
 Access). It needs Account Settings Read, Workers Scripts Edit, Workers R2 Storage
 Edit, and Access: Apps and Policies Edit; when one is missing, `init` names it and links to a
-token page with those permissions filled in. Add Containers Edit if your account has Containers:
-chats then run in a container sandbox (tests, dev servers, previews). Without it they run in
-worker-shell, and `init` and `doctor` say which. With `--zone`, add Zone Read, Workers Routes
+token page with those permissions filled in. Add Containers Edit: a chat's checkout runs in
+a container, so without it no chat can start, and `init` and `doctor` say so. With `--zone`, add Zone Read, Workers Routes
 Edit and DNS Edit: raiden then lives at `raiden-<you>.<zone>` and serves previews at
 `*-raiden-<you>-preview.<zone>`; without a zone, previews are off. Your email comes from `git config user.email`, or
 pass `--email`.

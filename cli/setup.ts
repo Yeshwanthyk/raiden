@@ -122,7 +122,8 @@ const checks = Effect.gen(function* () {
         : {
             name: "Sandbox",
             status: "skip",
-            detail: "worker-shell only: init found no Containers on this account or token",
+            detail:
+              "off, so no session can start: init found no Containers on this account or token",
             fix: 'add "Containers: Edit" to the token, then raiden init again',
           },
       config.zone === undefined

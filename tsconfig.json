@@ -25,6 +25,7 @@
     "src",
     "scripts",
     "tools/model",
+    "tools/sandbox",
     "tools/oxlint/raiden",
     "env.d.ts",
     "vite.config.ts",

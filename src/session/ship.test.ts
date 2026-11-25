@@ -6,7 +6,8 @@ import {
 } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { Option, Schema } from "effect";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { inCheckout, seedCheckout } from "../../tools/sandbox/seed.ts";
 import { OWNER } from "../home/object.ts";
 import { decodeFrame } from "../protocol/client.ts";
 import { transcript } from "../protocol/conversation.ts";
@@ -15,7 +16,7 @@ import { firstLine } from "../protocol/list.ts";
 import { MCP_VERSION } from "../protocol/mcp.ts";
 import { LiveFrame } from "../protocol/session.ts";
 import { Event, Ui } from "./state.ts";
-import { openWorkspace, ROOT } from "./workspace.ts";
+import { ROOT } from "./root.ts";
 
 const ORIGIN = "https://raiden.test";
 
@@ -67,31 +68,8 @@ const release = async (id: string) => {
   });
 };
 
-const write = async (session: string, text: string) => {
-  await runInDurableObject(env.Session.getByName(session), async (_, state) => {
-    await openWorkspace(state.storage, fetch).fs.writeFile(`${ROOT}/README.md`, text);
-  });
-};
-
-const checkout = async (session: string) =>
-  runInDurableObject(env.Session.getByName(session), async (_, state) => {
-    const { fs, git } = openWorkspace(state.storage, fetch);
-
-    await fs.mkdir(ROOT, { recursive: true });
-    await git.init({ dir: ROOT, defaultBranch: "main" });
-    await fs.writeFile(`${ROOT}/README.md`, "# seeded\n");
-    await git.add({ dir: ROOT, paths: ["README.md"] });
-
-    const made = await git.commit({
-      dir: ROOT,
-      message: "seed",
-      author: { name: "seed", email: "seed@example.com" },
-    });
-
-    await git.branch({ dir: ROOT, name: branchOf(session), checkout: true });
-
-    return made.oid;
-  });
+const write = async (session: string, text: string) =>
+  inCheckout(session, async (opened) => opened.write(`${ROOT}/README.md`, text));
 
 const listed = async (session: string, parent: string | null, kind: SessionKind) => {
   await runInDurableObject(env.Home.getByName(OWNER), (_, state) => {
@@ -112,7 +90,7 @@ type Seeded = { readonly pr?: boolean; readonly parent?: string; readonly kind?:
 const seed = async (session: string, { pr = false, parent, kind = "session" }: Seeded = {}) => {
   const stub = env.Session.getByName(session);
 
-  const head = await checkout(session);
+  const head = await seedCheckout(session);
 
   const opened = pr
     ? [
@@ -255,7 +233,7 @@ const asked = async (session: string, text: string) => {
   return settled(session, 1);
 };
 
-beforeEach(async () => {
+const connected = async () => {
   await runInDurableObject(env.Home.getByName(OWNER), (_, state) => {
     state.storage.sql.exec(
       "INSERT OR REPLACE INTO vault_keys (vendor, value, updated) VALUES ('anthropic', 'sk-ant-api-scripted', 0)",
@@ -263,6 +241,104 @@ beforeEach(async () => {
     state.storage.sql.exec(
       "INSERT OR REPLACE INTO vault_secrets (kind, value, status, updated) VALUES ('github', 'scripted', 'active', 0)",
     );
+  });
+};
+
+beforeEach(connected);
+
+const MODEL = { provider: "anthropic", model: "claude-haiku-4-5" } as const;
+
+const call = (tool: "read" | "container", input: Schema.Json) =>
+  `call ${tool} ${JSON.stringify(input)}`;
+
+const start = async (session: string, repo: string, prompt: string) => {
+  await listed(session, null, "session");
+  await env.Session.getByName(session).begin(repo, prompt, "start-1", undefined, MODEL);
+};
+
+const kinds = async (session: string) =>
+  runInDurableObject(env.Session.getByName(session), (_, state) =>
+    state.storage.sql
+      .exec("SELECT kind FROM events ORDER BY seq")
+      .toArray()
+      .map((stored) => stored.kind),
+  );
+
+describe("a new session", () => {
+  beforeAll(async () => {
+    await connected();
+    await start(
+      "fresh",
+      repoOf("fresh"),
+      call("container", { command: "cat README.md; echo edited >> README.md" }),
+    );
+    await settled("fresh", 1);
+  });
+
+  it("shows git's own reason when the repository will not clone", async () => {
+    await start("missing", "elsewhere/missing", "Hello");
+    await rowIs(
+      "missing",
+      Ui.cases.error.make({
+        cause: "clone",
+        detail:
+          "Repository not found.\nrepository 'https://github.com/elsewhere/missing.git/' not found",
+      }),
+    );
+  });
+
+  it("clones, edits and ships", async () => {
+    const [edit] = await settled("fresh", 1);
+
+    expect(edit).toMatchObject({ failed: false });
+    expect(edit?.output).toContain("# seeded");
+    await say("fresh", "owner-2", SHIP);
+    await settled("fresh", 2);
+    await rowIs("fresh", OPEN);
+    expect((await hub("fresh")).pulls).toMatchObject([WORDS]);
+  });
+
+  it("clones again when the object dies while it clones", async () => {
+    await start("dies-cloning", repoOf("dies"), call("read", { path: "README.md" }));
+    await expect(
+      runInDurableObject(env.Session.getByName("dies-cloning"), async (_, state) => {
+        await state.storage.sync();
+        state.abort("died");
+      }),
+    ).rejects.toThrow("died");
+    expect(await kinds("dies-cloning")).not.toContain("cloned");
+
+    const [read] = await settled("dies-cloning", 1);
+
+    expect(read?.output).toContain("# seeded");
+    expect(await kinds("dies-cloning")).toContain("woke");
+  });
+});
+
+describe("a command whose sandbox dies", () => {
+  it("fails and says so, and the next command has the last save", async () => {
+    await seed("killed");
+    await asked("killed", call("container", { command: "echo kept > kept.txt" }));
+    await say("killed", "owner-2", call("container", { command: "echo > lost.txt; sleep 60" }));
+    await vi.waitFor(async () => {
+      expect(await inCheckout("killed", async ({ run }) => run(`ls ${ROOT}`))).toContain(
+        "lost.txt",
+      );
+    }, WAIT);
+    await inCheckout("killed", async ({ checkout }) => checkout.destroy());
+
+    const [, killed] = await settled("killed", 2);
+
+    expect(killed).toMatchObject({ failed: true });
+    expect(killed?.output).toContain("the sandbox restarted from the last save");
+    await say("killed", "owner-3", call("container", { command: "ls" }));
+
+    const [, , after] = await settled("killed", 3);
+
+    expect(after).toMatchObject({ failed: false });
+    expect(after?.output).toContain("[changes made since that save are gone too]");
+    expect(after?.output).toContain("kept.txt");
+    expect(after?.output).not.toContain("lost.txt");
   });
 });
 
@@ -561,6 +637,51 @@ describe("a ship asked for in chat", () => {
     expect(calls).toStrictEqual(["push refs/heads/raiden/both", "create", "merge"]);
     expect(pulls).toMatchObject([{ ...WORDS, merged: true, head: refs["refs/heads/raiden/both"] }]);
     await rowIs("both", MERGED);
+  });
+
+  it("pushes again when GitHub fails for a moment", async () => {
+    await seed("blip");
+    await write("blip", "# edited, and longer\n");
+    await hub("blip", { failPushes: 2 });
+
+    const tools = await asked("blip", SHIP);
+
+    expect(tools.map(({ failed }) => failed)).toStrictEqual([false]);
+    expect((await hub("blip")).calls).toStrictEqual([
+      "push failed",
+      "push failed",
+      "push refs/heads/raiden/blip",
+      "create",
+    ]);
+    await rowIs("blip", OPEN);
+  });
+
+  it("fails when GitHub keeps failing, and ships the same commit when asked again", async () => {
+    await seed("outage");
+    await write("outage", "# edited, and longer\n");
+    await hub("outage", { failPushes: 3 });
+
+    const [failed] = await asked("outage", SHIP);
+
+    expect(failed).toMatchObject({ failed: true });
+    expect((await hub("outage")).pulls).toStrictEqual([]);
+
+    await say("outage", "owner-2", SHIP);
+
+    expect((await settled("outage", 2)).map((tool) => tool.failed)).toStrictEqual([true, false]);
+    expect((await hub("outage")).pulls).toMatchObject([WORDS]);
+    await rowIs("outage", OPEN);
+  });
+
+  it("ships from a sandbox lost since the last command", async () => {
+    await seed("asleep");
+    await write("asleep", "# edited, and longer\n");
+    await inCheckout("asleep", async ({ checkout }) => checkout.destroy());
+
+    const tools = await asked("asleep", SHIP);
+
+    expect(tools.map(({ failed }) => failed)).toStrictEqual([false]);
+    expect((await hub("asleep")).calls).toStrictEqual(["push refs/heads/raiden/asleep", "create"]);
   });
 
   it("is refused in a turn a Captain's message started, and pushes nothing", async () => {

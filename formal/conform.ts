@@ -1,5 +1,5 @@
 import { Option } from "effect";
-import type { Box, Runner, RunEvent } from "../src/session/exec.ts";
+import type { Box, RunEvent } from "../src/session/exec.ts";
 import { DEADLINE, GRACE, createExecTools, lockHost } from "../src/session/exec.ts";
 import { decide, fold, held, reconcile } from "../src/session/fold.ts";
 import type { ExecOutcome, Observed, State } from "../src/session/state.ts";
@@ -174,14 +174,6 @@ const box: Box = {
   fetchPort: async () => new Response("ok"),
 };
 
-const shell: Runner = async () => {
-  const done = channel();
-
-  done.exit(0);
-
-  return { id: "shell", events: done.events, kill: async () => undefined };
-};
-
 const { host } = lockHost({
   state: () => session,
   decide: asks,
@@ -202,19 +194,19 @@ const { host } = lockHost({
 });
 
 const make = () => {
-  const made = createExecTools(host, {
-    shell: { description: "Shell.", exec: shell },
-    container: Option.some({ description: "Container.", box, settle: SETTLE }),
-  });
+  const made = createExecTools(
+    host,
+    Option.some({ description: "Container.", box, settle: SETTLE }),
+  );
 
   if (Option.isNone(made.container)) {
     throw new Error("no container tools");
   }
 
-  return { shell: made.shell, sandbox: made.container.value };
+  return made.container.value;
 };
 
-let tools = make();
+let sandbox = make();
 
 const output = { output: () => undefined };
 
@@ -232,16 +224,14 @@ let running = Promise.resolve<unknown>(undefined);
 
 const steps = {
   write: async () => {
-    const result = await tools.shell({ command: "echo note > note" }, output, undefined);
-
-    if (result.isError !== true) {
+    if (host.writable()) {
       world = { ...world, stale: world.box === "dirty" || world.pull === "dirty" };
       log("Write");
     }
   },
   take: async () => {
     calls += 1;
-    running = tools.sandbox.run({ command: "npm test" }, exec(), output, undefined);
+    running = sandbox.run({ command: "npm test" }, exec(), output, undefined);
     await flush();
   },
   change: async () => {
@@ -309,7 +299,7 @@ const steps = {
   deadline: async (after: number) => {
     const proc = world.proc;
 
-    const due = await tools.sandbox.deadline(exec(), Date.now() + after);
+    const due = await sandbox.deadline(exec(), Date.now() + after);
 
     if (proc === "live" && world.proc === "none") {
       log("Kill");
@@ -320,7 +310,7 @@ const steps = {
   expire: async (action: "Expired" | "Reconcile") => {
     mode = action;
 
-    const outcome = tools.sandbox.expire(exec(), 0);
+    const outcome = sandbox.expire(exec(), 0);
 
     await flush();
     mode = "Settle";
@@ -347,11 +337,11 @@ const steps = {
     };
     pulling = Option.none();
     pushing = Option.none();
-    tools = make();
+    sandbox = make();
     log("Restart");
   },
   serve: async () => {
-    running = tools.sandbox.serve({ command: "npx vite" });
+    running = sandbox.serve({ command: "npx vite" });
     await flush();
   },
   push: async () => {

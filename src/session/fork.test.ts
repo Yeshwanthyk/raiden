@@ -2,39 +2,29 @@ import { evictDurableObject, runInDurableObject, SELF } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { Option } from "effect";
 import { describe, expect, it, vi } from "vitest";
+import { inCheckout, seedCheckout } from "../../tools/sandbox/seed.ts";
 import { OWNER } from "../home/object.ts";
 import { decodeFrame } from "../protocol/client.ts";
 import { transcript } from "../protocol/conversation.ts";
 import type { Listing, Refused } from "../protocol/home.ts";
 import { LiveFrame } from "../protocol/session.ts";
 import { Event, Ui } from "./state.ts";
-import { openWorkspace, ROOT } from "./workspace.ts";
+import { ROOT } from "./root.ts";
 
 const ORIGIN = "https://raiden.test";
 
 const FILE = "0123456789abcdef0123456789abcdef";
 
-const checkout = async (state: DurableObjectState) => {
-  const workspace = openWorkspace(state.storage, fetch);
+const checkout = async (session: string) => {
+  const head = await seedCheckout(session);
 
-  await workspace.fs.mkdir(ROOT, { recursive: true });
-  await workspace.git.init({ dir: ROOT, defaultBranch: "main" });
-  await workspace.fs.writeFile(`${ROOT}/README.md`, "# seeded\n");
-  await workspace.git.add({ dir: ROOT, paths: ["README.md"] });
-
-  const made = await workspace.git.commit({
-    dir: ROOT,
-    message: "seed",
-    author: { name: "seed", email: "seed@example.com" },
+  await inCheckout(session, async ({ run, write }) => {
+    await write(`${ROOT}/README.md`, "# edited in the parent\n");
+    await write(`${ROOT}/notes.txt`, "untracked\n");
+    await run(`mkdir -p ${ROOT}/node_modules/left && echo 0 > ${ROOT}/node_modules/left/index.js`);
   });
 
-  await workspace.git.branch({ dir: ROOT, name: "raiden/parent", checkout: true });
-  await workspace.fs.writeFile(`${ROOT}/README.md`, "# edited in the parent\n");
-  await workspace.fs.writeFile(`${ROOT}/notes.txt`, "untracked\n");
-  await workspace.fs.mkdir(`${ROOT}/node_modules/left`, { recursive: true });
-  await workspace.fs.writeFile(`${ROOT}/node_modules/left/index.js`, "0\n");
-
-  return made.oid;
+  return head;
 };
 
 const seedEvents = async (session: string, events: ReadonlyArray<Event>) => {
@@ -53,17 +43,22 @@ const seedEvents = async (session: string, events: ReadonlyArray<Event>) => {
 const parent = async (session: string, more: ReadonlyArray<Event> = []) => {
   const stub = env.Session.getByName(session);
 
-  const head = await runInDurableObject(stub, async (_, state) => checkout(state));
+  const head = await checkout(session);
 
   await seedEvents(session, [
-    Event.cases.created.make({ repo: "acme/seeded", branch: `raiden/${session}`, key: "seed" }),
+    Event.cases.created.make({
+      repo: `scripted/${session}`,
+      branch: `raiden/${session}`,
+      key: "seed",
+    }),
     Event.cases.cloned.make({ head, defaultBranch: "main" }),
     ...more,
   ]);
   await runInDurableObject(env.Home.getByName(OWNER), (_, state) => {
     state.storage.sql.exec(
-      "INSERT INTO sessions (id, repo, prompt, title, rev, ui, updated) VALUES (?, 'acme/seeded', 'Seeded', 'Parent title', 0, ?, 0)",
+      "INSERT INTO sessions (id, repo, prompt, title, rev, ui, updated) VALUES (?, ?, 'Seeded', 'Parent title', 0, ?, 0)",
       session,
+      `scripted/${session}`,
       JSON.stringify(Ui.cases.new.make({})),
     );
   });
@@ -163,22 +158,18 @@ describe("Session forking", () => {
     expect(forked.status).toBe(202);
     expect(await forked.json()).toStrictEqual({ id: "fork-a-1", accepted: true });
 
-    const tree = await runInDurableObject(env.Session.getByName("fork-a-1"), async (_, state) => {
-      const workspace = openWorkspace(state.storage, fetch);
-
-      return {
-        readme: await workspace.fs.readFile(`${ROOT}/README.md`, "utf8"),
-        notes: await workspace.fs.readFile(`${ROOT}/notes.txt`, "utf8"),
-        names: (await workspace.fs.readdir(ROOT)).map((entry) => entry.name).toSorted(),
-        branch: await workspace.git.currentBranch({ dir: ROOT }),
-        head: await workspace.git.revParse({ dir: ROOT, ref: "HEAD" }),
-      };
-    });
+    const tree = await inCheckout("fork-a-1", async ({ read, run }) => ({
+      readme: await read("README.md"),
+      notes: await read("notes.txt"),
+      names: await run(`ls -A ${ROOT}`),
+      branch: await run(`git -C ${ROOT} branch --show-current`),
+      head: await run(`git -C ${ROOT} rev-parse HEAD`),
+    }));
 
     expect(tree).toStrictEqual({
       readme: "# edited in the parent\n",
       notes: "untracked\n",
-      names: [".git", "README.md", "notes.txt"],
+      names: ".git\nREADME.md\nnotes.txt",
       branch: "raiden/fork-a-1",
       head,
     });
@@ -276,7 +267,7 @@ describe("Session forking", () => {
     await parent("fork-i");
     await runInDurableObject(env.Home.getByName(OWNER), (_, state) => {
       state.storage.sql.exec(
-        "INSERT INTO sessions (id, repo, prompt, title, rev, ui, updated, kind) VALUES ('fork-cap', 'acme/seeded', 'Seeded', 'Seeded', 0, ?, 0, 'captain')",
+        "INSERT INTO sessions (id, repo, prompt, title, rev, ui, updated, kind) VALUES ('fork-cap', 'scripted/fork-cap', 'Seeded', 'Seeded', 0, ?, 0, 'captain')",
         JSON.stringify(Ui.cases.new.make({})),
       );
       state.storage.sql.exec(

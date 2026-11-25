@@ -73,6 +73,8 @@ const opened = (bound: Bound, base: string, pr: Ready["pr"], prompt?: Ready["pro
     recovering: false,
   });
 
+const CLONES = 3;
+
 const cut = (phase: typeof Phase.cases.cloning.Type, reason: string, retryable: boolean) =>
   Phase.cases.clone_failed.make({
     repo: phase.repo,
@@ -314,7 +316,12 @@ export const fold: (state: State, event: Event) => State = (state, event) => {
         : state,
     woke: (woke) =>
       Phase.guards.cloning(phase)
-        ? to(state, cut(phase, "interrupted", true))
+        ? to(
+            state,
+            phase.attempt < CLONES
+              ? { ...phase, attempt: phase.attempt + 1 }
+              : cut(phase, "interrupted", true),
+          )
         : inReady(state, (ready) =>
             woke.busy || !Lock.guards.free(ready.lock) || Ship.guards.pushing(ready.ship)
               ? { ...ready, recovering: true }

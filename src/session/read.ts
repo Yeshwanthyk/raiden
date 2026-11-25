@@ -10,7 +10,9 @@ const TEXT_BYTES = 16 * 1024;
 
 const OUTPUT_BYTES = 2000;
 
-const START = "Index: ";
+const GIT = "diff --git ";
+
+const LEGACY = "Index: ";
 
 const encoder = new TextEncoder();
 
@@ -66,28 +68,48 @@ export const tail = (text: string, most: number) => {
 const changedIn = (lines: ReadonlyArray<string>, sign: string) =>
   lines.filter((line) => line.startsWith(sign)).length;
 
-const fileIn = (chunk: string) => {
-  const lines = chunk.split("\n");
+const fileIn = (path: string, patch: string) => {
+  const lines = patch.split("\n");
 
   const hunks = lines.findIndex((line) => line.startsWith("@@"));
 
   const body = hunks === -1 ? [] : lines.slice(hunks);
 
   return {
-    path: lines[0] ?? "",
+    path,
     additions: changedIn(body, "+"),
     deletions: changedIn(body, "-"),
-    patch: `${START}${chunk}`,
+    patch,
   };
 };
 
-export const filesIn = (patch: string) =>
-  patch === ""
-    ? []
-    : patch
-        .slice(START.length)
-        .split(`\n\n${START}`)
-        .map((chunk, at, all) => fileIn(at === all.length - 1 ? chunk : `${chunk}\n`));
+const firstLine = (text: string) => text.split("\n", 1)[0] ?? "";
+
+const namedIn = (header: string) =>
+  header.startsWith('"')
+    ? header.slice('"a/'.length, (header.length - " ".length) / 2 - 1)
+    : header.slice("a/".length, (header.length - " ".length) / 2);
+
+const chunksIn = (patch: string, separator: string, starts: string) =>
+  patch
+    .split(`${separator}${starts}`)
+    .map(
+      (chunk, at, all) => `${at === 0 ? "" : starts}${chunk}${at === all.length - 1 ? "" : "\n"}`,
+    );
+
+export const filesIn = (patch: string) => {
+  if (patch === "") {
+    return [];
+  }
+
+  return patch.startsWith(LEGACY)
+    ? chunksIn(patch, "\n\n", LEGACY).map((chunk) =>
+        fileIn(firstLine(chunk).slice(LEGACY.length), chunk),
+      )
+    : chunksIn(patch, "\n", GIT).map((chunk) =>
+        fileIn(namedIn(firstLine(chunk).slice(GIT.length)), chunk),
+      );
+};
 
 type File = ReturnType<typeof filesIn>[number];
 

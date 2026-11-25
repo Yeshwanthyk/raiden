@@ -268,12 +268,17 @@ describe("each run's answer reaches the parent once", () => {
     await look("evicted-child");
     await quiet("evicted-child");
 
-    const { users } = await look("evicted-parent");
+    const said = await vi.waitFor(async () => {
+      const { users } = await look("evicted-parent");
 
-    const answers = users.flatMap(({ text }) => text.match(/^Answer: .+$/gmu) ?? []);
+      const answers = users.flatMap(({ text }) => text.match(/^Answer: .+$/gmu) ?? []);
 
-    expect(answers).toStrictEqual(["Answer: first", "Answer: second", "Answer: third"]);
-    expect(users.length).toBeLessThan(3);
+      expect(answers).toStrictEqual(["Answer: first", "Answer: second", "Answer: third"]);
+
+      return users;
+    }, WAIT);
+
+    expect(said.length).toBeLessThan(3);
   });
 
   it("sends a report that was filed and not yet scheduled when the child died", async () => {

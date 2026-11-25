@@ -9,7 +9,7 @@ export const Config = Schema.Struct({
   name: WorkerName,
   accountId: Schema.String.check(Schema.isPattern(/^[a-f0-9]{32}$/u)),
   url: Schema.String.check(Schema.isPattern(/^https:\/\/[a-z0-9.-]+$/u)),
-  sandbox: Schema.optional(Schema.Literals(["container", "worker-shell"])),
+  sandbox: Schema.optional(Schema.Literals(["container", "worker-shell", "off"])),
   zone: Schema.optional(ZoneName),
 });
 

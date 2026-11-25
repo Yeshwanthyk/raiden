@@ -57,6 +57,46 @@ describe("a patch", () => {
     expect(files.map((file) => file.patch)).toEqual([tricky, patchOf("b.md", ["+one"])]);
   });
 
+  it("splits what git prints, whatever the files are called or hold", () => {
+    const spaced = [
+      "diff --git a/b b/c.md b/b b/c.md",
+      "index 1111111..2222222 100644",
+      "--- a/b b/c.md\t",
+      "+++ b/b b/c.md\t",
+      "@@ -1,2 +1,3 @@",
+      " kept",
+      "-diff --git a/x b/x",
+      "+++ x",
+      "+diff --git a/x b/x",
+      String.raw`\ No newline at end of file`,
+      "",
+    ].join("\n");
+
+    const quoted = [
+      String.raw`diff --git "a/tab\there" "b/tab\there"`,
+      "new file mode 100644",
+      "index 0000000..e69de29",
+      "",
+    ].join("\n");
+
+    const gone = [
+      "diff --git a/gone.bin b/gone.bin",
+      "deleted file mode 100644",
+      "index 1111111..0000000",
+      "Binary files a/gone.bin and /dev/null differ",
+      "",
+    ].join("\n");
+
+    const files = filesIn([spaced, quoted, gone].join(""));
+
+    expect(files.map(({ path, additions, deletions }) => [path, additions, deletions])).toEqual([
+      ["b b/c.md", 2, 1],
+      [String.raw`tab\there`, 0, 0],
+      ["gone.bin", 0, 0],
+    ]);
+    expect(files.map((file) => file.patch)).toEqual([spaced, quoted, gone]);
+  });
+
   it("shows whole patches until the output fills and names the rest", () => {
     const files = filesIn(
       [

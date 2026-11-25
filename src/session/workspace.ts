@@ -9,6 +9,8 @@ export { ROOT } from "./root.ts";
 
 export const REPLAY_SAFE = new Set(["read", "ls", "find", "grep", "write", "delete"]);
 
+type ToolFs = Parameters<typeof createPiTools>[0]["workspace"]["fs"];
+
 const WRITERS = new Set(["write", "edit", "delete"]);
 
 const LOCKED = [
@@ -31,11 +33,10 @@ export const openWorkspace = (
     git: projectGit(fetcher),
   });
 
-export const piTools = (workspace: Workspace) =>
-  createPiTools({ workspace: { fs: workspace.fs }, root: ROOT });
+export const piTools = (fs: ToolFs) => createPiTools({ workspace: { fs }, root: ROOT });
 
-export const createWorkspaceTools = (workspace: Workspace, writable: () => boolean) => {
-  const { tools, execute } = piTools(workspace);
+export const createWorkspaceTools = (fs: ToolFs, writable: () => boolean) => {
+  const { tools, execute } = piTools(fs);
 
   return tools.map((tool) => {
     const registration: ToolRegistration = {

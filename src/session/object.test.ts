@@ -10,7 +10,8 @@ import { AgentDoc } from "../providers/contract.ts";
 import { LiveFrame } from "../protocol/session.ts";
 import { PREVIEW_PARAM, previewCookie, previewHost } from "./preview.ts";
 import { Event } from "./state.ts";
-import { openWorkspace, ROOT } from "./workspace.ts";
+import { ROOT } from "./root.ts";
+import { inCheckout, seedCheckout } from "../../tools/sandbox/seed.ts";
 
 const ORIGIN = "https://raiden.test";
 
@@ -48,25 +49,14 @@ const open = async (session: string) => {
   return { socket, frame: Option.getOrThrow(decodeFrame(await first)), closed };
 };
 
-const checkout = async (state: DurableObjectState, edited: boolean) => {
-  const workspace = openWorkspace(state.storage, fetch);
-
-  await workspace.fs.mkdir(ROOT, { recursive: true });
-  await workspace.git.init({ dir: ROOT, defaultBranch: "main" });
-  await workspace.fs.writeFile(`${ROOT}/README.md`, "# seeded\n");
-  await workspace.git.add({ dir: ROOT, paths: ["README.md"] });
-
-  const made = await workspace.git.commit({
-    dir: ROOT,
-    message: "seed",
-    author: { name: "seed", email: "seed@example.com" },
-  });
+const checkout = async (session: string, edited: boolean) => {
+  const head = await seedCheckout(session);
 
   if (edited) {
-    await workspace.fs.writeFile(`${ROOT}/README.md`, "# edited, and longer\n");
+    await inCheckout(session, async ({ write }) => write(`${ROOT}/README.md`, "# edited\n"));
   }
 
-  return made.oid;
+  return head;
 };
 
 const ready = async (
@@ -76,13 +66,14 @@ const ready = async (
 ) => {
   const stub = env.Session.getByName(session);
 
-  const head =
-    tree === undefined
-      ? "0".repeat(40)
-      : await runInDurableObject(stub, async (_, state) => checkout(state, tree === "edited"));
+  const head = tree === undefined ? "0".repeat(40) : await checkout(session, tree === "edited");
 
   const events = [
-    Event.cases.created.make({ repo: "acme/seeded", branch: `raiden/${session}`, key: "seed" }),
+    Event.cases.created.make({
+      repo: `scripted/${session}`,
+      branch: `raiden/${session}`,
+      key: "seed",
+    }),
     Event.cases.cloned.make({ head, defaultBranch: "main" }),
     ...later,
   ];
@@ -277,22 +268,19 @@ describe("Session", () => {
       )
       .toStrictEqual(["ship_described", "ship_committed"]);
 
-    const [made] = await runInDurableObject(stub, async (_, state) =>
-      openWorkspace(state.storage, fetch).git.log({ dir: ROOT, depth: 1 }),
+    const message = await inCheckout("worded", async ({ run }) =>
+      run(`git -C ${ROOT} log -1 --format=%B`),
     );
 
-    expect(made?.message.trim()).toBe("Say what the readme is for");
+    expect(message).toBe("Say what the readme is for");
   });
 
   it("frees a session stuck on a command that filled its tree with a package store", async () => {
     const stub = env.Session.getByName("stuck-store");
 
     await ready("stuck-store", "clean");
-    await runInDurableObject(stub, async (_, state) => {
-      const workspace = openWorkspace(state.storage, fetch);
-
-      await workspace.fs.mkdir(`${ROOT}/.pnpm-store/v10/files`, { recursive: true });
-      await workspace.fs.writeFile(`${ROOT}/.pnpm-store/v10/files/00`, "package\n");
+    await inCheckout("stuck-store", async ({ write }, state) => {
+      await write(`${ROOT}/.pnpm-store/v10/files/00`, "package\n");
 
       const events = [
         Event.cases.exec_started.make({ exec: "exec-1", command: "pnpm install" }),
@@ -671,8 +659,8 @@ describe("Session preview host", () => {
     expect(
       await said(await stub.fetch(`${origin}/api`, { headers: { Cookie: cookie } })),
     ).toStrictEqual({
-      status: 404,
-      body: { error: "This stage has no containers." },
+      status: 503,
+      body: { error: "The sandbox is off; start the preview again." },
     });
   });
 });

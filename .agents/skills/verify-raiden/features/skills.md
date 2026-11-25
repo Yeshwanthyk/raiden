@@ -1,7 +1,7 @@
 # Skills
 
 The owner syncs skills from a GitHub repo and sees them in Settings, writes global instructions
-that every chat obeys, and a chat loads a skill's folder into its Workspace.
+that every chat obeys, and a chat loads a skill's folder into its checkout.
 
 ## Behaviors
 
@@ -35,8 +35,8 @@ that every chat obeys, and a chat loads a skill's folder into its Workspace.
    what a compass does; expect the answer to end with BANANA. The previous instructions are
    restored afterwards.
 3. `skill-loaded`: start a session asking the model to call `skill` with a synced skill's name
-   (`recap` when present), then `head -n 5` its SKILL.md with the shell tool; expect a `skill` run
-   that did not fail and a shell run that exited 0 printing the `description:` line.
+   (`recap` when present), then `head -n 5` its SKILL.md with the container tool; expect a `skill` run
+   that did not fail and a container run that exited 0 printing the `description:` line.
 
 ## Proof
 
