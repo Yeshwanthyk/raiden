@@ -15,7 +15,7 @@ export type Task = {
   readonly steps: ReadonlyArray<Step>;
 };
 
-const T1 = `Six small fixes in crew/. Give them to one Thread. It is the sole writer.
+const T1 = `Six small fixes in crew/. Give them to one Thread. It is the sole writer. Spawn it on chatgpt/gpt-6.2-sol.
 
 1. crew/settings.html: the heading should read "Settings for this workspace".
 2. crew/settings.html: the "Submit" button should read "Save changes".

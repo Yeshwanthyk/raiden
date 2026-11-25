@@ -23,6 +23,16 @@ export const Entry = Schema.Struct({
 
 export type Entry = typeof Entry.Type;
 
+const Usage = Schema.Struct({
+  tokens: Schema.Number,
+  input: Schema.Number,
+  output: Schema.Number,
+  cached: Schema.Number,
+  dollars: Schema.Number,
+  billed: Schema.Boolean,
+  replies: Schema.Number,
+});
+
 export const Session = Schema.Struct({
   id: Schema.String,
   parent: Schema.NullOr(Schema.String),
@@ -35,6 +45,8 @@ export const Session = Schema.Struct({
   states: Schema.Array(Schema.Struct({ at: Schema.Number, ui: Schema.String })),
   diff: Schema.String,
   failure: Schema.NullOr(Schema.String),
+  models: Schema.optional(Schema.Array(Schema.String)),
+  usage: Schema.optional(Usage),
 });
 
 export type Session = typeof Session.Type;
@@ -61,10 +73,12 @@ export const Recording = Schema.Struct({
   check: Schema.NullOr(Schema.Struct({ ok: Schema.Boolean, output: Schema.String })),
   usage: Schema.Struct({ tokens: Schema.Number, dollars: Schema.Number }),
   minutes: Schema.Number,
-  ended: Schema.Literals(["quiet", "time", "saved"]),
+  ended: Schema.Literals(["quiet", "time", "spawned", "saved"]),
 });
 
 export type Recording = typeof Recording.Type;
+
+export const OPENS: ReadonlySet<string> = new Set(["created", "submitted"]);
 
 export const recordingOf = Schema.decodeUnknownOption(Schema.fromJsonString(Recording));
 
@@ -80,10 +94,20 @@ const Message = Schema.Struct({
   content: Schema.Union([Schema.String, Schema.Array(Part)]),
   toolCallId: Schema.optional(Schema.String),
   isError: Schema.optional(Schema.Boolean),
+  provider: Schema.optional(Schema.String),
+  model: Schema.optional(Schema.String),
   usage: Schema.optional(
     Schema.Struct({
+      input: Schema.optional(Schema.Number),
+      output: Schema.optional(Schema.Number),
+      cacheRead: Schema.optional(Schema.Number),
       totalTokens: Schema.optional(Schema.Number),
-      cost: Schema.optional(Schema.Struct({ total: Schema.optional(Schema.Number) })),
+      cost: Schema.optional(
+        Schema.Struct({
+          total: Schema.optional(Schema.Number),
+          totalFromProvider: Schema.optional(Schema.Boolean),
+        }),
+      ),
     }),
   ),
 });
@@ -231,6 +255,21 @@ export const usageOf = (seen: Seen) => {
 
   return {
     tokens: spent.reduce((sum, usage) => sum + (usage.totalTokens ?? 0), 0),
+    input: spent.reduce((sum, usage) => sum + (usage.input ?? 0), 0),
+    output: spent.reduce((sum, usage) => sum + (usage.output ?? 0), 0),
+    cached: spent.reduce((sum, usage) => sum + (usage.cacheRead ?? 0), 0),
     dollars: spent.reduce((sum, usage) => sum + (usage.cost?.total ?? 0), 0),
+    billed: spent.length > 0 && spent.every((usage) => usage.cost?.totalFromProvider === true),
+    replies: spent.length,
   };
 };
+
+export const modelsOf = (seen: Seen) => [
+  ...new Set(
+    [...seen.entries.values()]
+      .flatMap(({ raw }) => raw.model ?? [])
+      .flatMap(({ provider, model }) =>
+        provider === undefined || model === undefined ? [] : [`${provider}/${model}`],
+      ),
+  ),
+];

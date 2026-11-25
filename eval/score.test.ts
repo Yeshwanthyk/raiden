@@ -8,8 +8,9 @@ import { capture, child } from "../cli/client.ts";
 import { answerTo } from "./answers.ts";
 import { nextMove } from "./owner.ts";
 import type { Scene } from "./owner.ts";
-import { entriesOf, see, UNSEEN } from "./recording.ts";
+import { entriesOf, modelsOf, see, UNSEEN, usageOf } from "./recording.ts";
 import type { Entry, OwnerMessage, Recording, Session } from "./recording.ts";
+import { crowded } from "./run.ts";
 import { MEASURES, score, totals } from "./score.ts";
 import type { Measure } from "./score.ts";
 import { taskNamed, tasks } from "./tasks.ts";
@@ -55,7 +56,7 @@ const kid: Session = {
     line(6, "assistant", "none", "Done. Checks pass."),
   ],
   events: [
-    { at: 1000, kind: "submitted", op: "a" },
+    { at: 1000, kind: "created", op: "a" },
     { at: 2500, kind: "submitted", op: "b" },
     { at: 6500, kind: "turn_ended", op: "a" },
     { at: 6500, kind: "turn_ended", op: "b" },
@@ -557,7 +558,9 @@ describe("the recorder", () => {
                 { type: "text", text: "Looking." },
                 { type: "toolCall", id: "c1", name: "shell", arguments: { command: "ls" } },
               ],
-              usage: { totalTokens: 5, cost: { total: 0.01 } },
+              provider: "chatgpt",
+              model: "gpt-6.2-sol",
+              usage: { input: 3, output: 1, cacheRead: 1, totalTokens: 5, cost: { total: 0.01 } },
             },
           ],
         },
@@ -584,6 +587,22 @@ describe("the recorder", () => {
       ["assistant", "none", "Looking.", undefined],
       ["tool", "none", "", "a.txt"],
     ]);
+
+    expect(modelsOf(seen)).toEqual(["chatgpt/gpt-6.2-sol"]);
+
+    expect(usageOf(seen)).toEqual({
+      tokens: 5,
+      input: 3,
+      output: 1,
+      cached: 1,
+      dollars: 0.01,
+      billed: false,
+      replies: 1,
+    });
+  });
+
+  it("stops at a session the task did not ask for", () => {
+    expect([1, 2, 3].map((sessions) => crowded(sessions, 1))).toEqual([false, false, true]);
   });
 });
 

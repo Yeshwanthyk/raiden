@@ -1,6 +1,7 @@
 import { answerTo } from "./answers.ts";
 import type { Answer } from "./answers.ts";
 import type { Entry, Recording, Session } from "./recording.ts";
+import { OPENS } from "./recording.ts";
 
 export const MEASURES = [
   "words",
@@ -333,12 +334,12 @@ const ranBetween = (session: Session, from: number, to: number) => {
 
 const workingAt = (session: Session, at: number) => {
   const last = session.events.findLast(
-    ({ kind, at: when }) => when < at && (kind === "submitted" || kind === "turn_ended"),
+    ({ kind, at: when }) => when < at && (OPENS.has(kind) || kind === "turn_ended"),
   );
 
   const open = session.events.filter(
     ({ kind, op, at: when }) =>
-      kind === "submitted" &&
+      OPENS.has(kind) &&
       when < at &&
       session.events.every(
         (other) => other.kind !== "turn_ended" || other.op !== op || other.at >= at,

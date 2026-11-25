@@ -24,8 +24,14 @@ const scored = (recording: Recording) => {
 
   const spent = totals(recording);
 
+  const used = recording.sessions.map(({ id, models, usage: cost }) => ({
+    id,
+    models: models ?? [],
+    usage: cost ?? null,
+  }));
+
   return output(
-    { verdicts, totals: spent },
+    { verdicts, totals: spent, sessions: used },
     [
       ...MEASURES.map((measure) => {
         const { result, why } = verdicts[measure];
@@ -77,19 +83,18 @@ const run = Effect.fn("eval.main.run")(function* (args: ReadonlyArray<string>) {
 
   const { url, origin } = yield* connect;
 
+  const dir = new URL("../work/eval/", import.meta.url).pathname;
+
   if (!new URL(url).hostname.startsWith("raiden-dev.")) {
     return yield* usage("Runs go to raiden-dev only");
   }
 
   const fs = yield* FileSystem.FileSystem;
 
-  const recording = yield* runTask(origin, task, side, model).pipe(Effect.scoped);
-
-  const dir = new URL("../work/eval/", import.meta.url).pathname;
+  const recording = yield* runTask(origin, task, side, model, dir).pipe(Effect.scoped);
 
   const file = `${dir}${recording.captain}.json`;
 
-  yield* fs.makeDirectory(dir, { recursive: true });
   yield* fs.writeFileString(file, yield* textOf(recording));
   yield* say(file);
 
