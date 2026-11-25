@@ -110,7 +110,15 @@ export const Question = Schema.Struct({
   question: said(QUESTION_CHARS),
   why: Schema.optionalKey(said(QUESTION_CHARS)),
   options: Schema.optionalKey(
-    Schema.Array(Option).check(Schema.isMinLength(2), Schema.isMaxLength(MOST_OPTIONS)),
+    Schema.Array(Option).check(
+      Schema.isMinLength(2),
+      Schema.isMaxLength(MOST_OPTIONS),
+      Schema.makeFilter(
+        (options: ReadonlyArray<typeof Option.Type>) =>
+          new Set(options.map(({ label }) => label.trim())).size === options.length ||
+          "Two options have the same label.",
+      ),
+    ),
   ),
 });
 

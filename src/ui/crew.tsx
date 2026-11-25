@@ -64,6 +64,7 @@ export const rosterOf = (rows: Rows, session: string, now: number) =>
       row.kind !== "subagent" ||
       mark === "working" ||
       mark === "unseen" ||
+      mark === "waiting" ||
       now - row.updated < RECENT
     );
   });
@@ -73,6 +74,10 @@ const needs = (row: Row, now: number) => {
 
   if (mark === "unseen") {
     return "finished";
+  }
+
+  if (mark === "waiting") {
+    return "needs you";
   }
 
   if (mark !== "failed" || now - row.updated > RECENT) {

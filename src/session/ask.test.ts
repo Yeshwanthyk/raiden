@@ -220,11 +220,14 @@ describe("asking the owner", () => {
     expect(JSON.stringify(lines)).toContain("has already sent another message");
   });
 
-  it("refuses a question it cannot show", async () => {
-    await seed("one", null);
-    await say("one", "m1", 'call ask_owner {"question":"Blue?","options":[{"label":"Blue"}]}');
+  it.each([
+    ["one", [{ label: "Blue" }]],
+    ["same", [{ label: "Blue" }, { label: "Blue ", detail: "Again" }]],
+  ])("refuses a question it cannot show (%s)", async (session, options) => {
+    await seed(session, null);
+    await say(session, "m1", `call ask_owner ${JSON.stringify({ question: "Blue?", options })}`);
 
-    const lines = await shows("one", SETTLED, 1);
+    const lines = await shows(session, SETTLED, 1);
 
     expect(lines.find(({ role }) => role === "tool")?.tool?.failed).toBe(true);
   });

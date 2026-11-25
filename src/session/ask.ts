@@ -30,7 +30,7 @@ export type AskHost = {
   readonly ask: (callId: string, question: Question) => Promise<Asking>;
 };
 
-const NEEDED = `Give a question of 1 to ${QUESTION_CHARS} characters and, if it has choices, 2 to ${MOST_OPTIONS} options whose label and detail are at most ${LABEL_CHARS} characters.`;
+const NEEDED = `Give a question of 1 to ${QUESTION_CHARS} characters and, if it has choices, 2 to ${MOST_OPTIONS} options with different labels, each label and detail at most ${LABEL_CHARS} characters.`;
 
 export const runAsk = async (
   host: AskHost,
@@ -74,7 +74,7 @@ export const createAskTool = (host: AskHost) => {
           type: "array",
           minItems: 2,
           maxItems: MOST_OPTIONS,
-          description: "The choices, best first.",
+          description: "The choices, best first, each with its own label.",
           items: {
             type: "object",
             properties: {

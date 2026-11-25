@@ -5,8 +5,9 @@ import type { Row, SessionKind } from "../protocol/home.ts";
 import { displayName } from "../protocol/list.ts";
 import { Ui } from "../session/state.ts";
 import { avatarOf } from "./captain.tsx";
-import { asksOf, Said } from "./chat.tsx";
+import { asksOf, forkable, Said } from "./chat.tsx";
 import { headlineOf, reportOf, rosterOf } from "./crew.tsx";
+import { markOf } from "./layout.tsx";
 import { firstUnseen, workedLabel, workedOf } from "./turns.ts";
 
 const NOW = 1_800_000_000_000;
@@ -108,6 +109,22 @@ describe("a report from a child", () => {
     expect(asksOf([line(1, "user"), line(2, "assistant"), { ...fromChild(BATCH), id: 3 }])).toEqual(
       [0],
     );
+  });
+});
+
+describe("a chat that waits on the owner", () => {
+  const asks = {
+    ...row("asks", "session", null, 0),
+    ui: Ui.cases.waiting.make({ question: "Which width?" }),
+  };
+
+  it("keeps its mark while the owner has it open", () => {
+    expect([markOf(asks, true, NOW), markOf(asks, false, NOW)]).toEqual(["waiting", "waiting"]);
+  });
+
+  it("can be forked", () => {
+    expect(forkable(asks)).toBe(true);
+    expect(forkable({ ...asks, kind: "subagent" })).toBe(false);
   });
 });
 

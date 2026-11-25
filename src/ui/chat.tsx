@@ -397,8 +397,9 @@ const SHIP_LABEL = { ship: "Ship", update: "Push update" } satisfies Record<
 
 const offered = (ui: Ui) => ("ship" in ui ? ui.ship : undefined);
 
-const forkable = (row: Row) =>
-  row.kind !== "subagent" && (Ui.guards.ready(row.ui) || Ui.guards.settled(row.ui));
+export const forkable = (row: Row) =>
+  row.kind !== "subagent" &&
+  (Ui.guards.ready(row.ui) || Ui.guards.settled(row.ui) || Ui.guards.waiting(row.ui));
 
 type Act = (action: string, run: (key: string) => ReturnType<typeof ship>) => void;
 
@@ -523,16 +524,13 @@ const Asked = ({
   asked: typeof Ui.cases.waiting.Type;
   act: Act;
 }) => (
-  <div className="session-state" data-state="waiting" role="status" style={{ flexWrap: "wrap" }}>
-    <span style={{ flex: "1 0 100%", maxHeight: "30dvh", overflowY: "auto" }}>
-      Waiting on you: {asked.question}
-    </span>
+  <div className="session-state" data-state="waiting" role="status">
+    <span className="asked-question">Waiting on you: {asked.question}</span>
     {asked.options?.map(({ label, detail }) => (
       <button
         key={label}
         type="button"
-        className="state-button pressable"
-        style={{ flex: "0 1 auto", height: "auto", minHeight: 28, marginLeft: 0 }}
+        className="state-button asked-option pressable"
         onClick={() =>
           act(`answer ${row.rev} ${label}`, async (key) =>
             submit({ base: window.location.origin, session: row.id, headers: {} }, label, key, []),
