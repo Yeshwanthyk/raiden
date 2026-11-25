@@ -29,7 +29,7 @@ import { INSTRUCTIONS_BYTES } from "../protocol/skills.ts";
 import type { NewCode, RunnerView } from "../runner/contract.ts";
 import type { SkillSource, SkillsStatus } from "../protocol/skills.ts";
 import { CLAUDE_PROMPT } from "../providers/claude/prompt.ts";
-import { DEFAULT_MODEL, Login, nameOf, OFFER, unlocked } from "../providers/contract.ts";
+import { DEFAULT_MODEL, effortFor, Login, nameOf, OFFER, unlocked } from "../providers/contract.ts";
 import type { ModelChoice, ModelsStatus, Vendor } from "../providers/contract.ts";
 import { Icon, Spinner } from "./icon.tsx";
 import { SidebarButton } from "./layout.tsx";
@@ -113,6 +113,7 @@ type Defaults = typeof Preferences.Type;
 export const FIRST_MODEL = {
   provider: DEFAULT_MODEL.provider,
   model: DEFAULT_MODEL.id,
+  effort: effortFor(DEFAULT_MODEL.provider, DEFAULT_MODEL.id),
 } satisfies ModelChoice;
 
 export const FIRST_DEFAULTS = { captain: FIRST_MODEL, thread: FIRST_MODEL } satisfies Defaults;
@@ -337,7 +338,7 @@ const DefaultModels = ({ status }: { status: ModelsStatus | undefined }) => {
               detail={defaultDetail(tier, defaults[key], status)}
             >
               <ModelMenu
-                value={`${defaults[key].provider}/${defaults[key].model}`}
+                value={defaults[key]}
                 saving={saving}
                 below
                 onChoose={(choice) => save({ ...defaults, [key]: choice })}

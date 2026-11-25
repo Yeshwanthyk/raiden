@@ -67,7 +67,11 @@ describe("default models", () => {
 
   const astra = { provider: "chatgpt", model: "gpt-6.2-astra" } satisfies ModelChoice;
 
-  const first = { provider: DEFAULT_MODEL.provider, model: DEFAULT_MODEL.id };
+  const first = {
+    provider: DEFAULT_MODEL.provider,
+    model: DEFAULT_MODEL.id,
+    effort: "high",
+  } satisfies ModelChoice;
 
   it("starts Threads and Captains on the built-in model before any choice", () => {
     expect(FIRST_DEFAULTS).toStrictEqual({ captain: first, thread: first });

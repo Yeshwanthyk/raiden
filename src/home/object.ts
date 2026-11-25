@@ -40,6 +40,7 @@ import {
   lockedOut,
   Login,
   offered,
+  unmatched,
   unlocked,
   Vendor,
   VERIFICATION_URL,
@@ -113,6 +114,7 @@ export const digest = async (
     repo,
     text,
     ...(model === undefined ? [] : [model.provider, model.model]),
+    ...(model?.effort === undefined ? [] : [model.effort]),
     ...(placed.title === undefined ? [] : [{ title: placed.title }]),
     ...(placed.parent === undefined || placed.parent === null ? [] : [{ parent: placed.parent }]),
     ...(files.length === 0 ? [] : [{ files }]),
@@ -551,6 +553,12 @@ export class Home extends DurableObject<Env> {
     if (model !== undefined) {
       if (!offered(model.provider, model.model)) {
         return answer(new BadBody());
+      }
+
+      const misfit = unmatched(model);
+
+      if (misfit !== undefined) {
+        return Response.json({ error: misfit }, { status: 400 });
       }
 
       if (!unlocked(this.models(), model.provider)) {

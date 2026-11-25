@@ -1,0 +1,30 @@
+import { describe, expect, it } from "vitest";
+import { Login } from "../providers/contract.ts";
+import type { ModelsStatus } from "../providers/contract.ts";
+import { modelsText } from "./models.ts";
+
+const STATUS = {
+  chatgpt: Login.cases.signed_out.make({}),
+  anthropic: "signed_out",
+  claude: "active",
+  "opencode-go": "signed_out",
+} satisfies ModelsStatus;
+
+const text = modelsText({ provider: "claude", model: "claude-opus-5-5", effort: "high" }, STATUS);
+
+describe("the models an agent is told about", () => {
+  it("names its own model and effort", () => {
+    expect(text).toContain("You run on claude/claude-opus-5-5 at effort high,");
+  });
+
+  it("lists every model it can start, with the efforts each takes", () => {
+    expect(text).toContain("- claude/claude-fable-5-2: low, medium, high, xhigh, max");
+    expect(text).toContain("- cloudflare/@cf/zai-org/glm-5.3: low, high, max");
+  });
+
+  it("leaves out a provider that isn't signed in, and says so", () => {
+    expect(text).not.toContain("- chatgpt/");
+    expect(text).not.toContain("- anthropic/");
+    expect(text).toContain("Not signed in, so not available: ChatGPT");
+  });
+});

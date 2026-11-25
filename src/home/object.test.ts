@@ -330,7 +330,7 @@ describe("Home", () => {
     const put = (body: string) => SELF.fetch(url, { method: "PUT", body });
 
     const prefs = {
-      captain: { provider: "chatgpt", model: "gpt-6.2-astra" },
+      captain: { provider: "claude", model: "claude-fable-5-2", effort: "max" },
       thread: { provider: "anthropic", model: "claude-sonnet-5-5" },
     };
 
@@ -338,6 +338,16 @@ describe("Home", () => {
     expect(
       (await put(JSON.stringify({ ...prefs, thread: { ...prefs.thread, model: "unknown" } })))
         .status,
+    ).toBe(400);
+    expect(
+      (
+        await put(
+          JSON.stringify({
+            ...prefs,
+            captain: { provider: "opencode-go", model: "kimi-k3", effort: "low" },
+          }),
+        )
+      ).status,
     ).toBe(400);
     expect(await (await SELF.fetch(url)).json()).toStrictEqual(prefs);
   });
@@ -654,6 +664,22 @@ describe("Home", () => {
 
     expect(locked.status).toBe(409);
 
+    const misfit = await SELF.fetch(`${ORIGIN}/api/sessions`, {
+      method: "POST",
+      headers: { "idempotency-key": "model-key-misfit" },
+      body: JSON.stringify({
+        id: "model-misfit",
+        repo: "acme/web",
+        text: "Hello",
+        model: { provider: "cloudflare", model: "@cf/qwen/qwen3.8-27b", effort: "max" },
+      }),
+    });
+
+    expect(misfit.status).toBe(400);
+    expect(await misfit.json()).toStrictEqual({
+      error: "cloudflare/@cf/qwen/qwen3.8-27b has no effort max; it takes low, medium, xhigh.",
+    });
+
     const ok = await SELF.fetch(`${ORIGIN}/api/sessions`, {
       method: "POST",
       headers: { "idempotency-key": "model-key-ok" },
@@ -674,7 +700,7 @@ describe("Home", () => {
         id: "model-ok",
         repo: "acme/web",
         text: "Hello",
-        model: { provider: "cloudflare", model: "@cf/qwen/qwen3.8-27b" },
+        model: { provider: "cloudflare", model: "@cf/zai-org/glm-5.3", effort: "max" },
       }),
     });
 

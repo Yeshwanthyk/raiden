@@ -152,8 +152,10 @@ const said = async (session: string) => {
       LiveFrame.guards.snapshot(value)
         ? Option.match(transcript(value.view), {
             onNone: () => [],
-            onSome: (model) =>
-              model.lines.filter((line) => line.role === "user").map((line) => line.text),
+            onSome: (model) => [
+              ...model.lines.filter((line) => line.role === "user").map((line) => line.text),
+              ...model.queued.map((item) => item.text),
+            ],
           })
         : [],
   });
@@ -186,7 +188,7 @@ describe("I1 stand-in: replay-safe marks match idempotence, with no mid-call cra
   });
 });
 
-describe("I3: one user entry per accepted Idempotency-Key", () => {
+describe("I3: one user message per accepted Idempotency-Key, run or still queued", () => {
   it("records each key once across repeats and evictions", async () => {
     let sessions = 0;
 

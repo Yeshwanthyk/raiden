@@ -3,7 +3,7 @@ import { Option, Schema } from "effect";
 import { FILE, MAX_FILES } from "../files/media.ts";
 import type { Row, SessionKind } from "../protocol/home.ts";
 import { firstLine } from "../protocol/list.ts";
-import { modelNamed, MODELS } from "../providers/contract.ts";
+import { Effort, effortFor, modelNamed, MODELS, unmatched } from "../providers/contract.ts";
 import type { ModelChoice } from "../providers/contract.ts";
 import { PATCH_BYTES, READ_BYTES, sizeOf } from "./read.ts";
 import { SEND } from "./words.ts";
@@ -70,6 +70,7 @@ type Enclosed = {
 
 export type SubagentHost = {
   readonly isCaptain: () => boolean;
+  readonly own: () => ModelChoice;
   readonly spawn: (
     callId: string,
     tasks: ReadonlyArray<
@@ -77,7 +78,7 @@ export type SubagentHost = {
         readonly title: string;
         readonly prompt: string;
         readonly kind: SpawnKind;
-        readonly model: ModelChoice | undefined;
+        readonly model: ModelChoice;
       }
     >,
   ) => Promise<ReadonlyArray<Spawned>>;
@@ -145,6 +146,7 @@ const SpawnTask = Schema.Struct({
   prompt: Schema.String.check(Schema.isNonEmpty(), Schema.isMaxLength(20_000)),
   kind: Schema.optional(SpawnAs),
   model: Schema.optional(ModelName),
+  effort: Schema.optional(Effort),
   words: Words,
   files: Files,
 });
@@ -154,6 +156,7 @@ const SpawnArgs = Schema.Struct({
   prompt: Schema.optional(Schema.String.check(Schema.isMaxLength(20_000))),
   kind: Schema.optional(SpawnAs),
   model: Schema.optional(ModelName),
+  effort: Schema.optional(Effort),
   words: Words,
   files: Files,
   tasks: Schema.optional(Schema.Array(SpawnTask).check(Schema.isMaxLength(MAX_BATCH))),
@@ -203,10 +206,34 @@ const cancelOf = Schema.decodeUnknownOption(CancelArgs);
 
 const MODEL_NAMES = MODELS.map((each) => `${each.provider}/${each.model}`);
 
-const INHERIT = { ok: true, choice: undefined } as const;
+const modelOf = (own: ModelChoice, spec: string | undefined, effort: Effort | undefined) => {
+  const found =
+    spec === undefined || spec.trim() === ""
+      ? ({ ok: true, choice: own } as const)
+      : modelNamed(spec);
 
-const modelOf = (spec: string | undefined) =>
-  spec === undefined || spec.trim() === "" ? INHERIT : modelNamed(spec);
+  if (!found.ok) {
+    return {
+      ok: false,
+      reason: `${found.reason}. Pick one of: ${MODEL_NAMES.join(", ")}.`,
+    } as const;
+  }
+
+  const { provider, model } = found.choice;
+
+  const choice = {
+    provider,
+    model,
+    effort: effort ?? effortFor(provider, model, own.effort),
+  } satisfies ModelChoice;
+
+  const reason = unmatched(choice);
+
+  return reason === undefined ? ({ ok: true, choice } as const) : ({ ok: false, reason } as const);
+};
+
+const runsOn = ({ provider, model, effort }: ModelChoice) =>
+  `${provider}/${model}${effort === undefined ? "" : `, effort ${effort}`}`;
 
 export const runSpawn = async (
   host: SubagentHost,
@@ -231,6 +258,7 @@ export const runSpawn = async (
               prompt: params.prompt,
               kind: params.kind,
               model: params.model,
+              effort: params.effort,
               words: params.words,
               files: params.files,
             },
@@ -241,35 +269,42 @@ export const runSpawn = async (
     return failed("Provide either `prompt` or a non-empty `tasks` array.");
   }
 
-  const tasks = list.map((task) => {
+  const own = host.own();
+
+  const asked = list.map((task) => {
     const kind = KIND[task.kind ?? params.kind ?? "subagent"];
 
     return {
       title: task.title,
       prompt: task.prompt,
       kind,
-      model: modelOf(task.model ?? params.model),
+      model: modelOf(own, task.model ?? params.model, task.effort ?? params.effort),
       words: task.words ?? params.words ?? WORDS[kind],
       files: task.files ?? params.files ?? [],
     };
   });
 
-  const misnamed = tasks.flatMap(({ model }) => (model.ok ? [] : [model.reason]))[0];
+  const misnamed = asked.flatMap(({ model }) => (model.ok ? [] : [model.reason]))[0];
 
   if (misnamed !== undefined) {
-    return failed(`${misnamed}. Pick one of: ${MODEL_NAMES.join(", ")}.`);
+    return failed(misnamed);
   }
+
+  const tasks = asked.flatMap((task) =>
+    task.model.ok ? [{ ...task, model: task.model.choice }] : [],
+  );
 
   if (!host.isCaptain() && tasks.some((task) => task.kind === "session")) {
     return failed("Only a Captain can spawn a Thread; use subagent instead.");
   }
 
-  const outcomes = await host.spawn(
-    callId,
-    tasks.map((task) => ({ ...task, model: task.model.ok ? task.model.choice : undefined })),
-  );
+  const outcomes = await host.spawn(callId, tasks);
 
-  const spawned = outcomes.flatMap((each) => (each.ok ? [each] : []));
+  const spawned = outcomes.flatMap((each, index) => {
+    const on = tasks[index]?.model;
+
+    return each.ok ? [{ ...each, on: on === undefined ? "" : ` · ${runsOn(on)}` }] : [];
+  });
 
   const refused = outcomes.flatMap((each) => (each.ok ? [] : [`- ${each.title}: ${each.reason}`]));
 
@@ -287,7 +322,8 @@ export const runSpawn = async (
       : "children";
 
   const lines = spawned.map(
-    (item) => `- ${item.id} · ${item.title} (${item.accepted ? "started" : "already started"})`,
+    (item) =>
+      `- ${item.id} · ${item.title}${item.on} (${item.accepted ? "started" : "already started"})`,
   );
 
   const report = `Spawned ${spawned.length} ${noun}. Each will report back automatically when done:\n${lines.join("\n")}`;
@@ -521,7 +557,13 @@ export const createSubagentTools = (host: SubagentHost) => {
           type: "string",
           enum: MODEL_NAMES,
           description:
-            "Model for the children; also the default for tasks that set none. Omit to use your own model.",
+            "Model for the children; also the default for tasks that set none. Omit to use your own model. The models section of your instructions says which ones are signed in.",
+        },
+        effort: {
+          type: "string",
+          enum: Effort.literals,
+          description:
+            "How hard the children think; also the default for tasks that set none. Omit to use your own effort, or the nearest the model takes.",
         },
         tasks: {
           type: "array",
@@ -533,6 +575,7 @@ export const createSubagentTools = (host: SubagentHost) => {
               prompt: { type: "string" },
               kind: { type: "string", enum: SpawnAs.literals },
               model: { type: "string", enum: MODEL_NAMES },
+              effort: { type: "string", enum: Effort.literals },
               words: { ...WORDS_PROPERTY, description: "Overrides the call's words." },
               files: FILES_PROPERTY,
             },

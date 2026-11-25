@@ -388,6 +388,7 @@ export const NewSession = ({
       last.runner === runner &&
       last.model.provider === model.provider &&
       last.model.model === model.model &&
+      last.model.effort === model.effort &&
       last.selection === selection
         ? last
         : undefined;
@@ -623,11 +624,7 @@ export const NewSession = ({
                 </label>
               )}
               <div className="composer-spacer" />
-              <ModelMenu
-                value={`${model.provider}/${model.model}`}
-                saving={!modelReady}
-                onChoose={setPicked}
-              />
+              <ModelMenu value={model} saving={!modelReady} onChoose={setPicked} />
               <button
                 className="send-button pressable"
                 type="submit"

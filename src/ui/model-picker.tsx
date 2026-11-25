@@ -4,7 +4,15 @@ import { useLayoutEffect, useRef, useState } from "react";
 import type { Endpoint } from "../protocol/client.ts";
 import { setModel } from "../protocol/client.ts";
 import type { View } from "../protocol/session.ts";
-import { DEFAULT_MODEL, modelIn, OFFER, unlocked } from "../providers/contract.ts";
+import {
+  DEFAULT_MODEL,
+  effortFor,
+  effortIn,
+  effortsOf,
+  modelIn,
+  OFFER,
+  unlocked,
+} from "../providers/contract.ts";
 import type { ModelChoice } from "../providers/contract.ts";
 import { Icon } from "./icon.tsx";
 import { usePopover } from "./popover.ts";
@@ -15,6 +23,14 @@ export const currentModel = (view: View | undefined) =>
     provider: DEFAULT_MODEL.provider,
     modelId: DEFAULT_MODEL.id,
   }));
+
+export const currentChoice = (view: View | undefined) => {
+  const { provider, modelId } = currentModel(view);
+
+  return { provider, model: modelId, effort: effortFor(provider, modelId, effortIn(view)) };
+};
+
+const nameOf = ({ provider, model }: Shown) => `${provider}/${model}`;
 
 const short = (id: string) => id.split("/").at(-1) ?? id;
 
@@ -37,18 +53,71 @@ export const roomAbove = (
     : undefined;
 };
 
+type Shown = {
+  readonly provider: string;
+  readonly model: string;
+  readonly effort?: ModelChoice["effort"];
+};
+
+const Efforts = ({
+  value,
+  onChoose,
+}: {
+  value: Shown;
+  onChoose: (choice: ModelChoice) => void;
+}) => {
+  const efforts = effortsOf(value.provider, value.model);
+
+  const group = OFFER.find((entry) => entry.provider === value.provider);
+
+  if (group === undefined || efforts.length === 0) {
+    return null;
+  }
+
+  const effort = effortFor(value.provider, value.model, value.effort);
+
+  return (
+    <div className="model-effort" role="group" aria-label="Effort">
+      <span>Effort</span>
+      <div className="segmented">
+        {efforts.map((each) => (
+          <button
+            type="button"
+            role="menuitemradio"
+            key={each}
+            className="segmented-option pressable"
+            data-effort={each}
+            aria-checked={each === effort}
+            onClick={() => {
+              if (each !== effort) {
+                onChoose({ provider: group.provider, model: value.model, effort: each });
+              }
+            }}
+          >
+            {each}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+};
+
 export const ModelMenu = ({
   value,
   saving,
   below = false,
   onChoose,
 }: {
-  value: string;
+  value: Shown;
   saving: boolean;
   below?: boolean;
   onChoose: (choice: ModelChoice) => void;
 }) => {
   const { open, setOpen, rootRef, mounted, menu } = usePopover();
+
+  const current = nameOf(value);
+
+  const effort = effortFor(value.provider, value.model, value.effort);
 
   const { status } = useModels(open);
 
@@ -73,6 +142,16 @@ export const ModelMenu = ({
     );
   }, [open, below, rootRef]);
 
+  useLayoutEffect(() => {
+    const list = menuRef.current;
+
+    const picked = list?.querySelector<HTMLElement>(".model-option[aria-checked=true]");
+
+    if (open && list !== null && picked !== undefined && picked !== null) {
+      list.scrollTop = picked.offsetTop - (list.clientHeight - picked.offsetHeight) / 2;
+    }
+  }, [open, room]);
+
   return (
     <div className="model-picker" ref={rootRef}>
       <button
@@ -81,7 +160,8 @@ export const ModelMenu = ({
         aria-haspopup="menu"
         aria-expanded={open}
         aria-busy={saving}
-        data-model={value}
+        data-model={current}
+        data-effort={effort}
         onClick={() => {
           if (!open) {
             setRoom(undefined);
@@ -91,7 +171,8 @@ export const ModelMenu = ({
         }}
       >
         <Icon name="sparkles" size={13} />
-        <span className="chip-label">{short(value)}</span>
+        <span className="chip-label">{short(value.model)}</span>
+        <span className="chip-effort">{effort}</span>
         <Icon name="chevronDown" size={11} />
       </button>
       {mounted ? (
@@ -112,41 +193,51 @@ export const ModelMenu = ({
                   <span>{group.name}</span>
                   {locked ? <Link to="/settings">Sign in</Link> : null}
                 </div>
-                {group.models.map((model) => {
-                  const name = `${group.provider}/${model}`;
+                {group.models.map(({ id }) => {
+                  const name = `${group.provider}/${id}`;
 
                   return (
                     <button
                       type="button"
                       role="menuitemradio"
-                      key={model}
+                      key={id}
                       className="model-option"
                       data-model={name}
-                      aria-checked={value === name}
+                      aria-checked={current === name}
                       disabled={locked}
                       onClick={() => {
                         setOpen(false);
 
-                        if (value !== name) {
-                          onChoose({ provider: group.provider, model });
+                        if (current !== name) {
+                          onChoose({
+                            provider: group.provider,
+                            model: id,
+                            effort: effortFor(group.provider, id, effort),
+                          });
                         }
                       }}
                     >
                       <Icon name="check" size={13} className="model-check" />
-                      <span>{short(model)}</span>
+                      <span>{short(id)}</span>
                     </button>
                   );
                 })}
               </div>
             );
           })}
+          <Efforts value={value} onChoose={onChoose} />
         </div>
       ) : null}
     </div>
   );
 };
 
-type Chosen = { readonly name: string; readonly saved: boolean; readonly from?: string };
+type Chosen = {
+  readonly choice: Shown;
+  readonly name: string;
+  readonly saved: boolean;
+  readonly from?: string;
+};
 
 export const ModelPicker = ({
   endpoint,
@@ -157,9 +248,9 @@ export const ModelPicker = ({
   view: View | undefined;
   onError: (message: string) => void;
 }) => {
-  const { provider, modelId } = currentModel(view);
+  const held = currentChoice(view);
 
-  const current = `${provider}/${modelId}`;
+  const current = `${nameOf(held)} ${held.effort}`;
 
   const [chosen, setChosen] = useState<Chosen>();
 
@@ -174,7 +265,11 @@ export const ModelPicker = ({
   }
 
   const choose = (choice: ModelChoice) => {
-    const next = { name: `${choice.provider}/${choice.model}`, saved: false } satisfies Chosen;
+    const next = {
+      choice,
+      name: `${nameOf(choice)} ${choice.effort ?? held.effort}`,
+      saved: false,
+    } satisfies Chosen;
 
     setChosen(next);
 
@@ -190,7 +285,7 @@ export const ModelPicker = ({
   };
 
   return (
-    <ModelMenu value={chosen?.name ?? current} saving={chosen?.saved === false} onChoose={choose} />
+    <ModelMenu value={chosen?.choice ?? held} saving={chosen?.saved === false} onChoose={choose} />
   );
 };
 

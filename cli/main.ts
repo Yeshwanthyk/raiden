@@ -127,9 +127,10 @@ up; --force removes one set up elsewhere, or a same-named Worker that is not rai
   ],
   [
     "new",
-    `Usage: raiden new <owner/repo | https://github.com/owner/repo> <prompt | -> [--model <id|provider/id>] [--captain] [--id <id>] [--key <key>] [-w|--watch]
+    `Usage: raiden new <owner/repo | https://github.com/owner/repo> <prompt | -> [--model <id|provider/id>] [--effort <effort>] [--captain] [--id <id>] [--key <key>] [-w|--watch]
 Starts a new session on the repository with the prompt (- reads stdin).
 --model picks the model before the first turn runs (e.g. gpt-6.1-sol or chatgpt/gpt-6.1-sol).
+--effort sets how hard it thinks; raiden models lists the efforts each model takes.
 --captain creates a captain session. -w/--watch streams the first turn until it settles.`,
   ],
   [
@@ -155,12 +156,12 @@ Sends a message to a session (- reads stdin). -w/--watch streams the turn until 
   [
     "models",
     `Usage: raiden models
-Lists every model raiden offers and whether its provider is signed in and ready.`,
+Lists every model raiden offers, the efforts it takes, and whether its provider is signed in and ready.`,
   ],
   [
     "model",
-    `Usage: raiden model <id> <model|provider/model>
-Switches a session's model. Example: raiden model 3f2a gpt-6.1-sol`,
+    `Usage: raiden model <id> <model|provider/model> [--effort <effort>]
+Switches a session's model and effort. Example: raiden model 3f2a claude/claude-fable-5-2 --effort high`,
   ],
   [
     "diff",

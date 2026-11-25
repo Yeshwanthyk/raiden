@@ -3834,8 +3834,44 @@ button.diff-line:active:not(:disabled) {
   transition: opacity var(--fast) var(--ease-out);
 }
 
-.model-chip[aria-busy="true"] .chip-label {
+.model-chip[aria-busy="true"] :is(.chip-label, .chip-effort) {
   opacity: 0.55;
+}
+
+.chip-effort {
+  flex: none;
+  color: var(--quiet);
+  transition: opacity var(--fast) var(--ease-out);
+}
+
+.model-chip[aria-expanded="true"] .chip-effort {
+  color: inherit;
+}
+
+.model-effort {
+  position: sticky;
+  bottom: -4px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 4px -4px -4px;
+  padding: 8px 12px;
+  border-top: 1px solid var(--line);
+  background: inherit;
+  color: var(--quiet);
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.model-effort .segmented {
+  flex: 1;
+}
+
+.model-effort .segmented-option {
+  flex: 1 0 auto;
+  min-width: 0;
+  padding: 0 6px;
+  font-size: 11.5px;
 }
 
 .model-chip[aria-expanded="true"] {
@@ -3866,7 +3902,7 @@ button.diff-line:active:not(:disabled) {
   left: auto;
   bottom: calc(100% + 8px);
   z-index: 20;
-  min-width: 14.5rem;
+  min-width: 18.5rem;
   max-height: 60dvh;
   overflow-y: auto;
   padding: 4px;
@@ -3882,7 +3918,7 @@ button.diff-line:active:not(:disabled) {
 .model-menu[data-below="true"] {
   top: calc(100% + 8px);
   bottom: auto;
-  max-height: clamp(11.5rem, 22dvh, 18rem);
+  max-height: clamp(14rem, 28dvh, 20rem);
   transform-origin: top right;
 }
 
@@ -5454,18 +5490,22 @@ button.diff-line:active:not(:disabled) {
     row-gap: 6px;
   }
 
-  .new-session .composer-spacer {
-    display: none;
-  }
-
   .new-session .composer-bar .model-picker {
-    flex: 1 1 6rem;
+    flex: 1 1 calc(52% - 6px);
+    order: -1;
+    min-width: 0;
     display: flex;
     justify-content: flex-end;
   }
 
+  .new-session .model-chip > svg:first-child {
+    display: none;
+  }
+
   .new-session .repo-picker {
-    flex: 1 1 100%;
+    flex: 1 1 48%;
+    order: -1;
+    min-width: 0;
     height: 36px;
   }
 
@@ -5487,6 +5527,11 @@ button.diff-line:active:not(:disabled) {
   .model-option {
     height: 40px;
     font-size: 14px;
+  }
+
+  .model-effort .segmented-option {
+    min-width: 0;
+    font-size: 12.5px;
   }
 
   .model-group-name a {
@@ -5629,7 +5674,7 @@ button.diff-line:active:not(:disabled) {
     min-width: 0;
   }
 
-  .settings-control:has(.key-form) {
+  .settings-control:has(.key-form, .model-picker) {
     flex: 1 1 100%;
   }
 

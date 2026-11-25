@@ -165,7 +165,7 @@ const readModel = async (id: string) => {
     Schema.Struct({ docs: Schema.Struct({ "pi.agent": Schema.optional(AgentDoc) }) }),
   )(frame.value.view);
 
-  return Option.isSome(docs) ? docs.value.docs["pi.agent"]?.model : undefined;
+  return Option.isSome(docs) ? docs.value.docs["pi.agent"] : undefined;
 };
 
 describe("Session", () => {
@@ -410,14 +410,14 @@ describe("Session", () => {
       "Hello",
       "init-key-1",
       undefined,
-      { provider: "cloudflare", model: "@cf/zai-org/glm-5.3" },
+      { provider: "cloudflare", model: "@cf/zai-org/glm-5.3", effort: "max" },
     );
 
     expect(first.accepted).toBe(true);
 
     expect(await readModel("model-init")).toStrictEqual({
-      provider: "cloudflare",
-      modelId: "@cf/zai-org/glm-5.3",
+      model: { provider: "cloudflare", modelId: "@cf/zai-org/glm-5.3" },
+      thinkingLevel: "max",
     });
 
     const switched = await SELF.fetch(`${ORIGIN}/api/sessions/model-init/model`, {
@@ -427,6 +427,23 @@ describe("Session", () => {
     });
 
     expect(switched.status).toBe(200);
+    expect(await switched.json()).toStrictEqual({
+      provider: "cloudflare",
+      model: "@cf/qwen/qwen3.8-27b",
+      effort: "xhigh",
+    });
+
+    const misfit = await SELF.fetch(`${ORIGIN}/api/sessions/model-init/model`, {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        provider: "cloudflare",
+        model: "@cf/qwen/qwen3.8-27b",
+        effort: "max",
+      }),
+    });
+
+    expect(misfit.status).toBe(400);
 
     const retry = await env.Session.getByName("model-init").begin(
       "acme/web",
@@ -438,19 +455,23 @@ describe("Session", () => {
 
     expect(retry.accepted).toBe(false);
     expect(await readModel("model-init")).toStrictEqual({
-      provider: "cloudflare",
-      modelId: "@cf/qwen/qwen3.8-27b",
+      model: { provider: "cloudflare", modelId: "@cf/qwen/qwen3.8-27b" },
+      thinkingLevel: "xhigh",
     });
   });
 
-  it("starts a child on the model its spawn named", async () => {
+  it("starts a child on the model and effort its spawn named", async () => {
     await SELF.fetch(`${ORIGIN}/api/sessions`, {
       method: "POST",
       headers: { "idempotency-key": "spawn-parent-key" },
       body: JSON.stringify({ id: "spawn-parent", repo: "acme/raiden", text: "Lead" }),
     });
 
-    const model = { provider: "cloudflare", model: "@cf/zai-org/glm-5.3" } as const;
+    const model = {
+      provider: "cloudflare",
+      model: "@cf/zai-org/glm-5.3",
+      effort: "high",
+    } as const;
 
     const spawned = await env.Home.getByName(OWNER).spawnChild(
       "spawn-parent",
@@ -464,8 +485,8 @@ describe("Session", () => {
 
     expect(spawned.ok).toBe(true);
     expect(await readModel("spawn-model-child")).toStrictEqual({
-      provider: model.provider,
-      modelId: model.model,
+      model: { provider: model.provider, modelId: model.model },
+      thinkingLevel: "high",
     });
   });
 

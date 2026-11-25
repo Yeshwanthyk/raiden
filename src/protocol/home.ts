@@ -1,5 +1,5 @@
 import { Schema } from "effect";
-import { ModelChoice, offered } from "../providers/contract.ts";
+import { ModelChoice, offered, unmatched } from "../providers/contract.ts";
 import { Ui } from "../session/state.ts";
 import { BoxRow } from "./box.ts";
 import { Repo } from "./repo.ts";
@@ -41,9 +41,10 @@ export const SessionIdentity = Schema.Struct({
 });
 
 const DefaultModel = ModelChoice.check(
-  Schema.makeFilter(({ provider, model }) => offered(provider, model), {
-    expected: "an offered model",
-  }),
+  Schema.makeFilter(
+    (choice) => offered(choice.provider, choice.model) && unmatched(choice) === undefined,
+    { expected: "an offered model at an effort it takes" },
+  ),
 );
 
 export const Preferences = Schema.Struct({ captain: DefaultModel, thread: DefaultModel });
