@@ -106,6 +106,7 @@ import {
   openReports,
   owesReport,
   rendered,
+  standing,
   unread,
 } from "./report.ts";
 import type { Closing, Report, ReportHost, Stated } from "./report.ts";
@@ -1284,18 +1285,11 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
 
     const state = view(this.#log.state(), this.#observed());
 
-    const last =
-      this.#reports.last() ??
-      this.#model?.lines.findLast((line) => line.role === "assistant")?.text ??
-      "";
-
-    const excerpt = last.length > 2000 ? `${last.slice(0, 1999)}…` : last;
-
     return {
       id: this.ctx.id.name ?? "",
       title: fallbackTitle,
       state: state._tag,
-      excerpt: this.#model?.failure ?? excerpt,
+      excerpt: this.#model?.failure ?? standing(this.#reports.last(), this.#model?.lines ?? []),
     } satisfies SubagentSummary;
   }
 
@@ -1619,7 +1613,7 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
 
     const conversation = await this.#harness.conversation(ROOT_SESSION);
 
-    const answered = await conversation.commit(async (tx) => {
+    const { answered, at } = await conversation.commit(async (tx) => {
       const placed: Array<string> = [];
 
       for (const turn of this.#owing()) {
@@ -1630,10 +1624,12 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
         }
       }
 
-      return placed;
+      return { answered: placed, at: await tx.latestEntryId(conversation.id) };
     }, BACKGROUND_CONTEXT);
 
-    this.#reports.state(`${this.ctx.id.name ?? ""}:${callId}`, { ...stated, ...stat }, answered);
+    const id = `${this.ctx.id.name ?? ""}:${callId}`;
+
+    this.#reports.state(id, { ...stated, ...stat }, answered, at ?? 0);
     await this.#hand();
 
     return undefined;
@@ -1657,7 +1653,7 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
 
       const live = await tx.doc(LiveDoc, conversation.id);
 
-      return closing(
+      const closed = closing(
         operationId,
         record,
         live.runFailure,
@@ -1666,6 +1662,8 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
           onSome: (said) => said.text,
         }),
       );
+
+      return { closed, at: answer?.id ?? (await tx.latestEntryId(conversation.id)) ?? 0 };
     }, BACKGROUND_CONTEXT);
   }
 
@@ -1746,7 +1744,7 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
       .wait(operationId)
       .catch(() => undefined)
       .then(async () => this.#closing(operationId))
-      .catch(() => unread(operationId))
+      .catch(() => ({ closed: unread(operationId), at: 0 }))
       .then(async (closed) => {
         await this.#inspect();
         this.#endTurn(operationId, closed);
@@ -1754,19 +1752,19 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
       .finally(() => this.#following.delete(operationId));
   }
 
-  #endTurn(operationId: string, closed?: Closing) {
-    const ended = Event.cases.turn_ended.make({ operationId });
+  #endTurn(operationId: string, ended?: { readonly closed: Closing; readonly at: number }) {
+    const event = Event.cases.turn_ended.make({ operationId });
 
-    if (fold(this.#log.state(), ended) !== this.#log.state()) {
-      this.#log.append([ended], "turn", operationId);
+    if (fold(this.#log.state(), event) !== this.#log.state()) {
+      this.#log.append([event], "turn", operationId);
 
-      if (closed !== undefined) {
-        this.#reports.close(this.ctx.id.name ?? "", operationId, closed);
+      if (ended !== undefined) {
+        this.#reports.close(this.ctx.id.name ?? "", operationId, ended.closed, ended.at);
       }
     }
 
-    this.#publish();
     void this.#hand().catch(() => undefined);
+    this.#publish();
   }
 
   #inspect() {

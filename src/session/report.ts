@@ -2,8 +2,9 @@ import type { JsonValue } from "@earendil-works/chord/json";
 import type { ToolRegistration } from "@earendil-works/pi-durable";
 import { Option, Schema } from "effect";
 import { FILE, MAX_FILES } from "../files/media.ts";
+import type { Line } from "../protocol/conversation.ts";
 import type { Row } from "../protocol/home.ts";
-import { firstLine } from "../protocol/list.ts";
+import { headingOf, withoutHeadings } from "../protocol/report.ts";
 import { nounOf } from "./subagents.ts";
 import { REPORT, SEND, SPAWN } from "./words.ts";
 
@@ -31,15 +32,10 @@ const Proof = Schema.Struct({
 
 type Proof = typeof Proof.Type;
 
-const DiffStat = Schema.Struct({ files: Schema.Number, rev: Schema.String });
-
-const diff = Schema.optional(DiffStat);
-
 const Done = Schema.Struct({
   status: Schema.Literal("done"),
   summary: said(LONG_CHARS),
   proof: Schema.Array(Proof).check(Schema.isMinLength(1), Schema.isMaxLength(MAX_PROOF)),
-  diff,
 });
 
 const Blocked = Schema.Struct({
@@ -47,7 +43,6 @@ const Blocked = Schema.Struct({
   summary: said(LONG_CHARS),
   needs: Schema.Literals(["parent", "owner"]),
   question: said(SHORT_CHARS),
-  diff,
 });
 
 const Failed = Schema.Struct({
@@ -55,18 +50,23 @@ const Failed = Schema.Struct({
   summary: said(LONG_CHARS),
   reason: said(SHORT_CHARS),
   proof: Schema.optional(Schema.Array(Proof).check(Schema.isMaxLength(MAX_PROOF))),
-  diff,
 });
+
+const Stated = Schema.Union([Done, Blocked, Failed]);
+
+const diff = Schema.optional(Schema.Struct({ files: Schema.Number, rev: Schema.String }));
 
 const Ended = Schema.Struct({ status: Schema.Literal("ended"), text: Schema.String });
 
 const Stopped = Schema.Struct({ status: Schema.Literal("stopped"), text: Schema.String });
 
-const Stated = Schema.Union([Done, Blocked, Failed]).pipe(Schema.toTaggedUnion("status"));
-
-const Report = Schema.Union([Done, Blocked, Failed, Ended, Stopped]).pipe(
-  Schema.toTaggedUnion("status"),
-);
+const Report = Schema.Union([
+  Schema.Struct({ ...Done.fields, diff }),
+  Schema.Struct({ ...Blocked.fields, diff }),
+  Schema.Struct({ ...Failed.fields, diff }),
+  Ended,
+  Stopped,
+]).pipe(Schema.toTaggedUnion("status"));
 
 export type Stated = typeof Stated.Type;
 
@@ -175,9 +175,7 @@ export const owesReport = (operationId: string) =>
 
 const TAGS = /<(?=\/?raiden-)/giu;
 
-const HEADINGS = /^\[(?=Report from )/gmu;
-
-const spokenByChild = (text: string) => text.trim().replaceAll(TAGS, "<​").replaceAll(HEADINGS, "[​");
+const spokenByChild = (text: string) => withoutHeadings(text.trim().replaceAll(TAGS, "<​"));
 
 const RESULTS = { passed: "passed", failed: "failed", not_run: "not run" } as const;
 
@@ -244,47 +242,101 @@ export const reported = (report: Report) => {
   return [state, ...lines].join("\n");
 };
 
-const quoted = (label: string) => firstLine(label).replaceAll(/["[\]]/gu, "'");
-
 export const rendered = (child: Row, reports: ReadonlyArray<Report>, kept: ReadonlySet<string>) =>
   reports
     .map((report) => {
       const { state, lines } = shown(report, kept);
 
       return [
-        `[Report from ${nounOf(child)} "${quoted(child.title ?? child.prompt)}" · ${child.id} · ${state}]`,
+        headingOf({
+          tier: nounOf(child),
+          label: child.title ?? child.prompt,
+          child: child.id,
+          state,
+        }),
         ...lines,
       ].join("\n");
     })
     .join("\n\n");
 
+const STANDING_CHARS = 2000;
+
+const SINCE_CHARS = 800;
+
+const clip = (text: string, chars: number) =>
+  text.length > chars ? `${text.slice(0, chars - 1)}…` : text;
+
+export const standing = (
+  last: { readonly at: number; readonly report: Report } | undefined,
+  lines: ReadonlyArray<Pick<Line, "id" | "role" | "text">>,
+) => {
+  const newest = (role: Line["role"]) =>
+    lines.findLast((line) => line.role === role && line.id > (last?.at ?? 0));
+
+  const answer = newest("assistant");
+
+  if (last === undefined) {
+    return clip(answer?.text ?? "", STANDING_CHARS);
+  }
+
+  if (answer === undefined && newest("user") === undefined) {
+    return clip(reported(last.report), STANDING_CHARS);
+  }
+
+  const since =
+    answer === undefined
+      ? "It has a newer message and has not answered it yet."
+      : `Since its last report: ${clip(answer.text, SINCE_CHARS)}`;
+
+  return clip(`${since}\n\nLast report: ${reported(last.report)}`, STANDING_CHARS);
+};
+
 const rowOf = Schema.decodeUnknownOption(
-  Schema.Struct({ seq: Schema.Number, data: Schema.fromJsonString(Report) }),
+  Schema.Struct({ seq: Schema.Number, at: Schema.Number, data: Schema.String }),
 );
+
+const reportIn = Schema.decodeUnknownOption(Schema.fromJsonString(Report));
+
+const UNREADABLE = ended("It filed a report this build cannot read.");
 
 const STOPPED = "stopped";
 
 export const openReports = (sql: SqlStorage) => {
   sql.exec(
-    "CREATE TABLE IF NOT EXISTS reports (seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, data TEXT NOT NULL, batch INTEGER, acked INTEGER NOT NULL DEFAULT 0)",
+    "CREATE TABLE IF NOT EXISTS reports (seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, data TEXT NOT NULL, at INTEGER NOT NULL DEFAULT 0, batch INTEGER, acked INTEGER NOT NULL DEFAULT 0)",
   );
   sql.exec("CREATE TABLE IF NOT EXISTS answers (op TEXT PRIMARY KEY, report TEXT NOT NULL)");
 
   const rows = (where: string, ...values: ReadonlyArray<number>) =>
     sql
-      .exec(`SELECT seq, data FROM reports WHERE ${where}`, ...values)
+      .exec(`SELECT seq, at, data FROM reports WHERE ${where}`, ...values)
       .toArray()
-      .flatMap((raw) => Option.toArray(rowOf(raw)));
+      .flatMap((raw) => Option.toArray(rowOf(raw)))
+      .map(({ seq, at, data }) => {
+        const report: Report = Option.getOrElse(reportIn(data), () => UNREADABLE);
 
-  const file = (id: string, report: Report) => {
-    sql.exec("INSERT OR IGNORE INTO reports (id, data) VALUES (?, ?)", id, JSON.stringify(report));
+        return { seq, at, report };
+      });
+
+  const file = (id: string, report: Report, at: number) => {
+    sql.exec(
+      "INSERT OR IGNORE INTO reports (id, data, at) VALUES (?, ?, ?)",
+      id,
+      JSON.stringify(report),
+      at,
+    );
   };
 
   return {
-    owed: () => rows("acked = 0 LIMIT 1").length > 0,
-    last: () => rows("1 ORDER BY seq DESC LIMIT 1").map(({ data }) => reported(data))[0],
-    state: (id: string, report: Stated, operations: ReadonlyArray<string>) => {
-      file(id, report);
+    owed: () => Number(sql.exec("SELECT count(*) AS n FROM reports WHERE acked = 0").one().n) > 0,
+    last: () => rows("1 ORDER BY seq DESC LIMIT 1")[0],
+    state: (
+      id: string,
+      report: Exclude<Report, { status: "ended" | "stopped" }>,
+      operations: ReadonlyArray<string>,
+      at: number,
+    ) => {
+      file(id, report, at);
 
       for (const operation of operations) {
         sql.exec("INSERT OR REPLACE INTO answers (op, report) VALUES (?, ?)", operation, id);
@@ -295,14 +347,14 @@ export const openReports = (sql: SqlStorage) => {
         sql.exec("INSERT OR IGNORE INTO answers (op, report) VALUES (?, ?)", operation, STOPPED);
       }
     },
-    close: (child: string, operation: string, { once, aborted, report }: Closing) => {
+    close: (child: string, operation: string, { once, aborted, report }: Closing, at: number) => {
       const [answer] = sql
         .exec("SELECT report FROM answers WHERE op = ?", operation)
         .toArray()
         .map((row) => String(row.report));
 
       if (answer === undefined || (answer === STOPPED && !aborted)) {
-        file(`${child}:end:${once}`, report);
+        file(`${child}:end:${once}`, report, at);
       }
     },
     batch: () => {
@@ -313,7 +365,7 @@ export const openReports = (sql: SqlStorage) => {
       if (open === undefined && first !== undefined) {
         const within = rest.findIndex(
           (_, index) =>
-            filesIn([first, ...rest.slice(0, index + 1)].map(({ data }) => data)).length >
+            filesIn([first, ...rest.slice(0, index + 1)].map(({ report }) => report)).length >
             MAX_FILES,
         );
 
@@ -333,7 +385,7 @@ export const openReports = (sql: SqlStorage) => {
 
       return head === undefined
         ? undefined
-        : { id: head.seq, reports: frozen.map(({ data }) => data) };
+        : { id: head.seq, reports: frozen.map(({ report }) => report) };
     },
     ack: (batch: number) => {
       sql.exec("UPDATE reports SET acked = 1 WHERE batch = ?", batch);

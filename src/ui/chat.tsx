@@ -13,7 +13,7 @@ import { Ui } from "../session/state.ts";
 import type { ShipAction } from "../session/state.ts";
 import { CaptainAvatar, CaptainIdentityMenu, TierBadge } from "./captain.tsx";
 import { CaptainChanges, Changes, useChanges, useCrewChanges } from "./changes.tsx";
-import { CrewBar, CrewEvent, reportOf } from "./crew.tsx";
+import { CrewBar, CrewEvent, childReports, reportOf } from "./crew.tsx";
 import { DotGrid, Icon } from "./icon.tsx";
 import { markOf, SidebarButton, StatusMark, useNow } from "./layout.tsx";
 import { useLive } from "./live.ts";
@@ -66,9 +66,11 @@ const blocksOf = (lines: ReadonlyArray<Line>, split: number) => {
   return blocks;
 };
 
-const asksOf = (lines: ReadonlyArray<Line>) =>
+export const asksOf = (lines: ReadonlyArray<Line>) =>
   lines.flatMap((line, index) =>
-    line.role === "user" && reportOf(line.text) === undefined ? [index] : [],
+    line.role === "user" && line.origin !== "child" && reportOf(line.text) === undefined
+      ? [index]
+      : [],
   );
 
 const earlierOf = (lines: ReadonlyArray<Line>, unseen: number, reached: number | undefined) => {
@@ -193,7 +195,7 @@ const ParentTurn = ({
   );
 };
 
-const Said = ({
+export const Said = ({
   line,
   arrived,
   endpoint,
@@ -223,6 +225,17 @@ const Said = ({
         <Icon name="branch" size={13} />
         <span>raiden asked for the pull request’s title and description</span>
       </div>
+    );
+  }
+
+  if (line.role === "user" && line.origin === "child") {
+    return (
+      <>
+        {childReports(line.text).map((report, index) => (
+          <CrewEvent key={index} report={report} rows={rows} arrived={arrived} />
+        ))}
+        {tiles}
+      </>
     );
   }
 

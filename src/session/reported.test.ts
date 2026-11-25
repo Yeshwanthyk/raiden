@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { OWNER } from "../home/object.ts";
 import { decodeFrame } from "../protocol/client.ts";
 import { transcript } from "../protocol/conversation.ts";
+import { reportsIn } from "../protocol/report.ts";
 import { LiveFrame } from "../protocol/session.ts";
 import { Event, Ui } from "./state.ts";
 
@@ -127,18 +128,20 @@ const settled = async (session: string, users: number) =>
     return now.users;
   }, WAIT);
 
-const REPORT = /^\[Report from thread "[^"]+" · \S+ · (?<state>[^\]]+)\]$/u;
+const told = async (session: string, reports: number) =>
+  vi.waitFor(async () => {
+    const { busy, users } = await look(session);
 
-const told = async (session: string, messages: number) =>
-  (await settled(session, messages)).map(({ text, origin }) => {
-    expect(origin).toBe("child");
+    const found = users.flatMap(({ text }) => reportsIn(text));
 
-    return text.split("\n").flatMap((line) => {
-      const state = REPORT.exec(line)?.groups?.["state"];
+    expect({ busy, reports: found.length }).toStrictEqual({ busy: false, reports });
+    expect(new Set(users.map(({ origin }) => origin))).toStrictEqual(new Set(["child"]));
 
-      return state === undefined ? [] : [state];
-    });
-  });
+    return found;
+  }, WAIT);
+
+const states = async (session: string, reports: number) =>
+  (await told(session, reports)).map(({ state }) => state);
 
 const bodies = async (session: string, messages: number) =>
   (await settled(session, messages)).map((line) => line.text);
@@ -204,13 +207,11 @@ describe("each run's answer reaches the parent once", () => {
     await send(child, "2", "second", "queue");
     await release("queued-1");
 
-    const texts = (await bodies(parent, 2)).join("\n");
+    const reports = await told(parent, 2);
 
-    expect(texts.match(/Answer: first/gu)).toHaveLength(1);
-    expect(texts.match(/Answer: second/gu)).toHaveLength(1);
-    expect(await told(parent, 2)).toStrictEqual([
-      ["ended without a report"],
-      ["ended without a report"],
+    expect(reports.map(({ state, body }) => [state, body.split("\n")[0]])).toStrictEqual([
+      ["ended without a report", "Answer: first"],
+      ["ended without a report", "Answer: second"],
     ]);
   });
 
@@ -280,7 +281,34 @@ describe("each run's answer reaches the parent once", () => {
     });
     await evictDurableObject(env.Session.getByName(child));
     await look(child);
-    expect((await told(parent, 1)).flat()).toStrictEqual(["ended without a report"]);
+    expect(await states(parent, 1)).toStrictEqual(["ended without a report"]);
+    await quiet(child);
+  });
+
+  it("passes a row this build cannot read, and the reports behind it", async () => {
+    const { parent, child } = await family("unreadable");
+
+    await runInDurableObject(env.Session.getByName(child), (_, state) => {
+      for (const [id, report] of [
+        ["paused", { status: "paused", summary: "Later." }],
+        ["real", { status: "ended", text: "It is in." }],
+      ] as const) {
+        state.storage.sql.exec(
+          "INSERT INTO reports (id, data) VALUES (?, ?)",
+          id,
+          JSON.stringify(report),
+        );
+      }
+    });
+    await evictDurableObject(env.Session.getByName(child));
+    await look(child);
+
+    const [text] = await bodies(parent, 1);
+
+    expect(text?.match(/^(It .+|Later.*)$/gmu)).toStrictEqual([
+      "It filed a report this build cannot read.",
+      "It is in.",
+    ]);
     await quiet(child);
   });
 
@@ -337,9 +365,7 @@ describe("a stated report", () => {
     await send(child, "2", "second", "queue");
     await release("after-1");
 
-    const states = (await told(parent, 2)).flat();
-
-    expect(states).toStrictEqual(["done", "ended without a report"]);
+    expect(await states(parent, 2)).toStrictEqual(["done", "ended without a report"]);
   });
 
   it("brings the proof's files to the parent and refuses one it does not have", async () => {
@@ -360,7 +386,53 @@ describe("a stated report", () => {
     await settled(child, 1);
     await send(child, "2", `call report ${done("Unseen.", "b".repeat(32))}`);
 
-    expect((await told(parent, 2)).flat()).toStrictEqual(["done", "ended without a report"]);
+    expect(await states(parent, 2)).toStrictEqual(["done", "ended without a report"]);
+  });
+});
+
+const excerpt = async (session: string) =>
+  (await env.Session.getByName(session).summary("Title")).excerpt;
+
+describe("a child's status", () => {
+  it("keeps an old report apart from the work after it", async () => {
+    const { child } = await family("status");
+
+    await send(child, "1", `call report ${done("The list is in.")}`);
+    await settled(child, 1);
+    await quiet(child);
+
+    const report = "done\nThe list is in.\nProof:\n- passed: npm test";
+
+    expect(await excerpt(child)).toBe(report);
+
+    await send(child, "2", "hold status-2\nsecond");
+    await working(child, 2);
+
+    expect(await excerpt(child)).toBe(
+      `It has a newer message and has not answered it yet.\n\nLast report: ${report}`,
+    );
+
+    await release("status-2");
+    await settled(child, 2);
+    await quiet(child);
+
+    expect(await excerpt(child)).toBe(
+      "ended without a report\nAnswer: second\nRead its transcript before relying on this.",
+    );
+
+    const asked = await SELF.fetch(`${ORIGIN}/api/sessions/${child}/messages`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "idempotency-key": "owner-status" },
+      body: JSON.stringify({ text: "the owner's" }),
+    });
+
+    expect(asked.status).toBe(202);
+    await asked.text();
+    await settled(child, 3);
+
+    expect(await excerpt(child)).toBe(
+      "Since its last report: Answer: the owner's\n\nLast report: ended without a report\nAnswer: second\nRead its transcript before relying on this.",
+    );
   });
 });
 
@@ -381,7 +453,7 @@ describe("stopping a child", () => {
     await release("stopped-1");
     await release("stopped-2");
 
-    expect((await told(parent, 1)).flat()).toStrictEqual(["stopped by the owner"]);
+    expect(await states(parent, 1)).toStrictEqual(["stopped by the owner"]);
     await quiet(child);
     await settled(parent, 1);
   });

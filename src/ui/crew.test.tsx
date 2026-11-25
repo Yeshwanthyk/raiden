@@ -1,9 +1,11 @@
+import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import type { Line } from "../protocol/conversation.ts";
 import type { Row, SessionKind } from "../protocol/home.ts";
 import { displayName } from "../protocol/list.ts";
 import { Ui } from "../session/state.ts";
 import { avatarOf } from "./captain.tsx";
+import { asksOf, Said } from "./chat.tsx";
 import { headlineOf, reportOf, rosterOf } from "./crew.tsx";
 import { firstUnseen, workedLabel, workedOf } from "./turns.ts";
 
@@ -40,6 +42,72 @@ describe("reportOf", () => {
   it("leaves what a person typed alone", () => {
     expect(reportOf("[thread] please look at this")).toBeUndefined();
     expect(reportOf("Read [thread A (th-1)]\nfirst")).toBeUndefined();
+  });
+});
+
+const fromChild = (text: string) => ({ ...line(1, "user"), text, origin: "child" as const });
+
+const said = (each: Line) =>
+  renderToStaticMarkup(
+    <Said
+      line={each}
+      arrived={false}
+      endpoint={{ base: "https://raiden.test", headers: {}, session: "captain" }}
+      rows={new Map()}
+      parent={undefined}
+      onOpen={() => undefined}
+    />,
+  );
+
+const BATCH = [
+  '[Report from thread "Fix the list" · th-1a2b · done]',
+  "The list is in.",
+  "Proof:",
+  "- passed: npm test",
+  "",
+  '[Report from subagent "Read the docs" · su-3c4d · blocked, needs you]',
+  "Half.",
+  "Question: Which page?",
+  "",
+  '[Report from thread "Ship it" · th-5e6f · stopped by the owner]',
+].join("\n");
+
+describe("a report from a child", () => {
+  it("is drawn once for each report, and never as the owner's message", () => {
+    const html = said(fromChild(BATCH));
+
+    expect(html).not.toContain("user-message");
+    expect(html.match(/class="crew-event-name">[^<]+/gu)).toEqual([
+      'class="crew-event-name">Fix the list',
+      'class="crew-event-name">Read the docs',
+      'class="crew-event-name">Ship it',
+    ]);
+    expect(html.match(/class="crew-event-text">[^<]+/gu)).toEqual([
+      'class="crew-event-text">done · The list is in.',
+      'class="crew-event-text">blocked, needs you · Half.',
+      'class="crew-event-text">stopped by the owner',
+    ]);
+  });
+
+  it("is not the owner's message even when its heading can't be read", () => {
+    const html = said(fromChild("Nothing raiden wrote."));
+
+    expect(html).not.toContain("user-message");
+    expect(html).toContain("Nothing raiden wrote.");
+  });
+
+  it("keeps the old form, and an owner's message that quotes a heading", () => {
+    expect(said({ ...fromChild("[thread A (th-1)]\nDone."), origin: "user" })).toContain(
+      'class="crew-event-text">Done.',
+    );
+    expect(said(fromChild("[thread A (th-1)]\nDone."))).toContain('class="crew-event-name">A<');
+    expect(said({ ...fromChild(BATCH), origin: "user" })).toContain("user-message");
+  });
+
+  it("is not one of the owner's asks", () => {
+    expect(asksOf([line(1, "user"), line(2, "assistant"), { ...fromChild(BATCH), id: 3 }])).toEqual(
+      [0],
+    );
   });
 });
 
@@ -123,6 +191,58 @@ describe("worked", () => {
   it("leaves the running turn and plain answers unlabelled", () => {
     expect([...workedOf(turn, true).keys()]).toEqual([2]);
     expect(workedOf([line(1, "user"), line(2, "assistant")], false).size).toBe(0);
+  });
+
+  it("counts a report that joined a run as part of it, and one that woke it as a turn", () => {
+    const child = (id: number, at: number) => ({
+      ...line(id, "user", at),
+      origin: "child" as const,
+    });
+
+    expect([
+      ...workedOf(
+        [
+          line(1, "user", 0),
+          line(2, "tool"),
+          child(3, 60_000),
+          child(4, 70_000),
+          line(5, "tool"),
+          line(6, "assistant", 180_000),
+          child(7, 200_000),
+          line(8, "tool"),
+          line(9, "assistant", 260_000),
+        ],
+        false,
+      ),
+    ]).toEqual([
+      [5, { steps: 2, ms: 180_000 }],
+      [8, { steps: 1, ms: 60_000 }],
+    ]);
+  });
+
+  it("counts a report after a run that ended on a call as a turn", () => {
+    const tool = {
+      call: "a",
+      name: "report",
+      output: "",
+      running: false,
+      failed: false,
+      exit: undefined,
+      backend: undefined,
+    };
+
+    expect([
+      ...workedOf(
+        [
+          line(1, "user", 0),
+          { ...line(2, "tool"), tool },
+          { ...line(3, "user", 100_000), origin: "child" },
+          line(4, "tool"),
+          line(5, "assistant", 160_000),
+        ],
+        false,
+      ),
+    ]).toEqual([[4, { steps: 1, ms: 60_000 }]]);
   });
 
   it("reads as a duration, or as steps when the times are missing", () => {
