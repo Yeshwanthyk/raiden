@@ -1023,8 +1023,18 @@ describe("shared Boxes", () => {
 
     const alias = await madeBox("acme/alias-b", box.id);
 
-    expect((await patchBox(box.id, { projects: ["acme/alias-b"] })).status).toBe(409);
-    expect((await patchBox(alias.id, { projects: ["acme/alias-a"] })).status).toBe(409);
+    const refused = (repo: string) => ({
+      status: 409,
+      body: { error: `Box name "${box.id}" matches another Box's id in ${repo}.` },
+    });
+
+    expect(await patchBox(box.id, { projects: ["acme/alias-b"] })).toStrictEqual(
+      refused("acme/alias-b"),
+    );
+    expect(await patchBox(alias.id, { projects: ["acme/alias-a"] })).toStrictEqual(
+      refused("acme/alias-a"),
+    );
+    expect(await postBox("acme/alias-a", box.id)).toStrictEqual(refused("acme/alias-a"));
     expect(await home().boxByRef("acme/alias-b", box.id)).toMatchObject({ id: alias.id });
   });
 

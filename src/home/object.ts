@@ -187,11 +187,19 @@ const BOXES =
 
 const VISIBLE = "(repo = ? OR id IN (SELECT box_id FROM box_projects WHERE repo = ?))";
 
-const clashOf = (name: string, repo: string) =>
-  `A Box named "${name}" is already visible in ${repo}.`;
+const clashOf = (a: BoxRow, b: BoxRow, repo: string) => {
+  if (a.id === b.id) {
+    return undefined;
+  }
 
-const clashes = (a: BoxRow, b: BoxRow) =>
-  a.id !== b.id && (a.name === b.name || a.name === b.id || a.id === b.name);
+  if (a.name === b.name) {
+    return `A Box named "${a.name}" is already visible in ${repo}.`;
+  }
+
+  return a.name === b.id || a.id === b.name
+    ? `Box name "${a.name === b.id ? a.name : b.name}" matches another Box's id in ${repo}.`
+    : undefined;
+};
 
 const createBoxOf = Schema.decodeUnknownOption(Schema.fromJsonString(CreateBoxBody));
 
@@ -361,13 +369,21 @@ export class Home extends DurableObject<Env> {
     return found ?? null;
   }
 
-  createBox(input: CreateBoxBody) {
-    const existing = this.boxByRef(input.repo, input.name);
+  #clash(box: BoxRow, repos: ReadonlyArray<string>) {
+    for (const repo of repos) {
+      for (const other of this.boxesForRepo(repo)) {
+        const reason = clashOf(box, other, repo);
 
-    if (existing !== null) {
-      return { ok: false, reason: clashOf(input.name, input.repo) } as const;
+        if (reason !== undefined) {
+          return reason;
+        }
+      }
     }
 
+    return undefined;
+  }
+
+  createBox(input: CreateBoxBody) {
     const now = Date.now();
 
     const box = {
@@ -382,6 +398,12 @@ export class Home extends DurableObject<Env> {
       guide: input.guide?.trim() ?? "",
       projects: [],
     } satisfies BoxRow;
+
+    const clash = this.#clash(box, [input.repo]);
+
+    if (clash !== undefined) {
+      return { ok: false, reason: clash } as const;
+    }
 
     this.ctx.storage.sql.exec("INSERT OR IGNORE INTO projects (repo) VALUES (?)", input.repo);
     this.ctx.storage.sql.exec(
@@ -413,12 +435,10 @@ export class Home extends DurableObject<Env> {
         ? current.projects
         : [...new Set(input.projects)].filter((repo) => repo !== current.repo).toSorted();
 
-    const clash = projects.find((repo) =>
-      this.boxesForRepo(repo).some((other) => clashes(other, current)),
-    );
+    const clash = this.#clash(current, projects);
 
     if (clash !== undefined) {
-      return { ok: false, reason: clashOf(current.name, clash) } as const;
+      return { ok: false, reason: clash } as const;
     }
 
     const next = {
