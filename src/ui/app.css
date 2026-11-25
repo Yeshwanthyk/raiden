@@ -6592,17 +6592,6 @@ button.diff-line:active:not(:disabled) {
   background: var(--bg);
 }
 
-.board-form .board-channel-input {
-  flex: none;
-  width: 110px;
-}
-
-.board-form .board-title-input {
-  flex: 1;
-  width: auto;
-  min-width: 0;
-}
-
 .board-form-actions {
   display: flex;
   justify-content: flex-end;
@@ -6773,7 +6762,59 @@ button.diff-line:active:not(:disabled) {
   display: flex;
   flex-direction: column;
   gap: 4px;
+}
+
+.box-field > span {
   font-size: 12px;
+}
+
+.box-new-row > .box-field {
+  flex: none;
+  width: 96px;
+}
+
+.box-new-row > .box-field:first-child {
+  flex: 1;
+  width: auto;
+  min-width: 0;
+}
+
+.preview-stopped.box-stopped {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  align-content: safe center;
+  justify-items: center;
+  padding: 24px 16px;
+  text-align: center;
+}
+
+.box-stopped > .icon {
+  color: var(--muted);
+}
+
+.box-stopped p {
+  max-width: 44ch;
+  margin: 0;
+  text-wrap: balance;
+}
+
+.box-stopped .box-stopped-title {
+  font-weight: 500;
+}
+
+.box-stopped code {
+  max-width: 100%;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.box-stopped pre {
+  width: 100%;
+  max-width: 72ch;
+  max-height: 220px;
+  overflow-y: auto;
+  text-align: left;
 }
 
 .header.box-header {

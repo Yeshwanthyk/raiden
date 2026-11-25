@@ -116,36 +116,42 @@ export const BoxesPanel = ({ repo }: { repo: string }) => {
           void submit();
         }}
       >
-        <div className="board-form-row">
-          <input
-            className="board-title-input mono"
-            value={name}
-            aria-label="Box name"
-            placeholder="new box name (e.g. staging, board, db)"
-            onChange={(event) => setName(event.target.value)}
-          />
-          <input
-            className="board-channel-input mono tabular"
-            inputMode="numeric"
-            value={port}
-            aria-label="Port"
-            placeholder="5173"
-            onChange={(event) => setPort(event.target.value.replaceAll(/\D/gu, ""))}
-          />
+        <div className="board-form-row box-new-row">
+          <label className="box-field">
+            <span className="quiet">Name</span>
+            <input
+              value={name}
+              placeholder="board, staging, db"
+              onChange={(event) => setName(event.target.value)}
+            />
+          </label>
+          <label className="box-field">
+            <span className="quiet">Port</span>
+            <input
+              className="tabular"
+              inputMode="numeric"
+              value={port}
+              placeholder="5173"
+              onChange={(event) => setPort(event.target.value.replaceAll(/\D/gu, ""))}
+            />
+          </label>
         </div>
-        <input
-          value={description}
-          aria-label="Description"
-          placeholder="What this Box runs or stores (optional)"
-          onChange={(event) => setDescription(event.target.value)}
-        />
-        <input
-          className="mono"
-          value={command}
-          aria-label="Start command"
-          placeholder="Start command (optional, e.g. pnpm dev -- --host 0.0.0.0 --port 5173)"
-          onChange={(event) => setCommand(event.target.value)}
-        />
+        <label className="box-field">
+          <span className="quiet">Description</span>
+          <input
+            value={description}
+            placeholder="Optional"
+            onChange={(event) => setDescription(event.target.value)}
+          />
+        </label>
+        <label className="box-field">
+          <span className="quiet">Start command</span>
+          <input
+            value={command}
+            placeholder="pnpm dev --port 5173"
+            onChange={(event) => setCommand(event.target.value)}
+          />
+        </label>
         <div className="board-form-actions">
           <button
             type="submit"
@@ -686,69 +692,105 @@ export const BoxPage = ({ boxId }: { boxId: string }) => {
       {note === undefined ? null : <div className="notice box-banner">{note}</div>}
       {tab === "preview" ? (
         <div className="changes preview" data-device={device}>
-          <div className="preview-bar">
-            <span className="quiet mono box-command" title={activeServer?.command}>
-              {activeServer === undefined
-                ? `port ${port} (not running)`
-                : `:${activeServer.port} · ${activeServer.command}`}
-            </span>
-            {activeServer !== undefined ? (
-              <button
-                type="button"
-                className="icon-button pressable"
-                aria-label="Toggle logs"
-                aria-pressed={showLogs}
-                onClick={() => setShowLogs((open) => !open)}
-              >
-                <Icon name="terminal" size={13} />
-              </button>
-            ) : null}
-            <div className="preview-device">
-              <button
-                type="button"
-                className="icon-button pressable"
-                aria-label="Desktop preview"
-                aria-pressed={device === "desktop"}
-                onClick={() => setDevice("desktop")}
-              >
-                <Icon name="monitor" size={14} />
-              </button>
-              <button
-                type="button"
-                className="icon-button pressable"
-                aria-label="Phone preview"
-                aria-pressed={device === "phone"}
-                onClick={() => setDevice("phone")}
-              >
-                <Icon name="phone" size={14} />
-              </button>
-            </div>
-          </div>
-          {showLogs && activeServer !== undefined ? (
-            <div className="preview-logs">
-              <pre>
-                {activeServer.tail.length === 0 ? "(no output yet)" : activeServer.tail.join("\n")}
-              </pre>
-            </div>
-          ) : null}
           {previewUrl === undefined ? (
-            <div className="preview-stopped">
-              <div className="notice">
-                {command.trim() === ""
-                  ? "No start command configured yet. Set one in Config or ask any session to call box_serve."
-                  : `Box server is stopped. Press Start to run: ${command}`}
-              </div>
+            <div className="preview-stopped box-stopped">
+              <Icon name="box" size={20} />
+              <p className="box-stopped-title">
+                {activeServer?.state === "serving"
+                  ? "No preview link for the running server"
+                  : "Box server is stopped"}
+              </p>
+              {command.trim() === "" ? (
+                <>
+                  <p className="quiet">
+                    No start command yet. Set one in Config, or ask any session to call box_serve.
+                  </p>
+                  <button
+                    type="button"
+                    className="button pressable"
+                    onClick={() => setTab("config")}
+                  >
+                    Open Config
+                  </button>
+                </>
+              ) : (
+                <>
+                  <code className="quiet mono">{command}</code>
+                  <button
+                    type="button"
+                    className="button pressable"
+                    data-primary="true"
+                    disabled={busy}
+                    onClick={() => void start()}
+                  >
+                    {busy ? <Spinner size={12} /> : <Icon name="play" size={12} />}
+                    <span>{activeServer?.state === "serving" ? "Restart" : "Start"}</span>
+                  </button>
+                </>
+              )}
+              {activeServer === undefined || activeServer.tail.length === 0 ? null : (
+                <pre>{activeServer.tail.join("\n")}</pre>
+              )}
             </div>
           ) : (
-            <div className="preview-stage">
-              <iframe
-                key={previewUrl}
-                className="preview-frame"
-                src={previewUrl}
-                sandbox={SANDBOX}
-                title="Box preview"
-              />
-            </div>
+            <>
+              <div className="preview-bar">
+                <span className="quiet mono box-command" title={activeServer?.command}>
+                  {activeServer === undefined
+                    ? `port ${port}`
+                    : `:${activeServer.port} · ${activeServer.command}`}
+                </span>
+                {activeServer !== undefined ? (
+                  <button
+                    type="button"
+                    className="icon-button pressable"
+                    aria-label="Toggle logs"
+                    aria-pressed={showLogs}
+                    onClick={() => setShowLogs((open) => !open)}
+                  >
+                    <Icon name="terminal" size={13} />
+                  </button>
+                ) : null}
+                <div className="preview-device">
+                  <button
+                    type="button"
+                    className="icon-button pressable"
+                    aria-label="Desktop preview"
+                    aria-pressed={device === "desktop"}
+                    onClick={() => setDevice("desktop")}
+                  >
+                    <Icon name="monitor" size={14} />
+                  </button>
+                  <button
+                    type="button"
+                    className="icon-button pressable"
+                    aria-label="Phone preview"
+                    aria-pressed={device === "phone"}
+                    onClick={() => setDevice("phone")}
+                  >
+                    <Icon name="phone" size={14} />
+                  </button>
+                </div>
+              </div>
+              {showLogs && activeServer !== undefined ? (
+                <div className="preview-logs">
+                  <pre>
+                    {activeServer.tail.length === 0
+                      ? "(no output yet)"
+                      : activeServer.tail.join("\n")}
+                  </pre>
+                </div>
+              ) : null}
+              <div className="preview-stage">
+                <iframe
+                  key={previewUrl}
+                  className="preview-frame"
+                  src={previewUrl}
+                  sandbox={SANDBOX}
+                  title="Box preview"
+                />
+              </div>
+            </>
           )}
         </div>
       ) : null}
