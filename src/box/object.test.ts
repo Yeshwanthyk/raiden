@@ -759,7 +759,7 @@ describe("Box idle stop", () => {
 describe("a stopped Box port", () => {
   const SAVED = { command: "npx vite --port 5173", port: 5173 };
 
-  it("answers 503 to anything but a navigation, sets no alarm, and starts nothing", async () => {
+  it("answers 503 to anything but a top-level navigation, sets no alarm, and starts nothing", async () => {
     const created = await createBox("acme/stopped-plain", "plain", SAVED);
 
     const stub = env.Box.getByName(created.id);
@@ -778,11 +778,14 @@ describe("a stopped Box port", () => {
         visit(`${at.origin}/`, at.cookie, { ...NAVIGATE, method: "POST", body: "{}" }),
         visit(`${at.origin}/`, at.cookie, { ...NAVIGATE, method: "HEAD" }),
         visit(`${at.origin}/`, at.cookie, {
+          headers: { "Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "iframe" },
+        }),
+        visit(`${at.origin}/`, at.cookie, {
           headers: { Upgrade: "websocket", "Sec-Fetch-Mode": "websocket" },
         }),
       ]);
 
-      expect(answers.map(({ status }) => status)).toStrictEqual([503, 503, 503, 503, 503, 503]);
+      expect(answers.map(({ status }) => status)).toStrictEqual(answers.map(() => 503));
       expect(new Set(answers.map(({ body }) => body))).toStrictEqual(new Set([STOPPED, ""]));
       expect(await alarmOf(stub)).toBeNull();
       expect(await stub.status()).toMatchObject({ running: false, servers: [] });
@@ -804,9 +807,6 @@ describe("a stopped Box port", () => {
       const answers = await Promise.all([
         visit(`${at.origin}/`, at.cookie, NAVIGATE),
         visit(`${at.origin}/deep/page`, at.cookie, NAVIGATE),
-        visit(`${at.origin}/`, at.cookie, {
-          headers: { "Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "iframe" },
-        }),
       ]);
 
       for (const answer of answers) {

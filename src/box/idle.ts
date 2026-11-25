@@ -34,6 +34,7 @@ export const losesFiles = (retryCount: number) => retryCount >= PULL_RETRIES;
 export const navigates = (request: Request) =>
   request.method === "GET" &&
   request.headers.get("Sec-Fetch-Mode") === "navigate" &&
+  request.headers.get("Sec-Fetch-Dest") === "document" &&
   request.headers.get("Upgrade") === null;
 
 export const shared = async <K, A>(

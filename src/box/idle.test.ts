@@ -6,6 +6,8 @@ import { arm, comeBack, IDLE_MS, losesFiles, navigates, PULL_RETRIES, shared } f
 
 const NOW = 1_800_000_000_000;
 
+const TOP = { "Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "document" };
+
 const ask = (method: string, headers: Readonly<Record<string, string>>) =>
   new Request("https://preview.raiden.test/", { method, headers });
 
@@ -61,19 +63,19 @@ describe("Box idle alarm", () => {
 });
 
 describe("Box restart on open", () => {
-  it("is asked for only by a GET that navigates", () => {
-    expect(navigates(ask("GET", { "Sec-Fetch-Mode": "navigate" }))).toBe(true);
-    expect(navigates(ask("POST", { "Sec-Fetch-Mode": "navigate" }))).toBe(false);
-    expect(navigates(ask("HEAD", { "Sec-Fetch-Mode": "navigate" }))).toBe(false);
+  it("is asked for only by a GET that navigates the top page", () => {
+    expect(navigates(ask("GET", TOP))).toBe(true);
+    expect(navigates(ask("POST", TOP))).toBe(false);
+    expect(navigates(ask("HEAD", TOP))).toBe(false);
+    expect(navigates(ask("GET", { "Sec-Fetch-Mode": "navigate" }))).toBe(false);
+    expect(navigates(ask("GET", { ...TOP, "Sec-Fetch-Dest": "iframe" }))).toBe(false);
     expect(navigates(ask("GET", {}))).toBe(false);
     expect(navigates(ask("GET", { "Sec-Fetch-Mode": "cors" }))).toBe(false);
     expect(navigates(ask("GET", { "Sec-Fetch-Mode": "no-cors" }))).toBe(false);
     expect(
       navigates(ask("GET", { "Sec-Fetch-Mode": "websocket", "Sec-Fetch-Dest": "document" })),
     ).toBe(false);
-    expect(navigates(ask("GET", { "Sec-Fetch-Mode": "navigate", Upgrade: "websocket" }))).toBe(
-      false,
-    );
+    expect(navigates(ask("GET", { ...TOP, Upgrade: "websocket" }))).toBe(false);
   });
 
   it("runs one start per port for everyone who asks while it runs, then starts afresh", async () => {
