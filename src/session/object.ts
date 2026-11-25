@@ -2,7 +2,7 @@ import { DurableObject } from "cloudflare:workers";
 import { ContainerBackend, withWorkspaceContainer } from "@cloudflare/computer/backends/container";
 import { WorkerShellBackend } from "@cloudflare/computer/backends/worker-shell";
 import { createModels } from "@earendil-works/pi-ai/models";
-import { createRegistry, Harness, InboxDoc, LiveDoc } from "@earendil-works/pi-durable";
+import { createRegistry, Harness, InboxDoc, LiveDoc, UserEntry } from "@earendil-works/pi-durable";
 import { createCloudflarePhotonImages } from "@earendil-works/pi-durable/images/cloudflare";
 import type {
   ConversationWatch,
@@ -37,6 +37,7 @@ import {
   CHILD_REPORT,
   fromOwner,
   PARENT_TAG,
+  queuedAmong,
   saidIn,
   SHIP_TAG,
   transcript,
@@ -71,6 +72,7 @@ import type {
   SandboxStatus,
   SessionDebug,
   Snapshot,
+  Stopped,
 } from "../protocol/session.ts";
 import type { Down, ExecFrame } from "../runner/contract.ts";
 import { decide, fold, held, owed, publish, reconcile, view } from "./fold.ts";
@@ -3215,12 +3217,89 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
       this.#publish();
     }
 
+    const back = await this.#handBack();
+
     await this.#harness
       .session()
       .abort()
       .catch(() => undefined);
+    await this.#placeKept();
 
-    return Response.json({ ok: true });
+    return Response.json({
+      ok: true,
+      back: back.map(({ text, files }) => ({ text, files })),
+    } satisfies Stopped);
+  }
+
+  async #handBack() {
+    const conversation = await this.#harness.conversation(ROOT_SESSION);
+
+    return conversation.commit(async (tx) => {
+      const { items } = await tx.doc(InboxDoc, conversation.id);
+
+      const keys = new Map<number, string | undefined>();
+
+      for (const { id } of items) {
+        keys.set(id, (await tx.submission(id))?.requestId);
+      }
+
+      const back = queuedAmong(
+        items.filter(
+          (item) =>
+            item.mode !== "write" && item.entry === undefined && ownersItem(keys.get(item.id)),
+        ),
+      );
+
+      const ids = items.flatMap(({ id }) => (back.some((each) => each.id === id) ? [id] : []));
+
+      for (const item of items) {
+        if (item.mode !== "write" && keys.get(item.id)?.startsWith(REPORT) === true) {
+          item.onAbort = "keep";
+        }
+      }
+
+      for (const id of ids) {
+        tx.settleSubmission(id, { status: "unanswered", reason: "aborted" });
+        items.splice(
+          items.findIndex((item) => item.id === id),
+          1,
+        );
+      }
+
+      return back;
+    }, BACKGROUND_CONTEXT);
+  }
+
+  async #placeKept() {
+    const conversation = await this.#harness.conversation(ROOT_SESSION);
+
+    return conversation.commit(async (tx) => {
+      const live = await tx.doc(LiveDoc, conversation.id);
+
+      const { items } = await tx.doc(InboxDoc, conversation.id);
+
+      if (live.run !== undefined) {
+        return;
+      }
+
+      const kept = items.flatMap((item) =>
+        item.mode !== "write" && item.onAbort === "keep" ? [item] : [],
+      );
+
+      for (const { id, entry, content } of kept) {
+        const placed = await tx.appendEntry(conversation.id, {
+          kind: entry?.kind ?? UserEntry.kind,
+          model: [{ role: "user", content, timestamp: Date.now() }],
+        });
+
+        tx.placeSubmission(id, placed.id);
+        tx.settleSubmission(id, { status: "unanswered", reason: "aborted" });
+        items.splice(
+          items.findIndex((item) => item.id === id),
+          1,
+        );
+      }
+    }, BACKGROUND_CONTEXT);
   }
 
   async #queue(request: Request) {

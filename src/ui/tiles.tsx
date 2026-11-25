@@ -146,6 +146,11 @@ export const useAttachments = (endpoint: Endpoint) => {
 
   const files = held.flatMap((each) => (each.file === undefined ? [] : [each.file]));
 
+  const over =
+    held.length > MAX_FILES
+      ? `A message takes at most ${MAX_FILES} files. Remove ${held.length - MAX_FILES} to send.`
+      : undefined;
+
   return {
     held,
     add,
@@ -153,8 +158,8 @@ export const useAttachments = (endpoint: Endpoint) => {
     remove,
     clear: () => setHeld([]),
     files,
-    failure: held.find((each) => each.failed !== undefined)?.failed,
-    ready: held.every((each) => each.file !== undefined),
+    failure: held.find((each) => each.failed !== undefined)?.failed ?? over,
+    ready: over === undefined && held.every((each) => each.file !== undefined),
   };
 };
 

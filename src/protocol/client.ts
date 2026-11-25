@@ -38,6 +38,7 @@ import {
   Receipt,
   SandboxStatus,
   SessionDebug,
+  Stopped,
   Uploaded,
 } from "./session.ts";
 import type { AttachRequest, PrAction, QueueChange } from "./session.ts";
@@ -116,6 +117,8 @@ const preferencesOf = Schema.decodeUnknownOption(Schema.fromJsonString(Preferenc
 const okOf = Schema.decodeUnknownOption(
   Schema.fromJsonString(Schema.Struct({ ok: Schema.Boolean })),
 );
+
+const stoppedOf = Schema.decodeUnknownOption(Schema.fromJsonString(Stopped));
 
 export const decodeFrame = Schema.decodeUnknownOption(Schema.fromJsonString(LiveFrame));
 
@@ -234,8 +237,8 @@ export const rerun = (endpoint: Endpoint, key: string) =>
 export const interrupt = async (endpoint: Endpoint) =>
   answered(
     await call(endpoint, sessionUrl(endpoint, "interrupt"), "POST", "{}"),
-    okOf,
-    "Interrupt",
+    stoppedOf,
+    "Stop",
   );
 
 export const changeQueue = async (endpoint: Endpoint, change: QueueChange) =>

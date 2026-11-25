@@ -3741,6 +3741,34 @@ button.diff-line:active:not(:disabled) {
   color: var(--quiet);
 }
 
+.send-button[data-mode="stop"] {
+  background: var(--raised);
+  color: var(--ink);
+}
+
+.turn-stopped {
+  margin: 4px 0 0;
+  font-size: 13px;
+  color: var(--quiet);
+}
+
+.send-ring {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  animation: spin 1.1s linear infinite;
+  pointer-events: none;
+}
+
+.send-ring circle {
+  fill: none;
+  stroke: var(--ink);
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-dasharray: 26 80;
+}
+
 @media (hover: hover) and (pointer: fine) {
   .send-button:hover:not(:disabled) {
     opacity: 0.86;

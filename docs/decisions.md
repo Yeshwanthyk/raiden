@@ -144,4 +144,9 @@ Settled choices. Code that disagrees is wrong; change this file first to change 
   - A steer goes in after the current step, the rest one at a time when the turn ends, both pi's own boundaries. A message moves only among messages of its own kind, because pi picks by kind first.
   - The owner changes only their own messages (`ownersItem` in `src/session/queue.ts`, which also counts an MCP message). A Captain's message and a Thread's report are listed with no actions, so a report cannot be dropped.
   - Edit takes the message out of the queue and puts its text and files back in the composer. When the answer is lost the text comes back anyway, so it can be in both places and is never in neither.
-  - Not built: Stop (pi's abort also withdraws what is queued) and a steer that cuts a running tool short.
+  - Stop ends the turn and gives the owner's queued messages back to the composer; nothing starts by itself. pi's abort withdraws everything queued, so `POST /interrupt` first takes the owner's messages out in one commit and returns them (`back`), then aborts. When the answer is lost the browser puts back the messages it was showing, so one can be in both places and is never in neither.
+    - A queued Thread report is marked `onAbort: "keep"` in that same commit. After the abort it is placed in the chat without a run, because a kept item would otherwise leave the chat saying "Working". If the object dies in between, the next message or the next Stop places it.
+    - A queued Captain message is withdrawn and the Captain is told it was not read, as before.
+    - An abort with no detail is "Stopped", not a failed turn: `failure` is unset and the chat shows no error.
+    - Known limits. A message sent from a second device between that commit and the abort is withdrawn by pi. A composer holds its draft in memory, so a reload after Stop loses what came back, like any draft. More than four files can come back; Send waits until the extra ones are removed.
+  - Not built: a steer that cuts a running tool short.

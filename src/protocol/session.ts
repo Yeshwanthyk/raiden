@@ -251,6 +251,24 @@ export type PrAction = typeof PrAction.Type;
 
 const Item = Schema.Int.check(Schema.isGreaterThan(0));
 
+export const HandedBack = Schema.Struct({
+  text: Schema.String,
+  files: Schema.Array(
+    Schema.Struct({
+      kind: Schema.Literals(["image", "screenshot", "video"]),
+      file: FileId,
+      type: Schema.String,
+      name: Schema.String,
+    }),
+  ),
+});
+
+export type HandedBack = typeof HandedBack.Type;
+
+export const Stopped = Schema.Struct({ ok: Schema.Boolean, back: Schema.Array(HandedBack) });
+
+export type Stopped = typeof Stopped.Type;
+
 export const QueueChange = Schema.Union([
   Schema.Struct({
     action: Schema.Literal("mode"),
