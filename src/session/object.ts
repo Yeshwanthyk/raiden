@@ -147,7 +147,7 @@ import {
   wordsOf,
 } from "./ship.ts";
 import type { Act, ShipHost, Told, Turn, Words } from "./ship.ts";
-import { brief, DESCRIBE, ownersOwn, REPORT, SPAWN, spokenByOwner } from "./words.ts";
+import { BOX_EVENT, brief, DESCRIBE, ownersOwn, REPORT, SPAWN, spokenByOwner } from "./words.ts";
 import type { Said } from "./words.ts";
 import { createWorkspaceTools, openWorkspace, UNSYNCED } from "./workspace.ts";
 import { runnerBox } from "./runner.ts";
@@ -3384,7 +3384,9 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
       const ids = items.flatMap(({ id }) => (back.some((each) => each.id === id) ? [id] : []));
 
       for (const item of items) {
-        if (item.mode !== "write" && keys.get(item.id)?.startsWith(REPORT) === true) {
+        const key = keys.get(item.id) ?? "";
+
+        if (item.mode !== "write" && [REPORT, BOX_EVENT].some((prefix) => key.startsWith(prefix))) {
           item.onAbort = "keep";
         }
       }

@@ -200,6 +200,7 @@ const look = async (session: string) => {
 
   return {
     busy: model?.busy ?? true,
+    queued: model?.queued.length ?? 0,
     answers: lines.filter(({ role }) => role === "assistant").length,
     users: lines
       .filter(({ role }) => role === "user")
@@ -304,6 +305,31 @@ describe("a session that follows a Box", () => {
     expect((await settled("wake-busy", ["hold wake-busy-1\nWork", [line("later")]])).answers).toBe(
       2,
     );
+  });
+
+  it("stays in the chat, without a turn, when the owner stops the turn it waited for", async () => {
+    const { box } = await pair("wake-stop");
+
+    await say("wake-stop", "hold wake-stop-1\nWork");
+    await vi.waitFor(async () => {
+      expect(await look("wake-stop")).toMatchObject({ busy: true, answers: 0 });
+    }, WAIT);
+    await add(box, "later");
+    await handed(box);
+    await vi.waitFor(async () => {
+      expect((await look("wake-stop")).queued).toBe(1);
+    }, WAIT);
+
+    const stop = await SELF.fetch(`${ORIGIN}/api/sessions/wake-stop/interrupt`, { method: "POST" });
+
+    expect(await stop.json()).toStrictEqual({ ok: true, back: [] });
+
+    const { answers } = await settled("wake-stop", ["hold wake-stop-1\nWork", [line("later")]]);
+
+    expect(answers).toBe(0);
+    await runInDurableObject(env.Session.getByName("wake-stop"), async () => {
+      await fetch("https://model.raiden.test/release/wake-stop-1", { method: "POST" });
+    });
   });
 
   it(`wakes at most ${WAKES_AN_HOUR} times an hour, and reads the rest with the owner's next turn`, async () => {
