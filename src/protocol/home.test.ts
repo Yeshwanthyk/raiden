@@ -1,6 +1,6 @@
 import { Schema } from "effect";
 import { describe, expect, it } from "vitest";
-import { Repo } from "./home.ts";
+import { Repo } from "./repo.ts";
 
 const decodes = Schema.is(Repo);
 

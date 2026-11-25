@@ -1,5 +1,5 @@
 import { Option, Schema } from "effect";
-import { Repo } from "../protocol/home.ts";
+import { Repo } from "../protocol/repo.ts";
 
 const PER_PAGE = 100;
 

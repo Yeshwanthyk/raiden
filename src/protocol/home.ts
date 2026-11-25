@@ -2,14 +2,11 @@ import { Schema } from "effect";
 import { ModelChoice, offered } from "../providers/contract.ts";
 import { Ui } from "../session/state.ts";
 import { BoxRow } from "./box.ts";
+import { Repo } from "./repo.ts";
 import { SubmitBody } from "./session.ts";
 import { RunnerName } from "../runner/contract.ts";
 
 export const SessionId = Schema.String.check(Schema.isPattern(/^[A-Za-z0-9_-]{1,64}$/u));
-
-export const Repo = Schema.String.check(
-  Schema.isPattern(/^(?!\.+\/)[A-Za-z0-9_.-]{1,100}\/(?!\.+$)[A-Za-z0-9_.-]{1,100}$/u),
-);
 
 export const SessionKind = Schema.Literals(["session", "captain", "subagent"]);
 

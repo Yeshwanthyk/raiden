@@ -64,7 +64,7 @@ export const foldBoxes = (boxes: Boxes, frame: ListFrame) =>
 
 export const boxesFor = (boxes: Boxes, repo: string) =>
   [...boxes.values()]
-    .filter((box) => box.repo === repo)
+    .filter((box) => box.repo === repo || box.projects.includes(repo))
     .toSorted((a, b) => a.name.localeCompare(b.name));
 
 export const firstLine = (text: string) =>

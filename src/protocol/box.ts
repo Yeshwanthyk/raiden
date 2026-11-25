@@ -1,9 +1,14 @@
-import { Schema } from "effect";
+import { Effect, Schema } from "effect";
+import { Repo } from "./repo.ts";
 import { Server } from "./session.ts";
 
 export const BoxId = Schema.String.check(Schema.isPattern(/^box_[A-Za-z0-9_-]{1,56}$/u));
 
 export const BoxName = Schema.String.check(Schema.isPattern(/^[a-z0-9][a-z0-9_-]{0,47}$/u));
+
+export const BOX_GUIDE_CHARS = 2000;
+
+export const BoxGuide = Schema.String.check(Schema.isMaxLength(BOX_GUIDE_CHARS));
 
 export const BoxRow = Schema.Struct({
   id: BoxId,
@@ -14,14 +19,14 @@ export const BoxRow = Schema.Struct({
   command: Schema.String,
   port: Schema.Number,
   updated: Schema.Number,
+  guide: BoxGuide.pipe(Schema.withDecodingDefaultKey(Effect.succeed(""))),
+  projects: Schema.Array(Repo).pipe(Schema.withDecodingDefaultKey(Effect.succeed([]))),
 });
 
 export type BoxRow = typeof BoxRow.Type;
 
 export const CreateBoxBody = Schema.Struct({
-  repo: Schema.String.check(
-    Schema.isPattern(/^(?!\.+\/)[A-Za-z0-9_.-]{1,100}\/(?!\.+$)[A-Za-z0-9_.-]{1,100}$/u),
-  ),
+  repo: Repo,
   name: BoxName,
   description: Schema.optional(Schema.String.check(Schema.isMaxLength(240))),
   setup: Schema.optional(Schema.String.check(Schema.isMaxLength(500))),
@@ -29,6 +34,7 @@ export const CreateBoxBody = Schema.Struct({
   port: Schema.optional(
     Schema.Number.check(Schema.isInt(), Schema.isBetween({ minimum: 1024, maximum: 65_535 })),
   ),
+  guide: Schema.optional(BoxGuide),
 });
 
 export type CreateBoxBody = typeof CreateBoxBody.Type;
@@ -40,6 +46,8 @@ export const UpdateBoxBody = Schema.Struct({
   port: Schema.optional(
     Schema.Number.check(Schema.isInt(), Schema.isBetween({ minimum: 1024, maximum: 65_535 })),
   ),
+  guide: Schema.optional(BoxGuide),
+  projects: Schema.optional(Schema.Array(Repo)),
 });
 
 export type UpdateBoxBody = typeof UpdateBoxBody.Type;
