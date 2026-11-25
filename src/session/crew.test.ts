@@ -338,11 +338,9 @@ describe("the owner's words for a child", () => {
 const reports = async (session: string) =>
   runInDurableObject(env.Session.getByName(session), (_, state) =>
     state.storage.sql
-      .exec(
-        "SELECT op FROM events WHERE kind = 'submitted' AND op LIKE 'subagent-report:%' ORDER BY seq",
-      )
+      .exec("SELECT id FROM reports ORDER BY seq")
       .toArray()
-      .map((row) => String(row.op).split(":").at(-1)),
+      .map((row) => String(row.id)),
   );
 
 describe("a message to a working child", () => {
@@ -353,21 +351,24 @@ describe("a message to a working child", () => {
     const child = env.Session.getByName("steer-child");
 
     await Promise.all([
-      child.deliver("first", "first"),
-      child.deliver("queued one", "queued-one", "queue"),
-      child.deliver("queued two", "queued-two", "queue"),
-      child.deliver("steered", "steered"),
+      child.deliver("first", "send:first"),
+      child.deliver("queued one", "send:queued-one", "queue"),
+      child.deliver("queued two", "send:queued-two", "queue"),
+      child.deliver("steered", "send:steered"),
     ]);
     await settled("steer-child", 1);
-    await child.deliver("next", "next", "queue");
+    await child.deliver("next", "send:next", "queue");
 
     const users = await settled("steer-child", 3);
 
     expect(users.map((line) => line.text)).toStrictEqual(["first", "queued one", "steered"]);
     await vi.waitFor(async () => {
-      expect(await reports("steer-a")).toContain("steered");
+      expect(await reports("steer-child")).toStrictEqual([
+        expect.stringMatching(/^steer-child:end:run-\d+$/u),
+        expect.stringMatching(/^steer-child:end:run-\d+$/u),
+      ]);
     });
-    expect(await reports("steer-a")).toStrictEqual(["first", "steered"]);
+    expect(new Set(await reports("steer-child")).size).toBe(2);
   });
 });
 

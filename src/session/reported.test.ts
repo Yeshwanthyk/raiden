@@ -1,0 +1,388 @@
+import { evictDurableObject, runInDurableObject, SELF } from "cloudflare:test";
+import { env } from "cloudflare:workers";
+import { Option } from "effect";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { OWNER } from "../home/object.ts";
+import { decodeFrame } from "../protocol/client.ts";
+import { transcript } from "../protocol/conversation.ts";
+import { LiveFrame } from "../protocol/session.ts";
+import { Event, Ui } from "./state.ts";
+
+const ORIGIN = "https://raiden.test";
+
+const REPO = "acme/seeded";
+
+const HEAD = "0".repeat(40);
+
+const CLONED = Event.cases.cloned.make({ head: HEAD, defaultBranch: "main" });
+
+const WAIT = { timeout: 8000 };
+
+const record = async (session: string, events: ReadonlyArray<Event>) => {
+  await runInDurableObject(env.Session.getByName(session), (_, state) => {
+    for (const event of events) {
+      state.storage.sql.exec(
+        "INSERT INTO events (at, src, kind, op, data) VALUES (?, 'seed', ?, NULL, ?)",
+        Date.now(),
+        event._tag,
+        JSON.stringify(event),
+      );
+    }
+  });
+};
+
+const pick = async (session: string) => {
+  const chosen = await SELF.fetch(`${ORIGIN}/api/sessions/${session}/model`, {
+    method: "PUT",
+    body: JSON.stringify({ provider: "anthropic", model: "claude-haiku-4-5" }),
+  });
+
+  expect(chosen.status).toBe(200);
+  await chosen.text();
+};
+
+const birth = (session: string) => [
+  Event.cases.created.make({
+    repo: REPO,
+    branch: `raiden/${session}`,
+    key: "seed",
+    prompt: undefined,
+  }),
+  CLONED,
+];
+
+const seed = async (session: string, parent: string | null, ready = true) => {
+  await record(session, ready ? birth(session) : []);
+  await runInDurableObject(env.Session.getByName(session), (_, state) => {
+    if (parent !== null) {
+      state.storage.sql.exec(
+        "INSERT INTO meta (slot, parent, kind) VALUES (0, ?, 'session')",
+        parent,
+      );
+    }
+  });
+  await runInDurableObject(env.Home.getByName(OWNER), (_, state) => {
+    state.storage.sql.exec(
+      "INSERT INTO sessions (id, repo, prompt, title, rev, ui, updated, parent, kind) VALUES (?, ?, 'Seeded', ?, 0, ?, 0, ?, ?)",
+      session,
+      REPO,
+      `Title ${session}`,
+      JSON.stringify(Ui.cases.new.make({})),
+      parent,
+      parent === null ? "captain" : "session",
+    );
+  });
+  await evictDurableObject(env.Session.getByName(session));
+  await pick(session);
+};
+
+const family = async (name: string) => {
+  const parent = `${name}-parent`;
+
+  const child = `${name}-child`;
+
+  await seed(parent, null);
+  await seed(child, parent);
+
+  return { parent, child };
+};
+
+const look = async (session: string) => {
+  const response = await SELF.fetch(`${ORIGIN}/api/sessions/${session}/live`, {
+    headers: { Upgrade: "websocket" },
+  });
+
+  const socket = response.webSocket;
+
+  if (!socket) {
+    throw new Error("The Session answered without a WebSocket.");
+  }
+
+  const first = new Promise<string>((resolve) => {
+    socket.addEventListener("message", (event) => resolve(String(event.data)), { once: true });
+  });
+
+  socket.accept();
+
+  const frame = Option.getOrThrow(decodeFrame(await first));
+
+  socket.close();
+
+  const model = LiveFrame.guards.snapshot(frame)
+    ? Option.getOrUndefined(transcript(frame.view))
+    : undefined;
+
+  return {
+    busy: model?.busy ?? true,
+    users: (model?.lines ?? []).filter((line) => line.role === "user"),
+  };
+};
+
+const settled = async (session: string, users: number) =>
+  vi.waitFor(async () => {
+    const now = await look(session);
+
+    expect({ busy: now.busy, users: now.users.length }).toStrictEqual({ busy: false, users });
+
+    return now.users;
+  }, WAIT);
+
+const REPORT = /^\[Report from thread "[^"]+" · \S+ · (?<state>[^\]]+)\]$/u;
+
+const told = async (session: string, messages: number) =>
+  (await settled(session, messages)).map(({ text, origin }) => {
+    expect(origin).toBe("child");
+
+    return text.split("\n").flatMap((line) => {
+      const state = REPORT.exec(line)?.groups?.["state"];
+
+      return state === undefined ? [] : [state];
+    });
+  });
+
+const bodies = async (session: string, messages: number) =>
+  (await settled(session, messages)).map((line) => line.text);
+
+const send = async (
+  child: string,
+  key: string,
+  text: string,
+  delivery: "steer" | "queue" = "steer",
+) => {
+  const sent = await env.Session.getByName(child).deliver(text, `send:${key}`, delivery);
+
+  expect(sent).toMatchObject({ ok: true });
+};
+
+const working = async (session: string, users: number) =>
+  vi.waitFor(async () => {
+    const now = await look(session);
+
+    expect({ busy: now.busy, users: now.users.length }).toStrictEqual({ busy: true, users });
+  }, WAIT);
+
+const release = async (id: string) => {
+  await runInDurableObject(env.Session.getByName("release"), async () => {
+    await fetch(`https://model.raiden.test/release/${id}`, { method: "POST" });
+  });
+};
+
+const quiet = async (session: string) =>
+  vi.waitFor(async () => {
+    const left = await runInDurableObject(env.Session.getByName(session), (_, state) =>
+      state.storage.sql.exec("SELECT count(*) AS n FROM reports WHERE acked = 0").one(),
+    );
+
+    expect(left.n).toBe(0);
+  }, WAIT);
+
+const done = (summary: string, file?: string) =>
+  JSON.stringify({
+    status: "done",
+    summary,
+    proof: [
+      file === undefined
+        ? { what: "npm test", result: "passed" }
+        : { what: "a picture", result: "passed", file },
+    ],
+  });
+
+beforeEach(async () => {
+  await runInDurableObject(env.Home.getByName(OWNER), (_, state) => {
+    state.storage.sql.exec(
+      "INSERT OR REPLACE INTO vault_keys (vendor, value, updated) VALUES ('anthropic', 'sk-ant-api-scripted', 0)",
+    );
+  });
+});
+
+describe("each run's answer reaches the parent once", () => {
+  it("reports the answer of a run that ends normally, and its queued successor's", async () => {
+    const { parent, child } = await family("queued");
+
+    await send(child, "1", "hold queued-1\nfirst");
+    await working(child, 1);
+    await send(child, "2", "second", "queue");
+    await release("queued-1");
+
+    const texts = (await bodies(parent, 2)).join("\n");
+
+    expect(texts.match(/Answer: first/gu)).toHaveLength(1);
+    expect(texts.match(/Answer: second/gu)).toHaveLength(1);
+    expect(await told(parent, 2)).toStrictEqual([
+      ["ended without a report"],
+      ["ended without a report"],
+    ]);
+  });
+
+  it("reports two messages that joined one run once", async () => {
+    const { parent, child } = await family("joined");
+
+    await send(child, "1", 'hold joined-1\ncall read {"path":"nothing"}');
+    await working(child, 1);
+    await send(child, "2", "second");
+    await release("joined-1");
+    await settled(child, 2);
+    await quiet(child);
+
+    expect(await bodies(parent, 1)).toStrictEqual([expect.stringContaining("Answer: second")]);
+  });
+
+  it("reports a run that fails once, and an owner's own turn never", async () => {
+    const { parent, child } = await family("failing");
+
+    await send(child, "1", "fail");
+
+    expect(await bodies(parent, 1)).toStrictEqual([expect.stringContaining("The model said no.")]);
+
+    const asked = await SELF.fetch(`${ORIGIN}/api/sessions/${child}/messages`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "idempotency-key": "owner-1" },
+      body: JSON.stringify({ text: "hello" }),
+    });
+
+    expect(asked.status).toBe(202);
+    await settled(child, 2);
+    await quiet(child);
+    await settled(parent, 1);
+  });
+
+  it("reports after the child is evicted before its parent could take it", async () => {
+    await seed("evicted-parent", null, false);
+    await seed("evicted-child", "evicted-parent");
+    await send("evicted-child", "1", "first");
+    await settled("evicted-child", 1);
+    await send("evicted-child", "2", "second");
+    await settled("evicted-child", 2);
+    await send("evicted-child", "3", "third");
+    await settled("evicted-child", 3);
+    await evictDurableObject(env.Session.getByName("evicted-child"));
+    await record("evicted-parent", birth("evicted-parent"));
+    await evictDurableObject(env.Session.getByName("evicted-parent"));
+    await look("evicted-child");
+    await quiet("evicted-child");
+
+    const { users } = await look("evicted-parent");
+
+    const answers = users.flatMap(({ text }) => text.match(/^Answer: .+$/gmu) ?? []);
+
+    expect(answers).toStrictEqual(["Answer: first", "Answer: second", "Answer: third"]);
+    expect(users.length).toBeLessThan(3);
+  });
+
+  it("sends a report that was filed and not yet scheduled when the child died", async () => {
+    const { parent, child } = await family("unscheduled");
+
+    await runInDurableObject(env.Session.getByName(child), (_, state) => {
+      state.storage.sql.exec(
+        "INSERT INTO reports (id, data) VALUES ('filed', ?)",
+        JSON.stringify({ status: "ended", text: "It is in." }),
+      );
+    });
+    await evictDurableObject(env.Session.getByName(child));
+    await look(child);
+    expect((await told(parent, 1)).flat()).toStrictEqual(["ended without a report"]);
+    await quiet(child);
+  });
+
+  it("takes a batch handed over twice as one message", async () => {
+    const { parent, child } = await family("twice");
+
+    const hand = async () =>
+      env.Session.getByName(parent).childReports(
+        child,
+        1,
+        [{ status: "ended", text: "It is in." }],
+        [],
+      );
+
+    expect(await hand()).toStrictEqual({ settled: true });
+    await settled(parent, 1);
+    await evictDurableObject(env.Session.getByName(parent));
+
+    expect(await hand()).toStrictEqual({ settled: true });
+    await settled(parent, 1);
+    expect(
+      await env.Session.getByName(parent).childReports(
+        "stranger",
+        1,
+        [{ status: "ended", text: "x" }],
+        [],
+      ),
+    ).toStrictEqual({ settled: true });
+    await settled(parent, 1);
+  });
+});
+
+describe("a stated report", () => {
+  it("ends the turn and is the only report of it", async () => {
+    const { parent, child } = await family("stated");
+
+    await send(child, "1", `call report ${done("The list is in.")}`);
+
+    const [text] = await bodies(parent, 1);
+
+    expect(text).toBe(
+      `[Report from thread "Title ${child}" · ${child} · done]\nThe list is in.\nProof:\n- passed: npm test`,
+    );
+    await settled(child, 1);
+    await quiet(child);
+    await settled(parent, 1);
+  });
+
+  it("leaves a message that came in after the call with a report of its own", async () => {
+    const { parent, child } = await family("after");
+
+    await send(child, "1", `hold after-1\ncall report ${done("One.")}`);
+    await working(child, 1);
+    await send(child, "2", "second", "queue");
+    await release("after-1");
+
+    const states = (await told(parent, 2)).flat();
+
+    expect(states).toStrictEqual(["done", "ended without a report"]);
+  });
+
+  it("brings the proof's files to the parent and refuses one it does not have", async () => {
+    const { parent, child } = await family("proof");
+
+    const file = "a".repeat(32);
+
+    await env.FILES.put(`sessions/${child}/${file}`, "a video", {
+      httpMetadata: { contentType: "video/mp4" },
+      customMetadata: { name: "a.mp4" },
+    });
+    await send(child, "1", `call report ${done("Seen.", file)}`);
+
+    const [line] = await settled(parent, 1);
+
+    expect(line?.files.map((each) => each.file)).toStrictEqual([file]);
+    expect(await env.FILES.head(`sessions/${parent}/${file}`)).not.toBeNull();
+    await settled(child, 1);
+    await send(child, "2", `call report ${done("Unseen.", "b".repeat(32))}`);
+
+    expect((await told(parent, 2)).flat()).toStrictEqual(["done", "ended without a report"]);
+  });
+});
+
+describe("stopping a child", () => {
+  it("reports an owner's stop, and nothing when the parent stopped it", async () => {
+    const { parent, child } = await family("stopped");
+
+    await send(child, "1", "hold stopped-1\nfirst");
+    await working(child, 1);
+    await env.Session.getByName(child).cancelChild();
+    await settled(child, 1);
+    await send(child, "2", "hold stopped-2\nsecond");
+    await working(child, 2);
+
+    const stop = await SELF.fetch(`${ORIGIN}/api/sessions/${child}/interrupt`, { method: "POST" });
+
+    expect(stop.ok).toBe(true);
+    await release("stopped-1");
+    await release("stopped-2");
+
+    expect((await told(parent, 1)).flat()).toStrictEqual(["stopped by the owner"]);
+    await quiet(child);
+    await settled(parent, 1);
+  });
+});

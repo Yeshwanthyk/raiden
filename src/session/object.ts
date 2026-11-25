@@ -2,7 +2,7 @@ import { DurableObject } from "cloudflare:workers";
 import { ContainerBackend, withWorkspaceContainer } from "@cloudflare/computer/backends/container";
 import { WorkerShellBackend } from "@cloudflare/computer/backends/worker-shell";
 import { createModels } from "@earendil-works/pi-ai/models";
-import { createRegistry, Harness } from "@earendil-works/pi-durable";
+import { createRegistry, Harness, LiveDoc } from "@earendil-works/pi-durable";
 import { createCloudflarePhotonImages } from "@earendil-works/pi-durable/images/cloudflare";
 import type {
   ConversationWatch,
@@ -33,7 +33,14 @@ import { branchOf, wordsDigest } from "../github/proxy.ts";
 import type { Answered } from "../github/pull.ts";
 import { OWNER } from "../home/object.ts";
 import { sha256 } from "../home/runners.ts";
-import { fromOwner, PARENT_TAG, saidIn, SHIP_TAG, transcript } from "../protocol/conversation.ts";
+import {
+  CHILD_REPORT,
+  fromOwner,
+  PARENT_TAG,
+  saidIn,
+  SHIP_TAG,
+  transcript,
+} from "../protocol/conversation.ts";
 import type { Transcript } from "../protocol/conversation.ts";
 import { SessionKind } from "../protocol/home.ts";
 import {
@@ -92,6 +99,16 @@ import { callText, during, filesIn, narrow, newest, page } from "./read.ts";
 import { ChildDiff, createSubagentTools, kindOf, nounOf } from "./subagents.ts";
 import { createMcpTools } from "./mcp.ts";
 import type { ChildRead, Delivery, ReadAt, Spawned, SubagentSummary } from "./subagents.ts";
+import {
+  closing,
+  createReportTool,
+  filesIn as proofIn,
+  openReports,
+  owesReport,
+  rendered,
+  unread,
+} from "./report.ts";
+import type { Closing, Report, ReportHost, Stated } from "./report.ts";
 import { brief, REPORT, SPAWN, spokenByOwner } from "./words.ts";
 import type { Said } from "./words.ts";
 import { createWorkspaceTools, openWorkspace, UNSYNCED } from "./workspace.ts";
@@ -105,11 +122,14 @@ const PREAMBLE =
 const OWNERS_WIN =
   "A message from your parent can end with the owner's own messages, after a <raiden-owner/> line that only raiden writes: they win over the rest of it.";
 
+const THREAD =
+  "If you lack something, report blocked with one question. Do not guess, and do not ask for the brief again. End each piece of work with report. Use done only with proof. The Captain can read your diff, so describe changes instead of pasting them.";
+
 const CREW = {
   captain:
     "You are this project's Captain. With subagent_spawn, start a Thread (kind thread) for each workstream, which can spawn its own subagents, or a Subagent (kind subagent) for a focused scout or worker task; each works on its own branch and reports back automatically when done. Brief each with the goal, scope, what to leave alone, code to copy from, and the proof you expect. raiden attaches the owner's own messages: add to them, never restate them, and never narrow the owner's scope. A child's changes are not in your checkout. Read them with subagent_diff, and what it did with subagent_read. Never ask a child to paste its diff. Once a child has a piece of work, do not make that change yourself, including after the owner answers a question: send it to the child. To take it over, stop the child first and tell the owner. A screenshot of a change comes from the child that made it.",
   session: `You can also spawn parallel subagents on isolated branches with subagent_spawn when a task splits cleanly; they report back automatically when done. ${OWNERS_WIN}`,
-  subagent: `You are a subagent: you cannot spawn further children, and your final reply is reported back to the session that spawned you. ${OWNERS_WIN}`,
+  subagent: `You are a Subagent with one task and no children. You know only this brief. If it lacks something, report blocked with one question. End with report: your complete answer or what you changed, and the checks you ran. The session that started you reads that report and can read your diff. ${OWNERS_WIN}`,
 } as const satisfies Record<SessionKind, string>;
 
 const TITLE_PROMPT =
@@ -130,6 +150,10 @@ const MAX_PR_BODY = 20_000;
 const PUBLISH = "publish";
 
 const WORK = "work";
+
+const REPORTS = "reports";
+
+const GONE = new Set<string>(["deleted", "pulled"]);
 
 const RETRY_FIRST = 1000;
 
@@ -333,6 +357,8 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
 
   #log = openLog(this.ctx.storage.sql);
 
+  #reports = openReports(this.ctx.storage.sql);
+
   #binding = { binding: "Session", id: this.ctx.id.toString() };
 
   #shell = new WorkerShellBackend({
@@ -532,13 +558,18 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
 
     const boxesHost = createBoxesHost(() => this.#repo(), env);
 
+    const reporting = {
+      missing: async (files) => missingFiles(env.FILES, ctx.id.name ?? "", files),
+      file: async (callId, stated) => this.#state(callId, stated),
+    } satisfies ReportHost;
+
     const install = () =>
       this.#registry.install({
         name: "raiden",
         sections: [
           {
             key: "preamble",
-            render: () => `${PREAMBLE} ${CREW[this.#kind()]}`,
+            render: () => `${PREAMBLE} ${this.#crew()}`,
             tag: false,
           },
           ...createSkillSections(skills),
@@ -567,6 +598,7 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
           ...this.#execs.tools,
           this.#attachTool(),
           this.#describeTool(),
+          ...(this.#parent() === null ? [] : [createReportTool(reporting)]),
         ],
       });
 
@@ -639,6 +671,7 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
       }
     });
     await this.#kick();
+    await this.#hand();
   }
 
   async #adopt() {
@@ -1026,6 +1059,12 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
     return kindOf(tier?.kind ?? null, tier?.parent ?? null);
   }
 
+  #crew() {
+    const kind = this.#kind();
+
+    return kind === "session" && this.#parent() !== null ? `${CREW.session} ${THREAD}` : CREW[kind];
+  }
+
   #origin() {
     const [row] = this.ctx.storage.sql
       .exec("SELECT origin, key FROM fork WHERE slot = 0")
@@ -1245,7 +1284,10 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
 
     const state = view(this.#log.state(), this.#observed());
 
-    const last = this.#model?.lines.findLast((line) => line.role === "assistant")?.text ?? "";
+    const last =
+      this.#reports.last() ??
+      this.#model?.lines.findLast((line) => line.role === "assistant")?.text ??
+      "";
 
     const excerpt = last.length > 2000 ? `${last.slice(0, 1999)}…` : last;
 
@@ -1462,6 +1504,7 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
 
   async cancelChild() {
     await this.#lifecycle.start();
+    this.#reports.stop(this.#owing());
     await this.#harness
       .session()
       .abort()
@@ -1512,26 +1555,156 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
     return { accepted: submitted.accepted };
   }
 
-  async #notifyParent(operationId: string, unended: ReadonlyArray<string>) {
+  async childReports(
+    childId: string,
+    batch: number,
+    reports: ReadonlyArray<Report>,
+    kept: ReadonlyArray<string>,
+  ) {
+    await this.#lifecycle.start();
+
+    const id = this.ctx.id.name ?? "";
+
+    const meta = await this.env.Home.getByName(OWNER).childMeta(id, childId);
+
+    if (meta === null) {
+      return { settled: true };
+    }
+
+    const key = `${REPORT}${childId}:${batch}`;
+
+    const decision = this.#decide(Command.cases.submit.make({ key }));
+
+    if (Decision.guards.refuse(decision)) {
+      return { settled: GONE.has(decision.reason) };
+    }
+
+    if (Decision.guards.append(decision)) {
+      this.#log.append(decision.events, "user", key);
+      this.#publish();
+    }
+
+    const note = rendered(meta, reports, new Set(kept));
+
+    const found = kept.length === 0 ? undefined : await originals(this.env.FILES, id, kept);
+
+    const input = found === undefined ? note : await userInput(note, found, this.#images);
+
+    await this.#mcp();
+    await this.#harness
+      .session()
+      .submit(input, { operationId: key, whenBusy: "steer", entry: { kind: CHILD_REPORT } })
+      .finally(() => this.#follow(key));
+
+    return { settled: true };
+  }
+
+  #owing() {
+    const { phase } = this.#log.state();
+
+    return Phase.guards.ready(phase) ? phase.turns.filter((turn) => owesReport(turn)) : [];
+  }
+
+  async #state(callId: string, stated: Stated) {
+    if (this.#parent() === null) {
+      return { detail: "No session started this one, so nothing reads its report." };
+    }
+
+    const found = await this.readDiff().catch(() => undefined);
+
+    const stat =
+      found !== undefined && ChildDiff.guards.changed(found)
+        ? { diff: { files: found.files.length, rev: found.rev } }
+        : {};
+
+    const conversation = await this.#harness.conversation(ROOT_SESSION);
+
+    const answered = await conversation.commit(async (tx) => {
+      const placed: Array<string> = [];
+
+      for (const turn of this.#owing()) {
+        const record = await tx.submissionByRequest(conversation.id, turn);
+
+        if (record?.type === "input" && record.status === "placed") {
+          placed.push(turn);
+        }
+      }
+
+      return placed;
+    }, BACKGROUND_CONTEXT);
+
+    this.#reports.state(`${this.ctx.id.name ?? ""}:${callId}`, { ...stated, ...stat }, answered);
+    await this.#hand();
+
+    return undefined;
+  }
+
+  async #closing(operationId: string) {
+    if (this.#parent() === null || !owesReport(operationId)) {
+      return undefined;
+    }
+
+    const conversation = await this.#harness.conversation(ROOT_SESSION);
+
+    return conversation.commit(async (tx) => {
+      const record = await tx.submissionByRequest(conversation.id, operationId);
+
+      if (record?.type !== "input") {
+        return undefined;
+      }
+
+      const answer = record.status === "done" ? await tx.entry(record.answer) : undefined;
+
+      const live = await tx.doc(LiveDoc, conversation.id);
+
+      return closing(
+        operationId,
+        record,
+        live.runFailure,
+        Option.match(answer === undefined ? Option.none() : saidIn(answer), {
+          onNone: () => "",
+          onSome: (said) => said.text,
+        }),
+      );
+    }, BACKGROUND_CONTEXT);
+  }
+
+  async #hand() {
+    if (this.#parent() !== null && this.#reports.owed()) {
+      await this.#lifecycle.jobs.push({
+        id: REPORTS,
+        fn: REPORTS,
+        time: Date.now(),
+        singleflight: true,
+      });
+    }
+  }
+
+  async #report(id: string) {
     const parent = this.#parent();
 
-    if (parent === null) {
-      return;
+    const batch = this.#reports.batch();
+
+    if (parent === null || batch === undefined) {
+      return true;
     }
 
-    const pending = new Set((await this.#harness.pending()).map((each) => each.operationId));
+    const files = proofIn(batch.reports);
 
-    if (unended.some((each) => !pending.has(each))) {
-      return;
+    const copied = await copyListed(this.env.FILES, id, parent, files);
+
+    const { settled } = await this.env.Session.getByName(parent).childReports(
+      id,
+      batch.id,
+      batch.reports,
+      files.filter((_, index) => copied[index] !== false),
+    );
+
+    if (settled) {
+      this.#reports.ack(batch.id);
     }
 
-    const last = this.#model?.lines.findLast((line) => line.role === "assistant")?.text ?? "";
-
-    const excerpt = this.#model?.failure ?? (last.length > 2000 ? `${last.slice(0, 1999)}…` : last);
-
-    await this.env.Session.getByName(parent)
-      .childReport(this.ctx.id.name ?? "", operationId, excerpt)
-      .catch(() => undefined);
+    return settled;
   }
 
   async __getWorkspaceStub() {
@@ -1572,27 +1745,28 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
       .session()
       .wait(operationId)
       .catch(() => undefined)
-      .then(async () => this.#inspect())
-      .then(() => this.#endTurn(operationId))
+      .then(async () => this.#closing(operationId))
+      .catch(() => unread(operationId))
+      .then(async (closed) => {
+        await this.#inspect();
+        this.#endTurn(operationId, closed);
+      })
       .finally(() => this.#following.delete(operationId));
   }
 
-  #endTurn(operationId: string) {
+  #endTurn(operationId: string, closed?: Closing) {
     const ended = Event.cases.turn_ended.make({ operationId });
 
     if (fold(this.#log.state(), ended) !== this.#log.state()) {
       this.#log.append([ended], "turn", operationId);
+
+      if (closed !== undefined) {
+        this.#reports.close(this.ctx.id.name ?? "", operationId, closed);
+      }
     }
 
     this.#publish();
-
-    if (this.#parent() !== null) {
-      const phase = this.#log.state().phase;
-
-      const unended = Phase.guards.ready(phase) ? phase.turns : [];
-
-      this.ctx.waitUntil(this.#notifyParent(operationId, unended));
-    }
+    void this.#hand().catch(() => undefined);
   }
 
   #inspect() {
@@ -1787,6 +1961,16 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
       }
 
       return owed(this.#log.state()).length > 0 ? "yield" : undefined;
+    }
+
+    if (job.id === REPORTS) {
+      const settled = await this.#report(id).catch(() => false);
+
+      if (!settled) {
+        return { rescheduleAt: retryAt(job, Date.now()) };
+      }
+
+      return this.#reports.owed() ? "yield" : undefined;
     }
 
     if (job.id !== PUBLISH) {

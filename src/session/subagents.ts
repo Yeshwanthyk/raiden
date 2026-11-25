@@ -640,7 +640,8 @@ export const createSubagentTools = (host: SubagentHost) => {
 
   const cancelTool: ToolRegistration = {
     name: "subagent_cancel",
-    description: "Stop a direct child thread's or subagent's running turn and sandbox.",
+    description:
+      "Stop a direct child thread's or subagent's running turn and sandbox. It sends no report of what you stopped.",
     parameters: {
       type: "object",
       properties: {

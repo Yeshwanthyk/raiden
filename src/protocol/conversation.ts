@@ -94,7 +94,10 @@ const readUser = (raw: string) => {
 export const fromOwner = (text: string) =>
   readUser(text).origin === "user" ? text : `\u200B${text}`;
 
+export const CHILD_REPORT = "raiden.report";
+
 const ROLES = {
+  [CHILD_REPORT]: "user",
   "pi.user": "user",
   "pi.assistant": "assistant",
   "pi.tool-result": "assistant",
@@ -115,7 +118,7 @@ export type Line = {
   readonly id: number;
   readonly role: "user" | "assistant" | "tool";
   readonly text: string;
-  readonly origin?: "parent" | "ship" | "user" | undefined;
+  readonly origin?: "parent" | "child" | "ship" | "user" | undefined;
   readonly tool?: Tool;
   readonly files: ReadonlyArray<Tile>;
   readonly at?: number | undefined;
@@ -287,7 +290,10 @@ const linesOf = (
   slots: ReadonlyMap<string, Running>,
 ) => {
   const role =
-    entry.kind === "pi.user" || entry.kind === "pi.assistant" || entry.kind === "pi.tool-result"
+    entry.kind === "pi.user" ||
+    entry.kind === "pi.assistant" ||
+    entry.kind === "pi.tool-result" ||
+    entry.kind === CHILD_REPORT
       ? ROLES[entry.kind]
       : undefined;
 
@@ -307,7 +313,7 @@ const linesOf = (
             id: entry.id,
             role,
             text,
-            origin: user?.origin,
+            origin: entry.kind === CHILD_REPORT ? "child" : user?.origin,
             files: read.tiles,
             at: entry.model?.[0]?.timestamp,
           } satisfies Line,
