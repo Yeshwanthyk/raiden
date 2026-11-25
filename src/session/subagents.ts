@@ -69,7 +69,6 @@ type Enclosed = {
 };
 
 export type SubagentHost = {
-  readonly isSubagent: () => boolean;
   readonly isCaptain: () => boolean;
   readonly spawn: (
     callId: string,
@@ -214,10 +213,6 @@ export const runSpawn = async (
   args: Parameters<typeof spawnOf>[0],
   callId: string,
 ) => {
-  if (host.isSubagent()) {
-    return failed("Subagents cannot spawn further children.");
-  }
-
   const decoded = spawnOf(args);
 
   if (Option.isNone(decoded)) {

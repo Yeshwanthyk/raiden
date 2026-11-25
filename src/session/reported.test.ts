@@ -7,6 +7,7 @@ import { decodeFrame } from "../protocol/client.ts";
 import { transcript } from "../protocol/conversation.ts";
 import { reportsIn } from "../protocol/report.ts";
 import { LiveFrame } from "../protocol/session.ts";
+import type { SessionKind } from "../protocol/home.ts";
 import { Event, Ui } from "./state.ts";
 
 const ORIGIN = "https://raiden.test";
@@ -119,6 +120,7 @@ const look = async (session: string) => {
 
   return {
     busy: model?.busy ?? true,
+    lines: model?.lines ?? [],
     users: (model?.lines ?? []).filter((line) => line.role === "user"),
   };
 };
@@ -463,28 +465,57 @@ describe("stopping a child", () => {
   });
 });
 
+const begun = async (child: string, parent: string, kind: SessionKind) => {
+  await seed(parent, null);
+  await record(child, birth(child));
+  await listed(child, parent);
+  await evictDurableObject(env.Session.getByName(child));
+  await pick(child);
+  await env.Session.getByName(child).begin(
+    REPO,
+    "Start.",
+    "seed",
+    parent,
+    undefined,
+    undefined,
+    kind,
+  );
+};
+
+const tool = async (session: string) => {
+  const { lines } = await look(session);
+
+  return lines.find(({ role }) => role === "tool");
+};
+
+const reach = async (kind: SessionKind) => {
+  const child = `reach-${kind}`;
+
+  await begun(child, `reach-${kind}-parent`, kind);
+  await send(child, "1", "call subagent_status {}");
+  await settled(child, 1);
+
+  return tool(child);
+};
+
 describe("a child that has just begun", () => {
   it("has the tools of its tier without being put to sleep first", async () => {
     const parent = "fresh-parent";
 
     const child = "fresh-child";
 
-    await seed(parent, null);
-    await record(child, birth(child));
-    await listed(child, parent);
-    await evictDurableObject(env.Session.getByName(child));
-    await pick(child);
-    await env.Session.getByName(child).begin(
-      REPO,
-      "Start.",
-      "seed",
-      parent,
-      undefined,
-      undefined,
-      "session",
-    );
+    await begun(child, parent, "session");
     await send(child, "1", `call report ${done("The list is in.")}`);
 
     expect(await states(parent, 1)).toStrictEqual(["done"]);
+  });
+
+  it("has the spawn tools as a Thread and none of them as a Subagent", async () => {
+    expect(await reach("session")).toMatchObject({ tool: { failed: false } });
+
+    const refused = await reach("subagent");
+
+    expect(refused).toMatchObject({ tool: { failed: true } });
+    expect(refused?.tool?.output).toContain("not available");
   });
 });

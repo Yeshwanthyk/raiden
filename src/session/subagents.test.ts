@@ -81,7 +81,6 @@ const makeHost = (tier: SessionKind = "session", refusing = "") => {
   const cancelled: Array<string> = [];
 
   const host: SubagentHost = {
-    isSubagent: () => tier === "subagent",
     isCaptain: () => tier === "captain",
     spawn: async (_callId, tasks) =>
       tasks.map((task, index) => {
@@ -303,36 +302,6 @@ describe("subagent tools", () => {
     expect(some.output[0]?.text).toContain("Spawned 1 subagent.");
     expect(some.output[0]?.text).toContain("1 not started:\n- Locked: ChatGPT isn't signed in.");
     expect(none.isError).toBe(true);
-  });
-
-  it("refuses spawning grandchildren from inside a subagent", async () => {
-    const { host, spawned } = makeHost("subagent");
-
-    const result = await runSpawn(host, { title: "Nested", prompt: "Try to recurse" }, "call_3");
-
-    expect(result.isError).toBe(true);
-    expect(spawned).toHaveLength(0);
-    expect(result.output[0]?.text).toContain("cannot spawn");
-  });
-
-  it("refuses a subagent asking for a thread or a batch", async () => {
-    const { host, spawned } = makeHost("subagent");
-
-    const thread = await runSpawn(
-      host,
-      { title: "Nested", prompt: "Try", kind: "thread" },
-      "call_4",
-    );
-
-    const batch = await runSpawn(
-      host,
-      { tasks: [{ title: "Nested", prompt: "Try", kind: "subagent" }] },
-      "call_5",
-    );
-
-    expect(thread.isError).toBe(true);
-    expect(batch.isError).toBe(true);
-    expect(spawned).toHaveLength(0);
   });
 
   it("spawns a subagent when no kind is given, from a captain or a thread", async () => {

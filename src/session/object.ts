@@ -491,7 +491,6 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
     } satisfies SkillHost;
 
     const subagents = createSubagentTools({
-      isSubagent: () => this.#kind() === "subagent",
       isCaptain: () => this.#kind() === "captain",
       spawn: async (callId, tasks) => {
         const parentId = this.ctx.id.name ?? "";
@@ -589,7 +588,7 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
           ...createWorkspaceTools(this.#workspace, writable),
           createSkillTool(skills),
           ...createBoxTools(boxesHost),
-          ...subagents,
+          ...(this.#kind() === "subagent" ? [] : subagents),
           createScreenshotTool({
             browser: env.BROWSER,
             target: publicTarget,
