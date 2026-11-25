@@ -932,6 +932,7 @@ export const Chat = ({ session }: { session: string }) => {
       <div className="chat-body workspace" data-panel={panel} data-expanded={expanded || undefined}>
         <div className="chat-column">
           <header className="header chat-header">
+            <div className="chat-header-edge" aria-hidden="true" />
             <div className="header-side">
               <SidebarButton />
             </div>
