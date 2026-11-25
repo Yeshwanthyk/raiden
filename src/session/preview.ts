@@ -10,13 +10,17 @@ export const LINK_LIFE = 5 * 60 * 1000;
 
 export const PREVIEW_LIFE = 12 * 60 * 60 * 1000;
 
+export const APP_TARGET = "app";
+
+export type PreviewTarget = number | typeof APP_TARGET;
+
 const CONTROL_PORT = 8080;
 
-const LABEL = /^([0-9a-f]{16})-(\d{1,5})$/u;
+const LABEL = /^([0-9a-f]{16})-(\d{1,5}|app)$/u;
 
-const LINK = /^([A-Za-z0-9_-]{1,64})\.(\d{1,5})\.(\d{1,16})\.([0-9a-f]{32})\.([0-9a-f]{64})$/u;
+const LINK = /^([A-Za-z0-9_-]{1,64})\.(\d{1,5}|app)\.(\d{1,16})\.([0-9a-f]{32})\.([0-9a-f]{64})$/u;
 
-const HELD = /^([A-Za-z0-9_-]{1,64})\.(\d{1,5})\.(\d{1,16})\.([0-9a-f]{64})$/u;
+const HELD = /^([A-Za-z0-9_-]{1,64})\.(\d{1,5}|app)\.(\d{1,16})\.([0-9a-f]{64})$/u;
 
 const SITES = new Set(["same-site", "cross-site"]);
 
@@ -43,6 +47,12 @@ export const portOf = (text: string) => {
     ? Option.some(port)
     : Option.none();
 };
+
+const targetOf = (text: string) =>
+  Option.orElse(
+    Option.filter(Option.some(text), (each) => each === APP_TARGET),
+    () => portOf(text),
+  );
 
 const encoder = new TextEncoder();
 
@@ -82,39 +92,44 @@ const holds = async (secret: string, use: "link" | "cookie", body: string, mac: 
 export const labelOf = async (session: string) =>
   hex(new Uint8Array(await crypto.subtle.digest("SHA-256", encoder.encode(session)))).slice(0, 16);
 
-export const previewHost = async (origin: Origin, session: string, port: number) =>
-  `${await labelOf(session)}-${port}${origin.suffix}`;
+export const previewHost = async (origin: Origin, session: string, target: PreviewTarget) =>
+  `${await labelOf(session)}-${target}${origin.suffix}`;
 
 const placeOf = (origin: Origin, hostname: string) =>
   Option.fromNullishOr(
     onPreview(origin, hostname) ? LABEL.exec(hostname.slice(0, -origin.suffix.length)) : undefined,
   ).pipe(
     Option.flatMap((match) =>
-      portOf(match[2] ?? "").pipe(Option.map((port) => ({ label: match[1] ?? "", port }))),
+      targetOf(match[2] ?? "").pipe(Option.map((target) => ({ label: match[1] ?? "", target }))),
     ),
   );
 
 export const previewLink = async (
   origin: Origin,
   session: string,
-  port: number,
+  target: PreviewTarget,
   now: number,
   path = PREVIEW_BASE,
 ) => {
-  const url = new URL(path, `https://${await previewHost(origin, session, port)}`);
+  const url = new URL(path, `https://${await previewHost(origin, session, target)}`);
 
   const nonce = hex(crypto.getRandomValues(new Uint8Array(16)));
 
   url.searchParams.set(
     PREVIEW_PARAM,
-    await signed(origin.secret, "link", `${session}.${port}.${now + LINK_LIFE}.${nonce}`),
+    await signed(origin.secret, "link", `${session}.${target}.${now + LINK_LIFE}.${nonce}`),
   );
 
   return url.href;
 };
 
-export const previewCookie = async (origin: Origin, session: string, port: number, now: number) =>
-  `${PREVIEW_COOKIE}=${await signed(origin.secret, "cookie", `${session}.${port}.${now + PREVIEW_LIFE}`)}; Path=/; Max-Age=${PREVIEW_LIFE / 1000}; HttpOnly; Secure; SameSite=Lax`;
+export const previewCookie = async (
+  origin: Origin,
+  session: string,
+  target: PreviewTarget,
+  now: number,
+) =>
+  `${PREVIEW_COOKIE}=${await signed(origin.secret, "cookie", `${session}.${target}.${now + PREVIEW_LIFE}`)}; Path=/; Max-Age=${PREVIEW_LIFE / 1000}; HttpOnly; Secure; SameSite=Lax`;
 
 const pairsOf = (header: string | null) =>
   (header ?? "")
@@ -132,10 +147,12 @@ export const withoutToken = (header: string | null) =>
     .filter((pair) => !pair.startsWith(`${PREVIEW_COOKIE}=`))
     .join("; ");
 
-type Place = { readonly label: string; readonly port: number };
+type Place = { readonly label: string; readonly target: PreviewTarget };
 
-const fits = async (place: Place, session: string, port: string, expires: string, now: number) =>
-  Number(port) === place.port && Number(expires) > now && (await labelOf(session)) === place.label;
+const fits = async (place: Place, session: string, target: string, expires: string, now: number) =>
+  target === String(place.target) &&
+  Number(expires) > now &&
+  (await labelOf(session)) === place.label;
 
 const linkOf = async (origin: Origin, place: Place, token: string, now: number) => {
   const match = LINK.exec(token);
@@ -144,10 +161,10 @@ const linkOf = async (origin: Origin, place: Place, token: string, now: number) 
     return Option.none();
   }
 
-  const [, session = "", port = "", expires = "", nonce = "", mac = ""] = match;
+  const [, session = "", target = "", expires = "", nonce = "", mac = ""] = match;
 
-  return (await fits(place, session, port, expires, now)) &&
-    (await holds(origin.secret, "link", `${session}.${port}.${expires}.${nonce}`, mac))
+  return (await fits(place, session, target, expires, now)) &&
+    (await holds(origin.secret, "link", `${session}.${target}.${expires}.${nonce}`, mac))
     ? Option.some({ session, nonce, expires: Number(expires) })
     : Option.none();
 };
@@ -159,10 +176,10 @@ const heldOf = async (origin: Origin, place: Place, token: string, now: number) 
     return Option.none();
   }
 
-  const [, session = "", port = "", expires = "", mac = ""] = match;
+  const [, session = "", target = "", expires = "", mac = ""] = match;
 
-  return (await fits(place, session, port, expires, now)) &&
-    (await holds(origin.secret, "cookie", `${session}.${port}.${expires}`, mac))
+  return (await fits(place, session, target, expires, now)) &&
+    (await holds(origin.secret, "cookie", `${session}.${target}.${expires}`, mac))
     ? Option.some(session)
     : Option.none();
 };
@@ -172,7 +189,7 @@ export type Admission =
   | {
       readonly kind: "admitted";
       readonly session: string;
-      readonly port: number;
+      readonly target: PreviewTarget;
       readonly link: Option.Option<{ readonly nonce: string; readonly expires: number }>;
       readonly held: boolean;
     };
@@ -226,7 +243,7 @@ export const admit = async (origin: Origin, request: Request, now: number) => {
   const admission: Admission = {
     kind: "admitted",
     session,
-    port: place.value.port,
+    target: place.value.target,
     link: Option.map(link, ({ nonce, expires }) => ({ nonce, expires })),
     held: held.includes(session),
   };

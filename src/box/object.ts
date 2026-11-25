@@ -3,6 +3,7 @@ import { ContainerBackend, withWorkspaceContainer } from "@cloudflare/computer/b
 import { Option, Schema } from "effect";
 import { BoxExecBody, BoxFetchBody, BoxServeBody, BoxSqlBody } from "../protocol/box.ts";
 import type {
+  BoxAppLink,
   BoxExecResult,
   BoxFetchResult,
   BoxServeResult,
@@ -24,6 +25,7 @@ import {
 import type { Origin } from "../session/preview.ts";
 import {
   admit,
+  APP_TARGET,
   onPreview,
   portOf,
   PREVIEW_BASE,
@@ -35,6 +37,7 @@ import {
 } from "../session/preview.ts";
 import { ROOT } from "../session/root.ts";
 import { openWorkspace, UNSYNCED } from "../session/workspace.ts";
+import { APP_INDEX, appFile, appResponse, BOX_SQL_PATH } from "./app.ts";
 
 export const BOX_INTERNAL_PREFIX = "_box_";
 
@@ -606,6 +609,40 @@ export class Box extends withWorkspaceContainer(class extends DurableObject<Env>
       : previewLink(origin.value, this.ctx.id.name ?? "", port, Date.now(), path);
   }
 
+  async appUrl() {
+    if (this.#gone()) {
+      return undefined;
+    }
+
+    const origin = previewOrigin(this.env);
+
+    if (Option.isNone(origin)) {
+      return undefined;
+    }
+
+    const url = await previewLink(origin.value, this.ctx.id.name ?? "", APP_TARGET, Date.now());
+
+    return this.#gone() ? undefined : url;
+  }
+
+  async #appLink() {
+    const url = await this.appUrl();
+
+    if (this.#gone()) {
+      return refuse(DELETED, DELETED_STATUS);
+    }
+
+    if (url === undefined) {
+      return refuse("Preview link unavailable.", 400);
+    }
+
+    const ready = Option.isSome(await appFile(this.#workspace.fs, APP_INDEX));
+
+    return this.#gone()
+      ? refuse(DELETED, DELETED_STATUS)
+      : Response.json({ url, ready } satisfies BoxAppLink);
+  }
+
   #killServers() {
     const servers = [...this.#served.values()];
 
@@ -683,6 +720,34 @@ export class Box extends withWorkspaceContainer(class extends DurableObject<Env>
     );
   }
 
+  async #sql(request: Request) {
+    const body = sqlBodyOf(await request.text());
+
+    if (this.#gone()) {
+      return refuse(DELETED, DELETED_STATUS);
+    }
+
+    if (Option.isNone(body)) {
+      return refuse("Invalid SQL body.", 400);
+    }
+
+    const answer = this.querySql(body.value.sql, body.value.params ?? []);
+
+    return answer.ok ? Response.json(answer.result) : refuse(answer.error, 400);
+  }
+
+  async #appSql(request: Request, url: URL) {
+    if (request.method !== "POST") {
+      return refuse("Method not allowed.", 405);
+    }
+
+    if (request.headers.get("Origin") !== url.origin) {
+      return refuse("Only this Box's own app can query it.", 403);
+    }
+
+    return this.#sql(request);
+  }
+
   async #preview(request: Request, url: URL, origin: Origin) {
     const now = Date.now();
 
@@ -715,7 +780,7 @@ export class Box extends withWorkspaceContainer(class extends DurableObject<Env>
       url.searchParams.delete(PREVIEW_PARAM);
 
       const headers = new Headers({
-        Location: `${url.pathname}${url.search}`,
+        Location: url.href,
         "Cache-Control": "no-store",
         "Referrer-Policy": "no-referrer",
       });
@@ -723,11 +788,23 @@ export class Box extends withWorkspaceContainer(class extends DurableObject<Env>
       if (fresh) {
         headers.set(
           "Set-Cookie",
-          await previewCookie(origin, admission.session, admission.port, now),
+          await previewCookie(origin, admission.session, admission.target, now),
         );
       }
 
-      return new Response(null, { status: 302, headers });
+      return this.#gone()
+        ? refuse(DELETED, DELETED_STATUS)
+        : new Response(null, { status: 302, headers });
+    }
+
+    if (admission.target === APP_TARGET) {
+      if (url.pathname === BOX_SQL_PATH) {
+        return this.#appSql(request, url);
+      }
+
+      const response = await appResponse(this.#workspace.fs, request, url.pathname);
+
+      return this.#gone() ? refuse(DELETED, DELETED_STATUS) : response;
     }
 
     const box = Option.getOrUndefined(this.#box);
@@ -757,7 +834,7 @@ export class Box extends withWorkspaceContainer(class extends DurableObject<Env>
     headers.set("Cookie", withoutToken(request.headers.get("Cookie")));
 
     return this.getWorkspaceContainer().fetchPort(
-      admission.port,
+      admission.target,
       new Request(new Request(`http://localhost${url.pathname}${url.search}`, request), {
         headers,
       }),
@@ -771,14 +848,14 @@ export class Box extends withWorkspaceContainer(class extends DurableObject<Env>
 
     const url = new URL(request.url);
 
-    if (url.pathname === "/api" && Option.isSome(this.#container)) {
-      return this.#container.value.handleFetch(request);
-    }
-
     const origin = previewOrigin(this.env);
 
     if (Option.isSome(origin) && onPreview(origin.value, url.hostname)) {
       return this.#preview(request, url, origin.value);
+    }
+
+    if (url.pathname === "/api" && Option.isSome(this.#container)) {
+      return this.#container.value.handleFetch(request);
     }
 
     if (url.pathname.endsWith("/status") && request.method === "GET") {
@@ -834,15 +911,11 @@ export class Box extends withWorkspaceContainer(class extends DurableObject<Env>
     }
 
     if (url.pathname.endsWith("/sql") && request.method === "POST") {
-      const body = sqlBodyOf(await request.text());
+      return this.#sql(request);
+    }
 
-      if (Option.isNone(body)) {
-        return refuse("Invalid SQL body.", 400);
-      }
-
-      const answer = this.querySql(body.value.sql, body.value.params ?? []);
-
-      return answer.ok ? Response.json(answer.result) : refuse(answer.error, 400);
+    if (url.pathname.endsWith("/app-link") && request.method === "POST") {
+      return this.#appLink();
     }
 
     const link = PREVIEW_LINK.exec(url.pathname);

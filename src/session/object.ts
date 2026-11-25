@@ -66,6 +66,7 @@ import type { ExecOutcome, Observed, Published } from "./state.ts";
 import type { Origin } from "./preview.ts";
 import {
   admit,
+  APP_TARGET,
   onPreview,
   PREVIEW_PARAM,
   portOf,
@@ -1912,6 +1913,10 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
       return refuse("Open the preview from raiden.", 403);
     }
 
+    if (admission.target === APP_TARGET) {
+      return refuse("A session has no app preview.", 404);
+    }
+
     if (url.searchParams.has(PREVIEW_PARAM)) {
       const fresh =
         Option.isSome(admission.link) &&
@@ -1927,7 +1932,7 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
       url.searchParams.delete(PREVIEW_PARAM);
 
       const headers = new Headers({
-        Location: `${url.pathname}${url.search}`,
+        Location: url.href,
         "Cache-Control": "no-store",
         "Referrer-Policy": "no-referrer",
       });
@@ -1935,7 +1940,7 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
       if (fresh) {
         headers.set(
           "Set-Cookie",
-          await previewCookie(origin, admission.session, admission.port, now),
+          await previewCookie(origin, admission.session, admission.target, now),
         );
       }
 
@@ -1982,7 +1987,7 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
     headers.set("Cookie", withoutToken(request.headers.get("Cookie")));
 
     return this.getWorkspaceContainer().fetchPort(
-      admission.port,
+      admission.target,
       new Request(new Request(`http://localhost${url.pathname}${url.search}`, request), {
         headers,
       }),
@@ -2072,14 +2077,14 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
   override async fetch(request: Request) {
     const url = new URL(request.url);
 
-    if (url.pathname === "/api" && Option.isSome(this.#container)) {
-      return this.#container.value.handleFetch(request);
-    }
-
     const origin = previewOrigin(this.env);
 
     if (Option.isSome(origin) && onPreview(origin.value, url.hostname)) {
       return this.#preview(request, url, origin.value);
+    }
+
+    if (url.pathname === "/api" && Option.isSome(this.#container)) {
+      return this.#container.value.handleFetch(request);
     }
 
     await this.#lifecycle.start();

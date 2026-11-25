@@ -52,7 +52,7 @@ describe("browse preview links", () => {
     const answer = await SELF.fetch(link.href, { redirect: "manual" });
 
     expect(answer.status).toBe(302);
-    expect(answer.headers.get("Location")).toBe("/settings?tab=2");
+    expect(answer.headers.get("Location")).toBe(`${link.origin}/settings?tab=2`);
     expect(answer.headers.get("Set-Cookie")).toMatch(/^__Host-raiden_preview=/u);
   });
 });

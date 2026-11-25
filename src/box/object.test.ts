@@ -2,8 +2,15 @@ import { evictDurableObject, runInDurableObject, SELF } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { Option, Result, Schema } from "effect";
 import { describe, expect, it } from "vitest";
-import { BoxRow } from "../protocol/box.ts";
+import { BoxRow, BoxSqlResult } from "../protocol/box.ts";
 import { createBoxesHost } from "../session/boxes.ts";
+import {
+  PREVIEW_COOKIE,
+  PREVIEW_PARAM,
+  labelOf,
+  previewCookie,
+  previewLink,
+} from "../session/preview.ts";
 import { openWorkspace, ROOT } from "../session/workspace.ts";
 import { BOX_INTERNAL_PREFIX } from "./object.ts";
 
@@ -100,6 +107,436 @@ const redeem = async (link: string) => {
 
   return cookie;
 };
+
+const PREVIEW = { suffix: ".preview.raiden.test", secret: "raiden-test-preview-secret" };
+
+const PAGE = "<!doctype html><title>Notes</title><script src=/app.js></script>";
+
+const SECRET = "outside-the-app";
+
+const NO_CONTAINERS = '{"error":"This stage has no containers."}';
+
+const appLinkOf = Schema.decodeUnknownOption(
+  Schema.Struct({ url: Schema.String, ready: Schema.Boolean }),
+);
+
+const sqlResultOf = Schema.decodeUnknownOption(BoxSqlResult);
+
+const newBoxId = () => `box_${crypto.randomUUID().replaceAll("-", "").slice(0, 12)}`;
+
+const seedFiles = async (id: string, files: Readonly<Record<string, string>>) =>
+  runInDurableObject(env.Box.getByName(id), async (_, state) => {
+    const { fs } = openWorkspace(state.storage, fetch);
+
+    for (const [path, body] of Object.entries(files)) {
+      await fs.mkdir(path.slice(0, path.lastIndexOf("/")), { recursive: true });
+      await fs.writeFile(path, body);
+    }
+  });
+
+const seedApp = async (id: string) =>
+  seedFiles(id, {
+    [`${ROOT}/app/index.html`]: PAGE,
+    [`${ROOT}/app/app.js`]: "export const one = 1;",
+    [`${ROOT}/app/app.js.bin`]: "bytes",
+    [`${ROOT}/app/sub/index.html`]: "<p>sub</p>",
+    [`${ROOT}/app/sub/style.css`]: "p { color: red }",
+    [`${ROOT}/secret.txt`]: SECRET,
+  });
+
+const appLink = async (id: string) => {
+  const response = await SELF.fetch(`${ORIGIN}/api/boxes/${id}/app-link`, { method: "POST" });
+
+  expect(response.status).toBe(200);
+
+  return Option.getOrThrow(appLinkOf(await response.json()));
+};
+
+const visit = async (url: string, cookie: string, init: RequestInit = {}) => {
+  const headers = new Headers(init.headers);
+
+  if (cookie !== "") {
+    headers.set("Cookie", cookie);
+  }
+
+  const response = await SELF.fetch(url, { ...init, redirect: "manual", headers });
+
+  return { status: response.status, headers: response.headers, body: await response.text() };
+};
+
+const pairOf = (header: string | null) => (header ?? "").split(";")[0] ?? "";
+
+const openApp = async (id: string) => {
+  const { url } = await appLink(id);
+
+  const answer = await visit(url, "");
+
+  expect(answer.status).toBe(302);
+
+  return {
+    link: url,
+    origin: new URL(url).origin,
+    cookie: pairOf(answer.headers.get("Set-Cookie")),
+  };
+};
+
+const query = async (
+  at: { readonly origin: string; readonly cookie: string },
+  sql: string,
+  headers: Readonly<Record<string, string>> = { Origin: at.origin },
+) =>
+  visit(`${at.origin}/_box/sql`, at.cookie, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ sql }),
+  });
+
+describe("Box app", () => {
+  it("opens the page from the Workspace through the preview host with no container", async () => {
+    const id = newBoxId();
+
+    const stub = env.Box.getByName(id);
+
+    expect((await appLink(id)).ready).toBe(false);
+
+    await seedApp(id);
+
+    const { url, ready } = await appLink(id);
+
+    expect(ready).toBe(true);
+    expect(new URL(url).hostname).toBe(`${await labelOf(id)}-app${PREVIEW.suffix}`);
+
+    const first = await visit(url, "");
+
+    expect(first.status).toBe(302);
+    expect(first.headers.get("Location")).toBe(`${new URL(url).origin}/`);
+    expect(first.headers.get("Set-Cookie")).toMatch(
+      new RegExp(
+        `^${PREVIEW_COOKIE}=${id}\\.app\\.\\d+\\.[0-9a-f]{64}; Path=/; Max-Age=43200; HttpOnly; Secure; SameSite=Lax$`,
+        "u",
+      ),
+    );
+
+    const at = { origin: new URL(url).origin, cookie: pairOf(first.headers.get("Set-Cookie")) };
+
+    const page = await visit(`${at.origin}/`, at.cookie);
+
+    expect(page.status).toBe(200);
+    expect(page.body).toBe(PAGE);
+    expect(page.headers.get("Content-Type")).toBe("text/html; charset=utf-8");
+    expect(page.headers.get("X-Content-Type-Options")).toBe("nosniff");
+    expect(page.headers.get("Cache-Control")).toBe("no-store");
+    expect((await stub.status()).running).toBe(false);
+
+    const served: Record<string, string> = {};
+
+    for (const path of ["/app.js", "/app.js.bin", "/sub/", "/sub/style.css", "/app.js?v=2"]) {
+      const answer = await visit(`${at.origin}${path}`, at.cookie);
+
+      served[path] =
+        `${answer.status} ${answer.headers.get("Content-Type") ?? ""} | ${answer.body}`;
+    }
+
+    expect(served).toStrictEqual({
+      "/app.js": "200 text/javascript; charset=utf-8 | export const one = 1;",
+      "/app.js.bin": "200 application/octet-stream | bytes",
+      "/sub/": "200 text/html; charset=utf-8 | <p>sub</p>",
+      "/sub/style.css": "200 text/css; charset=utf-8 | p { color: red }",
+      "/app.js?v=2": "200 text/javascript; charset=utf-8 | export const one = 1;",
+    });
+
+    const head = await visit(`${at.origin}/app.js`, at.cookie, { method: "HEAD" });
+
+    expect(head.status).toBe(200);
+    expect(head.headers.get("Content-Type")).toBe("text/javascript; charset=utf-8");
+    expect(head.body).toBe("");
+
+    expect((await visit(`${at.origin}/missing.js`, at.cookie)).status).toBe(404);
+    expect((await visit(`${at.origin}/sub`, at.cookie)).status).toBe(404);
+    expect((await visit(`${at.origin}/%E0%A4%A`, at.cookie)).status).toBe(400);
+    expect((await visit(`${at.origin}/`, at.cookie, { method: "POST" })).status).toBe(405);
+
+    expect((await query(at, "SELECT 1 AS one")).status).toBe(200);
+    expect((await stub.status()).running).toBe(false);
+  });
+
+  it("shows a row written by box_sql to the app's own page, and the app's write to box_sql", async () => {
+    const id = newBoxId();
+
+    const stub = env.Box.getByName(id);
+
+    expect((await stub.querySql("CREATE TABLE notes (id TEXT, body TEXT)")).ok).toBe(true);
+    expect((await stub.querySql("INSERT INTO notes VALUES (?, ?)", ["n1", "from agent"])).ok).toBe(
+      true,
+    );
+
+    const at = await openApp(id);
+
+    const read = await query(at, "SELECT id, body FROM notes");
+
+    expect(read.status).toBe(200);
+    expect(
+      Option.getOrThrow(Schema.decodeUnknownOption(Schema.fromJsonString(BoxSqlResult))(read.body))
+        .rows,
+    ).toStrictEqual([{ id: "n1", body: "from agent" }]);
+
+    const written = await visit(`${at.origin}/_box/sql`, at.cookie, {
+      method: "POST",
+      headers: { Origin: at.origin },
+      body: JSON.stringify({ sql: "INSERT INTO notes VALUES (?, ?)", params: ["n2", "from app"] }),
+    });
+
+    expect(written.status).toBe(200);
+
+    const seen = await stub.querySql("SELECT body FROM notes WHERE id = 'n2'");
+
+    expect(seen.ok && Option.getOrThrow(sqlResultOf(seen.result)).rows).toStrictEqual([
+      { body: "from app" },
+    ]);
+
+    expect((await query(at, "SELECT * FROM nowhere")).status).toBe(400);
+    expect(
+      (
+        await visit(`${at.origin}/_box/sql`, at.cookie, {
+          method: "POST",
+          headers: { Origin: at.origin },
+          body: "{}",
+        })
+      ).status,
+    ).toBe(400);
+
+    for (const method of ["GET", "HEAD", "PUT", "DELETE"]) {
+      expect(
+        (
+          await visit(`${at.origin}/_box/sql`, at.cookie, {
+            method,
+            headers: { Origin: at.origin },
+          })
+        ).status,
+        method,
+      ).toBe(405);
+    }
+  });
+
+  it("refuses SQL whose Origin is missing or is not this app's host", async () => {
+    const id = newBoxId();
+
+    const stub = env.Box.getByName(id);
+
+    expect((await stub.querySql("CREATE TABLE notes (id TEXT)")).ok).toBe(true);
+
+    const at = await openApp(id);
+
+    const other = await openApp(newBoxId());
+
+    const insert = "INSERT INTO notes VALUES ('x')";
+
+    const numeric = `https://${await labelOf(id)}-5173${PREVIEW.suffix}`;
+
+    const answers = {
+      missing: (await query(at, insert, {})).status,
+      null: (await query(at, insert, { Origin: "null" })).status,
+      raiden: (await query(at, insert, { Origin: ORIGIN })).status,
+      otherBox: (await query(at, insert, { Origin: other.origin })).status,
+      ownPort: (await query(at, insert, { Origin: numeric })).status,
+      scheme: (await query(at, insert, { Origin: at.origin.replace("https:", "http:") })).status,
+      navigated: (
+        await query(at, insert, {
+          Origin: other.origin,
+          "Sec-Fetch-Site": "same-site",
+          "Sec-Fetch-Mode": "navigate",
+        })
+      ).status,
+      fetched: (
+        await query(at, insert, {
+          Origin: at.origin,
+          "Sec-Fetch-Site": "same-site",
+          "Sec-Fetch-Mode": "cors",
+        })
+      ).status,
+    };
+
+    expect(answers).toStrictEqual({
+      missing: 403,
+      null: 403,
+      raiden: 403,
+      otherBox: 403,
+      ownPort: 403,
+      scheme: 403,
+      navigated: 403,
+      fetched: 403,
+    });
+
+    const count = await stub.querySql("SELECT count(*) AS n FROM notes");
+
+    expect(count.ok && Option.getOrThrow(sqlResultOf(count.result)).rows).toStrictEqual([{ n: 0 }]);
+    expect((await query(at, insert)).status).toBe(200);
+  });
+
+  it("refuses another Box's cookie, this Box's port cookie, and a spent link", async () => {
+    const id = newBoxId();
+
+    const otherId = newBoxId();
+
+    await seedApp(id);
+    await seedApp(otherId);
+
+    const at = await openApp(id);
+
+    const other = await openApp(otherId);
+
+    const port = pairOf(await previewCookie(PREVIEW, id, 5173, Date.now()));
+
+    const token = new URL((await appLink(otherId)).url).searchParams.get(PREVIEW_PARAM) ?? "";
+
+    expect((await visit(`${at.origin}/`, at.cookie)).status).toBe(200);
+    expect((await visit(`${at.origin}/`, "")).status).toBe(403);
+    expect((await visit(`${at.origin}/`, other.cookie)).status).toBe(403);
+    expect((await visit(`${at.origin}/`, port)).status).toBe(403);
+    expect((await query({ ...at, cookie: other.cookie }, "SELECT 1")).status).toBe(403);
+    expect((await query({ ...at, cookie: port }, "SELECT 1")).status).toBe(403);
+    expect((await visit(`${at.origin}/?${PREVIEW_PARAM}=${token}`, "")).status).toBe(403);
+
+    const replayed = await visit(at.link, "");
+
+    expect(replayed.status).toBe(403);
+    expect(replayed.headers.get("Set-Cookie")).toBeNull();
+
+    const held = await visit(at.link, at.cookie);
+
+    expect(held.status).toBe(302);
+    expect(held.headers.get("Set-Cookie")).toBeNull();
+  });
+
+  it("redirects a held cookie's spent link to its own host when the path starts with two slashes", async () => {
+    const { origin, cookie } = await openApp(newBoxId());
+
+    const answer = await visit(`${origin}//evil.example/x?${PREVIEW_PARAM}=junk`, cookie);
+
+    const location = answer.headers.get("Location") ?? "";
+
+    expect({
+      status: answer.status,
+      location,
+      lands: new URL(location, "https://other.example").origin,
+    }).toStrictEqual({ status: 302, location: `${origin}//evil.example/x`, lands: origin });
+  });
+
+  it("refuses internal tables on the app's SQL route", async () => {
+    const at = await openApp(newBoxId());
+
+    const answers: Record<string, number> = {};
+
+    for (const table of [
+      "_box_spent",
+      "_vfs_watermark",
+      "vfs_nodes",
+      "computer_execution_runtime",
+    ]) {
+      answers[table] = (await query(at, `SELECT * FROM ${table}`)).status;
+      answers[`"${table}"`] = (await query(at, `SELECT * FROM main."${table}"`)).status;
+    }
+
+    expect(new Set(Object.values(answers))).toStrictEqual(new Set([400]));
+    expect((await query(at, "SELECT * FROM _box_spent")).body).toBe(
+      '{"error":"Queries cannot access internal _box_ tables."}',
+    );
+  });
+
+  it("never serves a file outside the app directory", async () => {
+    const id = newBoxId();
+
+    await seedApp(id);
+
+    await runInDurableObject(env.Box.getByName(id), async (_, state) => {
+      const { fs } = openWorkspace(state.storage, fetch);
+
+      await fs.symlink(`${ROOT}/secret.txt`, `${ROOT}/app/link.txt`);
+      await fs.symlink(ROOT, `${ROOT}/app/up`);
+    });
+
+    const at = await openApp(id);
+
+    const answers: Record<string, number> = {};
+
+    for (const path of [
+      "/../secret.txt",
+      "/%2e%2e/secret.txt",
+      "/sub/../../secret.txt",
+      String.raw`/\..\secret.txt`,
+      "/..%2fsecret.txt",
+      "/%2e%2e%2fsecret.txt",
+      "/sub/..%2f..%2fsecret.txt",
+      "/..%5csecret.txt",
+      "/%5c..%5csecret.txt",
+      "/sub%2f..%2fapp.js",
+      "/index.html%00.txt",
+      "//workspace/secret.txt",
+      "/%2fworkspace/secret.txt",
+      "/%252e%252e%252fsecret.txt",
+      "/link.txt",
+      "/up/secret.txt",
+    ]) {
+      const answer = await visit(`${at.origin}${path}`, at.cookie);
+
+      expect(answer.body, path).not.toContain(SECRET);
+      answers[path] = answer.status;
+    }
+
+    expect(answers).toStrictEqual({
+      "/../secret.txt": 404,
+      "/%2e%2e/secret.txt": 404,
+      "/sub/../../secret.txt": 404,
+      "/\\..\\secret.txt": 404,
+      "/..%2fsecret.txt": 403,
+      "/%2e%2e%2fsecret.txt": 403,
+      "/sub/..%2f..%2fsecret.txt": 403,
+      "/..%5csecret.txt": 403,
+      "/%5c..%5csecret.txt": 403,
+      "/sub%2f..%2fapp.js": 403,
+      "/index.html%00.txt": 403,
+      "//workspace/secret.txt": 404,
+      "/%2fworkspace/secret.txt": 404,
+      "/%252e%252e%252fsecret.txt": 404,
+      "/link.txt": 404,
+      "/up/secret.txt": 404,
+    });
+  });
+
+  it("keeps the app host and a port host of the same Box apart", async () => {
+    const id = newBoxId();
+
+    await seedApp(id);
+
+    const at = await openApp(id);
+
+    const link = new URL(await previewLink(PREVIEW, id, 5173, Date.now()));
+
+    expect(link.hostname).toBe(`${await labelOf(id)}-5173${PREVIEW.suffix}`);
+    expect(link.origin).not.toBe(at.origin);
+
+    const traded = await visit(link.href, "");
+
+    expect(traded.status).toBe(302);
+
+    const port = pairOf(traded.headers.get("Set-Cookie"));
+
+    expect(await visit(`${link.origin}/`, port)).toMatchObject({
+      status: 404,
+      body: NO_CONTAINERS,
+    });
+    expect(
+      await visit(`${link.origin}/_box/sql`, port, {
+        method: "POST",
+        headers: { Origin: link.origin },
+        body: JSON.stringify({ sql: "SELECT 1" }),
+      }),
+    ).toMatchObject({ status: 404, body: NO_CONTAINERS });
+    expect((await visit(`${link.origin}/`, at.cookie)).status).toBe(403);
+    expect((await visit(`${at.origin}/`, port)).status).toBe(403);
+    expect((await visit(`${at.origin}/`, at.cookie)).body).toBe(PAGE);
+  });
+});
 
 describe("Box DO", () => {
   it("runs persistent user SQLite queries and blocks internal _box_ tables", async () => {
@@ -214,6 +651,10 @@ describe("Box DO", () => {
 
     const cookie = await redeem(link);
 
+    await seedApp(created.id);
+
+    const app = await openApp(created.id);
+
     const deleted = await SELF.fetch(`${ORIGIN}/api/boxes/${created.id}`, { method: "DELETE" });
 
     expect(await deleted.json()).toStrictEqual({ deleted: true });
@@ -232,21 +673,48 @@ describe("Box DO", () => {
       body: JSON.stringify({ sql: "CREATE TABLE revived (id TEXT)" }),
     });
 
+    const minted = await SELF.fetch(`${ORIGIN}/api/boxes/${created.id}/app-link`, {
+      method: "POST",
+    });
+
+    const page = await visit(`${app.origin}/`, app.cookie);
+
+    const file = await visit(`${app.origin}/app.js`, app.cookie);
+
+    const reopened = await visit(app.link, app.cookie);
+
+    const appSql = await query(app, "CREATE TABLE revived_app (id TEXT)");
+
     expect({
       preview: preview.status,
       replayed: replayed.status,
       sql: sql.status,
+      minted: minted.status,
+      page: page.status,
+      appFile: file.status,
+      reopened: reopened.status,
+      appSql: appSql.status,
       ...(await remnantsOf(stub)),
     }).toStrictEqual({
       preview: 410,
       replayed: 410,
       sql: 410,
+      minted: 410,
+      page: 410,
+      appFile: 410,
+      reopened: 410,
+      appSql: 410,
       tables: ["_box_deleted"],
       alarm: null,
       file: undefined,
     });
     expect(await preview.json()).toStrictEqual(GONE);
     expect(await sql.json()).toStrictEqual(GONE);
+    expect(await minted.json()).toStrictEqual(GONE);
+    expect([page.body, file.body, reopened.body, appSql.body]).toStrictEqual(
+      Array.from({ length: 4 }, () => JSON.stringify(GONE)),
+    );
+    expect(await stub.appUrl()).toBeUndefined();
   });
 
   it("refuses every entry point while remove runs and leaves nothing behind", async () => {
@@ -261,6 +729,12 @@ describe("Box DO", () => {
     const cookie = await redeem(link);
 
     const unused = await mintLink(created.id);
+
+    await seedApp(created.id);
+
+    const app = await openApp(created.id);
+
+    const unusedApp = (await appLink(created.id)).url;
 
     const answers = await runInDurableObject(stub, async (box) => {
       const op = (path: string, body?: string) =>
@@ -281,6 +755,15 @@ describe("Box DO", () => {
         api: new Request(`${ORIGIN}/api`, { headers: { Upgrade: "websocket" } }),
         previewLink: new Request(unused),
         previewCookie: new Request(new URL("/", link), { headers: { Cookie: cookie } }),
+        mintApp: op("app-link"),
+        appLink: new Request(unusedApp),
+        appPage: new Request(`${app.origin}/`, { headers: { Cookie: app.cookie } }),
+        appFile: new Request(`${app.origin}/app.js`, { headers: { Cookie: app.cookie } }),
+        appSql: new Request(`${app.origin}/_box/sql`, {
+          method: "POST",
+          headers: { Cookie: app.cookie, Origin: app.origin },
+          body: JSON.stringify({ sql: "CREATE TABLE revived_app (id TEXT)" }),
+        }),
       };
 
       const removing = box.remove();
@@ -292,6 +775,7 @@ describe("Box DO", () => {
         serve: box.serve({ command: "ls" }),
         callPort: box.callPort({ port: 5173, path: "/" }),
         previewUrl: box.previewUrl(5173),
+        appUrl: box.appUrl(),
         stopServer: box.stopServer(5173),
         destroyContainer: box.destroyContainer(),
       };
@@ -316,6 +800,7 @@ describe("Box DO", () => {
         serve: await calls.serve,
         callPort: await calls.callPort,
         previewUrl: await calls.previewUrl,
+        appUrl: await calls.appUrl,
         stopServer: await calls.stopServer,
         destroyContainer: await calls.destroyContainer,
         hosted: Result.isSuccess(host),
@@ -334,6 +819,7 @@ describe("Box DO", () => {
       serve: { ok: false, detail: "Box was deleted." },
       callPort: refused,
       previewUrl: undefined,
+      appUrl: undefined,
       stopServer: empty,
       destroyContainer: empty,
       hosted: false,
@@ -349,6 +835,11 @@ describe("Box DO", () => {
         "api",
         "previewLink",
         "previewCookie",
+        "mintApp",
+        "appLink",
+        "appPage",
+        "appFile",
+        "appSql",
       ].map((name) => [name, 410, JSON.stringify(GONE)]),
     });
     expect(await remnantsOf(stub)).toStrictEqual({
@@ -369,6 +860,10 @@ describe("Box DO", () => {
 
     const unused = await mintLink(created.id);
 
+    await seedApp(created.id);
+
+    const app = await openApp(created.id);
+
     const op = async (path: string, body?: string) =>
       SELF.fetch(`${ORIGIN}/api/boxes/${created.id}/${path}`, {
         method: "POST",
@@ -377,13 +872,14 @@ describe("Box DO", () => {
 
     const removing = stub.remove();
 
-    const [sql, exec, serve, port, url, status, stopped, sandbox, ...responses] = await Promise.all(
-      [
+    const [sql, exec, serve, port, url, appUrl, status, stopped, sandbox, ...responses] =
+      await Promise.all([
         stub.querySql("CREATE TABLE revived (id TEXT)"),
         stub.exec("ls"),
         stub.serve({ command: "ls" }),
         stub.callPort({ port: 5173, path: "/" }),
         stub.previewUrl(5173),
+        stub.appUrl(),
         stub.status(),
         stub.stopServer(5173),
         stub.destroyContainer(),
@@ -398,19 +894,22 @@ describe("Box DO", () => {
         SELF.fetch(unused, { redirect: "manual" }),
         SELF.fetch(new URL("/", unused), { headers: { Cookie: cookie }, redirect: "manual" }),
         stub.fetch(`${ORIGIN}/api`),
-      ],
-    );
+        op("app-link"),
+        visit(`${app.origin}/`, app.cookie),
+        query(app, "CREATE TABLE revived_app (id TEXT)"),
+      ]);
 
     await removing;
 
     const empty = { id: created.id, running: false, servers: [], tables: [] };
 
-    expect({ sql, exec, serve, port, url, status, stopped, sandbox }).toEqual({
+    expect({ sql, exec, serve, port, url, appUrl, status, stopped, sandbox }).toEqual({
       sql: { ok: false, error: "Box was deleted." },
       exec: { ok: false, error: "Box was deleted." },
       serve: { ok: false, detail: "Box was deleted." },
       port: { ok: false, error: "Box was deleted." },
       url: undefined,
+      appUrl: undefined,
       status: empty,
       stopped: empty,
       sandbox: empty,
@@ -439,6 +938,126 @@ describe("Box DO", () => {
     });
 
     expect({ status, ...(await remnantsOf(stub)) }).toStrictEqual({
+      status: 410,
+      tables: ["_box_deleted"],
+      alarm: null,
+      file: undefined,
+    });
+  });
+
+  it("refuses app requests that were being answered when remove started", async () => {
+    const created = await createBox("acme/delete-app-admitting", "app-admitting");
+
+    const stub = env.Box.getByName(created.id);
+
+    await seedApp(created.id);
+
+    const app = await openApp(created.id);
+
+    const unused = (await appLink(created.id)).url;
+
+    const statuses = await runInDurableObject(stub, async (box) => {
+      const requests = [
+        new Request(`${ORIGIN}/api/boxes/${created.id}/app-link`, { method: "POST" }),
+        new Request(unused),
+        new Request(`${app.origin}/`, { headers: { Cookie: app.cookie } }),
+        new Request(`${app.origin}/_box/sql`, {
+          method: "POST",
+          headers: { Cookie: app.cookie, Origin: app.origin },
+          body: JSON.stringify({ sql: "CREATE TABLE revived_app (id TEXT)" }),
+        }),
+      ];
+
+      const responses = requests.map(async (request) => (await box.fetch(request)).status);
+
+      const url = box.appUrl();
+
+      await box.remove();
+
+      return { responses: await Promise.all(responses), url: await url };
+    });
+
+    expect({ ...statuses, ...(await remnantsOf(stub)) }).toStrictEqual({
+      responses: [410, 410, 410, 410],
+      url: undefined,
+      tables: ["_box_deleted"],
+      alarm: null,
+      file: undefined,
+    });
+  });
+
+  it("never reopens the Workspace for an app link minted on a fresh instance while remove runs", async () => {
+    const created = await createBox("acme/delete-app-link", "app-link");
+
+    const stub = env.Box.getByName(created.id);
+
+    await seedApp(created.id);
+    await evictDurableObject(stub);
+
+    const status = await runInDurableObject(stub, async (box) => {
+      const response = box.fetch(
+        new Request(`${ORIGIN}/api/boxes/${created.id}/app-link`, { method: "POST" }),
+      );
+
+      await box.remove();
+
+      return (await response).status;
+    });
+
+    expect({ status, ...(await remnantsOf(stub)) }).toStrictEqual({
+      status: 410,
+      tables: ["_box_deleted"],
+      alarm: null,
+      file: undefined,
+    });
+  });
+
+  it("refuses app SQL whose body is still arriving when the Box is removed", async () => {
+    const created = await createBox("acme/delete-app-body", "app-body");
+
+    const stub = env.Box.getByName(created.id);
+
+    const app = await openApp(created.id);
+
+    const answer = await runInDurableObject(stub, async (box) => {
+      const { promise: reading, resolve: read } = Promise.withResolvers<undefined>();
+
+      const { promise: removed, resolve: release } = Promise.withResolvers<undefined>();
+
+      const body = new ReadableStream<Uint8Array>(
+        {
+          pull: async (controller) => {
+            read(undefined);
+            await removed;
+            controller.enqueue(
+              new TextEncoder().encode(
+                JSON.stringify({ sql: "CREATE TABLE revived_app (id TEXT)" }),
+              ),
+            );
+            controller.close();
+          },
+        },
+        { highWaterMark: 0 },
+      );
+
+      const response = box.fetch(
+        new Request(`${app.origin}/_box/sql`, {
+          method: "POST",
+          headers: { Cookie: app.cookie, Origin: app.origin },
+          body,
+        }),
+      );
+
+      await reading;
+      await box.remove();
+      release(undefined);
+
+      const { status } = await response;
+
+      return { status };
+    });
+
+    expect({ ...answer, ...(await remnantsOf(stub)) }).toStrictEqual({
       status: 410,
       tables: ["_box_deleted"],
       alarm: null,
