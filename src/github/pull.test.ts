@@ -11,9 +11,10 @@ import {
   markReady,
   MAX_IMAGE_UPLOAD,
   mergePull,
+  pullDiff,
   pullStatus,
 } from "./pull.ts";
-import type { Answered, PullNode, Repository } from "./pull.ts";
+import type { Answered, Diffed, PullNode, Repository } from "./pull.ts";
 
 const CANARY = "canary-token-the-pull-module-must-not-leak";
 
@@ -38,6 +39,19 @@ const PULL = {
   reviewDecision: null,
   updatedAt: "2026-11-24T00:00:00Z",
   headRepository: { nameWithOwner: "acme/widget" },
+  author: { login: "acme", avatarUrl: "https://avatars.example/acme" },
+  bodyHTML: "<p>Summary</p>",
+  additions: 12,
+  deletions: 3,
+  changedFiles: 2,
+  createdAt: "2026-11-23T00:00:00Z",
+  closedAt: null,
+  labels: { nodes: [{ name: "ui" }] },
+  reviewRequests: { nodes: [] },
+  latestReviews: { nodes: [] },
+  history: { totalCount: 0, nodes: [] },
+  comments: { nodes: [] },
+  reviews: { nodes: [] },
   commits: { nodes: [{ commit: { statusCheckRollup: null } }] },
   reviewThreads: { nodes: [] },
 } satisfies PullNode;
@@ -132,7 +146,7 @@ const decodeVariables = Schema.decodeUnknownSync(
   ),
 );
 
-const safe = (calls: ReadonlyArray<Call>, result: Answered) => {
+const safe = (calls: ReadonlyArray<Call>, result: Answered | Diffed) => {
   for (const call of calls) {
     expect(["api.github.com", "uploads.github.com"]).toContain(call.url.host);
     expect(call.authorization).toBe(`Bearer ${CANARY}`);
@@ -148,6 +162,37 @@ const stored = async (session: string, file: string, type: string, name: string,
     httpMetadata: { contentType: type },
     customMetadata: { name },
   });
+
+const diffing = (answered: Response, pull: PullNode = PULL) => {
+  const answer: Answer = (call) => (isStatus(call) ? status(pull) : answered);
+
+  return github(answer);
+};
+
+describe("pullDiff", () => {
+  it("reads the PR's own diff after checking whose PR it is", async () => {
+    const { calls, target } = diffing(new Response("diff --git a/a b/a\n"));
+
+    const result = await pullDiff(target, 7);
+
+    expect(result).toStrictEqual({ ok: true, diff: "diff --git a/a b/a\n" });
+    expect(calls[1]?.url.pathname).toBe("/repos/acme/widget/pulls/7");
+    safe(calls, result);
+  });
+
+  it("asks GitHub for nothing more when the PR is another branch's", async () => {
+    const { calls, target } = diffing(new Response("diff"), { ...PULL, headRefName: "feature/x" });
+
+    expect(await pullDiff(target, 7)).toMatchObject({ ok: false, status: 403 });
+    expect(calls).toHaveLength(1);
+  });
+
+  it("says a diff GitHub will not send is too large", async () => {
+    const { target } = diffing(new Response("{}", { status: 406 }));
+
+    expect(await pullDiff(target, 7)).toMatchObject({ ok: false, status: 413 });
+  });
+});
 
 describe("pullStatus", () => {
   it("reads the PR, its rollup and unresolved threads in one GraphQL call", async () => {
@@ -219,8 +264,21 @@ describe("pullStatus", () => {
           number: 7,
           url: PULL.url,
           title: "Add widget",
+          body: "Summary\n\n",
+          author: { login: "acme", avatar: "https://avatars.example/acme" },
           state: "draft",
+          base: "main",
+          head: BRANCH,
           headSha: HEAD,
+          additions: 12,
+          deletions: 3,
+          files: 2,
+          labels: ["ui"],
+          reviewers: [],
+          commits: [],
+          commitCount: 0,
+          comments: [],
+          assets: [],
           mergeable: "conflicting",
           mergeStateStatus: "clean",
           reviewDecision: "changes_requested",
@@ -244,7 +302,9 @@ describe("pullStatus", () => {
               url: "https://github.com/c/1",
             },
           ],
+          createdAt: PULL.createdAt,
           updatedAt: PULL.updatedAt,
+          closedAt: null,
         },
       },
     });
@@ -253,6 +313,95 @@ describe("pullStatus", () => {
       owner: "acme",
       name: "widget",
       number: 7,
+    });
+    safe(calls, result);
+  });
+
+  it("reads reviewers, commits, comments and signed attachments", async () => {
+    const id = "c3c5af8e-bcd6-4ad2-a6c5-7e14f3995ce2";
+
+    const signed = `https://private-user-images.githubusercontent.com/1/2-${id}.png`;
+
+    const rev = { login: "rev", avatarUrl: "https://avatars.example/rev" };
+
+    const review = {
+      id: "R1",
+      author: rev,
+      state: "APPROVED",
+      body: "Good",
+      bodyHTML: "<p>Good</p>",
+      url: "https://github.com/r/1",
+      submittedAt: "2026-11-24T02:00:00Z",
+    };
+
+    const { calls, target } = github(
+      always({
+        ...PULL,
+        bodyHTML: `<img src="${signed}?a=1&amp;jwt=x" alt="shot">`,
+        latestReviews: {
+          nodes: [
+            { author: rev, state: "APPROVED" },
+            { author: null, state: "COMMENTED" },
+          ],
+        },
+        reviewRequests: {
+          nodes: [
+            { requestedReviewer: { login: "rev" } },
+            { requestedReviewer: { name: "core" } },
+            { requestedReviewer: null },
+          ],
+        },
+        history: {
+          totalCount: 60,
+          nodes: [
+            {
+              commit: {
+                oid: HEAD,
+                messageHeadline: "Add widget",
+                committedDate: "2026-11-23T00:00:00Z",
+                url: "https://github.com/acme/widget/commit/a",
+                author: { name: "raiden" },
+              },
+            },
+          ],
+        },
+        comments: {
+          nodes: [
+            {
+              id: "C1",
+              author: null,
+              body: "Later",
+              bodyHTML: "<p>Later</p>",
+              url: "https://github.com/c/1",
+              createdAt: "2026-11-24T03:00:00Z",
+            },
+          ],
+        },
+        reviews: {
+          nodes: [
+            review,
+            { ...review, id: "R2", state: "COMMENTED", body: "" },
+            { ...review, id: "R3", state: "PENDING", submittedAt: null },
+          ],
+        },
+      }),
+    );
+
+    const result = await pullStatus(target, 7);
+
+    expect(result.ok && result.answer.pr).toMatchObject({
+      reviewers: [
+        { login: "rev", verdict: "requested" },
+        { login: "ghost", verdict: "commented" },
+        { login: "core", verdict: "requested" },
+      ],
+      commitCount: 60,
+      commits: [{ sha: HEAD, title: "Add widget", author: "raiden" }],
+      comments: [
+        { id: "R1", verdict: "approved", author: { login: "rev" } },
+        { id: "C1", verdict: null, author: { login: "ghost" } },
+      ],
+      assets: [{ id, url: `${signed}?a=1&jwt=x` }],
     });
     safe(calls, result);
   });

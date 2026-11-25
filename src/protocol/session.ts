@@ -135,19 +135,79 @@ export const PrThread = Schema.Struct({
 
 export type PrThread = typeof PrThread.Type;
 
+export const PrPerson = Schema.Struct({
+  login: Schema.String,
+  avatar: Schema.NullOr(Schema.String),
+});
+
+export type PrPerson = typeof PrPerson.Type;
+
+export const PrCommit = Schema.Struct({
+  sha: Schema.String,
+  title: Schema.String,
+  author: Schema.String,
+  url: Schema.String,
+  at: Schema.String,
+});
+
+export type PrCommit = typeof PrCommit.Type;
+
+export const PrVerdict = Schema.Literals([
+  "requested",
+  "pending",
+  "commented",
+  "approved",
+  "changes_requested",
+  "dismissed",
+]);
+
+export const PrReviewer = Schema.Struct({ ...PrPerson.fields, verdict: PrVerdict });
+
+export type PrReviewer = typeof PrReviewer.Type;
+
+export const PrComment = Schema.Struct({
+  id: Schema.String,
+  author: PrPerson,
+  body: Schema.String,
+  url: Schema.String,
+  at: Schema.String,
+  verdict: Schema.NullOr(PrVerdict),
+});
+
+export type PrComment = typeof PrComment.Type;
+
+export const PrAsset = Schema.Struct({ id: Schema.String, url: Schema.String });
+
+export type PrAsset = typeof PrAsset.Type;
+
 export const PrStatus = Schema.Struct({
   number: Schema.Number,
   url: Schema.String,
   title: Schema.String,
+  body: Schema.String,
+  author: PrPerson,
   state: PrState,
+  base: Schema.String,
+  head: Schema.String,
   headSha: Schema.String,
+  additions: Schema.Number,
+  deletions: Schema.Number,
+  files: Schema.Number,
+  labels: Schema.Array(Schema.String),
+  reviewers: Schema.Array(PrReviewer),
+  commits: Schema.Array(PrCommit),
+  commitCount: Schema.Number,
+  comments: Schema.Array(PrComment),
+  assets: Schema.Array(PrAsset),
   mergeable: Mergeable,
   mergeStateStatus: Schema.String,
   reviewDecision: Schema.NullOr(Schema.String),
   checks: Schema.Array(PrCheck),
   checksRollup: ChecksRollup,
   threads: Schema.Array(PrThread),
+  createdAt: Schema.String,
   updatedAt: Schema.String,
+  closedAt: Schema.NullOr(Schema.String),
 });
 
 export type PrStatus = typeof PrStatus.Type;

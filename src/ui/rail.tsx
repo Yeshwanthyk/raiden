@@ -7,7 +7,7 @@ import { DotGrid, Icon, Spinner } from "./icon.tsx";
 import { useLayout } from "./layout.tsx";
 import { glide } from "./motion.tsx";
 import { usePopover } from "./popover.ts";
-import { ChecksDot } from "./pr.tsx";
+import { ChecksDot } from "./pr-parts.tsx";
 import { SANDBOX_LABEL } from "./sandbox.tsx";
 import type { SandboxControls } from "./sandbox.tsx";
 import { useTheme } from "./theme.ts";

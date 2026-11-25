@@ -69,7 +69,11 @@ const checkout = async (state: DurableObjectState, edited: boolean) => {
   return made.oid;
 };
 
-const ready = async (session: string, tree?: "clean" | "edited") => {
+const ready = async (
+  session: string,
+  tree?: "clean" | "edited",
+  later: ReadonlyArray<Event> = [],
+) => {
   const stub = env.Session.getByName(session);
 
   const head =
@@ -80,6 +84,7 @@ const ready = async (session: string, tree?: "clean" | "edited") => {
   const events = [
     Event.cases.created.make({ repo: "acme/seeded", branch: `raiden/${session}`, key: "seed" }),
     Event.cases.cloned.make({ head, defaultBranch: "main" }),
+    ...later,
   ];
 
   await runInDurableObject(stub, (_, state) => {
@@ -244,6 +249,39 @@ describe("Session", () => {
       status: 409,
       body: { error: "no_changes" },
     });
+  });
+
+  it("ships with the agent's words when its turn ends, whether or not the turn worked", async () => {
+    const stub = env.Session.getByName("worded");
+
+    await ready("worded", "edited", [
+      Event.cases.ship_started.make({ key: "worded-1", describe: true }),
+      Event.cases.ship_worded.make({
+        key: "worded-1",
+        title: "Say what the readme is for",
+        body: "It said nothing.",
+      }),
+    ]);
+    await ping("worded");
+
+    await expect
+      .poll(
+        () =>
+          runInDurableObject(stub, (_, state) =>
+            state.storage.sql
+              .exec("SELECT kind FROM events WHERE src = 'describe' OR src = 'commit' ORDER BY seq")
+              .toArray()
+              .map((row) => row.kind),
+          ),
+        { timeout: 20_000 },
+      )
+      .toStrictEqual(["ship_described", "ship_committed"]);
+
+    const [made] = await runInDurableObject(stub, async (_, state) =>
+      openWorkspace(state.storage, fetch).git.log({ dir: ROOT, depth: 1 }),
+    );
+
+    expect(made?.message.trim()).toBe("Say what the readme is for");
   });
 
   it("frees a session stuck on a command that filled its tree with a package store", async () => {

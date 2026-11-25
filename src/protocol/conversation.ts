@@ -63,19 +63,28 @@ export const PARENT_TAG = "<raiden-parent/>\n";
 
 const PARENT = /^<raiden-parent\/>\n?/u;
 
+export const SHIP_TAG = "<raiden-ship/>\n";
+
+const SHIP_LINE = "Write the pull request";
+
+const SHIP = /^<raiden-ship\/>\n?/u;
+
 const readUser = (raw: string) => {
-  const read = readFiles(raw.trim());
+  const { tiles, text } = readFiles(raw.trim());
 
-  const parent = PARENT.test(read.text);
+  if (PARENT.test(text)) {
+    return { tiles, origin: "parent", text: text.replace(PARENT, "") } as const;
+  }
 
-  return {
-    tiles: read.tiles,
-    parent,
-    text: parent ? read.text.replace(PARENT, "") : read.text,
-  };
+  if (SHIP.test(text)) {
+    return { tiles, origin: "ship", text: SHIP_LINE } as const;
+  }
+
+  return { tiles, origin: "user", text } as const;
 };
 
-export const fromOwner = (text: string) => (readUser(text).parent ? `\u200B${text}` : text);
+export const fromOwner = (text: string) =>
+  readUser(text).origin === "user" ? text : `\u200B${text}`;
 
 const ROLES = {
   "pi.user": "user",
@@ -98,7 +107,7 @@ export type Line = {
   readonly id: number;
   readonly role: "user" | "assistant" | "tool";
   readonly text: string;
-  readonly origin?: "parent" | "user" | undefined;
+  readonly origin?: "parent" | "ship" | "user" | undefined;
   readonly tool?: Tool;
   readonly files: ReadonlyArray<Tile>;
   readonly at?: number | undefined;
@@ -271,8 +280,6 @@ const linesOf = (
 
   const read = user ?? readFiles(raw.trim());
 
-  const parent = user?.parent ?? false;
-
   const text = entry.kind === "pi.tool-result" ? "" : read.text;
 
   const said =
@@ -283,7 +290,7 @@ const linesOf = (
             id: entry.id,
             role,
             text,
-            origin: role === "user" ? (parent ? "parent" : "user") : undefined,
+            origin: user?.origin,
             files: read.tiles,
             at: entry.model?.[0]?.timestamp,
           } satisfies Line,

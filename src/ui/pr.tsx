@@ -4,8 +4,23 @@ import type { MouseEvent } from "react";
 import type { Tile } from "../files/media.ts";
 import type { Endpoint } from "../protocol/client.ts";
 import { attachToPr, fileUrl, prAction, prStatus } from "../protocol/client.ts";
-import type { PrAction, PrAnswer, PrCheck, PrStatus } from "../protocol/session.ts";
+import type { PrAction, PrAnswer, PrStatus } from "../protocol/session.ts";
 import { Icon, Spinner } from "./icon.tsx";
+import {
+  Checks,
+  ChecksDot,
+  checksLine,
+  Comments,
+  Description,
+  Files,
+  People,
+  Person,
+  ROLLUP,
+  Section,
+  sinceOf,
+  Threads,
+  Timeline,
+} from "./pr-parts.tsx";
 import { quoteThreads } from "./review-quote.ts";
 
 export type LoadedPr =
@@ -87,23 +102,89 @@ const WORD: Record<PrStatus["state"], string> = {
   closed: "Closed",
 };
 
-const ROLLUP: Record<PrStatus["checksRollup"], string> = {
-  success: "Checks passed",
-  pending: "Checks running",
-  failure: "Checks failed",
-  none: "No checks",
+type PrTab = "summary" | "timeline" | "files";
+
+const TABS = [
+  ["summary", "Summary"],
+  ["timeline", "Timeline"],
+  ["files", "Files"],
+] as const;
+
+const blockOf = (pr: PrStatus) => {
+  if (pr.state === "merged" || pr.state === "closed") {
+    return undefined;
+  }
+
+  if (pr.mergeable === "conflicting") {
+    return "This branch has conflicts with the base branch.";
+  }
+
+  return pr.reviewDecision === "changes_requested" ? "A reviewer requested changes." : undefined;
 };
 
-const MERGEABLE: Record<PrStatus["mergeable"], string> = {
-  mergeable: "No conflicts",
-  conflicting: "Has conflicts",
-  unknown: "Mergeability unknown",
-};
-
-export const ChecksDot = ({ rollup }: { rollup: PrStatus["checksRollup"] }) =>
-  rollup === "none" ? null : (
-    <span className="checks-dot" data-rollup={rollup} role="img" aria-label={ROLLUP[rollup]} />
-  );
+const PrHead = ({
+  pr,
+  now,
+  busy,
+  onRefresh,
+}: {
+  pr: PrStatus;
+  now: number;
+  busy: boolean;
+  onRefresh: () => void;
+}) => (
+  <header className="pr-header">
+    <div className="pr-title-row">
+      <span className="pr-badge" data-pr={pr.state}>
+        <Icon name={pr.state === "merged" ? "check" : "branch"} size={11} />
+        {WORD[pr.state]}
+      </span>
+      <span className="pr-number quiet tabular">#{pr.number}</span>
+      <div className="pr-head-actions">
+        <button
+          type="button"
+          className="icon-button pressable"
+          aria-label="Refresh"
+          title="Refresh"
+          onClick={onRefresh}
+          disabled={busy}
+        >
+          <Icon name="refresh" size={14} />
+        </button>
+        <a
+          className="icon-button pressable"
+          href={pr.url}
+          target="_blank"
+          rel="noreferrer"
+          aria-label="Open on GitHub"
+          title="Open on GitHub"
+        >
+          <Icon name="external" size={14} />
+        </a>
+      </div>
+    </div>
+    <h2 className="pr-title">{pr.title}</h2>
+    <div className="pr-meta quiet">
+      <Person person={pr.author} />
+      <span aria-hidden="true">·</span>
+      <span>updated {sinceOf(pr.updatedAt, now)}</span>
+    </div>
+    <div className="pr-meta quiet">
+      <code className="pr-ref">{pr.base}</code>
+      <span aria-label="from">←</span>
+      <code className="pr-ref" title={`${pr.head} at ${pr.headSha}`}>
+        {pr.head}
+      </code>
+      <span className="pr-size tabular">
+        <span>
+          {pr.files} {pr.files === 1 ? "file" : "files"}
+        </span>
+        <span className="stat-add">+{pr.additions}</span>
+        <span className="stat-del">−{pr.deletions}</span>
+      </span>
+    </div>
+  </header>
+);
 
 export const PrPill = ({ pr, onOpen }: { pr: PrStatus; onOpen: () => void }) => (
   <a
@@ -127,40 +208,6 @@ export const PrPill = ({ pr, onOpen }: { pr: PrStatus; onOpen: () => void }) => 
     <span className="pr-word">{WORD[pr.state]}</span>
     <ChecksDot rollup={pr.checksRollup} />
   </a>
-);
-
-const toneOf = (check: PrCheck) =>
-  check.status !== "completed"
-    ? "pending"
-    : check.conclusion === "success" ||
-        check.conclusion === "neutral" ||
-        check.conclusion === "skipped"
-      ? "success"
-      : "failure";
-
-const Checks = ({ checks }: { checks: ReadonlyArray<PrCheck> }) => (
-  <section className="pr-section" aria-label="Checks">
-    <h3 className="pr-heading">Checks</h3>
-    {checks.length === 0 ? (
-      <div className="quiet pr-empty">No checks reported for this commit.</div>
-    ) : (
-      <ul className="pr-checks">
-        {checks.map((check) => (
-          <li key={`${check.name}:${check.url ?? ""}`} className="pr-check">
-            <span className="checks-dot" data-rollup={toneOf(check)} aria-hidden="true" />
-            {check.url === null ? (
-              <span className="pr-check-name">{check.name}</span>
-            ) : (
-              <a className="pr-check-name" href={check.url} target="_blank" rel="noreferrer">
-                {check.name}
-              </a>
-            )}
-            <span className="quiet">{check.conclusion ?? check.status.replace("_", " ")}</span>
-          </li>
-        ))}
-      </ul>
-    )}
-  </section>
 );
 
 const recentOf = (media: ReadonlyArray<Tile>) => {
@@ -190,8 +237,7 @@ const Attach = ({
   const [picked, setPicked] = useState<ReadonlySet<string>>(new Set());
 
   return (
-    <section className="pr-section" aria-label="Attach media">
-      <h3 className="pr-heading">Screenshots and videos</h3>
+    <Section title="Screenshots and videos">
       {recent.length === 0 ? (
         <div className="quiet pr-empty">No screenshots or videos in this session yet.</div>
       ) : (
@@ -249,7 +295,7 @@ const Attach = ({
           </div>
         </>
       )}
-    </section>
+    </Section>
   );
 };
 
@@ -257,6 +303,7 @@ export const PrPanel = ({
   endpoint,
   loaded,
   media,
+  now,
   onRefresh,
   onAnswer,
   onSend,
@@ -264,6 +311,7 @@ export const PrPanel = ({
   endpoint: Endpoint;
   loaded: LoadedPr;
   media: ReadonlyArray<Tile>;
+  now: number;
   onRefresh: () => void;
   onAnswer: (answer: PrAnswer) => void;
   onSend: (message: string) => Promise<void>;
@@ -273,6 +321,8 @@ export const PrPanel = ({
   const [note, setNote] = useState<{ tone: "error" | "info"; text: string }>();
 
   const [confirming, setConfirming] = useState(false);
+
+  const [tab, setTab] = useState<PrTab>("summary");
 
   const keys = useRef(new Map<string, string>());
 
@@ -332,110 +382,77 @@ export const PrPanel = ({
 
   const { pr } = loaded;
 
+  const blocked = blockOf(pr);
+
   const act = (action: PrAction) => (key: string) => prAction(endpoint, action, key);
 
   return (
     <section className="pr-panel" aria-label="Pull request" data-pr={pr.state}>
-      <header className="pr-header">
-        <div className="pr-title-row">
-          <span className="pr-badge" data-pr={pr.state}>
-            {WORD[pr.state]}
-          </span>
-          <h2 className="pr-title" title={pr.title}>
-            {pr.title}
-          </h2>
-        </div>
-        <div className="pr-meta quiet">
-          <span className="tabular">#{pr.number}</span>
-          <span aria-hidden="true">·</span>
-          <code title={pr.headSha}>{pr.headSha.slice(0, 7)}</code>
-          <span aria-hidden="true">·</span>
-          <span data-mergeable={pr.mergeable}>{MERGEABLE[pr.mergeable]}</span>
-          <span aria-hidden="true">·</span>
-          <span className="pr-rollup">
-            <ChecksDot rollup={pr.checksRollup} />
-            {ROLLUP[pr.checksRollup]}
-          </span>
-        </div>
-        <div className="pr-row">
+      <div className="pr-scroll" data-scroll>
+        <PrHead pr={pr} now={now} busy={busy !== undefined} onRefresh={onRefresh} />
+        <div className="pr-tabs" role="tablist" aria-label="Pull request views">
+          {TABS.map(([name, label]) => (
+            <button
+              key={name}
+              type="button"
+              role="tab"
+              className="tab"
+              aria-selected={tab === name}
+              onClick={() => setTab(name)}
+            >
+              <span>{label}</span>
+              {name === "files" ? <span className="tab-count tabular">{pr.files}</span> : null}
+            </button>
+          ))}
           <button
             type="button"
-            className="button pressable"
-            onClick={onRefresh}
-            disabled={busy !== undefined}
+            className="pr-rollup"
+            title={ROLLUP[pr.checksRollup]}
+            onClick={() => setTab("summary")}
           >
-            <Icon name="refresh" size={12} />
-            <span>Refresh</span>
+            <ChecksDot rollup={pr.checksRollup} />
+            <span className="tabular">{checksLine(pr)}</span>
           </button>
-          <a className="button pressable" href={pr.url} target="_blank" rel="noreferrer">
-            <Icon name="external" size={12} />
-            <span>Open on GitHub</span>
-          </a>
         </div>
-      </header>
-      {note === undefined ? null : (
-        <div className="notice pr-note" data-tone={note.tone}>
-          {note.text}
-        </div>
-      )}
-      <div className="pr-body">
-        <Checks checks={pr.checks} />
-        <section className="pr-section" aria-label="Review threads">
-          <h3 className="pr-heading">
-            <span>Unresolved review threads</span>
-            {pr.threads.length === 0 ? null : (
-              <span className="tab-count tabular">{pr.threads.length}</span>
-            )}
-          </h3>
-          {pr.threads.length === 0 ? (
-            <div className="quiet pr-empty">Nothing unresolved.</div>
-          ) : (
-            <>
-              <ul className="pr-threads">
-                {pr.threads.map((thread) => (
-                  <li key={thread.id} className="pr-thread">
-                    <div className="pr-thread-where">
-                      <a href={thread.url} target="_blank" rel="noreferrer">
-                        {thread.path}
-                        {thread.line === null ? "" : `:${thread.line}`}
-                      </a>
-                      <span className="quiet">@{thread.author}</span>
-                    </div>
-                    <p className="pr-thread-body">{thread.body}</p>
-                    <button
-                      type="button"
-                      className="button pressable"
-                      disabled={busy !== undefined}
-                      onClick={() => send(`thread:${thread.id}`, quoteThreads(pr, [thread]))}
-                    >
-                      <Icon name="chat" size={12} />
-                      <span>Send to raiden</span>
-                    </button>
-                  </li>
-                ))}
-              </ul>
-              <div className="pr-row">
-                <button
-                  type="button"
-                  className="button pressable"
-                  data-primary="true"
-                  disabled={busy !== undefined}
-                  onClick={() => send("threads", quoteThreads(pr, pr.threads))}
-                >
-                  <Icon name="sparkles" size={12} />
-                  <span>Fix all review comments</span>
-                </button>
+        {note === undefined ? null : (
+          <div className="notice pr-note" data-tone={note.tone}>
+            {note.text}
+          </div>
+        )}
+        {tab === "files" ? <Files key={pr.headSha} endpoint={endpoint} onSend={onSend} /> : null}
+        {tab === "timeline" ? (
+          <div className="pr-body">
+            <Timeline pr={pr} now={now} />
+          </div>
+        ) : null}
+        {tab === "summary" ? (
+          <div className="pr-body">
+            {blocked === undefined ? null : (
+              <div className="pr-blocked">
+                <Icon name="alert" size={13} />
+                <span>{blocked}</span>
               </div>
-            </>
-          )}
-        </section>
-        {pr.state === "open" || pr.state === "draft" ? (
-          <Attach
-            endpoint={endpoint}
-            media={media}
-            busy={busy !== undefined}
-            onAttach={(files) => run("attach", async (key) => attachToPr(endpoint, { files }, key))}
-          />
+            )}
+            <People pr={pr} />
+            <Description pr={pr} />
+            <Checks pr={pr} />
+            <Threads
+              pr={pr}
+              busy={busy !== undefined}
+              onSend={(threads) => send("threads", quoteThreads(pr, threads))}
+            />
+            <Comments pr={pr} now={now} />
+            {pr.state === "open" || pr.state === "draft" ? (
+              <Attach
+                endpoint={endpoint}
+                media={media}
+                busy={busy !== undefined}
+                onAttach={(files) =>
+                  run("attach", async (key) => attachToPr(endpoint, { files }, key))
+                }
+              />
+            ) : null}
+          </div>
         ) : null}
       </div>
       {pr.state === "open" || pr.state === "draft" ? (

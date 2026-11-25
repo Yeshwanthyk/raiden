@@ -20,7 +20,8 @@ import { useLive } from "./live.ts";
 import { Markdown } from "./markdown.tsx";
 import { LostLogin, ModelPicker } from "./model-picker.tsx";
 import { glide, Reveal, still, usePresence } from "./motion.tsx";
-import { ChecksDot, PrPanel, PrPill, usePr } from "./pr.tsx";
+import { PrPanel, PrPill, usePr } from "./pr.tsx";
+import { ChecksDot } from "./pr-parts.tsx";
 import { Preview } from "./preview.tsx";
 import { BoxesPanel } from "./box.tsx";
 import { Rail } from "./rail.tsx";
@@ -214,6 +215,15 @@ const Said = ({
 
   if (line.role === "user" && line.origin === "parent") {
     return <ParentTurn text={line.text} parent={parent} arrived={arrived} tiles={tiles} />;
+  }
+
+  if (line.role === "user" && line.origin === "ship") {
+    return (
+      <div className="ship-turn" data-arrived={arrived || undefined}>
+        <Icon name="branch" size={13} />
+        <span>raiden asked for the pull request’s title and description</span>
+      </div>
+    );
   }
 
   const report = line.role === "user" ? reportOf(line.text) : undefined;
@@ -932,6 +942,7 @@ export const Chat = ({ session }: { session: string }) => {
       <div className="chat-body workspace" data-panel={panel} data-expanded={expanded || undefined}>
         <div className="chat-column">
           <header className="header chat-header">
+            <div className="chat-header-edge" aria-hidden="true" />
             <div className="header-side">
               <SidebarButton />
             </div>
@@ -1219,6 +1230,7 @@ export const Chat = ({ session }: { session: string }) => {
                   endpoint={endpoint}
                   loaded={prState.loaded}
                   media={media}
+                  now={now}
                   onRefresh={prState.refresh}
                   onAnswer={prState.accept}
                   onSend={sendFeedback}

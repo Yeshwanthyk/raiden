@@ -3,7 +3,8 @@ import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
 import { OWNER } from "../home/object.ts";
 import { Ui } from "../session/state.ts";
-import { branchOf, forwarded, onlyRef } from "./proxy.ts";
+import { branchOf, forwarded, onlyRef, openPull, wordsDigest } from "./proxy.ts";
+import type { Fetch } from "../providers/chatgpt.ts";
 
 const CANARY = "canary-token-the-proxy-must-not-send";
 
@@ -275,5 +276,94 @@ describe("GithubProxy", () => {
 
     expect(answer.status).toBe(403);
     expect(await vault()).toStrictEqual(["active"]);
+  });
+});
+
+type Sent = { readonly method: string; readonly path: string; readonly body: string };
+
+const recorded = (open: ReadonlyArray<unknown>, patched = 200) => {
+  const sent: Array<Sent> = [];
+
+  const send: Fetch = async (input, init) => {
+    const method = init.method ?? "GET";
+
+    const body = await new Response(init.body ?? null).text();
+
+    sent.push({ method, path: new URL(input).pathname, body });
+
+    if (method === "PATCH") {
+      return new Response("{}", { status: patched });
+    }
+
+    return method === "GET"
+      ? Response.json(open)
+      : Response.json({ number: 8, html_url: "https://github.com/a/w/pull/8", head: { sha: ONE } });
+  };
+
+  return { send, sent };
+};
+
+describe("openPull", () => {
+  const login = { repo: "acme/widget", token: CANARY };
+
+  const words = { title: "Fix login", body: "It logs in.", base: "main" };
+
+  const existing = (body: string | null) => ({
+    number: 7,
+    html_url: "https://github.com/a/w/pull/7",
+    head: { sha: ONE },
+    title: "Old title",
+    body,
+  });
+
+  const found = { ok: true, number: 7, url: "https://github.com/a/w/pull/7", head: ONE };
+
+  it("opens the pull request with the words it was given", async () => {
+    const { send, sent } = recorded([]);
+
+    expect(await openPull(send, "s", login, { ...words, was: "x" })).toStrictEqual({
+      ...found,
+      number: 8,
+      url: "https://github.com/a/w/pull/8",
+    });
+    expect(sent.map((call) => call.method)).toStrictEqual(["GET", "POST"]);
+    expect(sent[1]?.body).toBe(
+      JSON.stringify({
+        title: words.title,
+        body: words.body,
+        head: branchOf("s"),
+        base: words.base,
+      }),
+    );
+  });
+
+  it("rewrites an open pull request only when its text is still what the agent read", async () => {
+    const was = await wordsDigest("Old title", "line one\r\nline two\n");
+
+    const same = recorded([existing("line one\nline two")]);
+
+    const edited = recorded([existing("The owner's own words")]);
+
+    const unread = recorded([existing("line one\nline two")]);
+
+    expect(await openPull(same.send, "s", login, { ...words, was })).toStrictEqual(found);
+    expect(await openPull(edited.send, "s", login, { ...words, was })).toStrictEqual(found);
+    expect(await openPull(unread.send, "s", login, words)).toStrictEqual(found);
+    expect(same.sent.map((call) => `${call.method} ${call.path}`)).toStrictEqual([
+      "GET /repos/acme/widget/pulls",
+      "PATCH /repos/acme/widget/pulls/7",
+    ]);
+    expect(same.sent[1]?.body).toBe(JSON.stringify({ title: words.title, body: words.body }));
+    expect(edited.sent.map((call) => call.method)).toStrictEqual(["GET"]);
+    expect(unread.sent.map((call) => call.method)).toStrictEqual(["GET"]);
+  });
+
+  it("treats a missing description as empty, and a refused rewrite never fails the ship", async () => {
+    const refused = recorded([existing(null)], 403);
+
+    const was = await wordsDigest("Old title", "");
+
+    expect(await openPull(refused.send, "s", login, { ...words, was })).toStrictEqual(found);
+    expect(refused.sent.map((call) => call.method)).toStrictEqual(["GET", "PATCH"]);
   });
 });
