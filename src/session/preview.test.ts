@@ -122,7 +122,7 @@ describe("preview origin", () => {
     const first = await visit(url.href);
 
     expect(first.status).toBe(302);
-    expect(first.location).toBe("/?page=2");
+    expect(first.location).toBe(`${url.origin}/?page=2`);
     expect(first.cookie).toMatch(
       new RegExp(
         `^${PREVIEW_COOKIE}=pv-trade\\.5173\\.\\d+\\.[0-9a-f]{64}; Path=/; Max-Age=43200; HttpOnly; Secure; SameSite=Lax$`,
@@ -142,7 +142,7 @@ describe("preview origin", () => {
     });
     expect(await visit(url.href, cookie)).toMatchObject({
       status: 302,
-      location: "/?page=2",
+      location: `${url.origin}/?page=2`,
       cookie: null,
     });
   });

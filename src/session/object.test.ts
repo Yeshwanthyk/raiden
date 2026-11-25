@@ -8,10 +8,13 @@ import { PARENT_TAG, transcript } from "../protocol/conversation.ts";
 import { READ_ONLY } from "./object.ts";
 import { AgentDoc } from "../providers/contract.ts";
 import { LiveFrame } from "../protocol/session.ts";
+import { PREVIEW_PARAM, previewCookie, previewHost } from "./preview.ts";
 import { Event } from "./state.ts";
 import { openWorkspace, ROOT } from "./workspace.ts";
 
 const ORIGIN = "https://raiden.test";
+
+const PREVIEW = { suffix: ".preview.raiden.test", secret: "raiden-test-preview-secret" };
 
 const ping = async (session: string) => {
   const response = await SELF.fetch(`${ORIGIN}/api/sessions/${session}/ping`, { method: "POST" });
@@ -570,6 +573,50 @@ const act = (session: string, body: PrBody, key?: string) =>
     headers: key === undefined ? {} : { "idempotency-key": key },
     body: JSON.stringify(body),
   });
+
+describe("Session preview host", () => {
+  it("redirects a held cookie's spent link to its own host when the path starts with two slashes", async () => {
+    const id = "preview-slashes";
+
+    const origin = `https://${await previewHost(PREVIEW, id, 5173)}`;
+
+    const cookie = (await previewCookie(PREVIEW, id, 5173, Date.now())).split(";")[0] ?? "";
+
+    const response = await SELF.fetch(`${origin}//evil.example/x?${PREVIEW_PARAM}=junk`, {
+      headers: { Cookie: cookie },
+      redirect: "manual",
+    });
+
+    const location = response.headers.get("Location") ?? "";
+
+    expect({
+      status: response.status,
+      location,
+      lands: new URL(location, "https://other.example").origin,
+    }).toStrictEqual({ status: 302, location: `${origin}//evil.example/x`, lands: origin });
+  });
+
+  it("answers /api on its preview host as the preview, not as the container", async () => {
+    const id = "preview-api";
+
+    const origin = `https://${await previewHost(PREVIEW, id, 5173)}`;
+
+    const cookie = (await previewCookie(PREVIEW, id, 5173, Date.now())).split(";")[0] ?? "";
+
+    const stub = env.Session.getByName(id);
+
+    expect(await said(await stub.fetch(`${origin}/api`))).toStrictEqual({
+      status: 403,
+      body: { error: "Open the preview from raiden." },
+    });
+    expect(
+      await said(await stub.fetch(`${origin}/api`, { headers: { Cookie: cookie } })),
+    ).toStrictEqual({
+      status: 404,
+      body: { error: "This stage has no containers." },
+    });
+  });
+});
 
 describe("Session PR routes", () => {
   it("answers no PR for a ready session that has not linked one", async () => {

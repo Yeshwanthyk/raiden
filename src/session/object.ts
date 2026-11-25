@@ -1932,7 +1932,7 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
       url.searchParams.delete(PREVIEW_PARAM);
 
       const headers = new Headers({
-        Location: `${url.pathname}${url.search}`,
+        Location: url.href,
         "Cache-Control": "no-store",
         "Referrer-Policy": "no-referrer",
       });
@@ -2077,14 +2077,14 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
   override async fetch(request: Request) {
     const url = new URL(request.url);
 
-    if (url.pathname === "/api" && Option.isSome(this.#container)) {
-      return this.#container.value.handleFetch(request);
-    }
-
     const origin = previewOrigin(this.env);
 
     if (Option.isSome(origin) && onPreview(origin.value, url.hostname)) {
       return this.#preview(request, url, origin.value);
+    }
+
+    if (url.pathname === "/api" && Option.isSome(this.#container)) {
+      return this.#container.value.handleFetch(request);
     }
 
     await this.#lifecycle.start();
