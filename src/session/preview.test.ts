@@ -10,6 +10,7 @@ import {
   labelOf,
   portOf,
   previewCookie,
+  previewHost,
   previewLink,
   tokensOf,
   withoutToken,
@@ -235,6 +236,34 @@ describe("preview origin", () => {
       control: 404,
     });
     expect((await visit(url.href)).status).toBe(302);
+  });
+
+  it("gives the app target a host no port can take, and a session refuses it", async () => {
+    const id = "pv-app-target";
+
+    const host = await previewHost(ORIGIN, id, "app");
+
+    expect(host).toBe(`${await labelOf(id)}-app.preview.raiden.test`);
+    expect(Option.isNone(portOf("app"))).toBe(true);
+
+    const link = await previewLink(ORIGIN, id, "app", Date.now());
+
+    const cookie = pairOf(await previewCookie(ORIGIN, id, "app", Date.now()));
+
+    const port = pairOf(await previewCookie(ORIGIN, id, 5173, Date.now()));
+
+    const refused = {
+      status: 404,
+      cookie: null,
+      body: '{"error":"A session has no app preview."}',
+    };
+
+    expect(await visit(link)).toMatchObject(refused);
+    expect(await visit(`https://${host}/`, cookie)).toMatchObject(refused);
+    expect((await visit(`https://${host}/`, port)).status).toBe(403);
+    expect((await visit(`https://${await previewHost(ORIGIN, id, 5173)}/`, cookie)).status).toBe(
+      403,
+    );
   });
 
   it("never serves a preview from the app host", async () => {

@@ -20,6 +20,7 @@ import { Instructions, SkillsStatus } from "./skills.ts";
 import { McpServers } from "./mcp.ts";
 import type { AddMcpServer } from "./mcp.ts";
 import {
+  BoxAppLink,
   BoxExecResult,
   BoxFetchResult,
   BoxRow,
@@ -500,6 +501,8 @@ const boxFetchOf = Schema.decodeUnknownOption(Schema.fromJsonString(BoxFetchResu
 
 const boxSqlOf = Schema.decodeUnknownOption(Schema.fromJsonString(BoxSqlResult));
 
+const boxAppLinkOf = Schema.decodeUnknownOption(Schema.fromJsonString(BoxAppLink));
+
 const deletedOf = Schema.decodeUnknownOption(
   Schema.fromJsonString(Schema.Struct({ deleted: Schema.Boolean })),
 );
@@ -612,6 +615,18 @@ export const boxPreviewLink = async (origin: Origin, id: string, port: number) =
     ),
     previewLinkOf,
     "Box preview",
+  );
+
+export const boxAppLink = async (origin: Origin, id: string) =>
+  answered(
+    await call(
+      origin,
+      new URL(`/api/boxes/${encodeURIComponent(id)}/app-link`, origin.base),
+      "POST",
+      "{}",
+    ),
+    boxAppLinkOf,
+    "Box app",
   );
 
 export const startPreview = async (endpoint: Endpoint, input: BoxServeBody = {}) =>

@@ -123,6 +123,10 @@ export const BoxStatus = Schema.Struct({
 
 export type BoxStatus = typeof BoxStatus.Type;
 
+export const BoxAppLink = Schema.Struct({ url: Schema.String, ready: Schema.Boolean });
+
+export type BoxAppLink = typeof BoxAppLink.Type;
+
 export const BoxPreviewStart = Schema.Struct({
   url: Schema.String,
   detail: Schema.optional(Schema.String),
