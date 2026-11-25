@@ -373,7 +373,7 @@ describe("a message to a working child", () => {
 });
 
 describe("reading a child", () => {
-  it("shows a child's changes to its own parent alone", async () => {
+  it("shows a child's changes to every session above it, and to no other", async () => {
     await seed("read-top");
     await seed("read-a", "read-top");
     await seed("read-other");
@@ -395,7 +395,12 @@ describe("reading a child", () => {
     expect(changed?.patch).toContain("+changed");
     expect(await parent.childRead("read-child", {})).toMatchObject({ ok: true });
 
-    for (const stranger of ["read-top", "read-other", "read-child"]) {
+    const top = env.Session.getByName("read-top");
+
+    expect(await top.childDiff("read-child")).toMatchObject({ rev: changed?.rev });
+    expect(await top.childRead("read-child", {})).toMatchObject({ ok: true });
+
+    for (const stranger of ["read-other", "read-child"]) {
       const session = env.Session.getByName(stranger);
 
       expect(await session.childDiff("read-child")).toBeNull();

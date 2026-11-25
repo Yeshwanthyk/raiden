@@ -20,6 +20,7 @@ import { captainName, firstLine } from "../protocol/list.ts";
 import { IdempotencyKey } from "../protocol/session.ts";
 import { keep } from "../session/fold.ts";
 import { Ui } from "../session/state.ts";
+import { notInCrew, unfinished } from "../session/subagents.ts";
 import type { Published } from "../session/state.ts";
 import { answer, BadBody, Conflict, NoKey, Unforkable } from "./contract.ts";
 import { testCall } from "../providers/catalog.ts";
@@ -851,6 +852,46 @@ export class Home extends DurableObject<Env> {
     return row !== undefined && row.parent === parentId ? row : null;
   }
 
+  crew(id: string) {
+    return this.#crew(id)
+      .filter((each) => each !== id)
+      .flatMap((each) => this.#row(each) ?? [])
+      .filter((row) => !Ui.guards.deleted(row.ui))
+      .toSorted((a, b) => b.updated - a.updated);
+  }
+
+  crewMeta(id: string, memberId: string) {
+    return this.crew(id).find((row) => row.id === memberId) ?? null;
+  }
+
+  settleCrew(id: string, memberId: string, settled: boolean) {
+    const member = this.crewMeta(id, memberId);
+
+    if (member === null) {
+      return { ok: false, detail: notInCrew(memberId) };
+    }
+
+    if (!settled) {
+      this.wake(memberId);
+
+      return { ok: true, detail: `Unsettled ${memberId}.` };
+    }
+
+    const open = [member, ...this.crew(memberId)].flatMap((row) => {
+      const reason = unfinished(row);
+
+      return reason === undefined ? [] : [`${row.id} ${reason}`];
+    });
+
+    if (open.length > 0) {
+      return { ok: false, detail: `Not settled: ${open.join("; ")}.` };
+    }
+
+    this.#putAway(member, true);
+
+    return { ok: true, detail: `Settled ${memberId}.` };
+  }
+
   #live(request: Request) {
     if (request.headers.get("Upgrade") !== "websocket") {
       return new Response("Expected a WebSocket upgrade.", { status: 426 });
@@ -1336,6 +1377,10 @@ export class Home extends DurableObject<Env> {
       return Response.json({ error: "Session not found." }, { status: 404 });
     }
 
+    return Response.json(this.#putAway(stored, settled));
+  }
+
+  #putAway(stored: Row, settled: boolean) {
     const row = { ...stored, settled } satisfies Row;
 
     this.#write(row);
@@ -1344,12 +1389,12 @@ export class Home extends DurableObject<Env> {
     if (settled) {
       this.ctx.waitUntil(
         Promise.allSettled(
-          this.#crew(id).map(async (each) => this.env.Session.getByName(each).rest()),
+          this.#crew(row.id).map(async (each) => this.env.Session.getByName(each).rest()),
         ),
       );
     }
 
-    return Response.json(row);
+    return row;
   }
 
   runnerExec(name: string, frame: ExecFrame) {

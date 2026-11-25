@@ -791,6 +791,57 @@ describe("resting a settled crew", () => {
     await home().wake("missing-wake");
   });
 
+  it("lets a Captain settle and unsettle everything below it, and nothing else", async () => {
+    await place("cap-crew", { kind: "captain" });
+    await place("cap-else", { kind: "captain" });
+    await spawn("cap-crew", "crew-thread", "session");
+    await spawn("crew-thread", "crew-worker", "subagent");
+    await spawn("cap-else", "else-thread", "session");
+
+    const ids = async (id: string) => (await home().crew(id)).map((row) => row.id).toSorted();
+
+    const ends = async (id: string, rev: number) =>
+      home().publish(id, { rev, ui: Ui.cases.settled.make({}) });
+
+    expect(await ids("cap-crew")).toEqual(["crew-thread", "crew-worker"]);
+    expect(await ids("crew-thread")).toEqual(["crew-worker"]);
+    expect(await ids("crew-worker")).toEqual([]);
+
+    await ends("crew-thread", 900);
+    await home().publish("crew-worker", { rev: 900, ui: Ui.cases.running_turn.make({}) });
+
+    expect(await home().settleCrew("cap-crew", "crew-thread", true)).toEqual({
+      ok: false,
+      detail:
+        "Not settled: crew-worker is still working, so wait for its report or stop it with subagent_cancel.",
+    });
+
+    await home().publish("crew-worker", {
+      rev: 901,
+      ui: Ui.cases.waiting.make({ question: "Which?", options: [{ label: "A" }, { label: "B" }] }),
+    });
+
+    expect((await home().settleCrew("cap-crew", "crew-worker", true)).detail).toContain(
+      "waiting for the owner's answer",
+    );
+
+    await ends("crew-worker", 902);
+
+    expect((await home().settleCrew("cap-else", "crew-worker", true)).ok).toBe(false);
+    expect((await home().settleCrew("crew-worker", "crew-thread", true)).ok).toBe(false);
+    expect((await home().settleCrew("cap-crew", "cap-crew", true)).ok).toBe(false);
+    expect(await home().resting("crew-worker")).toBe(false);
+
+    expect((await home().settleCrew("cap-crew", "crew-worker", true)).ok).toBe(true);
+    expect((await home().settleCrew("cap-crew", "crew-thread", true)).ok).toBe(true);
+    expect((await rowIn("crew-worker"))?.settled).toBe(true);
+    expect((await rowIn("crew-thread"))?.settled).toBe(true);
+
+    expect((await home().settleCrew("cap-crew", "crew-worker", false)).ok).toBe(true);
+    expect(await home().resting("crew-worker")).toBe(false);
+    expect((await rowIn("crew-thread"))?.settled).toBe(false);
+  });
+
   it("answers a turn that ends in a settled crew with rest, and a turn that starts with none", async () => {
     await place("cap-late", { kind: "captain" });
     await spawn("cap-late", "late-thread", "session");

@@ -235,7 +235,10 @@ const shown = (report: Report, kept: ReadonlySet<string>) =>
       state: "ended without a report",
       lines: [...textLines(text), "Read its transcript before relying on this."],
     }),
-    stopped: ({ text }) => ({ state: "stopped by the owner", lines: textLines(text) }),
+    stopped: ({ text }) => ({
+      state: "stopped by the owner or the Captain",
+      lines: textLines(text),
+    }),
   });
 
 export const reported = (report: Report) => {

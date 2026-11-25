@@ -448,7 +448,7 @@ describe("stopping a child", () => {
 
     await send(child, "1", "hold stopped-1\nfirst");
     await working(child, 1);
-    await env.Session.getByName(child).cancelChild();
+    await env.Session.getByName(child).cancelChild(parent);
     await settled(child, 1);
     await send(child, "2", "hold stopped-2\nsecond");
     await working(child, 2);
@@ -459,7 +459,22 @@ describe("stopping a child", () => {
     await release("stopped-1");
     await release("stopped-2");
 
-    expect(await states(parent, 1)).toStrictEqual(["stopped by the owner"]);
+    expect(await states(parent, 1)).toStrictEqual(["stopped by the owner or the Captain"]);
+    await quiet(child);
+    await settled(parent, 1);
+  });
+});
+
+describe("stopping a Thread's Subagent from above it", () => {
+  it("tells the Thread, which would wait for the report otherwise", async () => {
+    const { parent, child } = await family("stopped-above");
+
+    await send(child, "1", "hold stopped-above-1\nfirst");
+    await working(child, 1);
+    await env.Session.getByName(child).cancelChild("its-captain");
+    await release("stopped-above-1");
+
+    expect(await states(parent, 1)).toStrictEqual(["stopped by the owner or the Captain"]);
     await quiet(child);
     await settled(parent, 1);
   });
@@ -497,6 +512,47 @@ const reach = async (kind: SessionKind) => {
 
   return tool(child);
 };
+
+describe("a Captain with a Thread's Subagent", () => {
+  it("lists, refuses to settle while it works, and settles it when it is done", async () => {
+    const captain = "run-captain";
+
+    const thread = "run-thread";
+
+    const worker = "run-worker";
+
+    await seed(captain, null);
+    await seed(thread, captain);
+    await listed(worker, thread);
+
+    const asked = async (turn: string, call: string) => {
+      const before = (await look(captain)).lines.filter(({ role }) => role === "tool").length;
+
+      await send(captain, turn, call);
+      await settled(captain, Number(turn));
+
+      const { lines } = await look(captain);
+
+      return lines.filter(({ role }) => role === "tool").slice(before);
+    };
+
+    const home = env.Home.getByName(OWNER);
+
+    expect(await asked("1", "call subagent_status {}")).toMatchObject([
+      { tool: { failed: false, output: expect.stringContaining(`  - ${worker} · `) } },
+    ]);
+
+    const settle = `call subagent_settle {"id":"${worker}"}`;
+
+    await home.publish(worker, { rev: 900, ui: Ui.cases.running_turn.make({}) });
+    expect(await asked("2", settle)).toMatchObject([{ tool: { failed: true } }]);
+    expect(await home.resting(worker)).toBe(false);
+
+    await home.publish(worker, { rev: 901, ui: Ui.cases.settled.make({}) });
+    expect(await asked("3", settle)).toMatchObject([{ tool: { failed: false } }]);
+    expect(await home.resting(worker)).toBe(true);
+  });
+});
 
 describe("a child that has just begun", () => {
   it("has the tools of its tier without being put to sleep first", async () => {

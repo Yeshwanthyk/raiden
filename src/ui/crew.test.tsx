@@ -71,7 +71,7 @@ const BATCH = [
   "Half.",
   "Question: Which page?",
   "",
-  '[Report from thread "Ship it" · th-5e6f · stopped by the owner]',
+  '[Report from thread "Ship it" · th-5e6f · stopped by the owner or the Captain]',
 ].join("\n");
 
 describe("a report from a child", () => {
@@ -87,7 +87,7 @@ describe("a report from a child", () => {
     expect(html.match(/class="crew-event-text">[^<]+/gu)).toEqual([
       'class="crew-event-text">done · The list is in.',
       'class="crew-event-text">blocked, needs you · Half.',
-      'class="crew-event-text">stopped by the owner',
+      'class="crew-event-text">stopped by the owner or the Captain',
     ]);
   });
 

@@ -117,7 +117,7 @@ import { createSkillSections, createSkillTool } from "./skills.ts";
 import type { SkillHost } from "./skills.ts";
 import { createBoxesHost, createBoxesSection, createBoxTools } from "./boxes.ts";
 import { callText, during, filesIn, narrow, newest, page } from "./read.ts";
-import { ChildDiff, createSubagentTools, kindOf, nounOf } from "./subagents.ts";
+import { ChildDiff, createSubagentTools, kindOf, notInCrew, nounOf } from "./subagents.ts";
 import { createModelsSection } from "./models.ts";
 import type { ModelsHost } from "./models.ts";
 import { createMcpTools } from "./mcp.ts";
@@ -184,8 +184,8 @@ const ALONE =
 
 const CREW = {
   captain:
-    "You are this project's Captain. With subagent_spawn, start a Thread (kind thread) for each workstream, which can spawn its own subagents, or a Subagent (kind subagent) for a focused scout or worker task; each works on its own branch and reports back automatically when done. Brief each with the goal, scope, what to leave alone, code to copy from, and the proof you expect. raiden attaches the owner's own messages: add to them, never restate them, and never narrow the owner's scope. A child's changes are not in your checkout. Read them with subagent_diff, and what it did with subagent_read. Never ask a child to paste its diff. Once a child has a piece of work, do not make that change yourself, including after the owner answers a question: send it to the child. To take it over, stop the child first and tell the owner. A screenshot of a change comes from the child that made it. When a report needs you, answer from the owner's words or the repository. If you cannot, ask the owner. If you need anything from the owner, call ask_owner. Never say nothing is needed while a question is open or finished work has not shipped.",
-  session: `You can also spawn parallel subagents on isolated branches with subagent_spawn when a task splits cleanly; they report back automatically when done. ${OWNERS_WIN}`,
+    "You are this project's Captain. With subagent_spawn, start a Thread (kind thread) for each workstream, which can spawn its own subagents, or a Subagent (kind subagent) for a focused scout or worker task; each works on its own branch and reports back automatically when done. Brief each with the goal, scope, what to leave alone, code to copy from, and the proof you expect. raiden attaches the owner's own messages: add to them, never restate them, and never narrow the owner's scope. A child's changes are not in your checkout. Read them with subagent_diff, and what it did with subagent_read. Never ask a child to paste its diff. Once a child has a piece of work, do not make that change yourself, including after the owner answers a question: send it to the child. To take it over, stop the child first and tell the owner. A screenshot of a change comes from the child that made it. When a report needs you, answer from the owner's words or the repository. If you cannot, ask the owner. When a child's work has shipped or its answer is used, settle it with subagent_settle so the owner's list holds only open work; keep it open while it has a question, or changes the owner has not decided on. You can read, message, stop, settle and unsettle everything below you, including a Thread's Subagents; tell the Thread when you change what its Subagent is doing. If you need anything from the owner, call ask_owner. Never say nothing is needed while a question is open or finished work has not shipped.",
+  session: `You can also spawn parallel subagents on isolated branches with subagent_spawn when a task splits cleanly; they report back automatically when done. Settle one with subagent_settle once you have used its result. ${OWNERS_WIN}`,
   subagent: `You are a Subagent with one task and no children. You know only this brief. If it lacks something, report blocked with one question. End with report: your complete answer or what you changed, and the checks you ran. The session that started you reads that report and can read your diff. ${OWNERS_WIN}`,
 } as const satisfies Record<SessionKind, string>;
 
@@ -610,9 +610,9 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
 
         return results;
       },
-      children: async () => env.Home.getByName(OWNER).children(this.ctx.id.name ?? ""),
+      crew: async () => env.Home.getByName(OWNER).crew(this.ctx.id.name ?? ""),
       inspect: async (childId) => {
-        const meta = await env.Home.getByName(OWNER).childMeta(this.ctx.id.name ?? "", childId);
+        const meta = await env.Home.getByName(OWNER).crewMeta(this.ctx.id.name ?? "", childId);
 
         if (meta === null) {
           return null;
@@ -623,10 +623,10 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
       diff: async (childId, path) => this.childDiff(childId, path),
       read: async (childId, at) => this.childRead(childId, at),
       send: async (childId, { message, delivery, words, files }, key) => {
-        const meta = await env.Home.getByName(OWNER).childMeta(this.ctx.id.name ?? "", childId);
+        const meta = await env.Home.getByName(OWNER).crewMeta(this.ctx.id.name ?? "", childId);
 
         if (meta === null) {
-          return { ok: false, detail: `No direct child found with id ${childId}.` };
+          return { ok: false, detail: notInCrew(childId) };
         }
 
         const sent = await this.enclose(childId, message, words, files);
@@ -636,14 +636,18 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
           : sent;
       },
       cancel: async (childId) => {
-        const meta = await env.Home.getByName(OWNER).childMeta(this.ctx.id.name ?? "", childId);
+        const parentId = this.ctx.id.name ?? "";
+
+        const meta = await env.Home.getByName(OWNER).crewMeta(parentId, childId);
 
         if (meta === null) {
-          return { ok: false, detail: `No direct child found with id ${childId}.` };
+          return { ok: false, detail: notInCrew(childId) };
         }
 
-        return env.Session.getByName(childId).cancelChild();
+        return env.Session.getByName(childId).cancelChild(parentId);
       },
+      settle: async (childId, settled) =>
+        env.Home.getByName(OWNER).settleCrew(this.ctx.id.name ?? "", childId, settled),
     });
 
     const boxesHost = createBoxesHost(
@@ -1851,7 +1855,7 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
   }
 
   async childDiff(childId: string, path?: string) {
-    const meta = await this.env.Home.getByName(OWNER).childMeta(this.ctx.id.name ?? "", childId);
+    const meta = await this.env.Home.getByName(OWNER).crewMeta(this.ctx.id.name ?? "", childId);
 
     const found: ChildDiff | null =
       meta === null ? null : await this.env.Session.getByName(childId).readDiff(path);
@@ -1860,7 +1864,7 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
   }
 
   async childRead(childId: string, at: ReadAt) {
-    const meta = await this.env.Home.getByName(OWNER).childMeta(this.ctx.id.name ?? "", childId);
+    const meta = await this.env.Home.getByName(OWNER).crewMeta(this.ctx.id.name ?? "", childId);
 
     const read: ChildRead | null =
       meta === null ? null : await this.env.Session.getByName(childId).readTranscript(at);
@@ -2054,9 +2058,13 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
     };
   }
 
-  async cancelChild() {
+  async cancelChild(stopper: string) {
     await this.#lifecycle.start();
-    this.#reports.stop(this.#owing());
+
+    if (stopper === this.#parent()) {
+      this.#reports.stop(this.#owing());
+    }
+
     await this.#harness
       .session()
       .abort()

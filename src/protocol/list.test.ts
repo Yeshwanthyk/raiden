@@ -12,6 +12,7 @@ import {
   crewOf,
   foldBoxes,
   groups,
+  openCrewOf,
   merge,
   ORPHANED_AFTER,
   orphaned,
@@ -104,6 +105,17 @@ describe("the Captain, Thread and Subagent tiers", () => {
     expect(ids(crewOf(crew, "thread-a"))).toStrictEqual(["worker-a2", "worker-a1"]);
     expect(ids(crewOf(crew, "standalone"))).toStrictEqual(["standalone-sub"]);
     expect(crewOf(crew, "captain-newer")).toStrictEqual([]);
+  });
+
+  it("leaves a settled thread and everything below it out of the open crew", () => {
+    expect(ids(openCrewOf(crew, "captain"))).toStrictEqual(ids(crewOf(crew, "captain")));
+
+    const put = new Map(
+      rows.map((each) => [each.id, each.id === "thread-a" ? settle(each) : each]),
+    );
+
+    expect(ids(openCrewOf(put, "captain"))).toStrictEqual(["thread-b", "scout"]);
+    expect(ids(crewOf(put, "captain"))).toContain("thread-a");
   });
 
   it("keeps a live subagent whose thread was deleted in the captain's crew", () => {

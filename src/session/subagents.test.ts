@@ -9,6 +9,7 @@ import {
   runDiff,
   runRead,
   runSend,
+  runSettle,
   runSpawn,
   runStatus,
 } from "./subagents.ts";
@@ -69,7 +70,7 @@ const OWN = {
   effort: "high",
 } satisfies ModelChoice;
 
-const makeHost = (tier: SessionKind = "session", refusing = "") => {
+const makeHost = (tier: SessionKind = "session", refusing = "", crew?: ReadonlyArray<Row>) => {
   const spawned: Array<{
     readonly id: string;
     readonly title: string;
@@ -86,6 +87,8 @@ const makeHost = (tier: SessionKind = "session", refusing = "") => {
 
   const cancelled: Array<string> = [];
 
+  const put: Array<readonly [string, boolean]> = [];
+
   const host: SubagentHost = {
     isCaptain: () => tier === "captain",
     own: () => OWN,
@@ -101,7 +104,8 @@ const makeHost = (tier: SessionKind = "session", refusing = "") => {
 
         return { ok: true, id, title: task.title, accepted: true };
       }),
-    children: async () =>
+    crew: async () =>
+      crew ??
       spawned.map(
         (item) =>
           ({
@@ -140,10 +144,31 @@ const makeHost = (tier: SessionKind = "session", refusing = "") => {
 
       return { ok: true, detail: `Stopped ${id}.` };
     },
+    settle: async (id, settled) => {
+      put.push([id, settled]);
+
+      return id === "sub_busy"
+        ? { ok: false, detail: "Not settled: sub_busy is still working." }
+        : { ok: true, detail: `${settled ? "Settled" : "Unsettled"} ${id}.` };
+    },
   };
 
-  return { host, spawned, sent, cancelled };
+  return { host, spawned, sent, cancelled, put };
 };
+
+const member = (id: string, parent: string, kind: SessionKind, ui: Row["ui"], settled = false) =>
+  ({
+    id,
+    repo: "owner/repo",
+    prompt: `Do ${id}`,
+    title: null,
+    rev: 1,
+    ui,
+    updated: 1000,
+    parent,
+    kind,
+    settled,
+  }) satisfies Row;
 
 describe("subagent tools", () => {
   it("spawns single and batch subagents, inspects, sends, and cancels", async () => {
@@ -183,6 +208,43 @@ describe("subagent tools", () => {
 
     expect(stopped.isError).toBe(false);
     expect(cancelled).toEqual(["sub_1"]);
+  });
+
+  it("shows the whole crew as a tree in plain words, open rows first", async () => {
+    const { host } = makeHost("captain", "", [
+      member("th_old", "cap", "session", Ui.cases.pr_open.make({ number: 7, merged: true }), true),
+      member("th_new", "cap", "session", Ui.cases.settled.make({ ship: "ship" })),
+      member(
+        "sub_ask",
+        "th_new",
+        "subagent",
+        Ui.cases.running_command.make({ command: "pnpm test" }),
+      ),
+      member("sub_one", "cap", "subagent", Ui.cases.settled.make({})),
+    ]);
+
+    expect(said(await runStatus(host, {}))).toBe(
+      [
+        "- th_new · Do th_new · thread · idle, changes to ship",
+        "  - sub_ask · Do sub_ask · subagent · running pnpm test",
+        "- sub_one · Do sub_one · subagent · idle",
+        "- th_old · Do th_old · thread · pull request #7 merged · settled",
+      ].join("\n"),
+    );
+  });
+
+  it("settles by default, unsettles when told, and passes a refusal on", async () => {
+    const { host, put } = makeHost("captain");
+
+    expect(said(await runSettle(host, { id: "sub_0" }))).toBe("Settled sub_0.");
+    expect(said(await runSettle(host, { id: "sub_0", settled: false }))).toBe("Unsettled sub_0.");
+    expect(await runSettle(host, { id: "sub_busy" })).toMatchObject({ isError: true });
+    expect((await runSettle(host, { settled: true })).isError).toBe(true);
+    expect(put).toStrictEqual([
+      ["sub_0", true],
+      ["sub_0", false],
+      ["sub_busy", true],
+    ]);
   });
 
   it("attaches the owner's latest message to a Thread, and to a Subagent only when asked", async () => {
@@ -496,7 +558,7 @@ describe("reading tools", () => {
     const gone = await runDiff(host, { id: "sub_gone" });
 
     expect(gone.isError).toBe(true);
-    expect(said(gone)).toBe("No direct child found with id sub_gone.");
+    expect(said(gone)).toBe("No session with id sub_gone is below yours.");
     expect((await runDiff(host, {})).isError).toBe(true);
   });
 
