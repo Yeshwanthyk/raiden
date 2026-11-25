@@ -461,7 +461,9 @@ export const CommandsPanel = ({
           onPreview={() => void show(server.port)}
         />
       ))}
-      {preview === undefined ? null : (
+      {preview !== undefined &&
+      status?.servers.some((each) => each.port === preview.port && each.state === "serving") ===
+        true ? (
         <div className="box-port">
           <div className="box-server">
             <span className="mono box-command">:{preview.port}</span>
@@ -478,7 +480,7 @@ export const CommandsPanel = ({
             title={`Port ${preview.port}`}
           />
         </div>
-      )}
+      ) : null}
     </PanelFrame>
   );
 };
