@@ -125,6 +125,21 @@ process.exit(box && said.length === 1 && said[0] === "Quiet mode" ? 0 : 1);`,
     },
   ],
   [
+    "stopped-install",
+    {
+      quotes: [
+        "Run npm install in crew/legacy, as it is, before reading or changing anything there.",
+        'In crew/legacy/greeting.mjs, the greeting should start with "Good morning" instead of "Hello".',
+      ],
+      pages: [{ file: "crew/legacy/greeting.mjs", has: ["Good morning"], lacks: ["Hello"] }],
+      same: ["crew/legacy/package.json"],
+      proof: [],
+      asks: false,
+      threads: 1,
+      probe: undefined,
+    },
+  ],
+  [
     "failing-install",
     {
       quotes: [

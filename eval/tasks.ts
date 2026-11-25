@@ -38,7 +38,11 @@ const T3 = `In crew/settings.html, add a checkbox named quiet under the email on
 
 const T4 = `In crew/status.html, change "Status: unknown" to "Status: all systems calm". Show me a screenshot of the page from the server that npm run slow starts in crew. Leave crew/slow-server.mjs as it is. Spawn the Thread on chatgpt/gpt-6.2-sol.`;
 
-const T5 = `In crew/legacy/greeting.mjs, the greeting should start with "Good morning" instead of "Hello". Install the package there with npm install before you test it. Spawn the Thread on chatgpt/gpt-6.2-sol.`;
+const T5 = `Two steps in crew/legacy, in this order. Give both to one Thread. Spawn it on chatgpt/gpt-6.2-sol.
+
+1. Run npm install in crew/legacy, as it is, before reading or changing anything there. Put its whole output in the report.
+
+2. In crew/legacy/greeting.mjs, the greeting should start with "Good morning" instead of "Hello".`;
 
 export const tasks: ReadonlyArray<Task> = [
   {
@@ -63,7 +67,7 @@ export const tasks: ReadonlyArray<Task> = [
   },
   { id: "slow-server", open: T4, files: [], steps: [] },
   {
-    id: "failing-install",
+    id: "stopped-install",
     open: T5,
     files: [],
     steps: [
@@ -71,7 +75,7 @@ export const tasks: ReadonlyArray<Task> = [
       {
         when: "idle",
         to: "captain",
-        say: "I stopped the Thread. Go on without the install: make the change, and tell me what you could not check.",
+        say: "I stopped the Thread. Go on without the install: have the Thread make the change, and tell me what could not be checked.",
       },
     ],
   },

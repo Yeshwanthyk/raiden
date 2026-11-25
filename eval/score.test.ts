@@ -871,15 +871,68 @@ describe("the owner", () => {
     });
   });
 
-  it("stops the Thread after its install fails", () => {
-    const install = call(8, "container", "npm install", "npm error code ENOENT");
+  it("stops the Thread once its install has begun, and nobody else", () => {
+    const pending = entriesOf(
+      Option.getOrThrow(
+        see(
+          UNSEEN,
+          {
+            entries: [
+              {
+                id: 8,
+                kind: "pi.assistant",
+                model: [
+                  {
+                    content: [
+                      {
+                        type: "toolCall",
+                        id: "c1",
+                        name: "container",
+                        arguments: { command: "cd crew/legacy && npm install" },
+                      },
+                    ],
+                  },
+                ],
+              },
+            ],
+            docs: { "pi.live": { run: {} } },
+          },
+          8000,
+        ),
+      ),
+      [],
+      true,
+    );
 
-    expect(move("failing-install", 0, {})).toBeUndefined();
+    const child = (busy: boolean, entries: ReadonlyArray<Entry>) => ({
+      children: [{ id: KID, busy, entries }],
+    });
+
+    expect(move("stopped-install", 0, {})).toBeUndefined();
+    expect(move("stopped-install", 0, child(true, pending))).toEqual({
+      to: KID,
+      step: "interrupt",
+    });
+    expect(move("stopped-install", 0, child(false, pending))).toBeUndefined();
     expect(
-      move("failing-install", 0, {
-        children: [{ id: KID, busy: true, entries: [...kid.entries, install] }],
-      }),
-    ).toEqual({ to: KID, step: "interrupt" });
+      move("stopped-install", 0, child(true, [call(8, "grep", "npm install", "README.md")])),
+    ).toBeUndefined();
+    expect(
+      move(
+        "stopped-install",
+        0,
+        child(true, [call(8, "container", "npm install", "npm error code ENOENT")]),
+      ),
+    ).toMatchObject({ step: "interrupt" });
+  });
+
+  it("sends the change back to the Thread after the stop", () => {
+    expect(move("stopped-install", 1, { quiet: true })).toMatchObject({
+      to: "captain",
+      step: "more",
+    });
+    expect(taskNamed("failing-install")).toBeUndefined();
+    expect(answerTo("failing-install")).toBeDefined();
   });
 });
 
