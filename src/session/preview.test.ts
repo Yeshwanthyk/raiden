@@ -96,6 +96,18 @@ describe("preview origin", () => {
     expect(Option.getOrThrow((await mint("pv-status")).link).server).toBeUndefined();
   });
 
+  it("reports no setup before one ran, and refuses to run one before the repository is ready", async () => {
+    const status = await SELF.fetch(`${APP}/api/sessions/pv-setup/sandbox`);
+
+    const run = await SELF.fetch(`${APP}/api/sessions/pv-setup/setup`, { method: "POST" });
+
+    expect(Option.getOrThrow(statusOf(await status.text())).setup).toBeNull();
+    expect({ status: run.status, body: await run.text() }).toStrictEqual({
+      status: 409,
+      body: '{"error":"Another command or a ship holds the workspace; try again when it ends."}',
+    });
+  });
+
   it("mints a link on an origin of its own for each session and port, and refuses the control port", async () => {
     const url = await minted("pv-mint");
 

@@ -75,9 +75,22 @@ export const Server = Schema.Struct({
   tail: Schema.Array(Schema.String),
 });
 
+export const SETUP = "setup";
+
+export const Setup = Schema.Struct({
+  at: Schema.Number,
+  ms: Schema.Number,
+  code: Schema.NullOr(Schema.Number),
+  reason: Schema.String,
+  tail: Schema.Array(Schema.String),
+});
+
+export type Setup = typeof Setup.Type;
+
 export const SandboxStatus = Schema.Struct({
   running: Schema.Boolean,
   servers: Schema.Array(Server),
+  setup: Schema.optionalKey(Schema.NullOr(Setup)),
 });
 
 export type SandboxStatus = typeof SandboxStatus.Type;

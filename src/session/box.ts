@@ -1,9 +1,9 @@
 import { Option } from "effect";
 import type { Checkout } from "./checkout.ts";
-import { INSTALLED } from "./exec.ts";
-import type { Box, RunEvent } from "./exec.ts";
+import { DEADLINE, INSTALLED } from "./exec.ts";
+import type { Box, RunEvent, Runner } from "./exec.ts";
 import { ROOT } from "./root.ts";
-import { bash } from "./sandbox.ts";
+import { bash, said, SCRIPTS } from "./sandbox.ts";
 import type { Process } from "./sandbox.ts";
 
 const DRAIN_MS = 2000;
@@ -62,38 +62,40 @@ export const checkoutBox = (checkout: Checkout) => {
     }
   };
 
+  const exec: Runner = async (command, options) => {
+    await checkout.wake();
+    began = Option.some(checkout.epoch());
+    checkout.touch();
+
+    const id = options.id ?? crypto.randomUUID();
+
+    const env = {
+      ...options.env,
+      ...(options.base === undefined ? undefined : { PREVIEW_BASE: options.base }),
+    };
+
+    const process = await bash(
+      sandbox,
+      "run",
+      [ROOT, options.cwd, encodeURIComponent(id), command],
+      { env },
+    );
+
+    if (options.timeoutMs !== undefined) {
+      const limit = setTimeout(() => void kill(id).catch(() => undefined), options.timeoutMs);
+
+      void process.exitCode.finally(() => clearTimeout(limit)).catch(() => undefined);
+    }
+
+    return {
+      id,
+      events: () => eventsOf(process, checkout.notice()),
+      kill: async () => kill(id),
+    };
+  };
+
   return {
-    exec: async (command, options) => {
-      await checkout.wake();
-      began = Option.some(checkout.epoch());
-      checkout.touch();
-
-      const id = options.id ?? crypto.randomUUID();
-
-      const env = {
-        ...options.env,
-        ...(options.base === undefined ? undefined : { PREVIEW_BASE: options.base }),
-      };
-
-      const process = await bash(
-        sandbox,
-        "run",
-        [ROOT, options.cwd, encodeURIComponent(id), command],
-        { env },
-      );
-
-      if (options.timeoutMs !== undefined) {
-        const limit = setTimeout(() => void kill(id).catch(() => undefined), options.timeoutMs);
-
-        void process.exitCode.finally(() => clearTimeout(limit)).catch(() => undefined);
-      }
-
-      return {
-        id,
-        events: () => eventsOf(process, checkout.notice()),
-        kill: async () => kill(id),
-      };
-    },
+    exec,
     kill,
     installed: async (cwd) => {
       const process = await sandbox.exec([
@@ -131,5 +133,16 @@ export const checkoutBox = (checkout: Checkout) => {
     destroy: checkout.destroy,
     fetchPort: sandbox.fetchPort,
     unsaved: checkout.unsaved,
+    setup: {
+      due: async () => {
+        await checkout.wake();
+
+        return Option.filter(
+          Option.some(await said(sandbox, "setup", [ROOT, "check"])),
+          (why) => why !== "",
+        );
+      },
+      exec: async (id) => exec(SCRIPTS.setup, { id, cwd: ROOT, timeoutMs: DEADLINE }),
+    },
   } satisfies Box;
 };
