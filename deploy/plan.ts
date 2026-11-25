@@ -14,7 +14,34 @@ const SECRETS = ["ACCESS_TEAM_DOMAIN", "ACCESS_AUD", "ACCESS_EMAILS"] as const;
 
 export const RAIDEN_CLASSES = ["Home", "Session"] as const;
 
-export const SANDBOX_IMAGE = /registry\.cloudflare\.com\/raiden\/sandbox@sha256:[0-9a-f]{64}/u;
+const CONTAINERS = [
+  {
+    what: "sandbox",
+    className: "Session",
+    off: "worker-shell",
+    without: 'no container: the token lacks "Containers: Edit", or the account has no Containers',
+  },
+  {
+    what: "claude",
+    className: "Claude",
+    off: "off",
+    without: "no container: Claude subscription models need one",
+  },
+] as const;
+
+export const imagesIn = (config: string) => {
+  const found = CONTAINERS.flatMap(({ what, className }) => {
+    const pin = new RegExp(`registry\\.cloudflare\\.com/raiden/${what}@sha256:[0-9a-f]{64}`, "u");
+
+    const image = pin.exec(config)?.[0];
+
+    return image === undefined ? [] : [{ what, className, image }];
+  });
+
+  return found.length === CONTAINERS.length ? found : null;
+};
+
+export type Images = NonNullable<ReturnType<typeof imagesIn>>;
 
 export const names = (name: string) => ({
   script: name,
@@ -129,7 +156,7 @@ export type Target = {
   readonly name: string;
   readonly url: string;
   readonly email: string;
-  readonly image: string | null;
+  readonly images: Images | null;
   readonly preview: Preview | null;
 };
 
@@ -137,7 +164,7 @@ export type Step = {
   readonly what:
     | "bucket"
     | "worker"
-    | "sandbox"
+    | (typeof CONTAINERS)[number]["what"]
     | "preview"
     | "route"
     | "dns"
@@ -192,6 +219,24 @@ const previewSteps = (target: Target, seen: Seen) => {
   ] satisfies ReadonlyArray<Step>;
 };
 
+const containerSteps = (target: Target, seen: Seen) =>
+  CONTAINERS.map(({ what, className, off, without }) => {
+    const image = target.images?.find((each) => each.what === what)?.image;
+
+    if (image === undefined) {
+      return { what, name: off, action: "skip", detail: without } satisfies Step;
+    }
+
+    const running = seen.containers.length > 0 && seen.script?.classes.includes(className) === true;
+
+    return {
+      what,
+      name: className,
+      action: running ? "update" : "create",
+      detail: `container image ${image.slice(-71, -57)}…`,
+    } satisfies Step;
+  });
+
 export const plan = (target: Target, seen: Seen) => {
   const name = names(target.name);
 
@@ -208,15 +253,7 @@ export const plan = (target: Target, seen: Seen) => {
       action: seen.script === null ? "create" : "update",
       detail: target.url,
     },
-    {
-      what: "sandbox",
-      name: target.image === null ? "worker-shell" : "Session",
-      action: target.image === null ? "skip" : seen.containers.length > 0 ? "update" : "create",
-      detail:
-        target.image === null
-          ? 'no container: the token lacks "Containers: Edit", or the account has no Containers'
-          : `container image ${target.image.slice(-71, -57)}…`,
-    },
+    ...containerSteps(target, seen),
     {
       what: "access",
       name: name.access,
@@ -261,7 +298,7 @@ const varsOf = (built: Readonly<Record<string, Schema.Json>>, preview: Preview |
 export const deployConfig = (
   built: Readonly<Record<string, Schema.Json>>,
   name: string,
-  image: string | null,
+  images: Images | null,
   preview: Preview | null,
 ) => ({
   ...built,
@@ -280,15 +317,11 @@ export const deployConfig = (
   vars: varsOf(built, preview),
   r2_buckets: [{ binding: "FILES", bucket_name: names(name).bucket }],
   containers:
-    image === null
-      ? []
-      : [
-          {
-            class_name: "Session",
-            scheduling_policy: "durable_object",
-            images: { app: { image } },
-          },
-        ],
+    images?.map(({ className, image }) => ({
+      class_name: className,
+      scheduling_policy: "durable_object",
+      images: { app: { image } },
+    })) ?? [],
 });
 
 const Built = Schema.Struct({

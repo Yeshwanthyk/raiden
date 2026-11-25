@@ -6,30 +6,52 @@ import { anthropicProvider } from "@earendil-works/pi-ai/providers/anthropic";
 import { OPENAI_CODEX_MODELS } from "@earendil-works/pi-ai/providers/openai-codex.models";
 import { opencodeGoProvider } from "@earendil-works/pi-ai/providers/opencode-go";
 import { Effect, Option, Schema } from "effect";
+import type { Bridges } from "./bridges.ts";
+import { claudeVendor } from "./claude/vendor.ts";
 import { CHATGPT_BLOCKED } from "./contract.ts";
 import type { Vendor } from "./contract.ts";
 
 type Resolve = () => Promise<string | null>;
 
+export const refusedKey = (reason: string) => /^(?:401|403)\b/u.test(reason);
+
 const VENDORS = {
   anthropic: {
     name: "Anthropic",
+    credential: "Anthropic API key",
     provider: anthropicProvider,
     test: "claude-haiku-4-5",
-    subscription: (key: string) => key.includes("sk-ant-oat"),
+    timeoutMs: 20_000,
+    mistaken: (key: string) =>
+      key.includes("sk-ant-oat")
+        ? "that's a subscription token; paste an API key (sk-ant-api…)"
+        : undefined,
+    refused: refusedKey,
   },
+  claude: claudeVendor,
   "opencode-go": {
     name: "OpenCode Go",
+    credential: "OpenCode Go API key",
     provider: opencodeGoProvider,
     test: "deepseek-v4.1-flash",
-    subscription: () => false,
+    timeoutMs: 20_000,
+    mistaken: () => undefined,
+    refused: refusedKey,
   },
 } as const satisfies Record<
   Vendor,
-  { name: string; provider: () => Provider; test: string; subscription: (key: string) => boolean }
+  {
+    name: string;
+    credential: string;
+    provider: (bridges: Bridges) => Provider;
+    test: string;
+    timeoutMs: number;
+    mistaken: (key: string) => string | undefined;
+    refused: (reason: string) => boolean;
+  }
 >;
 
-const TEST = { maxTokens: 16, timeoutMs: 20_000 } as const;
+const TEST_MAX_TOKENS = 16;
 
 export class KeyRefused extends Schema.TaggedError<KeyRefused>()("KeyRefused", {
   vendor: Schema.String,
@@ -146,33 +168,32 @@ export const chatgpt = (resolve: Resolve, cloud?: FetchFunction) =>
     resolve,
   );
 
-export const vendor = (id: Vendor, resolve: Resolve) =>
-  keyed(VENDORS[id].provider(), `${VENDORS[id].name} API key`, resolve);
+export const vendor = (id: Vendor, resolve: Resolve, bridges: Bridges = {}) =>
+  keyed(VENDORS[id].provider(bridges), VENDORS[id].credential, resolve);
 
 export const providers = (
   resolve: (provider: string) => Promise<string | null>,
   cloud?: FetchFunction,
+  bridges?: Bridges,
 ) => [
   chatgpt(async () => resolve("chatgpt"), cloud),
   vendor("anthropic", async () => resolve("anthropic")),
+  vendor("claude", async () => resolve("claude"), bridges),
   vendor("opencode-go", async () => resolve("opencode-go")),
 ];
 
-export const refusedKey = (reason: string) => /^(?:401|403)\b/u.test(reason);
+export const testCall = Effect.fnUntraced(function* (id: Vendor, key: string, bridges?: Bridges) {
+  const { name, test, timeoutMs, mistaken, refused } = VENDORS[id];
 
-export const testCall = Effect.fnUntraced(function* (id: Vendor, key: string) {
-  const { name, test, subscription } = VENDORS[id];
+  const mistake = mistaken(key);
 
-  if (subscription(key)) {
-    return yield* new KeyRefused({
-      vendor: name,
-      reason: "that's a subscription token; paste an API key (sk-ant-api…)",
-    });
+  if (mistake !== undefined) {
+    return yield* new KeyRefused({ vendor: name, reason: mistake });
   }
 
   const trial = createModels();
 
-  trial.setProvider(vendor(id, async () => key));
+  trial.setProvider(vendor(id, async () => key, bridges));
 
   const model = trial.getModel(id, test);
 
@@ -185,8 +206,8 @@ export const testCall = Effect.fnUntraced(function* (id: Vendor, key: string) {
       model,
       { messages: [{ role: "user", content: "Say hi.", timestamp: Date.now() }] },
       {
-        maxTokens: TEST.maxTokens,
-        signal: AbortSignal.timeout(TEST.timeoutMs),
+        maxTokens: TEST_MAX_TOKENS,
+        signal: AbortSignal.timeout(timeoutMs),
         sessionId: crypto.randomUUID(),
       },
     ),
@@ -194,7 +215,7 @@ export const testCall = Effect.fnUntraced(function* (id: Vendor, key: string) {
 
   const reason = reasonOf(answer.errorMessage ?? answer.stopReason);
 
-  if (answer.stopReason === "error" && refusedKey(reason)) {
+  if (answer.stopReason === "error" && refused(reason)) {
     return yield* new KeyRefused({ vendor: name, reason });
   }
 

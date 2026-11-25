@@ -561,6 +561,39 @@ describe("Home", () => {
     expect(malformed.status).toBe(400);
   });
 
+  it("keeps a Claude setup token in the vault, hands it only to modelKey, and drops it", async () => {
+    const token = "sk-ant-oat01-vault-target";
+
+    await runInDurableObject(home(), (_, state) => {
+      state.storage.sql.exec(
+        "INSERT OR REPLACE INTO vault_keys (vendor, value, updated) VALUES ('claude', ?, 0)",
+        token,
+      );
+    });
+
+    const listed = await SELF.fetch(`${ORIGIN}/api/models`);
+
+    const text = await listed.text();
+
+    expect(text).toContain('"claude":"active"');
+    expect(text).not.toContain("sk-ant-oat");
+    expect(await home().modelKey("claude")).toBe(token);
+
+    const scanned = await SELF.fetch(`${ORIGIN}/api/dev/secrets-scan`, {
+      method: "POST",
+      body: JSON.stringify({ sources: { models: text, leaked: `token=${token}` } }),
+    });
+
+    const answered: ScanAnswer = await scanned.json();
+
+    expect(answered.found).toStrictEqual(["leaked"]);
+
+    const dropped = await SELF.fetch(`${ORIGIN}/api/models/keys/claude`, { method: "DELETE" });
+
+    expect(dropped.status).toBe(200);
+    expect(await home().modelKey("claude")).toBeNull();
+  });
+
   it("lists repos only through a stored token and checks the page", async () => {
     await runInDurableObject(home(), (_, state) => {
       state.storage.sql.exec("DELETE FROM vault_secrets WHERE kind = 'github'");

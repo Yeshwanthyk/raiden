@@ -6,7 +6,7 @@ export const CHATGPT_BLOCKED = "ChatGPT blocked this request";
 
 export const VERIFICATION_URL = "https://auth.openai.com/codex/device";
 
-export const Vendor = Schema.Literals(["anthropic", "opencode-go"]);
+export const Vendor = Schema.Literals(["anthropic", "claude", "opencode-go"]);
 
 export type Vendor = typeof Vendor.Type;
 
@@ -38,6 +38,11 @@ export const OFFER = [
   {
     provider: "anthropic",
     name: "Anthropic",
+    models: ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-4-5"],
+  },
+  {
+    provider: "claude",
+    name: "Claude",
     models: ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-4-5"],
   },
 ] as const satisfies ReadonlyArray<{
@@ -100,6 +105,7 @@ export const KeyStatus = Schema.Literals(["signed_out", "active"]);
 export const ModelsStatus = Schema.Struct({
   chatgpt: Login,
   anthropic: KeyStatus,
+  claude: KeyStatus,
   "opencode-go": KeyStatus,
 });
 

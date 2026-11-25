@@ -23,6 +23,7 @@ import { Ui } from "../session/state.ts";
 import type { Published } from "../session/state.ts";
 import { answer, BadBody, Conflict, NoKey, Unforkable } from "./contract.ts";
 import { testCall } from "../providers/catalog.ts";
+import { bridgesOf } from "../providers/bridges.ts";
 import {
   afterRenew,
   begin,
@@ -975,6 +976,7 @@ export class Home extends DurableObject<Env> {
     return {
       chatgpt,
       anthropic: this.#vault.key("anthropic") === null ? "signed_out" : "active",
+      claude: this.#vault.key("claude") === null ? "signed_out" : "active",
       "opencode-go": this.#vault.key("opencode-go") === null ? "signed_out" : "active",
     } satisfies ModelsStatus;
   }
@@ -1112,7 +1114,9 @@ export class Home extends DurableObject<Env> {
       return Response.json({ error: 'The body must be {"key": <string>}.' }, { status: 400 });
     }
 
-    const tested = await this.#edge.runPromise(Effect.result(testCall(vendor, body.value.key)));
+    const tested = await this.#edge.runPromise(
+      Effect.result(testCall(vendor, body.value.key, bridgesOf(this.env))),
+    );
 
     if (Result.isFailure(tested)) {
       return Response.json({ error: tested.failure.refusal }, { status: 422 });
