@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { rm } from "node:fs/promises";
+import { EventEmitter } from "node:events";
 import { dirname } from "node:path";
 import { Transform } from "node:stream";
 import { StringDecoder } from "node:string_decoder";
@@ -11,6 +12,10 @@ import { CLAUDE_BILLING } from "../../src/providers/claude/wire.ts";
 const KILL_MS = 5000;
 
 const HOLD_MS = 60 * 60_000;
+
+const KEEP_ALIVE = '{"type":"keep_alive"';
+
+export const CLAUDE_CONVERSATION = "RAIDEN_CONVERSATION";
 
 export const CHARGED = `${CLAUDE_BILLING} Anthropic charged a request to Claude usage credits instead of the plan, so raiden stopped Claude Code until the plan limit resets.`;
 
@@ -35,7 +40,7 @@ export const overage = (line: string) =>
       )
     : Option.none();
 
-const tapped = (onOverage: (resetsAt: number | undefined) => void) => {
+const tapped = (onOverage: (resetsAt: number | undefined) => void, onOutput: () => void) => {
   const decoder = new StringDecoder("utf8");
 
   let rest = "";
@@ -52,6 +57,10 @@ const tapped = (onOverage: (resetsAt: number | undefined) => void) => {
       const parts = (rest + decoder.write(chunk)).split("\n");
 
       rest = parts.pop() ?? "";
+
+      if (parts.some((part) => !part.startsWith(KEEP_ALIVE))) {
+        onOutput();
+      }
 
       for (const part of parts) {
         const used = overage(part);
@@ -75,20 +84,29 @@ const digest = (token: string) => createHash("sha256").update(token).digest("hex
 export const openGuard = () => {
   const held = new Map<string, number>();
 
+  const output = new EventEmitter();
+
   const start = (options: SpawnOptions) => {
-    const token = options.env["CLAUDE_CODE_OAUTH_TOKEN"] ?? "";
+    const { [CLAUDE_CONVERSATION]: conversation = "", ...env } = options.env;
+
+    const token = env["CLAUDE_CODE_OAUTH_TOKEN"] ?? "";
 
     const child = spawn(options.command, options.args, {
       cwd: options.cwd,
-      env: options.env,
+      env,
       signal: options.signal,
       stdio: ["pipe", "pipe", "ignore"],
     });
 
-    const tap = tapped((resetsAt) => {
-      held.set(digest(token), resetsAt === undefined ? Date.now() + HOLD_MS : resetsAt * 1000);
-      child.kill("SIGTERM");
-    });
+    const tap = tapped(
+      (resetsAt) => {
+        held.set(digest(token), resetsAt === undefined ? Date.now() + HOLD_MS : resetsAt * 1000);
+        child.kill("SIGTERM");
+      },
+      () => {
+        output.emit(`from ${conversation}`);
+      },
+    );
 
     const forceKill = () => {
       const timer = setTimeout(() => child.kill("SIGKILL"), KILL_MS);
@@ -115,7 +133,16 @@ export const openGuard = () => {
     return Object.assign(child, { stdout: child.stdout.pipe(tap) });
   };
 
+  const onOutput = (conversation: string, listener: () => void) => {
+    const name = `from ${conversation}`;
+
+    output.on(name, listener);
+
+    return () => output.off(name, listener);
+  };
+
   return {
+    onOutput,
     charging: (token: string) => (held.get(digest(token)) ?? 0) > Date.now(),
     start,
   };

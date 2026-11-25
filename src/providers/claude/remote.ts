@@ -9,7 +9,16 @@ import type {
 } from "@earendil-works/pi-ai";
 import { ToolCallArgumentsStream } from "@earendil-works/pi-ai/utils/streaming-json";
 import { Schema } from "effect";
-import { CLAUDE_BILLING, CLAUDE_STREAM, ClaudeEvent, emptyAnswer, failedAnswer } from "./wire.ts";
+import {
+  CLAUDE_BILLING,
+  CLAUDE_SILENCE_MS,
+  CLAUDE_STREAM,
+  ClaudeLine,
+  emptyAnswer,
+  failedAnswer,
+  silent,
+} from "./wire.ts";
+import type { ClaudeEvent } from "./wire.ts";
 
 type Model = Parameters<ProviderStreams["streamSimple"]>[0];
 
@@ -18,7 +27,7 @@ type Context = Parameters<ProviderStreams["streamSimple"]>[1];
 const CREDITS =
   /third-party apps now draw from your extra usage|out of extra usage|draws? from your usage credits/iu;
 
-const decodeEvent = Schema.decodeUnknownSync(Schema.fromJsonString(ClaudeEvent));
+const decodeLine = Schema.decodeUnknownSync(Schema.fromJsonString(ClaudeLine));
 
 export const billed = (message: string) =>
   CREDITS.test(message) && !message.startsWith(CLAUDE_BILLING)
@@ -157,55 +166,105 @@ const reader = (model: Model) => {
   return read;
 };
 
+const reading = async <T>(
+  quiet: AbortController,
+  silenceMs: number,
+  operation: () => Promise<T>,
+) => {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+
+  const silence = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => {
+      quiet.abort();
+      reject(new Error("the Claude bridge went silent"));
+    }, silenceMs);
+  });
+
+  return await Promise.race([operation(), silence]).finally(() => {
+    clearTimeout(timer);
+  });
+};
+
 const relay = async (
   doFetch: FetchFunction,
+  silenceMs: number,
   model: Model,
   context: Context,
   options: SimpleStreamOptions | undefined,
   out: AssistantMessageEventStream,
 ) => {
+  const quiet = new AbortController();
+
   try {
-    const response = await doFetch(CLAUDE_STREAM, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({
-        model: { id: model.id },
-        context: { messages: context.messages },
-        options: {
-          apiKey: options?.apiKey,
-          reasoning: options?.reasoning,
-          sessionId: options?.sessionId,
-          cacheRetention: options?.cacheRetention,
-          disableContinuation: options?.disableContinuation,
-        },
+    const response = await reading(quiet, silenceMs, async () =>
+      doFetch(CLAUDE_STREAM, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          model: { id: model.id },
+          context: { messages: context.messages },
+          options: {
+            apiKey: options?.apiKey,
+            reasoning: options?.reasoning,
+            sessionId: options?.sessionId,
+            cacheRetention: options?.cacheRetention,
+            disableContinuation: options?.disableContinuation,
+          },
+        }),
+        signal:
+          options?.signal === undefined
+            ? quiet.signal
+            : AbortSignal.any([options.signal, quiet.signal]),
       }),
-      signal: options?.signal ?? null,
-    });
+    );
 
     if (!response.ok || response.body === null) {
-      out.push(failedAnswer(model, "error", `${response.status} ${await response.text()}`));
+      const refusal = await reading(quiet, silenceMs, async () => response.text());
+
+      out.push(failedAnswer(model, "error", `${response.status} ${refusal}`));
 
       return;
     }
 
     const read = reader(model);
 
-    for await (const line of response.body
+    const sent = response.body
       .pipeThrough(new TextDecoderStream())
-      .pipeThrough(lines())) {
-      const event = read(decodeEvent(line));
+      .pipeThrough(lines())
+      .getReader();
 
-      out.push(event);
+    try {
+      for (;;) {
+        const line = await reading(quiet, silenceMs, async () => sent.read());
 
-      if (event.type === "done" || event.type === "error") {
-        return;
+        if (line.done) {
+          throw new Error("the Claude bridge ended early");
+        }
+
+        const heard = decodeLine(line.value);
+
+        if (heard.type !== "alive") {
+          const event = read(heard);
+
+          out.push(event);
+
+          if (event.type === "done" || event.type === "error") {
+            return;
+          }
+        }
       }
+    } finally {
+      sent.cancel().catch(() => undefined);
     }
-
-    throw new Error("the Claude bridge ended early");
   } catch (error) {
     if (options?.signal?.aborted === true) {
       out.push(failedAnswer(model, "aborted", "The request was aborted."));
+
+      return;
+    }
+
+    if (quiet.signal.aborted) {
+      out.push(failedAnswer(model, "error", silent("The Claude container", silenceMs)));
 
       return;
     }
@@ -216,11 +275,11 @@ const relay = async (
   }
 };
 
-export const remoteClaudeApi = (doFetch: FetchFunction) => {
+export const remoteClaudeApi = (doFetch: FetchFunction, silenceMs = CLAUDE_SILENCE_MS) => {
   const streamSimple: ProviderStreams["streamSimple"] = (model, context, options) => {
     const out = createAssistantMessageEventStream();
 
-    void relay(doFetch, model, context, options, out);
+    void relay(doFetch, silenceMs, model, context, options, out);
 
     return out;
   };

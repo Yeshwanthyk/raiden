@@ -13,12 +13,14 @@ import { refusedToken } from "./vendor.ts";
 import {
   CLAUDE_API,
   CLAUDE_BILLING,
+  CLAUDE_SILENCE_MS,
   CLAUDE_STREAM,
   emptyAnswer,
   failedAnswer,
+  silent,
   wireOf,
 } from "./wire.ts";
-import type { ClaudeEvent } from "./wire.ts";
+import type { ClaudeEvent, ClaudeLine } from "./wire.ts";
 
 const edge = openEdge(Layer.empty);
 
@@ -58,10 +60,14 @@ const streamed = (events: ReadonlyArray<ClaudeEvent>) => new Response(ndjson(eve
 
 const failing = (message: string) => async () => streamed([failedAnswer(HAIKU, "error", message)]);
 
-const collect = async (bridge: FetchFunction, signal = new AbortController().signal) => {
+const collect = async (
+  bridge: FetchFunction,
+  signal = new AbortController().signal,
+  silenceMs?: number,
+) => {
   const seen: Array<AssistantMessageEvent> = [];
 
-  for await (const event of remoteClaudeApi(bridge).streamSimple(HAIKU, CONTEXT, {
+  for await (const event of remoteClaudeApi(bridge, silenceMs).streamSimple(HAIKU, CONTEXT, {
     apiKey: TOKEN,
     sessionId: "session-1",
     signal,
@@ -72,8 +78,8 @@ const collect = async (bridge: FetchFunction, signal = new AbortController().sig
   return seen;
 };
 
-const failureOf = async (bridge: FetchFunction, signal?: AbortSignal) => {
-  const last = (await collect(bridge, signal)).at(-1);
+const failureOf = async (bridge: FetchFunction, signal?: AbortSignal, silenceMs?: number) => {
+  const last = (await collect(bridge, signal, silenceMs)).at(-1);
 
   return last?.type === "error" ? last.error : undefined;
 };
@@ -256,6 +262,96 @@ describe("Claude bridge", () => {
       errorMessage: "The request was aborted.",
     });
     expect(cancelled).toEqual(["bridge"]);
+  });
+
+  it("ends a request that goes silent with a reason, stops the bridge, and does not retry", async () => {
+    const stopped: Array<string> = [];
+
+    const unanswered = await failureOf(
+      async (_input, init) =>
+        new Promise<Response>(() => {
+          init?.signal?.addEventListener("abort", () => {
+            stopped.push("unanswered");
+          });
+        }),
+      undefined,
+      50,
+    );
+
+    const cut = await failureOf(
+      async (_input, init) =>
+        new Response(
+          new ReadableStream<Uint8Array>({
+            start(controller) {
+              init?.signal?.addEventListener("abort", () => {
+                stopped.push("cut");
+              });
+              controller.enqueue(new TextEncoder().encode(ndjson([{ type: "start" }])));
+            },
+          }),
+        ),
+      undefined,
+      50,
+    );
+
+    expect([unanswered?.errorMessage, cut?.errorMessage]).toEqual([
+      silent("The Claude container", 50),
+      silent("The Claude container", 50),
+    ]);
+    expect(silent("Claude", CLAUDE_SILENCE_MS)).toBe(
+      "Claude went silent: nothing arrived for 90 seconds, so raiden stopped this request. Retry, or switch models.",
+    );
+    expect(
+      [unanswered, cut].map(
+        (message) => message !== undefined && isRetryableAssistantError(message),
+      ),
+    ).toEqual([false, false]);
+    expect(stopped).toEqual(["unanswered", "cut"]);
+  });
+
+  it("leaves a live answer alone however long it takes", async () => {
+    const started = Date.now();
+
+    const sent = [
+      { type: "start" },
+      ...Array.from({ length: 10 }, () => ({ type: "alive" }) as const),
+      { type: "text_start", contentIndex: 0 },
+      ...Array.from(
+        { length: 10 },
+        () => ({ type: "text_delta", contentIndex: 0, delta: "." }) as const,
+      ),
+      { type: "text_end", contentIndex: 0, content: ".........." },
+      finished("stop", [TEXT]),
+    ] satisfies ReadonlyArray<ClaudeLine>;
+
+    const events = await collect(
+      async () => {
+        const left = sent.map((line) => new TextEncoder().encode(`${JSON.stringify(line)}\n`));
+
+        return new Response(
+          new ReadableStream<Uint8Array>({
+            async pull(controller) {
+              const next = left.shift();
+
+              if (next === undefined) {
+                controller.close();
+
+                return;
+              }
+
+              await scheduler.wait(40);
+              controller.enqueue(next);
+            },
+          }),
+        );
+      },
+      undefined,
+      400,
+    );
+
+    expect(Date.now() - started).toBeGreaterThan(800);
+    expect(events.at(-1)?.type).toBe("done");
+    expect(events.map((event) => event.type)).not.toContain("alive");
   });
 
   it("rewrites a usage-credit rejection into a billing error that is not retried", async () => {

@@ -1,4 +1,7 @@
+import { mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { once } from "node:events";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { Schema } from "effect";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { openBridge } from "./bridge.ts";
@@ -15,12 +18,73 @@ const Failed = Schema.Struct({
 
 const failedOf = Schema.decodeUnknownSync(Schema.fromJsonString(Failed));
 
+const SILENCE_MS = 2000;
+
+const Heard = Schema.Struct({
+  type: Schema.String,
+  error: Schema.optionalKey(Schema.Struct({ errorMessage: Schema.String })),
+});
+
+const heardOf = Schema.decodeUnknownSync(Schema.fromJsonString(Heard));
+
+const printing = (lines: ReadonlyArray<string>, everyMs: number) => `
+import { writeFileSync } from "node:fs";
+const left = ${JSON.stringify(lines)};
+writeFileSync(import.meta.filename + ".pid", String(process.pid));
+process.stdin.resume();
+setInterval(() => {
+  const line = left.shift();
+  if (line !== undefined) process.stdout.write(line + "\\n");
+}, ${everyMs});
+`;
+
 const asking = (model: string) =>
   JSON.stringify({
     model: { id: model },
     context: { messages: [{ role: "user", content: "a private question", timestamp: 1 }] },
     options: { apiKey: TOKEN },
   });
+
+const answering = async (lines: ReadonlyArray<string>, everyMs: number) => {
+  const executable = join(await mkdtemp(join(tmpdir(), "raiden-bridge-")), "claude.mjs");
+
+  await writeFile(executable, printing(lines, everyMs));
+
+  const bridge = openBridge({ executable }, SILENCE_MS);
+
+  bridge.server.listen(0, "127.0.0.1");
+  await once(bridge.server, "listening");
+
+  const { port } = Schema.decodeUnknownSync(Address)(bridge.server.address());
+
+  const started = Date.now();
+
+  const response = await fetch(`http://127.0.0.1:${port}/stream`, {
+    method: "POST",
+    body: asking("claude-haiku-4-5"),
+  });
+
+  const heard = (await response.text())
+    .trim()
+    .split("\n")
+    .map((line) => heardOf(line));
+
+  return {
+    bridge,
+    took: Date.now() - started,
+    pid: Number(await readFile(`${executable}.pid`, "utf8")),
+    beats: heard.filter((line) => line.type === "alive").length,
+    reason: heard.at(-1)?.error?.errorMessage,
+  };
+};
+
+const alive = (pid: number) => {
+  try {
+    return process.kill(pid, 0);
+  } catch {
+    return false;
+  }
+};
 
 describe("Claude bridge", () => {
   const bridge = openBridge({ executable: "/nonexistent/claude" });
@@ -73,5 +137,46 @@ describe("Claude bridge", () => {
     });
     expect(body).not.toContain(TOKEN);
     expect(body).not.toContain("a private question");
+  });
+});
+
+describe("Claude silence", () => {
+  const opened = Promise.all([
+    answering(
+      Array.from({ length: 100 }, () => '{"type":"keep_alive"}'),
+      50,
+    ),
+    answering(
+      [
+        ...Array.from({ length: 18 }, () => '{"type":"system","subtype":"thinking_tokens"}'),
+        '{"type":"result","subtype":"success","is_error":false,"result":"answered late"}',
+      ],
+      250,
+    ),
+  ]);
+
+  beforeAll(async () => {
+    await opened;
+  });
+
+  afterAll(async () => {
+    await Promise.all((await opened).map(async ({ bridge }) => bridge.close()));
+  });
+
+  it("ends a Claude Code that prints nothing but keep-alives, and stops its process", async () => {
+    const [silenced] = await opened;
+
+    expect(silenced.reason).toBe(
+      "Claude went silent: nothing arrived for 2 seconds, so raiden stopped this request. Retry, or switch models.",
+    );
+    expect(silenced.beats).toBeGreaterThan(0);
+    await expect.poll(() => alive(silenced.pid)).toBe(false);
+  });
+
+  it("waits for a Claude Code that keeps printing, however long it takes", async () => {
+    const [, slow] = await opened;
+
+    expect(slow.reason).toBe("answered late");
+    expect(slow.took).toBeGreaterThan(SILENCE_MS * 2);
   });
 });
