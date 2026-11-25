@@ -414,16 +414,26 @@ export class Home extends DurableObject<Env> {
   }
 
   async deleteBox(id: string) {
+    if (this.#boxById(id) === undefined) {
+      return { ok: true, deleted: false } as const;
+    }
+
+    try {
+      await this.env.Box.getByName(id).remove();
+    } catch (error) {
+      return {
+        ok: false,
+        error: error instanceof Error ? error.message : String(error),
+      } as const;
+    }
+
     const written = this.ctx.storage.sql.exec("DELETE FROM boxes WHERE id = ?", id).rowsWritten;
 
     if (written > 0) {
-      await this.env.Box.getByName(id)
-        .destroyContainer()
-        .catch(() => undefined);
       this.#broadcastFrame(JSON.stringify(ListFrame.cases.boxRemoved.make({ id })));
     }
 
-    return { deleted: written > 0 };
+    return { ok: true, deleted: written > 0 } as const;
   }
 
   #listing() {
@@ -1323,7 +1333,11 @@ export class Home extends DurableObject<Env> {
       }
 
       if (request.method === "DELETE") {
-        return Response.json(await this.deleteBox(id));
+        const answer = await this.deleteBox(id);
+
+        return answer.ok
+          ? Response.json({ deleted: answer.deleted })
+          : Response.json({ error: answer.error }, { status: 502 });
       }
     }
 

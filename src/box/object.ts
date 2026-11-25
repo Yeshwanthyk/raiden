@@ -38,6 +38,10 @@ import { openWorkspace, UNSYNCED } from "../session/workspace.ts";
 
 export const BOX_INTERNAL_PREFIX = "_box_";
 
+const DELETED = "Box was deleted.";
+
+const DELETED_STATUS = 410;
+
 const BOOTSTRAP_TIMEOUT = 120_000;
 
 const POLL_INTERVAL = 350;
@@ -115,18 +119,7 @@ export class Box extends withWorkspaceContainer(class extends DurableObject<Env>
       }),
   );
 
-  #workspace = openWorkspace(
-    this.ctx.storage,
-    async () => new Response("Boxes do not hold GitHub credentials.", { status: 403 }),
-    Option.toArray(this.#container),
-  );
-
-  #box = Option.map(this.#container, () =>
-    boxOf(this.#workspace, {
-      destroy: async () => this.ctx.container?.destroy().catch(() => undefined),
-      fetchPort: async (port, request) => this.getWorkspaceContainer().fetchPort(port, request),
-    }),
-  );
+  #opened: ReturnType<typeof openWorkspace> | undefined;
 
   #chain = serial();
 
@@ -144,11 +137,47 @@ export class Box extends withWorkspaceContainer(class extends DurableObject<Env>
     }
   >();
 
+  #deleted: boolean;
+
+  #removing: Promise<void> | undefined;
+
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
-    ctx.storage.sql.exec(
-      "CREATE TABLE IF NOT EXISTS _box_spent (nonce TEXT PRIMARY KEY, expires INTEGER NOT NULL)",
+    this.#deleted =
+      ctx.storage.sql
+        .exec("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = '_box_deleted'")
+        .toArray().length > 0;
+  }
+
+  get #workspace() {
+    this.#opened ??= openWorkspace(
+      this.ctx.storage,
+      async () => new Response("Boxes do not hold GitHub credentials.", { status: 403 }),
+      Option.toArray(this.#container),
     );
+
+    return this.#opened;
+  }
+
+  get #box() {
+    return Option.map(this.#container, () =>
+      boxOf(this.#workspace, {
+        destroy: async () => this.ctx.container?.destroy().catch(() => undefined),
+        fetchPort: async (port, request) => this.getWorkspaceContainer().fetchPort(port, request),
+      }),
+    );
+  }
+
+  #gone() {
+    return this.#deleted || this.#removing !== undefined;
+  }
+
+  override getWorkspaceContainer() {
+    if (this.#gone()) {
+      throw new Error(DELETED);
+    }
+
+    return super.getWorkspaceContainer();
   }
 
   #servers() {
@@ -175,6 +204,15 @@ export class Box extends withWorkspaceContainer(class extends DurableObject<Env>
   }
 
   status() {
+    if (this.#gone()) {
+      return {
+        id: this.ctx.id.name ?? "",
+        running: false,
+        servers: [],
+        tables: [],
+      } satisfies BoxStatus;
+    }
+
     return {
       id: this.ctx.id.name ?? "",
       running: this.ctx.container?.running ?? false,
@@ -184,6 +222,10 @@ export class Box extends withWorkspaceContainer(class extends DurableObject<Env>
   }
 
   querySql(sql: string, params: ReadonlyArray<string | number | null> = []) {
+    if (this.#gone()) {
+      return { ok: false, error: DELETED } as const;
+    }
+
     if (FORBIDDEN_SQL.test(sql)) {
       return { ok: false, error: "Queries cannot access internal _box_ tables." } as const;
     }
@@ -212,6 +254,10 @@ export class Box extends withWorkspaceContainer(class extends DurableObject<Env>
   }
 
   async exec(command: string, cwd?: string) {
+    if (this.#gone()) {
+      return { ok: false, error: DELETED } as const;
+    }
+
     const box = Option.getOrUndefined(this.#box);
 
     if (box === undefined) {
@@ -219,19 +265,35 @@ export class Box extends withWorkspaceContainer(class extends DurableObject<Env>
     }
 
     return this.#chain(async () => {
-      await this.#workspace.ready();
-
-      if ((await pushed(box, SETTLE)) === "lost") {
-        return { ok: false, error: "Workspace sync to Box container timed out." } as const;
+      if (this.#gone()) {
+        return { ok: false, error: DELETED } as const;
       }
 
-      const run = await box.exec(command, { cwd: directory(cwd), timeoutMs: DEADLINE });
+      try {
+        await this.#workspace.ready();
 
-      const result = await drainRun(run);
+        if ((await pushed(box, SETTLE)) === "lost") {
+          return { ok: false, error: "Workspace sync to Box container timed out." } as const;
+        }
 
-      await box.pull(AbortSignal.timeout(SETTLE)).catch(() => undefined);
+        const run = await box.exec(command, { cwd: directory(cwd), timeoutMs: DEADLINE });
 
-      return { ok: true, result: result satisfies BoxExecResult } as const;
+        const result = await drainRun(run);
+
+        if (this.#gone()) {
+          return { ok: false, error: DELETED } as const;
+        }
+
+        await box.pull(AbortSignal.timeout(SETTLE)).catch(() => undefined);
+
+        return { ok: true, result: result satisfies BoxExecResult } as const;
+      } catch (error) {
+        if (this.#gone()) {
+          return { ok: false, error: DELETED } as const;
+        }
+
+        throw error;
+      }
     });
   }
 
@@ -275,6 +337,10 @@ export class Box extends withWorkspaceContainer(class extends DurableObject<Env>
   }
 
   async serve(input: BoxServeBody) {
+    if (this.#gone()) {
+      return { ok: false, detail: DELETED } satisfies BoxServeResult;
+    }
+
     const box = Option.getOrUndefined(this.#box);
 
     if (box === undefined) {
@@ -309,6 +375,10 @@ export class Box extends withWorkspaceContainer(class extends DurableObject<Env>
     const env = { ...input.env, HOST: "0.0.0.0", PORT: String(port) };
 
     const started = await this.#chain(async () => {
+      if (this.#gone()) {
+        return { kind: "deleted" as const };
+      }
+
       await this.#workspace.ready();
 
       const before = this.#served.get(port);
@@ -348,6 +418,10 @@ export class Box extends withWorkspaceContainer(class extends DurableObject<Env>
 
       return { kind: "started" as const, run };
     });
+
+    if (started.kind === "deleted" || this.#gone()) {
+      return { ok: false, detail: DELETED } satisfies BoxServeResult;
+    }
 
     if (started.kind === "lost") {
       return {
@@ -434,6 +508,10 @@ export class Box extends withWorkspaceContainer(class extends DurableObject<Env>
       ? await previewLink(origin.value, this.ctx.id.name ?? "", port, Date.now())
       : undefined;
 
+    if (this.#gone()) {
+      return { ok: false, detail: DELETED } satisfies BoxServeResult;
+    }
+
     const current = this.#servers().find((each) => each.port === port);
 
     const tail = current?.tail ?? [];
@@ -449,6 +527,10 @@ export class Box extends withWorkspaceContainer(class extends DurableObject<Env>
   }
 
   async stopServer(port: number) {
+    if (this.#gone()) {
+      return this.status();
+    }
+
     const existing = this.#served.get(port);
 
     if (existing !== undefined) {
@@ -460,6 +542,10 @@ export class Box extends withWorkspaceContainer(class extends DurableObject<Env>
   }
 
   async callPort(input: BoxFetchBody) {
+    if (this.#gone()) {
+      return { ok: false, error: DELETED } as const;
+    }
+
     const box = Option.getOrUndefined(this.#box);
 
     if (box === undefined) {
@@ -509,6 +595,10 @@ export class Box extends withWorkspaceContainer(class extends DurableObject<Env>
   }
 
   async previewUrl(port: number, path = PREVIEW_BASE) {
+    if (this.#gone()) {
+      return undefined;
+    }
+
     const origin = previewOrigin(this.env);
 
     return Option.isNone(origin)
@@ -516,7 +606,57 @@ export class Box extends withWorkspaceContainer(class extends DurableObject<Env>
       : previewLink(origin.value, this.ctx.id.name ?? "", port, Date.now(), path);
   }
 
+  #killServers() {
+    const servers = [...this.#served.values()];
+
+    this.#served.clear();
+
+    for (const server of servers) {
+      void server.run.kill().catch(() => undefined);
+    }
+  }
+
+  async #halt() {
+    const container = this.ctx.container;
+
+    this.#killServers();
+
+    if (container?.running === true) {
+      await container.destroy();
+    }
+  }
+
+  async #erase() {
+    try {
+      await this.#halt();
+      await this.#chain(async () => {
+        await this.#halt();
+        await this.ctx.storage.deleteAlarm();
+        await this.ctx.storage.deleteAll();
+        this.ctx.storage.sql.exec(
+          "CREATE TABLE IF NOT EXISTS _box_deleted (id INTEGER PRIMARY KEY)",
+        );
+        this.#deleted = true;
+      });
+    } catch (error) {
+      this.#removing = undefined;
+
+      throw error;
+    }
+  }
+
+  async remove() {
+    if (!this.#deleted) {
+      this.#removing ??= this.#erase();
+      await this.#removing;
+    }
+  }
+
   async destroyContainer() {
+    if (this.#gone()) {
+      return this.status();
+    }
+
     for (const [port, server] of this.#served) {
       this.#stopped(port, server.run.id);
     }
@@ -529,6 +669,9 @@ export class Box extends withWorkspaceContainer(class extends DurableObject<Env>
   #spend(nonce: string, expires: number) {
     const now = Date.now();
 
+    this.ctx.storage.sql.exec(
+      "CREATE TABLE IF NOT EXISTS _box_spent (nonce TEXT PRIMARY KEY, expires INTEGER NOT NULL)",
+    );
     this.ctx.storage.sql.exec("DELETE FROM _box_spent WHERE expires <= ?", now);
 
     return (
@@ -544,6 +687,10 @@ export class Box extends withWorkspaceContainer(class extends DurableObject<Env>
     const now = Date.now();
 
     const admission = await admit(origin, request, now);
+
+    if (this.#gone()) {
+      return refuse(DELETED, DELETED_STATUS);
+    }
 
     if (admission.kind === "refused") {
       return refuse(admission.message, admission.status);
@@ -594,7 +741,15 @@ export class Box extends withWorkspaceContainer(class extends DurableObject<Env>
     const isUpgrade = request.headers.get("Upgrade")?.toLowerCase() === "websocket";
 
     if (!isUpgrade && (dest === null || NAVIGATION.has(dest))) {
-      await this.#chain(async () => pushed(box, SETTLE));
+      await this.#chain(async () => {
+        if (!this.#gone()) {
+          await pushed(box, SETTLE);
+        }
+      });
+    }
+
+    if (this.#gone()) {
+      return refuse(DELETED, DELETED_STATUS);
     }
 
     const headers = new Headers(request.headers);
@@ -610,6 +765,10 @@ export class Box extends withWorkspaceContainer(class extends DurableObject<Env>
   }
 
   override async fetch(request: Request) {
+    if (this.#gone()) {
+      return refuse(DELETED, DELETED_STATUS);
+    }
+
     const url = new URL(request.url);
 
     if (url.pathname === "/api" && Option.isSome(this.#container)) {

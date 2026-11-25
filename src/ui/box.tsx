@@ -1,5 +1,5 @@
 import { Link, useNavigate } from "@tanstack/react-router";
-import { useEffect, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import type { BoxSqlResult, BoxStatus } from "../protocol/box.ts";
 import {
   boxExec,
@@ -15,6 +15,7 @@ import {
 import { boxesFor } from "../protocol/list.ts";
 import { Icon, Spinner } from "./icon.tsx";
 import { SidebarButton } from "./layout.tsx";
+import { usePopover } from "./popover.ts";
 import { PAGE, useSessions } from "./sessions.tsx";
 
 type Tab = "preview" | "sql" | "exec" | "config";
@@ -115,36 +116,42 @@ export const BoxesPanel = ({ repo }: { repo: string }) => {
           void submit();
         }}
       >
-        <div className="board-form-row">
-          <input
-            className="board-title-input mono"
-            value={name}
-            aria-label="Box name"
-            placeholder="new box name (e.g. staging, board, db)"
-            onChange={(event) => setName(event.target.value)}
-          />
-          <input
-            className="board-channel-input mono tabular"
-            inputMode="numeric"
-            value={port}
-            aria-label="Port"
-            placeholder="5173"
-            onChange={(event) => setPort(event.target.value.replaceAll(/\D/gu, ""))}
-          />
+        <div className="board-form-row box-new-row">
+          <label className="box-field">
+            <span className="quiet">Name</span>
+            <input
+              value={name}
+              placeholder="board, staging, db"
+              onChange={(event) => setName(event.target.value)}
+            />
+          </label>
+          <label className="box-field">
+            <span className="quiet">Port</span>
+            <input
+              className="tabular"
+              inputMode="numeric"
+              value={port}
+              placeholder="5173"
+              onChange={(event) => setPort(event.target.value.replaceAll(/\D/gu, ""))}
+            />
+          </label>
         </div>
-        <input
-          value={description}
-          aria-label="Description"
-          placeholder="What this Box runs or stores (optional)"
-          onChange={(event) => setDescription(event.target.value)}
-        />
-        <input
-          className="mono"
-          value={command}
-          aria-label="Start command"
-          placeholder="Start command (optional, e.g. pnpm dev -- --host 0.0.0.0 --port 5173)"
-          onChange={(event) => setCommand(event.target.value)}
-        />
+        <label className="box-field">
+          <span className="quiet">Description</span>
+          <input
+            value={description}
+            placeholder="Optional"
+            onChange={(event) => setDescription(event.target.value)}
+          />
+        </label>
+        <label className="box-field">
+          <span className="quiet">Start command</span>
+          <input
+            value={command}
+            placeholder="pnpm dev --port 5173"
+            onChange={(event) => setCommand(event.target.value)}
+          />
+        </label>
         <div className="board-form-actions">
           <button
             type="submit"
@@ -167,12 +174,15 @@ export const NewBoxPage = ({ repo }: { repo: string | undefined }) => {
   const target = repo ?? sessions.projects[0] ?? "";
 
   return (
-    <main className="chat project-page">
-      <header className="header chat-header">
+    <main className="project-page">
+      <header className="header box-header">
+        <Link to="/" className="back icon-button pressable mobile-only" aria-label="Sessions">
+          <Icon name="chevronLeft" />
+        </Link>
         <SidebarButton />
         <div className="header-title">
-          <h1 className="chat-title">New Box</h1>
-          {target === "" ? null : <div className="header-sub chat-repo">{target}</div>}
+          <h1>New Box</h1>
+          {target === "" ? null : <div className="box-sub quiet">{target}</div>}
         </div>
       </header>
       <div className="project-page-body" data-scroll>
@@ -183,6 +193,193 @@ export const NewBoxPage = ({ repo }: { repo: string | undefined }) => {
         )}
       </div>
     </main>
+  );
+};
+
+const BoxActions = ({ onDelete }: { onDelete: () => void }) => {
+  const { open, setOpen, rootRef, mounted, menu } = usePopover();
+
+  const triggerRef = useRef<HTMLButtonElement>(null);
+
+  return (
+    <div className="popover" ref={rootRef}>
+      <button
+        type="button"
+        ref={triggerRef}
+        className="icon-button pressable"
+        aria-label="Actions"
+        title="Actions"
+        aria-haspopup="menu"
+        aria-expanded={open}
+        onClick={() => setOpen((value) => !value)}
+      >
+        <Icon name="more" />
+      </button>
+      {mounted ? (
+        <div className="popover-menu" data-align="end" role="menu" {...menu}>
+          <button
+            type="button"
+            role="menuitem"
+            className="popover-item"
+            data-danger="true"
+            onClick={() => {
+              triggerRef.current?.focus();
+              setOpen(false);
+              onDelete();
+            }}
+          >
+            <Icon name="x" size={15} />
+            <span>Delete Box</span>
+          </button>
+        </div>
+      ) : null}
+    </div>
+  );
+};
+
+const DeleteBoxDialog = ({
+  boxId,
+  name,
+  repo,
+  onClose,
+  onDeleted,
+}: {
+  boxId: string;
+  name: string;
+  repo: string | undefined;
+  onClose: () => void;
+  onDeleted: () => void;
+}) => {
+  const titleId = useId();
+
+  const lossId = useId();
+
+  const dialogRef = useRef<HTMLDialogElement>(null);
+
+  const cancelRef = useRef<HTMLButtonElement>(null);
+
+  const deleteRef = useRef<HTMLButtonElement>(null);
+
+  const [deleting, setDeleting] = useState(false);
+
+  const [failure, setFailure] = useState<string>();
+
+  const [target] = useState({ name, repo });
+
+  useLayoutEffect(() => {
+    const dialog = dialogRef.current;
+
+    dialog?.showModal();
+    cancelRef.current?.focus();
+
+    return () => dialog?.close();
+  }, []);
+
+  useEffect(() => {
+    if (deleting) {
+      dialogRef.current?.focus();
+    } else if (failure !== undefined) {
+      deleteRef.current?.focus();
+    }
+  }, [deleting, failure]);
+
+  const dismiss = () => {
+    if (!deleting) {
+      onClose();
+    }
+  };
+
+  const remove = async () => {
+    setDeleting(true);
+    setFailure(undefined);
+
+    try {
+      await deleteBox(PAGE, boxId);
+      onDeleted();
+    } catch (error) {
+      setFailure(error instanceof Error ? error.message : String(error));
+      setDeleting(false);
+    }
+  };
+
+  return (
+    <dialog
+      ref={dialogRef}
+      className="box-confirm"
+      role="alertdialog"
+      aria-modal="true"
+      aria-labelledby={titleId}
+      aria-describedby={lossId}
+      aria-busy={deleting}
+      tabIndex={-1}
+      onKeyDown={(event) => {
+        event.stopPropagation();
+
+        if (event.key === "Escape") {
+          event.preventDefault();
+          dismiss();
+        }
+      }}
+      onCancel={(event) => {
+        event.preventDefault();
+        dismiss();
+      }}
+      onClose={(event) => {
+        if (!event.currentTarget.open) {
+          onClose();
+        }
+      }}
+      onMouseDown={(event) => {
+        if (event.target === event.currentTarget) {
+          dismiss();
+        }
+      }}
+    >
+      <div className="box-confirm-body">
+        <h2 id={titleId}>
+          Delete <span className="mono">{target.name}</span>?
+        </h2>
+        <div id={lossId} className="box-confirm-loss">
+          <p>
+            All files in its workspace and all of its SQLite tables are permanently erased. This
+            can’t be undone.
+          </p>
+          <p>
+            Sessions on{" "}
+            {target.repo === undefined ? "its repo" : <span className="mono">{target.repo}</span>}{" "}
+            will lose access to it.
+          </p>
+        </div>
+        {failure === undefined ? null : (
+          <div className="notice" data-tone="error" role="alert">
+            <Icon name="alert" size={14} />
+            <span>{failure}</span>
+          </div>
+        )}
+        <div className="box-confirm-actions">
+          <button
+            type="button"
+            ref={cancelRef}
+            className="button pressable"
+            disabled={deleting}
+            onClick={dismiss}
+          >
+            Cancel
+          </button>
+          <button
+            type="button"
+            ref={deleteRef}
+            className="button pressable"
+            data-danger="true"
+            disabled={deleting}
+            onClick={() => void remove()}
+          >
+            {deleting ? <Spinner size={12} /> : null}
+            <span>{deleting ? "Deleting…" : "Delete Box"}</span>
+          </button>
+        </div>
+      </div>
+    </dialog>
   );
 };
 
@@ -224,6 +421,18 @@ export const BoxPage = ({ boxId }: { boxId: string }) => {
   const [failure, setFailure] = useState<string>();
 
   const [note, setNote] = useState<string>();
+
+  const [confirming, setConfirming] = useState(false);
+
+  const held = useRef(false);
+
+  useEffect(() => {
+    if (box !== undefined) {
+      held.current = true;
+    } else if (held.current) {
+      void navigate({ to: "/", replace: true });
+    }
+  }, [box, navigate]);
 
   const description = editedDesc ?? box?.description ?? "";
 
@@ -390,67 +599,58 @@ export const BoxPage = ({ boxId }: { boxId: string }) => {
     }
   };
 
-  const remove = async () => {
-    setBusy(true);
-
-    try {
-      await deleteBox(PAGE, boxId);
-      await navigate({ to: "/" });
-    } catch (error) {
-      setFailure(error instanceof Error ? error.message : String(error));
-      setBusy(false);
-    }
-  };
-
   const activeServer =
     status?.servers.find((each) => each.state === "serving") ?? status?.servers[0];
 
   return (
-    <main className="chat project-page">
-      <header className="header chat-header">
+    <main className="project-page">
+      <header className="header box-header">
+        <Link to="/" className="back icon-button pressable mobile-only" aria-label="Sessions">
+          <Icon name="chevronLeft" />
+        </Link>
         <SidebarButton />
         <div className="header-title">
-          <h1 className="chat-title mono">{box?.name ?? boxId}</h1>
-          <div className="header-sub chat-repo">
+          <h1 className="mono" title={box?.name ?? boxId}>
+            {box?.name ?? boxId}
+          </h1>
+          <div className="box-sub quiet">
             {box === undefined ? boxId : `${box.repo} · ${box.id} · :${box.port}`}
           </div>
         </div>
         <div className="header-actions">
-          <button
-            type="button"
-            className="header-button button pressable"
-            data-primary="true"
-            disabled={busy || command.trim() === ""}
-            onClick={() => void start()}
-          >
-            {busy ? <Spinner size={12} /> : <Icon name="play" size={12} />}
-            <span>{activeServer?.state === "serving" ? "Restart" : "Start"}</span>
-          </button>
           {activeServer?.state === "serving" ? (
-            <button
-              type="button"
-              className="header-button button pressable"
-              disabled={busy}
-              onClick={() => void stop()}
-            >
-              <Icon name="stop" size={12} />
-              <span>Stop</span>
-            </button>
+            <>
+              <button
+                type="button"
+                className="button pressable"
+                data-primary="true"
+                disabled={busy || command.trim() === ""}
+                onClick={() => void start()}
+              >
+                {busy ? <Spinner size={12} /> : <Icon name="play" size={12} />}
+                <span>Restart</span>
+              </button>
+              <button
+                type="button"
+                className="button pressable"
+                disabled={busy}
+                onClick={() => void stop()}
+              >
+                <Icon name="stop" size={12} />
+                <span>Stop</span>
+              </button>
+            </>
           ) : null}
           {previewUrl === undefined ? null : (
-            <a
-              className="header-button button pressable"
-              href={previewUrl}
-              target="_blank"
-              rel="noreferrer"
-            >
+            <a className="button pressable" href={previewUrl} target="_blank" rel="noreferrer">
               <Icon name="external" size={13} />
               <span>Open</span>
             </a>
           )}
+          <BoxActions onDelete={() => setConfirming(true)} />
         </div>
       </header>
-      <div className="project-subtabs box-tabs" role="tablist">
+      <div className="panel-tabs box-tabs" role="tablist">
         <button
           type="button"
           role="tab"
@@ -500,70 +700,101 @@ export const BoxPage = ({ boxId }: { boxId: string }) => {
       {note === undefined ? null : <div className="notice box-banner">{note}</div>}
       {tab === "preview" ? (
         <div className="changes preview" data-device={device}>
-          <div className="preview-bar">
-            <span className="quiet mono">
-              {activeServer === undefined
-                ? `port ${port} (not running)`
-                : `:${activeServer.port} · ${activeServer.command}`}
-            </span>
-            <div className="composer-spacer" />
-            {activeServer !== undefined ? (
-              <button
-                type="button"
-                className="icon-button pressable"
-                aria-label="Toggle logs"
-                aria-pressed={showLogs}
-                onClick={() => setShowLogs((open) => !open)}
-              >
-                <Icon name="terminal" size={13} />
-              </button>
-            ) : null}
-            <div className="preview-device">
-              <button
-                type="button"
-                className="icon-button pressable"
-                aria-label="Desktop preview"
-                aria-pressed={device === "desktop"}
-                onClick={() => setDevice("desktop")}
-              >
-                <Icon name="monitor" size={14} />
-              </button>
-              <button
-                type="button"
-                className="icon-button pressable"
-                aria-label="Phone preview"
-                aria-pressed={device === "phone"}
-                onClick={() => setDevice("phone")}
-              >
-                <Icon name="phone" size={14} />
-              </button>
-            </div>
-          </div>
-          {showLogs && activeServer !== undefined ? (
-            <div className="preview-logs">
-              <pre>
-                {activeServer.tail.length === 0 ? "(no output yet)" : activeServer.tail.join("\n")}
-              </pre>
-            </div>
-          ) : null}
-          {previewUrl === undefined ? (
-            <div className="preview-stopped">
-              <div className="notice">
-                {command.trim() === ""
-                  ? "No start command configured yet. Set one in Config or ask any session to call box_serve."
-                  : `Box server is stopped. Press Start to run: ${command}`}
-              </div>
+          {previewUrl === undefined || activeServer?.state !== "serving" ? (
+            <div className="preview-stopped box-stopped">
+              <Icon name="box" size={20} />
+              <p className="box-stopped-title">
+                {activeServer?.state === "serving"
+                  ? "No preview link for the running server"
+                  : "Box server is stopped"}
+              </p>
+              {command.trim() === "" ? (
+                <>
+                  <p className="quiet">
+                    No start command yet. Set one in Config, or ask any session to call box_serve.
+                  </p>
+                  <button
+                    type="button"
+                    className="button pressable"
+                    onClick={() => setTab("config")}
+                  >
+                    Open Config
+                  </button>
+                </>
+              ) : (
+                <>
+                  <code className="quiet mono">{command}</code>
+                  <button
+                    type="button"
+                    className="button pressable"
+                    data-primary="true"
+                    disabled={busy}
+                    onClick={() => void start()}
+                  >
+                    {busy ? <Spinner size={12} /> : <Icon name="play" size={12} />}
+                    <span>{activeServer?.state === "serving" ? "Restart" : "Start"}</span>
+                  </button>
+                </>
+              )}
+              {activeServer === undefined || activeServer.tail.length === 0 ? null : (
+                <pre>{activeServer.tail.join("\n")}</pre>
+              )}
             </div>
           ) : (
-            <div className="preview-stage">
-              <iframe
-                key={previewUrl}
-                className="preview-frame"
-                src={previewUrl}
-                sandbox={SANDBOX}
-                title="Box preview"
-              />
-            </div>
+            <>
+              <div className="preview-bar">
+                <span className="quiet mono box-command" title={activeServer.command}>
+                  {`:${activeServer.port} · ${activeServer.command}`}
+                </span>
+                <button
+                  type="button"
+                  className="icon-button pressable"
+                  aria-label="Toggle logs"
+                  aria-pressed={showLogs}
+                  onClick={() => setShowLogs((open) => !open)}
+                >
+                  <Icon name="terminal" size={13} />
+                </button>
+                <div className="preview-device">
+                  <button
+                    type="button"
+                    className="icon-button pressable"
+                    aria-label="Desktop preview"
+                    aria-pressed={device === "desktop"}
+                    onClick={() => setDevice("desktop")}
+                  >
+                    <Icon name="monitor" size={14} />
+                  </button>
+                  <button
+                    type="button"
+                    className="icon-button pressable"
+                    aria-label="Phone preview"
+                    aria-pressed={device === "phone"}
+                    onClick={() => setDevice("phone")}
+                  >
+                    <Icon name="phone" size={14} />
+                  </button>
+                </div>
+              </div>
+              {showLogs ? (
+                <div className="preview-logs">
+                  <pre>
+                    {activeServer.tail.length === 0
+                      ? "(no output yet)"
+                      : activeServer.tail.join("\n")}
+                  </pre>
+                </div>
+              ) : null}
+              <div className="preview-stage">
+                <iframe
+                  key={previewUrl}
+                  className="preview-frame"
+                  src={previewUrl}
+                  sandbox={SANDBOX}
+                  title="Box preview"
+                />
+              </div>
+            </>
           )}
         </div>
       ) : null}
@@ -701,9 +932,10 @@ export const BoxPage = ({ boxId }: { boxId: string }) => {
               <div className="board-form-actions">
                 <button
                   type="button"
-                  className="button pressable"
+                  className="button pressable box-delete"
+                  data-danger="true"
                   disabled={busy}
-                  onClick={() => void remove()}
+                  onClick={() => setConfirming(true)}
                 >
                   Delete Box
                 </button>
@@ -719,6 +951,15 @@ export const BoxPage = ({ boxId }: { boxId: string }) => {
             </form>
           </div>
         </div>
+      ) : null}
+      {confirming ? (
+        <DeleteBoxDialog
+          boxId={boxId}
+          name={box?.name ?? boxId}
+          repo={box?.repo}
+          onClose={() => setConfirming(false)}
+          onDeleted={() => void navigate({ to: "/", replace: true })}
+        />
       ) : null}
     </main>
   );

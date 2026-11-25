@@ -77,8 +77,7 @@ import {
 import { BoxServeBody } from "../protocol/box.ts";
 import { createSkillSections, createSkillTool } from "./skills.ts";
 import type { SkillHost } from "./skills.ts";
-import { createBoxesSection, createBoxTools } from "./boxes.ts";
-import type { BoxesHost } from "./boxes.ts";
+import { createBoxesHost, createBoxesSection, createBoxTools } from "./boxes.ts";
 import { createSubagentTools, kindOf, nounOf } from "./subagents.ts";
 import { createMcpTools } from "./mcp.ts";
 import type { Spawned, SubagentSummary } from "./subagents.ts";
@@ -463,75 +462,7 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
       },
     });
 
-    const resolveBox = async (ref: string) => {
-      const repo = this.#repo();
-
-      if (repo === undefined) {
-        return null;
-      }
-
-      return env.Home.getByName(OWNER).boxByRef(repo, ref);
-    };
-
-    const boxesHost = {
-      list: async () => {
-        const repo = this.#repo();
-
-        return repo === undefined ? [] : env.Home.getByName(OWNER).boxesForRepo(repo);
-      },
-      create: async (input) => {
-        const repo = this.#repo();
-
-        if (repo === undefined) {
-          return { ok: false, reason: "Repository is not ready yet." } as const;
-        }
-
-        return env.Home.getByName(OWNER).createBox({
-          repo,
-          name: input.name,
-          description: input.description,
-          setup: input.setup,
-          command: input.command,
-          port: input.port,
-        });
-      },
-      exec: async (ref, command, cwd) => {
-        const found = await resolveBox(ref);
-
-        return found === null
-          ? ({ ok: false, error: `Box ${ref} not found in this project.` } as const)
-          : env.Box.getByName(found.id).exec(command, cwd);
-      },
-      serve: async (ref, input) => {
-        const found = await resolveBox(ref);
-
-        if (found === null) {
-          return { ok: false, detail: `Box ${ref} not found in this project.` };
-        }
-
-        return env.Box.getByName(found.id).serve({
-          command: input.command ?? found.command,
-          port: input.port ?? found.port,
-          setup: input.setup ?? found.setup,
-          cwd: input.cwd,
-          env: input.env,
-        });
-      },
-      fetch: async (ref, input) => {
-        const found = await resolveBox(ref);
-
-        return found === null
-          ? ({ ok: false, error: `Box ${ref} not found in this project.` } as const)
-          : env.Box.getByName(found.id).callPort(input);
-      },
-      sql: async (ref, sql, params) => {
-        const found = await resolveBox(ref);
-
-        return found === null
-          ? ({ ok: false, error: `Box ${ref} not found in this project.` } as const)
-          : env.Box.getByName(found.id).querySql(sql, params);
-      },
-    } satisfies BoxesHost;
+    const boxesHost = createBoxesHost(() => this.#repo(), env);
 
     const install = () =>
       this.#registry.install({
