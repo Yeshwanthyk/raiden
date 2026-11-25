@@ -43,6 +43,7 @@ export const Pr = Schema.Struct({
   number: Schema.Number,
   url: Schema.String,
   head: Schema.String,
+  merged: Schema.optionalKey(Schema.Boolean),
 });
 
 export const Prompt = Schema.Struct({
@@ -202,8 +203,10 @@ export const Command = Schema.TaggedUnion({
   preview: {},
   sandbox: { action: SandboxAction },
   ship: { key: Key },
+  ship_with: { key: Key, ...Words.fields, was: Schema.optional(Schema.String) },
   link_pr: { key: Key, pr: Pr },
   pr: {},
+  merge: {},
   pull: { key: Key, machine: Schema.String },
   reclaim: { key: Key },
   push: { key: Key, pull: Key, hash: Schema.String },
@@ -262,6 +265,8 @@ export const Job = Schema.Literals([
 
 export const ShipAction = Schema.Literals(["ship", "update"]);
 
+export const ShipStage = Schema.Literals(["writing", "sending"]);
+
 const Shippable = { ship: Schema.optional(ShipAction) };
 
 export const Ui = Schema.TaggedUnion({
@@ -276,8 +281,8 @@ export const Ui = Schema.TaggedUnion({
     options: Question.fields.options,
     ...Shippable,
   },
-  shipping: {},
-  pr_open: { number: Schema.Number },
+  shipping: { stage: Schema.optionalKey(ShipStage) },
+  pr_open: { number: Schema.Number, merged: Schema.optionalKey(Schema.Boolean) },
   pulled: { machine: Schema.String },
   resuming: {},
   error: {

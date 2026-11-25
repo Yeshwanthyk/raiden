@@ -21,6 +21,13 @@ export type Said = {
 export const spokenByOwner = (key: string) =>
   ![SPAWN, SEND, REPORT].some((prefix) => key.startsWith(prefix));
 
+export const DESCRIBE = "describe:";
+
+export const MCP = "mcp:";
+
+export const ownersOwn = (key: string) =>
+  spokenByOwner(key) && ![DESCRIBE, MCP].some((prefix) => key.startsWith(prefix));
+
 const encoder = new TextEncoder();
 
 const blockOf = ({ at, text, files }: Said) =>

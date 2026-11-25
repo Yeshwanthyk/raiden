@@ -109,6 +109,7 @@ const ended = (id: string, outcome: "pulled" | "lost") =>
   Event.cases.exec_ended.make({ exec: id, outcome });
 
 const ship = (key: string) => Command.cases.ship.make({ key });
+const shipWith = (key: string) => Command.cases.ship_with.make({ key, ...words, was: "a" });
 const asked = (key: string, was: string) => Event.cases.ship_asked.make({ key, was });
 const words = { title: "Fix login", body: "It logs in." };
 const worded = (key: string) => Event.cases.ship_worded.make({ key, ...words });
@@ -129,7 +130,11 @@ const link = (key: string, number = 34) =>
 const linked = (key: string, number = 34) =>
   Event.cases.pr_linked.make({ key, pr: linkedPr(number) });
 
+const mergedPr = (key: string) =>
+  Event.cases.pr_linked.make({ key, pr: { ...linkedPr(34), merged: true } });
+
 const prAction = Command.cases.pr.make({});
+const merge = Command.cases.merge.make({});
 const pull = (key: string) => Command.cases.pull.make({ key, machine: "mbp" });
 const pulledAt = (key: string) => Event.cases.pulled.make({ key, head: "h2" });
 
@@ -938,6 +943,44 @@ describe("session scenarios", () => {
     );
   });
 
+  it("a ship that brings its own words asks the agent for none and shows what it is doing", () => {
+    const { state, uis } = play(ready, [
+      cmd(shipWith("s1"), "refuse:no_changes", answered),
+      cmd(shipWith("s1"), "append", changed),
+      cmd(shipWith("s1"), "duplicate", changed),
+      cmd(shipWith("s2"), "refuse:locked", changed),
+      cmd(merge, "refuse:locked", changed),
+    ]);
+
+    expect(Phase.guards.ready(state.phase) && state.phase.lock).toEqual(
+      Lock.cases.commit.make({ ship: "s1", words, was: "a" }),
+    );
+    expect(uis[1]).toStrictEqual(Ui.cases.shipping.make({ stage: "sending" }));
+    expect(play(ready, [cmd(ship("s1"), "append", changed)]).uis[0]).toStrictEqual(
+      Ui.cases.shipping.make({ stage: "writing" }),
+    );
+    expect(owed(state)[0]).toBe("commit");
+  });
+
+  it("shows a merged PR as merged once, then ships the next change as a new one", () => {
+    const { uis } = play(ready, [
+      cmd(merge, "refuse:no_pr", answered),
+      on(linked("l1"), answered),
+      cmd(merge, "go", answered),
+      on(mergedPr("m1"), answered),
+      on(linked("l2"), answered),
+      see(changed),
+    ]);
+
+    expect(uis.slice(1)).toStrictEqual([
+      Ui.cases.pr_open.make({ number: 34 }),
+      Ui.cases.pr_open.make({ number: 34 }),
+      Ui.cases.pr_open.make({ number: 34, merged: true }),
+      Ui.cases.pr_open.make({ number: 34, merged: true }),
+      Ui.cases.settled.make({ ship: "ship" }),
+    ]);
+  });
+
   it("reruns a commit found locked on wake before it reconciles", () => {
     const woken = play(ready, [cmd(ship("s1"), "append", edited), on(woke(false), changed)]).state;
     const recommitted = fold(woken, committed("s1"));
@@ -1212,6 +1255,9 @@ const host: ReadonlyArray<Step> = [
   on(Event.cases.ship_failed.make({ key: "s2", reason: "interrupted" })),
   cmd(link("l1"), ""),
   on(linked("l7", 36)),
+  on(mergedPr("l8")),
+  cmd(shipWith("s3"), "", changed),
+  cmd(merge, "", answered),
   cmd(prAction, ""),
   cmd(pull("p1"), ""),
   cmd(pull("p2"), ""),
@@ -1306,6 +1352,8 @@ const everyCommand: ReadonlyArray<Command> = [
   preview,
   restart,
   ship("s9"),
+  shipWith("s8"),
+  merge,
   pull("p9"),
   reclaim("t9"),
   push("u9", "p9", "z"),

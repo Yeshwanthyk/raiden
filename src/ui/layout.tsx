@@ -159,7 +159,7 @@ const slotToneOf = (row: Row, now: number) =>
     settled: () => "quiet" as const,
     waiting: () => "waiting" as const,
     shipping: () => "working" as const,
-    pr_open: () => "done" as const,
+    pr_open: ({ merged }) => (merged === true ? ("merged" as const) : ("done" as const)),
     pulled: () => "quiet" as const,
     resuming: () => "working" as const,
     error: () => "failed" as const,
@@ -176,7 +176,7 @@ export const slotOf = (row: Row, now: number) =>
     settled: () => ago(row.updated, now),
     waiting: () => "Waiting on you",
     shipping: () => "Shipping",
-    pr_open: (open) => `#${open.number}`,
+    pr_open: ({ number, merged }) => (merged === true ? "Merged" : `#${number}`),
     pulled: (pulled) => `↓ ${pulled.machine}`,
     resuming: () => "Resuming",
     error: (error) => FAILURES[error.cause],
@@ -240,6 +240,8 @@ const SessionRow = ({
 
   const pr = Ui.guards.pr_open(row.ui) || known !== undefined;
 
+  const merged = Ui.guards.pr_open(row.ui) && row.ui.merged === true;
+
   const quiet = mark === "quiet";
 
   const flash = useFlash(mark);
@@ -267,10 +269,10 @@ const SessionRow = ({
         {branched(row) ? <Icon name="fork" size={11} label="Fork" className="fork-icon" /> : null}
         {displayName(row)}
       </span>
-      <span className="slot" data-tone={tone} data-pr={known?.state}>
-        {pr ? <Icon name="branch" size={11} /> : null}
+      <span className="slot" data-tone={tone} data-pr={merged ? "merged" : known?.state}>
+        {pr ? <Icon name={merged ? "check" : "branch"} size={11} /> : null}
         {slotOf(row, now)}
-        {known === undefined ? null : <ChecksDot rollup={known.checksRollup} />}
+        {known === undefined || merged ? null : <ChecksDot rollup={known.checksRollup} />}
       </span>
     </Link>
   );
@@ -288,7 +290,8 @@ const subtitleOf = (row: Row, crew: ReadonlyArray<Row>, now: number) => {
     settled: () => topic,
     waiting: ({ question }) => `Waiting on you: ${question}`,
     shipping: () => "Shipping",
-    pr_open: (open) => `Pull request #${open.number}`,
+    pr_open: ({ number, merged }) =>
+      merged === true ? `Merged #${number}` : `Pull request #${number}`,
     pulled: (pulled) => `Pulled to ${pulled.machine}`,
     resuming: () => "Resuming",
     error: (error) => FAILURES[error.cause],

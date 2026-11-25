@@ -193,6 +193,7 @@ export type PullRequest = {
   readonly body: string;
   readonly base: string;
   readonly was?: string | undefined;
+  readonly reword?: boolean;
 };
 
 export const wordsDigest = async (title: string, body: string) => {
@@ -252,6 +253,10 @@ export const openPull = async (
     }
 
     return opened(open);
+  }
+
+  if (request.reword === true) {
+    return { ok: false, reason: "rejected" } satisfies Opened;
   }
 
   const created = await send(`${API}/repos/${repo}/pulls`, {

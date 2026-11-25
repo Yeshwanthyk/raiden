@@ -47,15 +47,29 @@ const changesIn = async (workspace: Workspace) => {
   }
 };
 
+const read = async (workspace: Workspace, base: string) => {
+  const { status, full } = await changesIn(workspace);
+
+  const head = await workspace.git.revParse({ dir: ROOT, ref: "HEAD" });
+
+  return { changes: full || status.length > 0, ahead: head !== base };
+};
+
 export const inspect = async (workspace: Workspace, base: string) => {
   try {
-    const { status, full } = await changesIn(workspace);
-
-    const head = await workspace.git.revParse({ dir: ROOT, ref: "HEAD" });
-
-    return { changes: full || status.length > 0, ahead: head !== base };
+    return await read(workspace, base);
   } catch {
     return { changes: false, ahead: false };
+  }
+};
+
+export const unshipped = async (workspace: Workspace, base: string) => {
+  try {
+    const { changes, ahead } = await read(workspace, base);
+
+    return changes || ahead ? ("changed" as const) : ("clean" as const);
+  } catch {
+    return "unreadable" as const;
   }
 };
 

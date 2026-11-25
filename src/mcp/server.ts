@@ -3,6 +3,7 @@ import { CreateSession, Listing, SessionId } from "../protocol/home.ts";
 import type { Row } from "../protocol/home.ts";
 import { MCP_VERSION, MCP_VERSIONS } from "../protocol/mcp.ts";
 import { IdempotencyKey, Snapshot } from "../protocol/session.ts";
+import { MCP } from "../session/words.ts";
 
 export type Inner = (request: Request) => Promise<Response>;
 
@@ -89,7 +90,11 @@ const tool = <S extends Schema.ConstraintDecoder<unknown>>(
   },
 });
 
-const Key = Schema.optionalKey(IdempotencyKey).annotate({
+const MAX_KEY = 256 - MCP.length;
+
+const keyed = (key: string) => `${MCP}${key}`;
+
+const Key = Schema.optionalKey(IdempotencyKey.check(Schema.isMaxLength(MAX_KEY))).annotate({
   description:
     "An idempotency key you choose. Repeating the call with the same key and arguments returns the first call's result instead of acting again.",
 });
@@ -172,7 +177,7 @@ export const mcp = async (request: Request, inner: Inner) => {
       async ({ repo, text: prompt, key }) => {
         const id = key === undefined ? `mcp-${crypto.randomUUID()}` : await sessionIdFor(key);
 
-        return passThrough("POST", "/api/sessions", { id, repo, text: prompt }, key ?? id);
+        return passThrough("POST", "/api/sessions", { id, repo, text: prompt }, keyed(key ?? id));
       },
     ),
     tool(
@@ -216,7 +221,7 @@ export const mcp = async (request: Request, inner: Inner) => {
           "POST",
           `/api/sessions/${id}/messages`,
           { text: message },
-          key ?? crypto.randomUUID(),
+          keyed(key ?? crypto.randomUUID()),
         ),
     ),
     tool(

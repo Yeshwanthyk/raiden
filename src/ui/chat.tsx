@@ -10,7 +10,7 @@ import type { Row } from "../protocol/home.ts";
 import { displayName, threadsOf } from "../protocol/list.ts";
 import type { Rows } from "../protocol/list.ts";
 import { Ui } from "../session/state.ts";
-import type { ShipAction } from "../session/state.ts";
+import type { ShipAction, ShipStage } from "../session/state.ts";
 import { CaptainAvatar, CaptainIdentityMenu, TierBadge } from "./captain.tsx";
 import { CaptainChanges, Changes, useChanges, useCrewChanges } from "./changes.tsx";
 import { CrewBar, CrewEvent, childReports, reportOf } from "./crew.tsx";
@@ -446,12 +446,15 @@ const StatusPill = ({ row }: { row: Row }) =>
       <a
         className="pill pressable"
         data-status="unseen"
+        data-merged={open.merged}
         href={`https://github.com/${row.repo}/pull/${open.number}`}
         target="_blank"
         rel="noreferrer"
       >
-        <Icon name="branch" size={11} />
-        <span>PR #{open.number}</span>
+        <Icon name={open.merged === true ? "check" : "branch"} size={11} />
+        <span>
+          {open.merged === true ? "Merged" : "PR"} #{open.number}
+        </span>
       </a>
     ),
     pulled: (pulled) => (
@@ -537,7 +540,8 @@ const Asked = ({
           )
         }
       >
-        {detail === undefined ? label : `${label} · ${detail}`}
+        <span>{label}</span>
+        {detail === undefined ? null : <span className="asked-detail">{detail}</span>}
       </button>
     ))}
   </div>
@@ -560,6 +564,11 @@ const stated = (ui: Ui) =>
     error: (error) => error.cause === "ship" || error.cause === "clone",
   });
 
+const SHIPPING = {
+  writing: "The agent is writing the pull request…",
+  sending: "Committing, pushing and opening the pull request…",
+} as const satisfies Record<typeof ShipStage.Type, string>;
+
 const State = ({ row, act }: { row: Row; act: Act }) =>
   Ui.match(row.ui, {
     waiting: (asked) => <Asked row={row} asked={asked} act={act} />,
@@ -574,15 +583,15 @@ const State = ({ row, act }: { row: Row; act: Act }) =>
     running_turn: () => null,
     running_command: () => null,
     settled: () => null,
-    shipping: () => (
+    shipping: ({ stage }) => (
       <div className="session-state" data-state="shipping">
         <DotGrid size={13} tone="working" />
-        <span>Committing, pushing and opening a pull request…</span>
+        <span>{stage === undefined ? "Shipping…" : SHIPPING[stage]}</span>
       </div>
     ),
     pr_open: (open) => (
-      <div className="session-state" data-state="pr_open">
-        <Icon name="branch" size={13} />
+      <div className="session-state" data-state="pr_open" data-merged={open.merged}>
+        <Icon name={open.merged === true ? "check" : "branch"} size={13} />
         <span>
           <a
             href={`https://github.com/${row.repo}/pull/${open.number}`}
@@ -591,7 +600,7 @@ const State = ({ row, act }: { row: Row; act: Act }) =>
           >
             Pull request #{open.number}
           </a>{" "}
-          is open on {row.repo}.
+          {open.merged === true ? "is merged into" : "is open on"} {row.repo}.
         </span>
       </div>
     ),
