@@ -269,23 +269,31 @@ export class Box extends withWorkspaceContainer(class extends DurableObject<Env>
         return { ok: false, error: DELETED } as const;
       }
 
-      await this.#workspace.ready();
+      try {
+        await this.#workspace.ready();
 
-      if ((await pushed(box, SETTLE)) === "lost") {
-        return { ok: false, error: "Workspace sync to Box container timed out." } as const;
+        if ((await pushed(box, SETTLE)) === "lost") {
+          return { ok: false, error: "Workspace sync to Box container timed out." } as const;
+        }
+
+        const run = await box.exec(command, { cwd: directory(cwd), timeoutMs: DEADLINE });
+
+        const result = await drainRun(run);
+
+        if (this.#gone()) {
+          return { ok: false, error: DELETED } as const;
+        }
+
+        await box.pull(AbortSignal.timeout(SETTLE)).catch(() => undefined);
+
+        return { ok: true, result: result satisfies BoxExecResult } as const;
+      } catch (error) {
+        if (this.#gone()) {
+          return { ok: false, error: DELETED } as const;
+        }
+
+        throw error;
       }
-
-      const run = await box.exec(command, { cwd: directory(cwd), timeoutMs: DEADLINE });
-
-      const result = await drainRun(run);
-
-      if (this.#gone()) {
-        return { ok: false, error: DELETED } as const;
-      }
-
-      await box.pull(AbortSignal.timeout(SETTLE)).catch(() => undefined);
-
-      return { ok: true, result: result satisfies BoxExecResult } as const;
     });
   }
 
@@ -598,21 +606,24 @@ export class Box extends withWorkspaceContainer(class extends DurableObject<Env>
       : previewLink(origin.value, this.ctx.id.name ?? "", port, Date.now(), path);
   }
 
-  async #killServers() {
+  #killServers() {
     const servers = [...this.#served.values()];
 
     this.#served.clear();
 
-    await Promise.all(servers.map(async (server) => server.run.kill().catch(() => undefined)));
+    for (const server of servers) {
+      void server.run.kill().catch(() => undefined);
+    }
   }
 
   async #halt() {
     const container = this.ctx.container;
 
-    await Promise.all([
-      this.#killServers(),
-      ...(container === undefined ? [] : [container.destroy()]),
-    ]);
+    this.#killServers();
+
+    if (container?.running === true) {
+      await container.destroy();
+    }
   }
 
   async #erase() {

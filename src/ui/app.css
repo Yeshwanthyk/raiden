@@ -6944,6 +6944,7 @@ button.diff-line:active:not(:disabled) {
 @media (max-width: 767px) {
   .header.box-header {
     padding-top: calc(6px + env(safe-area-inset-top));
+    padding-left: 8px;
   }
 
   .box-confirm-actions > .button {

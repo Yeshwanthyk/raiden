@@ -176,6 +176,9 @@ export const NewBoxPage = ({ repo }: { repo: string | undefined }) => {
   return (
     <main className="project-page">
       <header className="header box-header">
+        <Link to="/" className="back icon-button pressable mobile-only" aria-label="Sessions">
+          <Icon name="chevronLeft" />
+        </Link>
         <SidebarButton />
         <div className="header-title">
           <h1>New Box</h1>
@@ -602,6 +605,9 @@ export const BoxPage = ({ boxId }: { boxId: string }) => {
   return (
     <main className="project-page">
       <header className="header box-header">
+        <Link to="/" className="back icon-button pressable mobile-only" aria-label="Sessions">
+          <Icon name="chevronLeft" />
+        </Link>
         <SidebarButton />
         <div className="header-title">
           <h1 className="mono" title={box?.name ?? boxId}>
@@ -612,26 +618,28 @@ export const BoxPage = ({ boxId }: { boxId: string }) => {
           </div>
         </div>
         <div className="header-actions">
-          <button
-            type="button"
-            className="button pressable"
-            data-primary="true"
-            disabled={busy || command.trim() === ""}
-            onClick={() => void start()}
-          >
-            {busy ? <Spinner size={12} /> : <Icon name="play" size={12} />}
-            <span>{activeServer?.state === "serving" ? "Restart" : "Start"}</span>
-          </button>
           {activeServer?.state === "serving" ? (
-            <button
-              type="button"
-              className="button pressable"
-              disabled={busy}
-              onClick={() => void stop()}
-            >
-              <Icon name="stop" size={12} />
-              <span>Stop</span>
-            </button>
+            <>
+              <button
+                type="button"
+                className="button pressable"
+                data-primary="true"
+                disabled={busy || command.trim() === ""}
+                onClick={() => void start()}
+              >
+                {busy ? <Spinner size={12} /> : <Icon name="play" size={12} />}
+                <span>Restart</span>
+              </button>
+              <button
+                type="button"
+                className="button pressable"
+                disabled={busy}
+                onClick={() => void stop()}
+              >
+                <Icon name="stop" size={12} />
+                <span>Stop</span>
+              </button>
+            </>
           ) : null}
           {previewUrl === undefined ? null : (
             <a className="button pressable" href={previewUrl} target="_blank" rel="noreferrer">
@@ -692,7 +700,7 @@ export const BoxPage = ({ boxId }: { boxId: string }) => {
       {note === undefined ? null : <div className="notice box-banner">{note}</div>}
       {tab === "preview" ? (
         <div className="changes preview" data-device={device}>
-          {previewUrl === undefined ? (
+          {previewUrl === undefined || activeServer?.state !== "serving" ? (
             <div className="preview-stopped box-stopped">
               <Icon name="box" size={20} />
               <p className="box-stopped-title">
@@ -735,22 +743,18 @@ export const BoxPage = ({ boxId }: { boxId: string }) => {
           ) : (
             <>
               <div className="preview-bar">
-                <span className="quiet mono box-command" title={activeServer?.command}>
-                  {activeServer === undefined
-                    ? `port ${port}`
-                    : `:${activeServer.port} · ${activeServer.command}`}
+                <span className="quiet mono box-command" title={activeServer.command}>
+                  {`:${activeServer.port} · ${activeServer.command}`}
                 </span>
-                {activeServer !== undefined ? (
-                  <button
-                    type="button"
-                    className="icon-button pressable"
-                    aria-label="Toggle logs"
-                    aria-pressed={showLogs}
-                    onClick={() => setShowLogs((open) => !open)}
-                  >
-                    <Icon name="terminal" size={13} />
-                  </button>
-                ) : null}
+                <button
+                  type="button"
+                  className="icon-button pressable"
+                  aria-label="Toggle logs"
+                  aria-pressed={showLogs}
+                  onClick={() => setShowLogs((open) => !open)}
+                >
+                  <Icon name="terminal" size={13} />
+                </button>
                 <div className="preview-device">
                   <button
                     type="button"
@@ -772,7 +776,7 @@ export const BoxPage = ({ boxId }: { boxId: string }) => {
                   </button>
                 </div>
               </div>
-              {showLogs && activeServer !== undefined ? (
+              {showLogs ? (
                 <div className="preview-logs">
                   <pre>
                     {activeServer.tail.length === 0
