@@ -87,8 +87,12 @@ const world = (
     readonly exec?: "throws";
     readonly modules?: "missing";
     readonly port?: "silent";
+    readonly probes?: ReadonlyArray<"refused" | "silent">;
+    readonly ready?: number;
   } = {},
 ) => {
+  const probes = [...(options.probes ?? [])];
+
   let state: State = ready;
 
   const steps: Array<string> = [];
@@ -167,8 +171,15 @@ const world = (
     destroy: async () => {
       steps.push("destroy");
     },
-    fetchPort: async () =>
-      options.port === "silent" ? Promise.withResolvers<Response>().promise : new Response("ok"),
+    fetchPort: async () => {
+      const probe = options.port ?? probes.shift();
+
+      if (probe === "refused") {
+        throw new Error("connection refused");
+      }
+
+      return probe === "silent" ? Promise.withResolvers<Response>().promise : new Response("ok");
+    },
   };
 
   const tools = createExecTools(lock.host, {
@@ -184,7 +195,12 @@ const world = (
         return made.run;
       },
     },
-    container: Option.some({ description: "Container.", box, settle: 20 }),
+    container: Option.some({
+      description: "Container.",
+      box,
+      settle: 20,
+      ready: options.ready ?? 20,
+    }),
   });
 
   const output: Array<string> = [];
@@ -546,6 +562,99 @@ describe("serve", () => {
     expect(text(result)).toContain("never answered: the server exited 1");
     expect(text(result)).toContain("Could not resolve '@vitejs/plugin-react'");
     expect(at.tools.servers().map(({ state }) => state)).toEqual(["stopped"]);
+  });
+
+  it("waits past the settle time for a server that is slow to answer", async () => {
+    const at = world({ probes: ["refused"], ready: 5000 });
+
+    expect(text(await at.sandbox.serve({ command: "npx vite" }))).toContain("answers 200");
+  });
+
+  it("says a server that is not up yet is starting, with its last output", async () => {
+    const at = world({ port: "silent", ready: 500 });
+
+    const serving = at.sandbox.serve({ command: "npx vite" });
+
+    await drained();
+    at.runs[0]?.say("Optimizing dependencies\n");
+
+    const result = text(await serving);
+
+    expect(result).toContain("starting, not ready");
+    expect(result).toContain("Optimizing dependencies");
+    expect(result).toContain("only the port");
+    expect(at.tools.servers().map(({ state }) => state)).toEqual(["serving"]);
+  });
+
+  it("waits on a server already started when it is given only the port", async () => {
+    const at = world({ probes: ["silent"] });
+
+    expect(text(await at.sandbox.serve({ command: "npx vite" }))).toContain("not ready");
+
+    const steps = [...at.steps];
+
+    const result = text(await at.sandbox.serve({ port: 5173 }));
+
+    expect(result).toContain("npx vite");
+    expect(result).toContain("answers 200");
+    expect(at.steps).toEqual(steps);
+    expect(at.runs[0]?.kills).toEqual([]);
+  });
+
+  it("hears a server already started exit while it waits", async () => {
+    const at = world({ port: "silent", ready: 60 });
+
+    await at.sandbox.serve({ command: "npx vite" });
+
+    const waiting = at.sandbox.serve({ port: 5173 });
+
+    at.runs[0]?.exit(1);
+
+    expect(text(await waiting)).toContain("never answered: the server exited 1");
+  });
+
+  it("asks for a command when no server runs on the port", async () => {
+    const at = world();
+
+    expect(text(await at.sandbox.serve({ port: 5173 }))).toContain("knows no server on port 5173");
+    expect(at.steps).toEqual([]);
+
+    await at.sandbox.serve({ command: "npx vite" });
+    at.runs[0]?.say("Port in use\n");
+    at.runs[0]?.exit(1);
+    await drained();
+
+    const result = text(await at.sandbox.serve({ port: 5173 }));
+
+    expect(result).toContain("stopped");
+    expect(result).toContain("Port in use");
+    expect(at.runs).toHaveLength(1);
+  });
+
+  it("says when another start on the port replaced the server it waits on", async () => {
+    const at = world({ probes: ["silent", "silent"], ready: 60 });
+
+    await at.sandbox.serve({ command: "npx vite" });
+
+    const waiting = at.sandbox.serve({ port: 5173 }, { wait: 60_000 });
+
+    await at.sandbox.serve({ command: "npx vite --force" });
+
+    expect(text(await waiting)).toContain("another start on the port replaced it");
+  });
+
+  it("ends the wait when the turn is stopped, and leaves the server running", async () => {
+    const at = world({ port: "silent", ready: 60_000 });
+
+    const stop = new AbortController();
+
+    const serving = at.sandbox.serve({ command: "npx vite" }, { signal: stop.signal });
+
+    await drained();
+    stop.abort();
+
+    expect(text(await serving)).toContain("starting, not ready");
+    expect(at.runs[0]?.kills).toEqual([]);
   });
 
   it("destroys the container and starts nothing when the push never lands", async () => {

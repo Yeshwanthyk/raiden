@@ -126,9 +126,10 @@ const OWNERS_WIN =
   "A message from your parent can end with the owner's own messages, after a <raiden-owner/> line that only raiden writes: they win over the rest of it.";
 
 const THREAD =
-  "If you lack something, report blocked with one question. Do not guess, and do not ask for the brief again. End each piece of work with report. Use done only with proof. The Captain can read your diff, so describe changes instead of pasting them.";
+  "If you lack something, report blocked with one question. Do not guess, and do not ask for the brief again. A server that is starting is not broken. Wait for it with serve before you judge the page. End each piece of work with report. Use done only with proof. The Captain can read your diff, so describe changes instead of pasting them.";
 
-const ALONE = "If you need a decision, call ask_owner.";
+const ALONE =
+  "A server that is starting is not broken; wait for it with serve. If you need a decision, call ask_owner.";
 
 const CREW = {
   captain:
@@ -2496,13 +2497,10 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
 
     const setup = asked?.setup?.trim() || "auto";
 
-    const result = await container.value.serve({
-      command,
-      port,
-      cwd: asked?.cwd,
-      setup,
-      env: asked?.env,
-    });
+    const result = await container.value.serve(
+      { command, port, cwd: asked?.cwd, setup, env: asked?.env },
+      { wait: SETTLE },
+    );
 
     const detail = result.output.map((part) => part.text).join("\n");
 
