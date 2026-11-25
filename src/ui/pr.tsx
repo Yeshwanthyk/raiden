@@ -38,8 +38,11 @@ const subscribe = (listener: () => void) => {
   };
 };
 
-export const useKnownPr = (session: string) =>
-  useSyncExternalStore(subscribe, () => known.get(session));
+export const useKnownPr = (session: string) => {
+  const read = () => known.get(session);
+
+  return useSyncExternalStore(subscribe, read, read);
+};
 
 export const usePr = (endpoint: Endpoint, moment: string) => {
   const [loaded, setLoaded] = useState<LoadedPr>({ state: "loading" });

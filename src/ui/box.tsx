@@ -1,91 +1,40 @@
 import { Link, useNavigate } from "@tanstack/react-router";
-import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
-import type { BoxSqlResult, BoxStatus } from "../protocol/box.ts";
-import {
-  boxExec,
-  boxPreviewLink,
-  boxServe,
-  boxSql,
-  boxStatus,
-  boxStop,
-  createBox,
-  deleteBox,
-  updateBox,
-} from "../protocol/client.ts";
+import { Fragment, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import type { RefObject } from "react";
+import type { BoxAppLink, BoxRow } from "../protocol/box.ts";
+import { boxAppLink, deleteBox } from "../protocol/client.ts";
 import { boxesFor } from "../protocol/list.ts";
+import {
+  CommandsPanel,
+  DataPanel,
+  Failure,
+  PANELS,
+  reposOf,
+  SANDBOX,
+  SettingsPanel,
+} from "./box-panels.tsx";
+import type { BoxEdits, BoxPanel } from "./box-panels.tsx";
 import { Icon, Spinner } from "./icon.tsx";
-import { SidebarButton } from "./layout.tsx";
+import { shortRepo, SidebarButton } from "./layout.tsx";
 import { usePopover } from "./popover.ts";
 import { PAGE, useSessions } from "./sessions.tsx";
 
-type Tab = "preview" | "sql" | "exec" | "config";
+export const NEW_BOX_PROMPT =
+  "Create a Box for this project with a SQLite schema and a browser app in /workspace/app/index.html that reads and writes via /_box/sql. ";
 
-const SANDBOX = "allow-scripts allow-same-origin allow-forms allow-modals allow-popups";
+export const appPrompt = (name: string) =>
+  `Build an app for the Box "${name}": create /workspace/app/index.html in it, with SQLite tables the page reads and writes via /_box/sql. `;
 
 export const BoxesPanel = ({ repo }: { repo: string }) => {
   const sessions = useSessions();
 
-  const navigate = useNavigate();
-
   const boxes = boxesFor(sessions.boxes, repo);
-
-  const [name, setName] = useState("");
-
-  const [description, setDescription] = useState("");
-
-  const [command, setCommand] = useState("");
-
-  const [port, setPort] = useState("5173");
-
-  const [busy, setBusy] = useState(false);
-
-  const [failure, setFailure] = useState<string>();
-
-  const submit = async () => {
-    const slug = name.trim().toLowerCase();
-
-    if (slug === "") {
-      return;
-    }
-
-    const portNum = Number(port) || 5173;
-
-    setBusy(true);
-    setFailure(undefined);
-
-    try {
-      const created = await createBox(PAGE, {
-        repo,
-        name: slug,
-        description: description.trim(),
-        command: command.trim(),
-        port: portNum,
-      });
-
-      setName("");
-      setDescription("");
-      setCommand("");
-      await navigate({ to: "/b/$boxId", params: { boxId: created.id } });
-    } catch (error) {
-      setFailure(error instanceof Error ? error.message : String(error));
-    } finally {
-      setBusy(false);
-    }
-  };
 
   return (
     <div className="project-panel project-compact">
       <div className="quiet">
-        Shared Boxes for <span className="mono">{repo}</span>. Every thread and Captain on this
-        project can tap into these via <code>box_sql</code>, <code>box_exec</code>,{" "}
-        <code>box_serve</code>, and <code>box_fetch</code>.
+        Boxes every thread and Captain on <span className="mono">{repo}</span> can use.
       </div>
-      {failure === undefined ? null : (
-        <div className="notice" data-tone="error">
-          <Icon name="alert" size={14} />
-          <span>{failure}</span>
-        </div>
-      )}
       <div className="board-list">
         {boxes.length === 0 ? (
           <div className="quiet board-empty">No Boxes yet for this project.</div>
@@ -100,7 +49,6 @@ export const BoxesPanel = ({ repo }: { repo: string }) => {
               <div className="board-row-top">
                 <Icon name="box" size={12} />
                 <span className="board-row-title mono">{box.name}</span>
-                <span className="board-badge tabular">:{box.port}</span>
               </div>
               {box.description === "" ? null : (
                 <div className="board-row-meta quiet">{box.description}</div>
@@ -109,97 +57,76 @@ export const BoxesPanel = ({ repo }: { repo: string }) => {
           ))
         )}
       </div>
-      <form
-        className="board-form"
-        onSubmit={(event) => {
-          event.preventDefault();
-          void submit();
-        }}
-      >
-        <div className="board-form-row box-new-row">
-          <label className="box-field">
-            <span className="quiet">Name</span>
-            <input
-              value={name}
-              placeholder="board, staging, db"
-              onChange={(event) => setName(event.target.value)}
-            />
-          </label>
-          <label className="box-field">
-            <span className="quiet">Port</span>
-            <input
-              className="tabular"
-              inputMode="numeric"
-              value={port}
-              placeholder="5173"
-              onChange={(event) => setPort(event.target.value.replaceAll(/\D/gu, ""))}
-            />
-          </label>
-        </div>
-        <label className="box-field">
-          <span className="quiet">Description</span>
-          <input
-            value={description}
-            placeholder="Optional"
-            onChange={(event) => setDescription(event.target.value)}
-          />
-        </label>
-        <label className="box-field">
-          <span className="quiet">Start command</span>
-          <input
-            value={command}
-            placeholder="pnpm dev --port 5173"
-            onChange={(event) => setCommand(event.target.value)}
-          />
-        </label>
-        <div className="board-form-actions">
-          <button
-            type="submit"
-            className="button pressable"
-            data-primary="true"
-            disabled={busy || name.trim() === ""}
-          >
-            {busy ? <Spinner size={12} /> : <Icon name="plus" size={12} />}
-            <span>Create Box</span>
-          </button>
-        </div>
-      </form>
+      <Link to="/b/new" search={{ repo }} className="button pressable box-new">
+        <Icon name="plus" size={12} />
+        <span>New Box</span>
+      </Link>
     </div>
   );
 };
 
-export const NewBoxPage = ({ repo }: { repo: string | undefined }) => {
-  const sessions = useSessions();
+const MENU = ["data", "commands", "settings"] as const;
 
-  const target = repo ?? sessions.projects[0] ?? "";
+export const BoxMenu = ({
+  onPanel,
+  onDelete,
+}: {
+  onPanel: (panel: BoxPanel) => void;
+  onDelete: () => void;
+}) => (
+  <>
+    {MENU.map((panel) => (
+      <button
+        key={panel}
+        type="button"
+        role="menuitem"
+        className="popover-item"
+        onClick={() => onPanel(panel)}
+      >
+        <Icon name={PANELS[panel].icon} size={15} />
+        <span>{PANELS[panel].label}</span>
+      </button>
+    ))}
+    <button
+      type="button"
+      role="menuitem"
+      className="popover-item"
+      data-danger="true"
+      onClick={onDelete}
+    >
+      <Icon name="x" size={15} />
+      <span>Delete Box</span>
+    </button>
+  </>
+);
 
-  return (
-    <main className="project-page">
-      <header className="header box-header">
-        <Link to="/" className="back icon-button pressable mobile-only" aria-label="Sessions">
-          <Icon name="chevronLeft" />
-        </Link>
-        <SidebarButton />
-        <div className="header-title">
-          <h1>New Box</h1>
-          {target === "" ? null : <div className="box-sub quiet">{target}</div>}
-        </div>
-      </header>
-      <div className="project-page-body" data-scroll>
-        {target === "" ? (
-          <div className="quiet">Create a session for a repository first.</div>
-        ) : (
-          <BoxesPanel repo={target} />
-        )}
-      </div>
-    </main>
-  );
-};
-
-const BoxActions = ({ onDelete }: { onDelete: () => void }) => {
+const BoxActions = ({
+  triggerRef,
+  onPanel,
+  onDelete,
+}: {
+  triggerRef: RefObject<HTMLButtonElement | null>;
+  onPanel: (panel: BoxPanel) => void;
+  onDelete: () => void;
+}) => {
   const { open, setOpen, rootRef, mounted, menu } = usePopover();
 
-  const triggerRef = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (!open) {
+      return;
+    }
+
+    const close = () => setOpen(false);
+
+    window.addEventListener("blur", close);
+
+    return () => window.removeEventListener("blur", close);
+  }, [open, setOpen]);
+
+  const close = () => {
+    triggerRef.current?.focus();
+    setOpen(false);
+  };
 
   return (
     <div className="popover" ref={rootRef}>
@@ -207,8 +134,8 @@ const BoxActions = ({ onDelete }: { onDelete: () => void }) => {
         type="button"
         ref={triggerRef}
         className="icon-button pressable"
-        aria-label="Actions"
-        title="Actions"
+        aria-label="Box menu"
+        title="Box menu"
         aria-haspopup="menu"
         aria-expanded={open}
         onClick={() => setOpen((value) => !value)}
@@ -217,36 +144,32 @@ const BoxActions = ({ onDelete }: { onDelete: () => void }) => {
       </button>
       {mounted ? (
         <div className="popover-menu" data-align="end" role="menu" {...menu}>
-          <button
-            type="button"
-            role="menuitem"
-            className="popover-item"
-            data-danger="true"
-            onClick={() => {
-              triggerRef.current?.focus();
-              setOpen(false);
+          <BoxMenu
+            onPanel={(panel) => {
+              close();
+              onPanel(panel);
+            }}
+            onDelete={() => {
+              close();
               onDelete();
             }}
-          >
-            <Icon name="x" size={15} />
-            <span>Delete Box</span>
-          </button>
+          />
         </div>
       ) : null}
     </div>
   );
 };
 
-const DeleteBoxDialog = ({
+export const DeleteBoxDialog = ({
   boxId,
   name,
-  repo,
+  repos,
   onClose,
   onDeleted,
 }: {
   boxId: string;
   name: string;
-  repo: string | undefined;
+  repos: ReadonlyArray<string>;
   onClose: () => void;
   onDeleted: () => void;
 }) => {
@@ -264,7 +187,7 @@ const DeleteBoxDialog = ({
 
   const [failure, setFailure] = useState<string>();
 
-  const [target] = useState({ name, repo });
+  const [target] = useState({ name, repos });
 
   useLayoutEffect(() => {
     const dialog = dialogRef.current;
@@ -346,16 +269,18 @@ const DeleteBoxDialog = ({
           </p>
           <p>
             Sessions on{" "}
-            {target.repo === undefined ? "its repo" : <span className="mono">{target.repo}</span>}{" "}
+            {target.repos.length === 0
+              ? "its repo"
+              : target.repos.map((repo, index) => (
+                  <Fragment key={repo}>
+                    {index === 0 ? "" : index === target.repos.length - 1 ? " and " : ", "}
+                    <span className="mono">{repo}</span>
+                  </Fragment>
+                ))}{" "}
             will lose access to it.
           </p>
         </div>
-        {failure === undefined ? null : (
-          <div className="notice" data-tone="error" role="alert">
-            <Icon name="alert" size={14} />
-            <span>{failure}</span>
-          </div>
-        )}
+        <Failure message={failure} />
         <div className="box-confirm-actions">
           <button
             type="button"
@@ -383,46 +308,181 @@ const DeleteBoxDialog = ({
   );
 };
 
-export const BoxPage = ({ boxId }: { boxId: string }) => {
+export type BoxApp =
+  | { readonly state: "loading" | "empty" }
+  | { readonly state: "failed"; readonly message: string }
+  | { readonly state: "ready"; readonly url: string; readonly frame: string };
+
+export const heldApp = (held: BoxApp, link: BoxAppLink) =>
+  link.ready
+    ? ({
+        state: "ready",
+        url: link.url,
+        frame: held.state === "ready" ? held.frame : link.url,
+      } satisfies BoxApp)
+    : ({ state: "empty" } satisfies BoxApp);
+
+export const failedApp = (held: BoxApp, message: string) =>
+  held.state === "ready" || held.state === "empty"
+    ? held
+    : ({ state: "failed", message } satisfies BoxApp);
+
+const useBoxApp = (boxId: string) => {
+  const [app, setApp] = useState<BoxApp>({ state: "loading" });
+
+  const [attempt, setAttempt] = useState(0);
+
+  useEffect(() => {
+    let latest = 0;
+
+    const load = async () => {
+      const turn = latest + 1;
+
+      latest = turn;
+
+      try {
+        const link = await boxAppLink(PAGE, boxId);
+
+        if (latest === turn) {
+          setApp((held) => heldApp(held, link));
+        }
+      } catch (error) {
+        if (latest === turn) {
+          const message = error instanceof Error ? error.message : String(error);
+
+          setApp((held) => failedApp(held, message));
+        }
+      }
+    };
+
+    const onFocus = () => {
+      if (document.visibilityState === "visible") {
+        void load();
+      }
+    };
+
+    void load();
+    window.addEventListener("focus", onFocus);
+
+    return () => {
+      latest = -1;
+      window.removeEventListener("focus", onFocus);
+    };
+  }, [boxId, attempt]);
+
+  const retry = () => {
+    setApp({ state: "loading" });
+    setAttempt((count) => count + 1);
+  };
+
+  return { app, retry };
+};
+
+const BoxMain = ({
+  boxId,
+  box,
+  app,
+  hidden,
+  onPanel,
+  onRetry,
+}: {
+  boxId: string;
+  box: BoxRow | undefined;
+  app: BoxApp;
+  hidden: boolean;
+  onPanel: (panel: BoxPanel) => void;
+  onRetry: () => void;
+}) => {
+  if (app.state === "ready") {
+    return (
+      <iframe
+        className="box-app-frame"
+        src={app.frame}
+        sandbox={SANDBOX}
+        title={box?.name ?? "Box app"}
+        hidden={hidden}
+      />
+    );
+  }
+
+  if (hidden) {
+    return null;
+  }
+
+  if (app.state === "loading") {
+    return (
+      <div className="box-empty" role="status" aria-label="Loading app">
+        <Spinner size={16} />
+      </div>
+    );
+  }
+
+  if (app.state === "failed") {
+    return (
+      <div className="box-empty">
+        <h2>Couldn’t load this app</h2>
+        <p role="alert">{app.message}</p>
+        <button type="button" className="button pressable" onClick={onRetry}>
+          <Icon name="refresh" size={13} />
+          <span>Try again</span>
+        </button>
+      </div>
+    );
+  }
+
+  return (
+    <div className="box-empty">
+      <Icon name="box" size={24} />
+      <h2>This Box has no app yet</h2>
+      <p>
+        Ask an agent to create <code>/workspace/app/index.html</code>. The page keeps its data in
+        this Box’s SQLite tables through <code>/_box/sql</code>.
+      </p>
+      <Link
+        to="/new"
+        search={{ repo: box?.repo, prompt: appPrompt(box?.name ?? boxId) }}
+        className="button pressable"
+        data-primary="true"
+      >
+        <Icon name="sparkles" size={13} />
+        <span>Ask an agent to build an app</span>
+      </Link>
+      <div className="box-empty-more">
+        <button type="button" className="button pressable" onClick={() => onPanel("settings")}>
+          Settings
+        </button>
+        <button type="button" className="button pressable" onClick={() => onPanel("commands")}>
+          Files and commands
+        </button>
+      </div>
+    </div>
+  );
+};
+
+export const BoxScreen = ({
+  boxId,
+  app,
+  panel,
+  onPanel,
+  onRetry,
+}: {
+  boxId: string;
+  app: BoxApp;
+  panel: BoxPanel | undefined;
+  onPanel: (panel: BoxPanel | undefined) => void;
+  onRetry: () => void;
+}) => {
   const sessions = useSessions();
 
   const navigate = useNavigate();
 
   const box = sessions.boxes.get(boxId);
 
-  const [tab, setTab] = useState<Tab>("preview");
-
-  const [status, setStatus] = useState<BoxStatus>();
-
-  const [previewUrl, setPreviewUrl] = useState<string>();
-
-  const [device, setDevice] = useState<"desktop" | "phone">("desktop");
-
-  const [showLogs, setShowLogs] = useState(false);
-
-  const [sqlText, setSqlText] = useState("SELECT name FROM sqlite_master WHERE type = 'table'");
-
-  const [sqlResult, setSqlResult] = useState<BoxSqlResult>();
-
-  const [execCmd, setExecCmd] = useState("");
-
-  const [execOut, setExecOut] = useState<string>();
-
-  const [editedDesc, setEditedDesc] = useState<string>();
-
-  const [editedSetup, setEditedSetup] = useState<string>();
-
-  const [editedCmd, setEditedCmd] = useState<string>();
-
-  const [editedPort, setEditedPort] = useState<string>();
-
-  const [busy, setBusy] = useState(false);
-
-  const [failure, setFailure] = useState<string>();
-
-  const [note, setNote] = useState<string>();
+  const [edits, setEdits] = useState<BoxEdits>({});
 
   const [confirming, setConfirming] = useState(false);
+
+  const triggerRef = useRef<HTMLButtonElement>(null);
 
   const held = useRef(false);
 
@@ -434,533 +494,83 @@ export const BoxPage = ({ boxId }: { boxId: string }) => {
     }
   }, [box, navigate]);
 
-  const description = editedDesc ?? box?.description ?? "";
-
-  const setup = editedSetup ?? box?.setup ?? "";
-
-  const command = editedCmd ?? box?.command ?? "";
-
-  const port = editedPort ?? (box === undefined ? "5173" : String(box.port));
-
-  const refresh = async () => {
-    try {
-      const next = await boxStatus(PAGE, boxId);
-
-      setStatus(next);
-
-      const livePort = next.servers.find((each) => each.state === "serving")?.port;
-
-      if (livePort !== undefined) {
-        const link = await boxPreviewLink(PAGE, boxId, livePort);
-
-        setPreviewUrl(link.url);
-      }
-    } catch (error) {
-      setFailure(error instanceof Error ? error.message : String(error));
-    }
+  const back = () => {
+    onPanel(undefined);
+    triggerRef.current?.focus();
   };
 
-  useEffect(() => {
-    let active = true;
-
-    void (async () => {
-      try {
-        const next = await boxStatus(PAGE, boxId);
-
-        if (!active) {
-          return;
-        }
-
-        setStatus(next);
-
-        const livePort = next.servers.find((each) => each.state === "serving")?.port;
-
-        if (livePort !== undefined) {
-          const link = await boxPreviewLink(PAGE, boxId, livePort);
-
-          if (active) {
-            setPreviewUrl(link.url);
-          }
-        }
-      } catch (error) {
-        if (active) {
-          setFailure(error instanceof Error ? error.message : String(error));
-        }
-      }
-    })();
-
-    return () => {
-      active = false;
-    };
-  }, [boxId]);
-
-  const start = async () => {
-    setBusy(true);
-    setFailure(undefined);
-    setNote(undefined);
-
-    try {
-      const res = await boxServe(PAGE, boxId, {
-        command: command.trim() || undefined,
-        setup: setup.trim() || "auto",
-        port: Number(port) || 5173,
-      });
-
-      if (res.url !== undefined) {
-        setPreviewUrl(res.url);
-      }
-
-      setNote(res.detail);
-      await refresh();
-    } catch (error) {
-      setFailure(error instanceof Error ? error.message : String(error));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const stop = async () => {
-    setBusy(true);
-
-    try {
-      const next = await boxStop(PAGE, boxId, Number(port) || 5173);
-
-      setStatus(next);
-      setPreviewUrl(undefined);
-    } catch (error) {
-      setFailure(error instanceof Error ? error.message : String(error));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const runSql = async () => {
-    if (sqlText.trim() === "") {
-      return;
-    }
-
-    setBusy(true);
-    setFailure(undefined);
-
-    try {
-      setSqlResult(await boxSql(PAGE, boxId, sqlText));
-      await refresh();
-    } catch (error) {
-      setFailure(error instanceof Error ? error.message : String(error));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const runExec = async () => {
-    if (execCmd.trim() === "") {
-      return;
-    }
-
-    setBusy(true);
-    setFailure(undefined);
-
-    try {
-      const res = await boxExec(PAGE, boxId, execCmd);
-
-      setExecOut(`${res.output}\n[exit ${res.exit}]`);
-    } catch (error) {
-      setFailure(error instanceof Error ? error.message : String(error));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const saveConfig = async () => {
-    const portNum = Number(port);
-
-    if (!Number.isInteger(portNum) || portNum < 1024 || portNum > 65_535) {
-      setFailure("Port must be between 1024 and 65535.");
-
-      return;
-    }
-
-    setBusy(true);
-    setFailure(undefined);
-    setNote(undefined);
-
-    try {
-      await updateBox(PAGE, boxId, {
-        description: description.trim(),
-        setup: setup.trim(),
-        command: command.trim(),
-        port: portNum,
-      });
-      setNote("Saved Box settings.");
-    } catch (error) {
-      setFailure(error instanceof Error ? error.message : String(error));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const activeServer =
-    status?.servers.find((each) => each.state === "serving") ?? status?.servers[0];
+  const repos = box === undefined ? [] : reposOf(box);
 
   return (
     <main className="project-page">
       <header className="header box-header">
+        <SidebarButton />
         <Link to="/" className="back icon-button pressable mobile-only" aria-label="Sessions">
           <Icon name="chevronLeft" />
         </Link>
-        <SidebarButton />
         <div className="header-title">
-          <h1 className="mono" title={box?.name ?? boxId}>
-            {box?.name ?? boxId}
-          </h1>
-          <div className="box-sub quiet">
-            {box === undefined ? boxId : `${box.repo} · ${box.id} · :${box.port}`}
-          </div>
+          <h1>{box?.name ?? boxId}</h1>
         </div>
+        {repos.length === 0 ? null : (
+          <ul className="box-chips" aria-label="Projects">
+            {repos.map((repo) => (
+              <li key={repo} className="pill" title={repo}>
+                <span className="pill-text">{shortRepo(repo)}</span>
+              </li>
+            ))}
+          </ul>
+        )}
         <div className="header-actions">
-          {activeServer?.state === "serving" ? (
-            <>
-              <button
-                type="button"
-                className="button pressable"
-                data-primary="true"
-                disabled={busy || command.trim() === ""}
-                onClick={() => void start()}
-              >
-                {busy ? <Spinner size={12} /> : <Icon name="play" size={12} />}
-                <span>Restart</span>
-              </button>
-              <button
-                type="button"
-                className="button pressable"
-                disabled={busy}
-                onClick={() => void stop()}
-              >
-                <Icon name="stop" size={12} />
-                <span>Stop</span>
-              </button>
-            </>
-          ) : null}
-          {previewUrl === undefined ? null : (
-            <a className="button pressable" href={previewUrl} target="_blank" rel="noreferrer">
+          {app.state === "ready" ? (
+            <a className="button pressable" href={app.url} target="_blank" rel="noreferrer">
               <Icon name="external" size={13} />
               <span>Open</span>
             </a>
-          )}
-          <BoxActions onDelete={() => setConfirming(true)} />
+          ) : null}
+          <BoxActions
+            triggerRef={triggerRef}
+            onPanel={onPanel}
+            onDelete={() => setConfirming(true)}
+          />
         </div>
       </header>
-      <div className="panel-tabs box-tabs" role="tablist">
-        <button
-          type="button"
-          role="tab"
-          className="tab"
-          aria-selected={tab === "preview"}
-          onClick={() => setTab("preview")}
-        >
-          <span>Preview</span>
-        </button>
-        <button
-          type="button"
-          role="tab"
-          className="tab"
-          aria-selected={tab === "sql"}
-          onClick={() => setTab("sql")}
-        >
-          <span>SQLite</span>
-          {status === undefined ? null : (
-            <span className="tab-count tabular">{status.tables.length}</span>
-          )}
-        </button>
-        <button
-          type="button"
-          role="tab"
-          className="tab"
-          aria-selected={tab === "exec"}
-          onClick={() => setTab("exec")}
-        >
-          <span>Exec</span>
-        </button>
-        <button
-          type="button"
-          role="tab"
-          className="tab"
-          aria-selected={tab === "config"}
-          onClick={() => setTab("config")}
-        >
-          <span>Config</span>
-        </button>
-      </div>
-      {failure === undefined ? null : (
-        <div className="notice box-banner" data-tone="error">
-          <Icon name="alert" size={14} />
-          <span>{failure}</span>
-        </div>
-      )}
-      {note === undefined ? null : <div className="notice box-banner">{note}</div>}
-      {tab === "preview" ? (
-        <div className="changes preview" data-device={device}>
-          {previewUrl === undefined || activeServer?.state !== "serving" ? (
-            <div className="preview-stopped box-stopped">
-              <Icon name="box" size={20} />
-              <p className="box-stopped-title">
-                {activeServer?.state === "serving"
-                  ? "No preview link for the running server"
-                  : "Box server is stopped"}
-              </p>
-              {command.trim() === "" ? (
-                <>
-                  <p className="quiet">
-                    No start command yet. Set one in Config, or ask any session to call box_serve.
-                  </p>
-                  <button
-                    type="button"
-                    className="button pressable"
-                    onClick={() => setTab("config")}
-                  >
-                    Open Config
-                  </button>
-                </>
-              ) : (
-                <>
-                  <code className="quiet mono">{command}</code>
-                  <button
-                    type="button"
-                    className="button pressable"
-                    data-primary="true"
-                    disabled={busy}
-                    onClick={() => void start()}
-                  >
-                    {busy ? <Spinner size={12} /> : <Icon name="play" size={12} />}
-                    <span>{activeServer?.state === "serving" ? "Restart" : "Start"}</span>
-                  </button>
-                </>
-              )}
-              {activeServer === undefined || activeServer.tail.length === 0 ? null : (
-                <pre>{activeServer.tail.join("\n")}</pre>
-              )}
-            </div>
-          ) : (
-            <>
-              <div className="preview-bar">
-                <span className="quiet mono box-command" title={activeServer.command}>
-                  {`:${activeServer.port} · ${activeServer.command}`}
-                </span>
-                <button
-                  type="button"
-                  className="icon-button pressable"
-                  aria-label="Toggle logs"
-                  aria-pressed={showLogs}
-                  onClick={() => setShowLogs((open) => !open)}
-                >
-                  <Icon name="terminal" size={13} />
-                </button>
-                <div className="preview-device">
-                  <button
-                    type="button"
-                    className="icon-button pressable"
-                    aria-label="Desktop preview"
-                    aria-pressed={device === "desktop"}
-                    onClick={() => setDevice("desktop")}
-                  >
-                    <Icon name="monitor" size={14} />
-                  </button>
-                  <button
-                    type="button"
-                    className="icon-button pressable"
-                    aria-label="Phone preview"
-                    aria-pressed={device === "phone"}
-                    onClick={() => setDevice("phone")}
-                  >
-                    <Icon name="phone" size={14} />
-                  </button>
-                </div>
-              </div>
-              {showLogs ? (
-                <div className="preview-logs">
-                  <pre>
-                    {activeServer.tail.length === 0
-                      ? "(no output yet)"
-                      : activeServer.tail.join("\n")}
-                  </pre>
-                </div>
-              ) : null}
-              <div className="preview-stage">
-                <iframe
-                  key={previewUrl}
-                  className="preview-frame"
-                  src={previewUrl}
-                  sandbox={SANDBOX}
-                  title="Box preview"
-                />
-              </div>
-            </>
-          )}
-        </div>
+      <BoxMain
+        boxId={boxId}
+        box={box}
+        app={app}
+        hidden={panel !== undefined}
+        onPanel={onPanel}
+        onRetry={onRetry}
+      />
+      {panel === "data" ? <DataPanel boxId={boxId} onBack={back} /> : null}
+      {panel === "commands" ? (
+        <CommandsPanel
+          boxId={boxId}
+          box={box}
+          onBack={back}
+          onSettings={() => onPanel("settings")}
+        />
       ) : null}
-      {tab === "sql" ? (
-        <div className="project-page-body" data-scroll>
-          <div className="project-section">
-            {status !== undefined && status.tables.length > 0 ? (
-              <div className="board-channels">
-                {status.tables.map((table) => (
-                  <button
-                    key={table}
-                    type="button"
-                    className="preview-port-pill pressable mono"
-                    onClick={() => setSqlText(`SELECT * FROM ${table} LIMIT 50`)}
-                  >
-                    {table}
-                  </button>
-                ))}
-              </div>
-            ) : null}
-            <form
-              className="board-form"
-              onSubmit={(event) => {
-                event.preventDefault();
-                void runSql();
-              }}
-            >
-              <textarea
-                rows={4}
-                className="mono"
-                value={sqlText}
-                aria-label="SQL query"
-                onChange={(event) => setSqlText(event.target.value)}
-              />
-              <div className="board-form-actions">
-                <button
-                  type="submit"
-                  className="button pressable"
-                  data-primary="true"
-                  disabled={busy}
-                >
-                  Run SQL
-                </button>
-              </div>
-            </form>
-            {sqlResult === undefined ? null : (
-              <div className="kv-card">
-                <div className="kv-card-head quiet tabular">
-                  <span>
-                    rowsRead: {sqlResult.rowsRead} · rowsWritten: {sqlResult.rowsWritten}
-                  </span>
-                </div>
-                <pre className="kv-value">{JSON.stringify(sqlResult.rows, null, 2)}</pre>
-              </div>
-            )}
-          </div>
-        </div>
-      ) : null}
-      {tab === "exec" ? (
-        <div className="project-page-body" data-scroll>
-          <div className="project-section">
-            <form
-              className="board-form"
-              onSubmit={(event) => {
-                event.preventDefault();
-                void runExec();
-              }}
-            >
-              <input
-                className="mono"
-                value={execCmd}
-                aria-label="Command"
-                placeholder="Shell command inside this Box's container…"
-                onChange={(event) => setExecCmd(event.target.value)}
-              />
-              <div className="board-form-actions">
-                <button
-                  type="submit"
-                  className="button pressable"
-                  data-primary="true"
-                  disabled={busy || execCmd.trim() === ""}
-                >
-                  Run
-                </button>
-              </div>
-            </form>
-            {execOut === undefined ? null : <pre className="kv-value">{execOut}</pre>}
-          </div>
-        </div>
-      ) : null}
-      {tab === "config" ? (
-        <div className="project-page-body" data-scroll>
-          <div className="project-section">
-            <form
-              className="board-form"
-              onSubmit={(event) => {
-                event.preventDefault();
-                void saveConfig();
-              }}
-            >
-              <label className="box-field">
-                <span className="quiet">Description</span>
-                <input
-                  value={description}
-                  onChange={(event) => setEditedDesc(event.target.value)}
-                />
-              </label>
-              <label className="box-field">
-                <span className="quiet">Setup command (optional)</span>
-                <input
-                  className="mono"
-                  value={setup}
-                  placeholder="pnpm install"
-                  onChange={(event) => setEditedSetup(event.target.value)}
-                />
-              </label>
-              <label className="box-field">
-                <span className="quiet">Start command</span>
-                <input
-                  className="mono"
-                  value={command}
-                  placeholder="npx vite --host 0.0.0.0 --port 5173 --strictPort"
-                  onChange={(event) => setEditedCmd(event.target.value)}
-                />
-              </label>
-              <label className="box-field">
-                <span className="quiet">Primary port</span>
-                <input
-                  className="mono tabular"
-                  inputMode="numeric"
-                  value={port}
-                  onChange={(event) => setEditedPort(event.target.value.replaceAll(/\D/gu, ""))}
-                />
-              </label>
-              <div className="board-form-actions">
-                <button
-                  type="button"
-                  className="button pressable box-delete"
-                  data-danger="true"
-                  disabled={busy}
-                  onClick={() => setConfirming(true)}
-                >
-                  Delete Box
-                </button>
-                <button
-                  type="submit"
-                  className="button pressable"
-                  data-primary="true"
-                  disabled={busy}
-                >
-                  Save
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
+      {panel === "settings" ? (
+        <SettingsPanel boxId={boxId} box={box} edits={edits} onEdit={setEdits} onBack={back} />
       ) : null}
       {confirming ? (
         <DeleteBoxDialog
           boxId={boxId}
           name={box?.name ?? boxId}
-          repo={box?.repo}
+          repos={repos}
           onClose={() => setConfirming(false)}
           onDeleted={() => void navigate({ to: "/", replace: true })}
         />
       ) : null}
     </main>
   );
+};
+
+export const BoxPage = ({ boxId }: { boxId: string }) => {
+  const { app, retry } = useBoxApp(boxId);
+
+  const [panel, setPanel] = useState<BoxPanel>();
+
+  return <BoxScreen boxId={boxId} app={app} panel={panel} onPanel={setPanel} onRetry={retry} />;
 };

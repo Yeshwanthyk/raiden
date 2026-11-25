@@ -8,7 +8,7 @@ import {
 import { Option, Schema } from "effect";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
-import { BoxPage, NewBoxPage } from "./box.tsx";
+import { BoxPage, NEW_BOX_PROMPT } from "./box.tsx";
 import { Chat } from "./chat.tsx";
 import { Layout } from "./layout.tsx";
 import { pageTravel, watchHandoff } from "./motion.tsx";
@@ -24,6 +24,7 @@ const startSearchOf = Schema.decodeUnknownOption(
   Schema.Struct({
     repo: Schema.optional(Schema.String),
     kind: Schema.optional(Schema.Literal("captain")),
+    prompt: Schema.optional(Schema.String),
   }),
 );
 
@@ -38,18 +39,19 @@ const home = createRoute({
 });
 
 const StartPage = () => {
-  const { repo, kind } = start.useSearch();
+  const { repo, kind, prompt } = start.useSearch();
   const navigate = useNavigate();
 
   return (
     <NewSession
-      key={repo ?? ""}
+      key={`${repo ?? ""}\n${prompt ?? ""}`}
       preset={repo}
+      prompt={prompt}
       startingKind={kind ?? "session"}
       onKind={(next) => {
         void navigate({
           to: "/new",
-          search: { repo, kind: next === "captain" ? next : undefined },
+          search: { repo, kind: next === "captain" ? next : undefined, prompt },
           replace: true,
         });
       }}
@@ -61,7 +63,11 @@ const start = createRoute({
   getParentRoute: () => root,
   path: "/new",
   validateSearch: (search) =>
-    Option.getOrElse(startSearchOf(search), () => ({ repo: undefined, kind: undefined })),
+    Option.getOrElse(startSearchOf(search), () => ({
+      repo: undefined,
+      kind: undefined,
+      prompt: undefined,
+    })),
   component: StartPage,
 });
 
@@ -80,7 +86,7 @@ const chat = createRoute({
 const NewBoxRoutePage = () => {
   const { repo } = newBox.useSearch();
 
-  return <NewBoxPage key={repo ?? ""} repo={repo} />;
+  return <NewSession key={repo ?? ""} preset={repo} prompt={NEW_BOX_PROMPT} />;
 };
 
 const newBox = createRoute({
