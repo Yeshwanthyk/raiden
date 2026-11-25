@@ -61,9 +61,11 @@ import { chatgptFrom } from "../providers/egress.ts";
 import {
   choiceIn,
   DEFAULT_MODEL,
+  effortFor,
   lockedOut,
   ModelChoice,
   offered,
+  unmatched,
   unlocked,
 } from "../providers/contract.ts";
 import type {
@@ -116,6 +118,8 @@ import type { SkillHost } from "./skills.ts";
 import { createBoxesHost, createBoxesSection, createBoxTools } from "./boxes.ts";
 import { callText, during, filesIn, narrow, newest, page } from "./read.ts";
 import { ChildDiff, createSubagentTools, kindOf, nounOf } from "./subagents.ts";
+import { createModelsSection } from "./models.ts";
+import type { ModelsHost } from "./models.ts";
 import { createMcpTools } from "./mcp.ts";
 import type { ChildRead, Delivery, ReadAt, Spawned, SubagentSummary } from "./subagents.ts";
 import {
@@ -153,6 +157,12 @@ import { createWorkspaceTools, openWorkspace, UNSYNCED } from "./workspace.ts";
 import { runnerBox } from "./runner.ts";
 
 const MODEL = DEFAULT_MODEL.id;
+
+const FIRST_CHOICE: ModelChoice = {
+  provider: DEFAULT_MODEL.provider,
+  model: DEFAULT_MODEL.id,
+  effort: effortFor(DEFAULT_MODEL.provider, DEFAULT_MODEL.id),
+};
 
 const PREAMBLE =
   "You are raiden, a coding assistant. The user's repository is checked out at /workspace. Use the tools to read and change its files and to run commands there, then answer plainly and briefly. Each tool's description says what it can run: npm, node, tests and builds need the container tool, and a dev server needs serve (which polls until ready and supports setup: 'auto'); when neither is offered, say this session cannot run them. This project also supports shared Boxes — persistent Durable Objects with their own SQLite database, Container, and live preview URL visible to all threads and Captains on the Box's home repo and the projects it is shared with: use box_list, box_create, box_call, box_follow, box_sql, box_exec, box_serve, and box_fetch to build or tap into them.";
@@ -508,7 +518,10 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
 
       return Harness.open(storage, { models, registry: this.#registry, onWake }, context);
     },
-    defaults: { model: this.#ai(MODEL), thinkingLevel: "low" },
+    defaults: {
+      model: this.#ai(MODEL),
+      thinkingLevel: effortFor(DEFAULT_MODEL.provider, DEFAULT_MODEL.id),
+    },
   });
 
   #lifecycle = Lifecycle.install(this);
@@ -565,12 +578,11 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
 
     const subagents = createSubagentTools({
       isCaptain: () => this.#kind() === "captain",
+      own: () => this.#own(),
       spawn: async (callId, tasks) => {
         const parentId = this.ctx.id.name ?? "";
 
         const results: Array<Spawned> = [];
-
-        const own = Option.getOrUndefined(this.#choice);
 
         for (const [index, task] of tasks.entries()) {
           const childId = await childIdOf(parentId, callId, index);
@@ -589,7 +601,7 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
             task.title,
             task.prompt,
             task.kind,
-            task.model ?? own,
+            task.model,
             { text: sent.text, files: sent.files },
           );
 
@@ -656,6 +668,11 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
       merge: async (call, signal) => this.#mergePr(call, signal),
     } satisfies ShipHost;
 
+    const choosing = {
+      own: () => this.#own(),
+      status: async () => env.Home.getByName(OWNER).models(),
+    } satisfies ModelsHost;
+
     const install = () =>
       this.#registry.install({
         name: "raiden",
@@ -668,6 +685,7 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
           },
           ...createSkillSections(skills),
           createBoxesSection(boxesHost),
+          ...(this.#kind() === "subagent" ? [] : [createModelsSection(choosing)]),
         ],
         tools: [
           ...createWorkspaceTools(this.#workspace, writable),
@@ -1736,7 +1754,7 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
     }
 
     if (model !== undefined && Phase.guards.new(this.#log.state().phase)) {
-      await this.#harness.session().setModel({ provider: model.provider, id: model.model });
+      await this.#use({ ...model, effort: effortFor(model.provider, model.model, model.effort) });
     }
 
     const id = this.ctx.id.name ?? "";
@@ -2971,6 +2989,12 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
       return refuse('The body must be {"provider", "model"} naming a model raiden offers.', 400);
     }
 
+    const misfit = unmatched(choice.value);
+
+    if (misfit !== undefined) {
+      return refuse(misfit, 400);
+    }
+
     const { provider, model } = choice.value;
 
     const command = Command.cases.set_model.make({ model: `${provider}/${model}` });
@@ -2991,9 +3015,31 @@ export class Session extends withWorkspaceContainer(class extends DurableObject<
       return refuse(decision.reason, 409);
     }
 
-    await this.#harness.session().setModel({ provider, id: model });
+    const next = {
+      provider,
+      model,
+      effort: choice.value.effort ?? effortFor(provider, model, this.#own().effort),
+    } satisfies ModelChoice;
 
-    return Response.json(choice.value);
+    await this.#use(next);
+
+    return Response.json(next);
+  }
+
+  #own() {
+    return Option.getOrElse(this.#choice, () => FIRST_CHOICE);
+  }
+
+  async #use({ provider, model, effort }: ModelChoice) {
+    const conversation = await this.#harness.conversation(ROOT_SESSION);
+
+    await conversation.configure(
+      {
+        model: { provider, modelId: model },
+        thinkingLevel: effort ?? effortFor(provider, model),
+      },
+      BACKGROUND_CONTEXT,
+    );
   }
 
   async #changes() {

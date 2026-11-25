@@ -32,7 +32,9 @@ import type { View } from "../src/protocol/session.ts";
 import {
   AgentDoc,
   DEFAULT_MODEL,
+  Effort,
   modelNamed,
+  unmatched,
   nameOf,
   OFFER,
   unlocked,
@@ -70,11 +72,26 @@ export const normalizeRepo = (input: string, command: string) => {
   });
 };
 
-export const parseModel = (spec: string, command: string) => {
+const EFFORTS = Effort.literals;
+
+const DEFAULT_NAME = `${DEFAULT_MODEL.provider}/${DEFAULT_MODEL.id}`;
+
+export const parseModel = (
+  spec: string,
+  command: string,
+  effort: Option.Option<Effort> = Option.none(),
+) => {
   const named = modelNamed(spec);
 
   if (named.ok) {
-    return Effect.succeed(named.choice satisfies ModelChoice);
+    const choice = Option.match(effort, {
+      onNone: () => named.choice,
+      onSome: (asked) => ({ ...named.choice, effort: asked }),
+    }) satisfies ModelChoice;
+
+    const misfit = unmatched(choice);
+
+    return misfit === undefined ? Effect.succeed(choice) : Effect.fail(usage(misfit, command));
   }
 
   return Effect.fail(
@@ -512,18 +529,26 @@ export const create = Command.make(
     repository: Argument.String("repo"),
     prompt: Argument.String("prompt"),
     model: Flag.String("model").pipe(Flag.optional),
+    effort: Flag.Literals("effort", EFFORTS).pipe(Flag.optional),
     captain: Flag.Boolean("captain").pipe(Flag.withDefault(false)),
     id: Flag.String("id").pipe(Flag.optional),
     key: Flag.String("key").pipe(Flag.optional),
     watch: Flag.Boolean("watch").pipe(Flag.withAlias("w"), Flag.withDefault(false)),
   },
-  ({ repository, prompt, model, captain, id, key, watch }) =>
+  ({ repository, prompt, model, effort, captain, id, key, watch }) =>
     Effect.gen(function* () {
       const repo = yield* normalizeRepo(repository, "new");
 
       const text = yield* promptText(prompt, "new");
 
-      const chosenModel = Option.isSome(model) ? yield* parseModel(model.value, "new") : undefined;
+      const chosenModel =
+        Option.isSome(model) || Option.isSome(effort)
+          ? yield* parseModel(
+              Option.getOrElse(model, () => DEFAULT_NAME),
+              "new",
+              effort,
+            )
+          : undefined;
 
       const sessionId = Option.getOrElse(id, () => randomUUID().replaceAll("-", "").slice(0, 12));
 
@@ -549,8 +574,8 @@ export const create = Command.make(
 
       const modelLabel =
         chosenModel === undefined
-          ? `${DEFAULT_MODEL.provider}/${DEFAULT_MODEL.id}`
-          : `${chosenModel.provider}/${chosenModel.model}`;
+          ? DEFAULT_NAME
+          : `${chosenModel.provider}/${chosenModel.model}${Option.match(effort, { onNone: () => "", onSome: (asked) => ` at ${asked}` })}`;
 
       if (watch) {
         if (!json) {
@@ -777,10 +802,11 @@ export const models = Command.make("models", {}, () =>
     const rows = OFFER.flatMap((entry) => {
       const ready = unlocked(status, entry.provider);
 
-      return entry.models.map((id) => ({
+      return entry.models.map(({ id, efforts }) => ({
         provider: entry.provider,
         name: nameOf(entry.provider),
         model: id,
+        efforts,
         unlocked: ready,
         isDefault: entry.provider === DEFAULT_MODEL.provider && id === DEFAULT_MODEL.id,
       }));
@@ -789,10 +815,11 @@ export const models = Command.make("models", {}, () =>
     yield* output(
       { models: rows },
       table([
-        ["MODEL", "PROVIDER", "STATUS"],
+        ["MODEL", "PROVIDER", "EFFORTS", "STATUS"],
         ...rows.map((row) => [
           `${row.provider}/${row.model}${row.isDefault ? " (default)" : ""}`,
           row.name,
+          row.efforts.join(" "),
           row.unlocked ? green("ready") : dim("locked"),
         ]),
       ]),
@@ -805,10 +832,11 @@ export const model = Command.make(
   {
     id: Argument.String("id"),
     choice: Argument.String("model"),
+    effort: Flag.Literals("effort", EFFORTS).pipe(Flag.optional),
   },
-  ({ id, choice }) =>
+  ({ id, choice, effort }) =>
     Effect.gen(function* () {
-      const parsed = yield* parseModel(choice, "model");
+      const parsed = yield* parseModel(choice, "model", effort);
 
       const { origin: from } = yield* connect;
 
@@ -819,8 +847,13 @@ export const model = Command.make(
       );
 
       yield* output(
-        { id: row.id, provider: updated.provider, model: updated.model },
-        `${green("✓")} ${bold(short(row.id))} → ${updated.provider}/${updated.model}`,
+        {
+          id: row.id,
+          provider: updated.provider,
+          model: updated.model,
+          effort: updated.effort ?? null,
+        },
+        `${green("✓")} ${bold(short(row.id))} → ${updated.provider}/${updated.model}${updated.effort === undefined ? "" : ` at ${updated.effort}`}`,
       );
     }),
 );

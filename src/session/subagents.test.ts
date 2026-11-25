@@ -63,13 +63,19 @@ const DIFFS = new Map<string, ChildDiff>([
 
 const said = (result: Awaited<ReturnType<typeof runDiff>>) => result.output[0]?.text ?? "";
 
+const OWN = {
+  provider: "claude",
+  model: "claude-opus-5-5",
+  effort: "high",
+} satisfies ModelChoice;
+
 const makeHost = (tier: SessionKind = "session", refusing = "") => {
   const spawned: Array<{
     readonly id: string;
     readonly title: string;
     readonly prompt: string;
     readonly kind: SpawnKind;
-    readonly model: ModelChoice | undefined;
+    readonly model: ModelChoice;
     readonly words: number;
     readonly files: ReadonlyArray<string>;
   }> = [];
@@ -82,6 +88,7 @@ const makeHost = (tier: SessionKind = "session", refusing = "") => {
 
   const host: SubagentHost = {
     isCaptain: () => tier === "captain",
+    own: () => OWN,
     spawn: async (_callId, tasks) =>
       tasks.map((task, index) => {
         const id = `sub_${index}`;
@@ -247,15 +254,21 @@ describe("subagent tools", () => {
     expect([spawned, sent]).toStrictEqual([[], []]);
   });
 
-  it("gives each child its own model, the call's model, or none", async () => {
+  it("gives each child its own model and effort, the call's, or the parent's", async () => {
     const { host, spawned } = makeHost("captain");
 
     const mixed = await runSpawn(
       host,
       {
         model: "gpt-6.2-sol",
+        effort: "low",
         tasks: [
-          { title: "Own", prompt: "Own it", model: "chatgpt/gpt-6.2-astra" },
+          {
+            title: "Own",
+            prompt: "Own it",
+            model: "claude/claude-fable-5-2",
+            effort: "max",
+          },
           { title: "Call", prompt: "Use the call's model" },
         ],
       },
@@ -263,13 +276,34 @@ describe("subagent tools", () => {
     );
 
     await runSpawn(host, { title: "Bare", prompt: "Inherit" }, "call_n");
+    await runSpawn(
+      host,
+      { title: "Near", prompt: "Go", model: "opencode-go/kimi-k3" },
+      "call_near",
+    );
 
     expect(mixed.isError).toBe(false);
+    expect(mixed.output[0]?.text).toContain("Own · claude/claude-fable-5-2, effort max (started)");
     expect(spawned.map((each) => each.model)).toEqual([
-      { provider: "chatgpt", model: "gpt-6.2-astra" },
-      { provider: "chatgpt", model: "gpt-6.2-sol" },
-      undefined,
+      { provider: "claude", model: "claude-fable-5-2", effort: "max" },
+      { provider: "chatgpt", model: "gpt-6.2-sol", effort: "low" },
+      OWN,
+      { provider: "opencode-go", model: "kimi-k3", effort: "max" },
     ]);
+  });
+
+  it("spawns nothing for an effort the model doesn't take, and says which it does", async () => {
+    const { host, spawned } = makeHost();
+
+    const result = await runSpawn(
+      host,
+      { prompt: "Go", model: "opencode-go/kimi-k3", effort: "low" },
+      "call_e",
+    );
+
+    expect(result.isError).toBe(true);
+    expect(result.output[0]?.text).toBe("opencode-go/kimi-k3 has no effort low; it takes max.");
+    expect(spawned).toHaveLength(0);
   });
 
   it("spawns nothing for a model raiden doesn't offer", async () => {

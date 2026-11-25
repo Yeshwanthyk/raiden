@@ -14,41 +14,69 @@ export const Provider = Schema.Literals([WORKERS_AI, "chatgpt", ...Vendor.litera
 
 export type Provider = typeof Provider.Type;
 
+export const Effort = Schema.Literals(["low", "medium", "high", "xhigh", "max"]);
+
+export type Effort = typeof Effort.Type;
+
+const EVERY = Effort.literals;
+
 export const OFFER = [
   {
     provider: WORKERS_AI,
     name: "Workers AI",
     models: [
-      "@cf/deepseek-ai/deepseek-v4.1-flash-1017",
-      "@cf/zai-org/glm-5.3",
-      "@cf/qwen/qwen3.8-27b",
-      "@cf/openai/gpt-oss-120b",
+      { id: "@cf/deepseek-ai/deepseek-v4.1-flash-1017", efforts: ["high", "max"] },
+      { id: "@cf/zai-org/glm-5.3", efforts: ["low", "high", "max"] },
+      { id: "@cf/qwen/qwen3.8-27b", efforts: ["low", "medium", "xhigh"] },
+      { id: "@cf/openai/gpt-oss-120b", efforts: ["low", "medium", "high"] },
     ],
   },
   {
     provider: "chatgpt",
     name: "ChatGPT",
-    models: ["gpt-6.2-astra", "gpt-6.2-sol", "gpt-6-astra", "gpt-6.1-sol", "gpt-6-luna"],
+    models: [
+      { id: "gpt-6.2-astra", efforts: EVERY },
+      { id: "gpt-6.2-sol", efforts: EVERY },
+      { id: "gpt-6-astra", efforts: EVERY },
+      { id: "gpt-6.1-sol", efforts: EVERY },
+      { id: "gpt-6-luna", efforts: EVERY },
+    ],
   },
   {
     provider: "opencode-go",
     name: "OpenCode Go",
-    models: ["deepseek-v4.1-flash", "kimi-k3", "glm-5.3"],
+    models: [
+      { id: "deepseek-v4.1-flash", efforts: ["low", "high", "max"] },
+      { id: "kimi-k3", efforts: ["max"] },
+      { id: "glm-5.3", efforts: ["low", "high", "max"] },
+    ],
   },
   {
     provider: "anthropic",
     name: "Anthropic",
-    models: ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-4-5"],
+    models: [
+      { id: "claude-fable-5-2", efforts: EVERY },
+      { id: "claude-opus-5-5", efforts: EVERY },
+      { id: "claude-sonnet-5-5", efforts: EVERY },
+      { id: "claude-haiku-5-5", efforts: EVERY },
+      { id: "claude-haiku-4-5", efforts: ["low", "medium", "high"] },
+    ],
   },
   {
     provider: "claude",
     name: "Claude",
-    models: ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-4-5"],
+    models: [
+      { id: "claude-fable-5-2", efforts: EVERY },
+      { id: "claude-opus-5-5", efforts: EVERY },
+      { id: "claude-sonnet-5-5", efforts: EVERY },
+      { id: "claude-haiku-5-5", efforts: EVERY },
+      { id: "claude-haiku-4-5", efforts: ["low", "medium", "high"] },
+    ],
   },
 ] as const satisfies ReadonlyArray<{
   provider: Provider;
   name: string;
-  models: ReadonlyArray<string>;
+  models: ReadonlyArray<{ id: string; efforts: ReadonlyArray<Effort> }>;
 }>;
 
 export const nameOf = (provider: Provider) =>
@@ -57,25 +85,49 @@ export const nameOf = (provider: Provider) =>
 export const lockedOut = (provider: Provider) =>
   `${nameOf(provider)} isn't signed in. Add it in Settings first.`;
 
-export const DEFAULT_MODEL = { provider: WORKERS_AI, id: OFFER[0].models[0] } as const;
+export const DEFAULT_MODEL = { provider: WORKERS_AI, id: OFFER[0].models[0].id } as const;
 
-export const offered = (provider: string, id: string) =>
-  OFFER.some((entry) => entry.provider === provider && entry.models.some((model) => model === id));
+export const DEFAULT_EFFORT = "medium" satisfies Effort;
 
 export const MODELS = OFFER.flatMap((entry) =>
-  entry.models.map((model) => ({ provider: entry.provider, model })),
+  entry.models.map((model) => ({ provider: entry.provider, model: model.id })),
 );
 
-export const modelNamed = (spec: string) => {
-  const named = spec.trim();
+const named = new Map<string, ReadonlyArray<Effort>>(
+  OFFER.flatMap((entry) =>
+    entry.models.map((model) => [`${entry.provider}/${model.id}`, model.efforts] as const),
+  ),
+);
 
-  const exact = MODELS.find((each) => `${each.provider}/${each.model}` === named);
+const NONE: ReadonlyArray<Effort> = [];
+
+export const effortsOf = (provider: string, id: string) => named.get(`${provider}/${id}`) ?? NONE;
+
+export const offered = (provider: string, id: string) => named.has(`${provider}/${id}`);
+
+export const effortFor = (provider: string, id: string, wanted: Effort = DEFAULT_EFFORT) => {
+  const efforts = effortsOf(provider, id);
+
+  const rank = EVERY.indexOf(wanted);
+
+  return efforts.find((each) => EVERY.indexOf(each) >= rank) ?? efforts.at(-1) ?? wanted;
+};
+
+export const unmatched = ({ provider, model, effort }: ModelChoice) =>
+  effort === undefined || effortsOf(provider, model).includes(effort)
+    ? undefined
+    : `${provider}/${model} has no effort ${effort}; it takes ${effortsOf(provider, model).join(", ")}.`;
+
+export const modelNamed = (spec: string) => {
+  const asked = spec.trim();
+
+  const exact = MODELS.find((each) => `${each.provider}/${each.model}` === asked);
 
   const [only, ...more] =
-    exact === undefined ? MODELS.filter((each) => each.model === named) : [exact];
+    exact === undefined ? MODELS.filter((each) => each.model === asked) : [exact];
 
   if (only === undefined) {
-    return { ok: false, reason: `Unknown model: ${named}`, choices: [] } as const;
+    return { ok: false, reason: `Unknown model: ${asked}`, choices: [] } as const;
   }
 
   if (more.length > 0) {
@@ -83,7 +135,7 @@ export const modelNamed = (spec: string) => {
 
     return {
       ok: false,
-      reason: `Ambiguous model ${named}; specify provider: ${choices.join(", ")}`,
+      reason: `Ambiguous model ${asked}; specify provider: ${choices.join(", ")}`,
       choices,
     } as const;
   }
@@ -122,25 +174,37 @@ export const KeyBody = Schema.Struct({
 export const ModelChoice = Schema.Struct({
   provider: Provider,
   model: Schema.String.check(Schema.isNonEmpty(), Schema.isMaxLength(128)),
+  effort: Schema.optional(Effort),
 });
 
 export type ModelChoice = typeof ModelChoice.Type;
 
 export const AgentDoc = Schema.Struct({
   model: Schema.Struct({ provider: Schema.String, modelId: Schema.String }),
+  thinkingLevel: Schema.optional(Schema.String),
 });
 
 const agentOf = Schema.decodeUnknownOption(
   Schema.Struct({ docs: Schema.Struct({ "pi.agent": AgentDoc }) }),
 );
 
+const effortOf = Schema.decodeUnknownOption(Effort);
+
 export const modelIn = (view: Parameters<typeof agentOf>[0]) =>
   Option.map(agentOf(view), (decoded) => decoded.docs["pi.agent"].model);
+
+export const effortIn = (view: Parameters<typeof agentOf>[0]) =>
+  agentOf(view).pipe(
+    Option.flatMap((decoded) => effortOf(decoded.docs["pi.agent"].thinkingLevel)),
+    Option.getOrUndefined,
+  );
 
 const choiceOf = Schema.decodeUnknownOption(ModelChoice);
 
 export const choiceIn = (view: Parameters<typeof agentOf>[0]) =>
   modelIn(view).pipe(
-    Option.flatMap((model) => choiceOf({ provider: model.provider, model: model.modelId })),
+    Option.flatMap((model) =>
+      choiceOf({ provider: model.provider, model: model.modelId, effort: effortIn(view) }),
+    ),
     Option.filter((choice) => offered(choice.provider, choice.model)),
   );

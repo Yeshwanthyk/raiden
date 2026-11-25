@@ -1,6 +1,6 @@
 import { runInDurableObject, SELF } from "cloudflare:test";
 import { env } from "cloudflare:workers";
-import { createModels } from "@earendil-works/pi-ai/models";
+import { createModels, getSupportedThinkingLevels } from "@earendil-works/pi-ai/models";
 import { createAI } from "agents/models/pi-ai";
 import { Effect, Fiber, Layer, Result } from "effect";
 import { TestClock } from "effect/testing";
@@ -11,7 +11,7 @@ import { devOnly } from "../access/contract.ts";
 import { providers, reasonOf, refusedKey, testCall, viaCloudWhenTurnedAway } from "./catalog.ts";
 import { afterRenew, ChatGptFailed, loginOf, poll, REACH_TIMEOUT_MS, renew } from "./chatgpt.ts";
 import type { ChatGptLogin, Fetch } from "./chatgpt.ts";
-import { Login, modelNamed, OFFER } from "./contract.ts";
+import { Effort, effortFor, Login, modelNamed, offered, OFFER } from "./contract.ts";
 import type { ModelChoice, ModelsStatus } from "./contract.ts";
 
 const ORIGIN = "https://raiden.test";
@@ -26,6 +26,18 @@ const segment = (claims: Claims) =>
   btoa(JSON.stringify(claims)).replaceAll("+", "-").replaceAll("/", "_").replaceAll("=", "");
 
 const jwt = (claims: Claims) => `${segment({ alg: "none" })}.${segment(claims)}.signature`;
+
+const catalog = () => {
+  const models = createModels();
+
+  models.setProvider(createAI({ binding: env.AI }).provider);
+
+  for (const provider of providers(async () => null)) {
+    models.setProvider(provider);
+  }
+
+  return models;
+};
 
 const status = async () => {
   const response = await SELF.fetch(`${ORIGIN}/api/models`);
@@ -120,21 +132,65 @@ describe("models", () => {
   });
 
   it("offers only models its provider catalogs carry", () => {
-    const models = createModels();
-
-    models.setProvider(createAI({ binding: env.AI }).provider);
-
-    for (const provider of providers(async () => null)) {
-      models.setProvider(provider);
-    }
+    const models = catalog();
 
     const missing = OFFER.flatMap(({ provider, models: ids }) =>
       ids
-        .filter((id) => models.getModel(provider, id) === undefined)
-        .map((id) => `${provider}/${id}`),
+        .filter(({ id }) => models.getModel(provider, id) === undefined)
+        .map(({ id }) => `${provider}/${id}`),
     );
 
     expect(missing).toEqual([]);
+  });
+
+  it("offers each model the efforts its catalog says it takes", () => {
+    const models = catalog();
+
+    const listed = OFFER.flatMap(({ provider, models: ids }) =>
+      ids.map(({ id, efforts }) => [`${provider}/${id}`, efforts]),
+    );
+
+    const taken = OFFER.flatMap(({ provider, models: ids }) =>
+      ids.map(({ id }) => {
+        const model = models.getModel(provider, id);
+
+        return [
+          `${provider}/${id}`,
+          model === undefined
+            ? []
+            : getSupportedThinkingLevels(model).filter((level) =>
+                Effort.literals.some((each) => each === level),
+              ),
+        ];
+      }),
+    );
+
+    expect(listed).toEqual(taken);
+  });
+
+  it("offers the newest of every Claude family the catalog carries", () => {
+    const models = catalog();
+
+    for (const provider of ["anthropic", "claude"] as const) {
+      const newest = ["fable", "opus", "sonnet", "haiku"].map((family) =>
+        models
+          .getModels(provider)
+          .map(({ id }) => id)
+          .filter((id) => id.startsWith(`claude-${family}-`) && !/\d{8}$/u.test(id))
+          .toSorted()
+          .at(-1),
+      );
+
+      expect(newest.filter((id) => id === undefined || !offered(provider, id))).toEqual([]);
+    }
+  });
+
+  it("runs a model on the asked effort, or the nearest it takes", () => {
+    expect(effortFor("claude", "claude-fable-5-2", "xhigh")).toBe("xhigh");
+    expect(effortFor("opencode-go", "kimi-k3", "low")).toBe("max");
+    expect(effortFor("claude", "claude-haiku-4-5", "max")).toBe("high");
+    expect(effortFor("cloudflare", "@cf/qwen/qwen3.8-27b", "high")).toBe("xhigh");
+    expect(effortFor("chatgpt", "gpt-6.2-sol")).toBe("medium");
   });
 
   it("reads the account and expiry out of ChatGPT tokens", async () => {

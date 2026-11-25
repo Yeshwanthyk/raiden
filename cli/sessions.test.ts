@@ -52,6 +52,18 @@ describe("CLI session helpers", () => {
         model: "claude-opus-5-5",
       });
 
+      expect(
+        yield* parseModel("claude/claude-fable-5-2", "new", Option.some("max" as const)),
+      ).toStrictEqual({ provider: "claude", model: "claude-fable-5-2", effort: "max" });
+
+      const misfit = yield* Effect.exit(
+        parseModel("opencode-go/kimi-k3", "new", Option.some("low" as const)),
+      );
+
+      expect(Option.getOrUndefined(Exit.findErrorOption(misfit))).toMatchObject({
+        message: "opencode-go/kimi-k3 has no effort low; it takes max.",
+      });
+
       const shared = yield* Effect.exit(parseModel("claude-opus-5-5", "new"));
 
       expect(Option.getOrUndefined(Exit.findErrorOption(shared))).toMatchObject({
