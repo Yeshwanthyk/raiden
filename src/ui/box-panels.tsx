@@ -1,17 +1,28 @@
+import { Link } from "@tanstack/react-router";
 import { Option, Predicate, Result, Schema, Struct } from "effect";
 import { useEffect, useId, useState } from "react";
 import type { Dispatch, ReactNode, SetStateAction } from "react";
 import { BOX_GUIDE_CHARS } from "../protocol/box.ts";
-import type { BoxRow, BoxSqlResult, BoxStatus, UpdateBoxBody } from "../protocol/box.ts";
+import type {
+  BoxFollower,
+  BoxRow,
+  BoxSqlResult,
+  BoxStatus,
+  UpdateBoxBody,
+} from "../protocol/box.ts";
 import {
   boxExec,
+  boxFollowers,
   boxPreviewLink,
   boxServe,
   boxSql,
   boxStatus,
   boxStop,
+  removeBoxFollower,
   updateBox,
 } from "../protocol/client.ts";
+import { displayName } from "../protocol/list.ts";
+import type { Rows } from "../protocol/list.ts";
 import { Repo } from "../protocol/repo.ts";
 import { Icon, Spinner } from "./icon.tsx";
 import { fromLink } from "./repo-picker.tsx";
@@ -22,6 +33,7 @@ export const SANDBOX = "allow-scripts allow-same-origin allow-forms allow-modals
 export const PANELS = {
   data: { label: "Data", icon: "columns" },
   commands: { label: "Files and commands", icon: "terminal" },
+  followers: { label: "Followers", icon: "bolt" },
   settings: { label: "Settings", icon: "settings" },
 } as const;
 
@@ -298,6 +310,105 @@ export const ServerRow = ({
         </pre>
       ) : null}
     </div>
+  );
+};
+
+export const FollowersList = ({
+  followers,
+  rows,
+  busy,
+  onRemove,
+}: {
+  followers: ReadonlyArray<BoxFollower>;
+  rows: Rows;
+  busy: boolean;
+  onRemove: (session: string) => void;
+}) =>
+  followers.length === 0 ? (
+    <p className="quiet box-note">
+      No session follows this Box. Ask an agent to follow an event and it gets a turn when a call
+      emits one.
+    </p>
+  ) : (
+    <>
+      <p className="quiet box-note">
+        Each of these sessions gets a turn when a call emits an event it follows.
+      </p>
+      {followers.map(({ session, events }) => {
+        const row = rows.get(session);
+
+        const name = row === undefined ? session : displayName(row);
+
+        return (
+          <div key={session} className="kv-card box-follower">
+            <div className="box-follower-text">
+              <Link
+                to="/s/$sessionId"
+                params={{ sessionId: session }}
+                className="box-follower-name"
+              >
+                {name}
+              </Link>
+              <span className="quiet mono">{events.join(", ")}</span>
+            </div>
+            <button
+              type="button"
+              className="button pressable"
+              aria-label={`Remove ${name}`}
+              disabled={busy}
+              onClick={() => onRemove(session)}
+            >
+              Remove
+            </button>
+          </div>
+        );
+      })}
+    </>
+  );
+
+export const FollowersPanel = ({ boxId, onBack }: { boxId: string; onBack: () => void }) => {
+  const { rows } = useSessions();
+
+  const [followers, setFollowers] = useState<ReadonlyArray<BoxFollower>>();
+
+  const { busy, failure, setFailure, run } = useTask();
+
+  useEffect(() => {
+    let active = true;
+
+    void (async () => {
+      try {
+        const next = await boxFollowers(PAGE, boxId);
+
+        if (active) {
+          setFollowers(next);
+        }
+      } catch (error) {
+        if (active) {
+          setFailure(error instanceof Error ? error.message : String(error));
+        }
+      }
+    })();
+
+    return () => {
+      active = false;
+    };
+  }, [boxId, setFailure]);
+
+  return (
+    <PanelFrame panel="followers" onBack={onBack}>
+      <Failure message={failure} />
+      {followers === undefined ? null : (
+        <FollowersList
+          followers={followers}
+          rows={rows}
+          busy={busy}
+          onRemove={(session) =>
+            void run(async () => setFollowers(await removeBoxFollower(PAGE, boxId, session)))
+          }
+        />
+      )}
+    </PanelFrame>
   );
 };
 

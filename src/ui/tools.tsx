@@ -29,6 +29,8 @@ const TENSES = new Map<string, readonly [string, string]>([
   ["box_fetch", ["Fetching", "Fetched"]],
   ["box_sql", ["Querying", "Queried"]],
   ["box_call", ["Calling", "Called"]],
+  ["box_follow", ["Following", "Followed"]],
+  ["box_unfollow", ["Unfollowing", "Unfollowed"]],
 ]);
 
 const PATHS = new Set(["read", "write", "edit", "ls"]);

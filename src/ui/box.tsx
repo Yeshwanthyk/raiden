@@ -8,6 +8,7 @@ import {
   CommandsPanel,
   DataPanel,
   Failure,
+  FollowersPanel,
   PANELS,
   reposOf,
   SANDBOX,
@@ -65,7 +66,7 @@ export const BoxesPanel = ({ repo }: { repo: string }) => {
   );
 };
 
-const MENU = ["data", "commands", "settings"] as const;
+const MENU = ["data", "commands", "followers", "settings"] as const;
 
 export const BoxMenu = ({
   onPanel,
@@ -553,6 +554,7 @@ export const BoxScreen = ({
           onSettings={() => onPanel("settings")}
         />
       ) : null}
+      {panel === "followers" ? <FollowersPanel boxId={boxId} onBack={back} /> : null}
       {panel === "settings" ? (
         <SettingsPanel boxId={boxId} box={box} edits={edits} onEdit={setEdits} onBack={back} />
       ) : null}

@@ -41,6 +41,8 @@ const Hub = Schema.Struct({
 
 const hubOf = Schema.decodeUnknownSync(Schema.fromJsonString(Hub));
 
+const boxOf = Schema.decodeUnknownOption(Schema.Struct({ id: Schema.String }));
+
 const uiOf = Schema.decodeUnknownOption(Schema.Struct({ ui: Schema.fromJsonString(Ui) }));
 
 const hub = async (session: string, staged?: Schema.Json) =>
@@ -412,6 +414,63 @@ describe("a merge asked for in chat", () => {
 
     expect(refused).toMatchObject({ failed: true });
     expect(refused?.output).toContain("no pull request");
+  });
+});
+
+const boardOf = async (session: string) => {
+  const response = await SELF.fetch(`${ORIGIN}/api/boxes`, {
+    method: "POST",
+    body: JSON.stringify({ repo: repoOf(session), name: "board" }),
+  });
+
+  return Option.getOrThrow(boxOf(await response.json())).id;
+};
+
+describe("a Box event's turn", () => {
+  it.each([
+    ["merge_pr", "{}", true],
+    ["ship_pr", JSON.stringify(WORDS), false],
+  ])("is refused %s, and the owner's next turn is not", async (tool, input, pr) => {
+    const session = `event-${tool}`;
+
+    await seed(session, { pr });
+
+    if (!pr) {
+      await write(session, "# changed\n");
+    }
+
+    const box = await boardOf(session);
+
+    await env.Session.getByName(session).boxEvents(box, [
+      { id: 1, event: "call", data: `${tool} ${input}` },
+    ]);
+
+    const [refused] = await settled(session, 1);
+
+    expect(refused).toMatchObject({ failed: true });
+    expect(refused?.output).toContain("owner's own message");
+    expect((await hub(session)).calls).toStrictEqual([]);
+    await say(session, "owner-1", `call ${tool} ${input}`);
+    expect((await settled(session, 2)).at(-1)).toMatchObject({ failed: false });
+  });
+
+  it("does not lend the owner's turn to an event that waits behind it", async () => {
+    await seed("event-behind", { pr: true });
+    await say("event-behind", "owner-1", "hold event-behind-1\nWork");
+    await working("event-behind");
+
+    const box = await boardOf("event-behind");
+
+    await env.Session.getByName("event-behind").boxEvents(box, [
+      { id: 1, event: "call", data: "merge_pr {}" },
+    ]);
+    await release("event-behind-1");
+
+    const [refused] = await settled("event-behind", 2);
+
+    expect(refused).toMatchObject({ failed: true });
+    expect(refused?.output).toContain("owner's own message");
+    expect((await hub("event-behind")).calls).toStrictEqual([]);
   });
 });
 

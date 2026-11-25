@@ -22,7 +22,7 @@ import { Ui } from "../session/state.ts";
 import type { ShipAction, ShipStage } from "../session/state.ts";
 import { CaptainAvatar, CaptainIdentityMenu, TierBadge } from "./captain.tsx";
 import { CaptainChanges, Changes, useChanges, useCrewChanges } from "./changes.tsx";
-import { CrewBar, CrewEvent, childReports, reportOf } from "./crew.tsx";
+import { BoxEvents, CrewBar, CrewEvent, childReports, reportOf } from "./crew.tsx";
 import { DotGrid, Icon } from "./icon.tsx";
 import { markOf, SidebarButton, StatusMark, useNow } from "./layout.tsx";
 import { useLive } from "./live.ts";
@@ -79,7 +79,10 @@ const blocksOf = (lines: ReadonlyArray<Line>, split: number) => {
 
 export const asksOf = (lines: ReadonlyArray<Line>) =>
   lines.flatMap((line, index) =>
-    line.role === "user" && line.origin !== "child" && reportOf(line.text) === undefined
+    line.role === "user" &&
+    line.origin !== "child" &&
+    line.origin !== "box" &&
+    reportOf(line.text) === undefined
       ? [index]
       : [],
   );
@@ -248,6 +251,10 @@ export const Said = ({
         {tiles}
       </>
     );
+  }
+
+  if (line.role === "user" && line.origin === "box") {
+    return <BoxEvents text={line.text} arrived={arrived} />;
   }
 
   const report = line.role === "user" ? reportOf(line.text) : undefined;

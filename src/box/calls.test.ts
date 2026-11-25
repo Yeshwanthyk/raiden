@@ -247,7 +247,7 @@ describe("a Box call", () => {
       said({
         tried: { fetch: "refused", socket: "refused" },
         env: [],
-        context: ["batch", "caller", "sql"],
+        context: ["batch", "caller", "emit", "sql"],
       }),
     );
   });
@@ -366,6 +366,7 @@ const agentIn = (repo: string, kind: "captain" | "session" | "subagent" = "sessi
     () => repo,
     env,
     () => ({ kind, session: `${kind}-of-${repo}` }),
+    () => undefined,
   );
 
   const [list, , , , , , call] = createBoxTools(host);

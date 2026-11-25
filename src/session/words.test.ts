@@ -101,7 +101,7 @@ describe("the owner's words in a brief", () => {
 
   it("knows the owner's submissions from a parent's and a child's", () => {
     expect(
-      ["0b7c", "spawn:c1:0", "send:c2", "subagent-report:sub_1:op"].filter((key) =>
+      ["0b7c", "spawn:c1:0", "send:c2", "subagent-report:sub_1:op", "box-event:4"].filter((key) =>
         spokenByOwner(key),
       ),
     ).toStrictEqual(["0b7c"]);

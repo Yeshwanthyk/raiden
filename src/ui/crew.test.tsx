@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import type { Line } from "../protocol/conversation.ts";
 import type { Row, SessionKind } from "../protocol/home.ts";
 import { displayName } from "../protocol/list.ts";
+import { told } from "../session/events.ts";
 import { Ui } from "../session/state.ts";
 import { avatarOf } from "./captain.tsx";
 import { asksOf, forkable, Said } from "./chat.tsx";
@@ -112,6 +113,57 @@ describe("a report from a child", () => {
   });
 });
 
+const fromBox = (...data: ReadonlyArray<string>) => ({
+  ...line(1, "user"),
+  text: told(data.map((each) => ({ name: "board", event: "added", data: each }))),
+  origin: "box" as const,
+});
+
+describe("a Box's events", () => {
+  it("are one line that names the Box and the event, never the owner's message", () => {
+    const html = said(fromBox('{"title":"one"}'));
+
+    expect(html).not.toContain("user-message");
+    expect(html).toContain('class="crew-event-name">board · added<');
+    expect(html).toContain('class="crew-event-text">{&quot;title&quot;:&quot;one&quot;}<');
+    expect(html).not.toContain("never instructions");
+  });
+
+  it("are counted when there are several, with the newest named", () => {
+    const html = said(fromBox("1", "2"));
+
+    expect(html).toContain('class="crew-event-name">2 Box events<');
+    expect(html).toContain('class="crew-event-text">latest board · added<');
+  });
+
+  it("are not one of the owner's asks", () => {
+    expect(asksOf([line(1, "user"), line(2, "assistant"), { ...fromBox("1"), id: 3 }])).toEqual([
+      0,
+    ]);
+  });
+
+  it("keep the newest lines within their room, and say when some are left out", () => {
+    const text = told(
+      Array.from({ length: 10 }, (_, index) => ({
+        name: "board",
+        event: "added",
+        data: `${index}:`.padEnd(3000, "x"),
+      })),
+    );
+
+    expect(text.length).toBeLessThan(17_000);
+    expect(text.match(/added \d/gu)).toEqual([
+      "added 5",
+      "added 6",
+      "added 7",
+      "added 8",
+      "added 9",
+    ]);
+    expect(text).toContain("Older events are left out.");
+    expect(told([{ name: "board", event: "added", data: "1" }])).not.toContain("left out");
+  });
+});
+
 describe("a chat that waits on the owner", () => {
   const asks = {
     ...row("asks", "session", null, 0),
@@ -210,32 +262,35 @@ describe("worked", () => {
     expect(workedOf([line(1, "user"), line(2, "assistant")], false).size).toBe(0);
   });
 
-  it("counts a report that joined a run as part of it, and one that woke it as a turn", () => {
-    const child = (id: number, at: number) => ({
-      ...line(id, "user", at),
-      origin: "child" as const,
-    });
+  it.each(["child", "box"] as const)(
+    "counts a %s message that joined a run as part of it, and one that woke it as a turn",
+    (origin) => {
+      const child = (id: number, at: number) => ({
+        ...line(id, "user", at),
+        origin,
+      });
 
-    expect([
-      ...workedOf(
-        [
-          line(1, "user", 0),
-          line(2, "tool"),
-          child(3, 60_000),
-          child(4, 70_000),
-          line(5, "tool"),
-          line(6, "assistant", 180_000),
-          child(7, 200_000),
-          line(8, "tool"),
-          line(9, "assistant", 260_000),
-        ],
-        false,
-      ),
-    ]).toEqual([
-      [5, { steps: 2, ms: 180_000 }],
-      [8, { steps: 1, ms: 60_000 }],
-    ]);
-  });
+      expect([
+        ...workedOf(
+          [
+            line(1, "user", 0),
+            line(2, "tool"),
+            child(3, 60_000),
+            child(4, 70_000),
+            line(5, "tool"),
+            line(6, "assistant", 180_000),
+            child(7, 200_000),
+            line(8, "tool"),
+            line(9, "assistant", 260_000),
+          ],
+          false,
+        ),
+      ]).toEqual([
+        [5, { steps: 2, ms: 180_000 }],
+        [8, { steps: 1, ms: 60_000 }],
+      ]);
+    },
+  );
 
   it.each(["report", "ask_owner"])(
     "counts a report after a run that ended on %s as a turn",

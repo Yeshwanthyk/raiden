@@ -13,6 +13,7 @@ import type {
   BoxAppLink,
   BoxCall,
   BoxCaller,
+  BoxEvent,
   BoxExecResult,
   BoxFetchResult,
   BoxServeResult,
@@ -48,6 +49,7 @@ import { ROOT } from "../session/root.ts";
 import { openWorkspace, UNSYNCED } from "../session/workspace.ts";
 import { APP_INDEX, appFile, appResponse, BOX_CALL_PATH, BOX_SQL_PATH } from "./app.ts";
 import { CALL_DEADLINE, listCalls, readApi, runCall } from "./calls.ts";
+import { openFollowers } from "./followers.ts";
 import { arm, comeBack, IDLE_MS, losesFiles, navigates, shared } from "./idle.ts";
 
 export { IDLE_MS };
@@ -63,6 +65,10 @@ const STOPPED = "Box server is stopped.";
 const ASLEEP = "Box container is stopped.";
 
 const UNSAVED = "Box files did not reach storage before the idle stop.";
+
+const HAND_AGAIN = 60_000;
+
+const CROWDED = "This Box already has as many followers as it takes.";
 
 const FILES_LOST = "unsavedFilesLost";
 
@@ -81,6 +87,8 @@ const FORBIDDEN_SQL = /\b(?:_box_|_vfs_|vfs_|computer_)/iu;
 const INTERNAL_TABLE = /^(?:_box_|_vfs_|vfs_|computer_|sqlite_|__|_cf_)/u;
 
 const PREVIEW_LINK = /\/preview-link\/(\d{1,5})$/u;
+
+const FOLLOWER = /\/followers\/([A-Za-z0-9_-]{1,64})$/u;
 
 const STOP_PORT = /\/stop\/(\d{1,5})$/u;
 
@@ -148,6 +156,10 @@ export class Box extends withWorkspaceContainer(class extends DurableObject<Env>
   #opened: ReturnType<typeof openWorkspace> | undefined;
 
   #chain = serial();
+
+  #handing = serial();
+
+  #followers = openFollowers(this.ctx.storage.sql);
 
   #served = new Map<
     number,
@@ -333,13 +345,64 @@ export class Box extends withWorkspaceContainer(class extends DurableObject<Env>
 
     const later = this.#comeBack();
 
-    if (later !== undefined) {
-      await this.ctx.storage.setAlarm(later);
+    await (later === undefined
+      ? this.#chain(async () => this.#sleep(alarmInfo?.retryCount ?? 0))
+      : this.ctx.storage.setAlarm(later));
+    await this.#hand();
+  }
 
-      return;
+  async #handTo(session: string, upto: number, events: ReadonlyArray<BoxEvent>) {
+    const answer = await this.env.Session.getByName(session)
+      .boxEvents(this.ctx.id.name ?? "", events)
+      .catch(() => undefined);
+
+    if (this.#gone() || answer === undefined || !answer.settled) {
+      return this.#gone();
     }
 
-    await this.#chain(async () => this.#sleep(alarmInfo?.retryCount ?? 0));
+    if (answer.following) {
+      this.#followers.ack(session, upto);
+    } else {
+      this.#followers.unfollow(session);
+    }
+
+    return true;
+  }
+
+  async #hand() {
+    return this.#handing(async () => {
+      if (this.#gone()) {
+        return;
+      }
+
+      const handed = await Promise.all(
+        this.#followers
+          .owed(Date.now())
+          .map(async ({ session, upto, events }) => this.#handTo(session, upto, events)),
+      );
+
+      if (handed.includes(false) && !this.#gone()) {
+        await arm(this.ctx.storage, Date.now() + HAND_AGAIN);
+      }
+    });
+  }
+
+  follow(session: string, events: ReadonlyArray<string>) {
+    if (this.#gone()) {
+      return { ok: false, error: DELETED } as const;
+    }
+
+    return this.#followers.follow(session, events)
+      ? ({ ok: true } as const)
+      : ({ ok: false, error: CROWDED } as const);
+  }
+
+  unfollow(session: string) {
+    return !this.#gone() && this.#followers.unfollow(session);
+  }
+
+  followers() {
+    return this.#gone() ? [] : this.#followers.list();
   }
 
   #servers() {
@@ -481,7 +544,22 @@ export class Box extends withWorkspaceContainer(class extends DurableObject<Env>
       atomic: (work) => this.ctx.storage.transactionSync(work),
     });
 
-    return this.#gone() ? ({ ok: false, error: DELETED } as const) : answer;
+    if (this.#gone()) {
+      return { ok: false, error: DELETED } as const;
+    }
+
+    if (!answer.ok) {
+      return answer;
+    }
+
+    const source = caller.kind === "page" ? null : caller.session;
+
+    if (this.#followers.record(answer.events, source, Date.now())) {
+      await arm(this.ctx.storage, Date.now() + HAND_AGAIN);
+      this.ctx.waitUntil(this.#hand());
+    }
+
+    return { ok: true, output: answer.output } as const;
   }
 
   async exec(command: string, cwd?: string) {
@@ -1210,6 +1288,18 @@ export class Box extends withWorkspaceContainer(class extends DurableObject<Env>
       const answer = await this.serve(body.value);
 
       return answer.ok ? Response.json(answer) : refuse(answer.detail, 409);
+    }
+
+    if (url.pathname.endsWith("/followers") && request.method === "GET") {
+      return Response.json(this.followers());
+    }
+
+    const follower = FOLLOWER.exec(url.pathname)?.[1];
+
+    if (follower !== undefined && request.method === "DELETE") {
+      this.unfollow(follower);
+
+      return Response.json(this.followers());
     }
 
     const stop = STOP_PORT.exec(url.pathname);

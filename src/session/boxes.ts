@@ -4,6 +4,7 @@ import { OWNER } from "../home/object.ts";
 import {
   BOX_GUIDE_CHARS,
   BoxCallBody,
+  BoxEventNames,
   BoxGuide,
   BoxName,
   BoxRow,
@@ -19,6 +20,7 @@ import type {
   BoxServeResult,
   BoxSqlResult,
 } from "../protocol/box.ts";
+import { WAKES_AN_HOUR } from "./events.ts";
 
 type BoxCalls =
   | { readonly ok: true; readonly calls: ReadonlyArray<BoxCall> }
@@ -67,6 +69,13 @@ export type BoxesHost = {
   ) => Promise<
     { readonly ok: true; readonly output: string } | { readonly ok: false; readonly error: string }
   >;
+  readonly follow: (
+    ref: string,
+    events: ReadonlyArray<string>,
+  ) => Promise<{ readonly ok: true } | { readonly ok: false; readonly error: string }>;
+  readonly unfollow: (
+    ref: string,
+  ) => Promise<{ readonly ok: true } | { readonly ok: false; readonly error: string }>;
 };
 
 const boxRowOf = Schema.decodeUnknownOption(BoxRow);
@@ -92,6 +101,7 @@ export const createBoxesHost = (
   repoOf: () => string | undefined,
   env: Pick<Env, "Home" | "Box">,
   callerOf: () => Pick<Exclude<BoxCaller, { readonly kind: "page" }>, "kind" | "session">,
+  forget: (box: string) => void,
 ) => {
   const resolveBox = async (ref: string) => {
     const repo = repoOf();
@@ -174,6 +184,25 @@ export const createBoxesHost = (
         ? ({ ok: false, error: `Box ${ref} not found in this project.` } as const)
         : env.Box.getByName(found.id).call(body, { ...callerOf(), repo });
     },
+    follow: async (ref, events) => {
+      const found = await resolveBox(ref);
+
+      return found === null
+        ? ({ ok: false, error: `Box ${ref} not found in this project.` } as const)
+        : env.Box.getByName(found.id).follow(callerOf().session, events);
+    },
+    unfollow: async (ref) => {
+      const found = await resolveBox(ref);
+
+      if (found === null) {
+        return { ok: false, error: `Box ${ref} not found in this project.` } as const;
+      }
+
+      await env.Box.getByName(found.id).unfollow(callerOf().session);
+      forget(found.id);
+
+      return { ok: true } as const;
+    },
   } satisfies BoxesHost;
 };
 
@@ -229,6 +258,15 @@ const CallArgs = Schema.Struct({
   ...BoxCallBody.fields,
 });
 
+const FollowArgs = Schema.Struct({
+  box: Schema.String.check(Schema.isNonEmpty(), Schema.isMaxLength(64)),
+  events: BoxEventNames,
+});
+
+const UnfollowArgs = Schema.Struct({
+  box: Schema.String.check(Schema.isNonEmpty(), Schema.isMaxLength(64)),
+});
+
 const createOf = Schema.decodeUnknownOption(CreateArgs);
 
 const execOf = Schema.decodeUnknownOption(ExecArgs);
@@ -240,6 +278,10 @@ const fetchOf = Schema.decodeUnknownOption(FetchArgs);
 const sqlOf = Schema.decodeUnknownOption(SqlArgs);
 
 const callOf = Schema.decodeUnknownOption(CallArgs);
+
+const followOf = Schema.decodeUnknownOption(FollowArgs);
+
+const unfollowOf = Schema.decodeUnknownOption(UnfollowArgs);
 
 export const MAX_BOXES_SECTION_CHARS = 6000;
 
@@ -363,9 +405,10 @@ const API_EXAMPLE = `export const calls = {
   claim: {
     description: "Claim a todo card. Fails if someone else has it.",
     input: { type: "object", properties: { id: { type: "integer" } }, required: ["id"] },
-    run: async ({ id }, { sql, caller }) => {
+    run: async ({ id }, { sql, caller, emit }) => {
       const [card] = await sql("UPDATE cards SET owner = ? WHERE id = ? AND owner IS NULL RETURNING *", [caller.session ?? caller.kind, id]);
       if (!card) throw new Error("Card is taken.");
+      emit("claimed", { id });
       return card;
     },
   },
@@ -597,7 +640,7 @@ export const createBoxTools = (host: BoxesHost) => {
     name: "box_call",
     description: `Run one of the calls that a Box owned by or shared with this project defines (project_boxes names them; box_list shows their input schemas). To give a Box calls, write /workspace/api.js in it with box_exec: one plain ES module without imports, read afresh on every call, such as:
 ${API_EXAMPLE}
-run gets the checked input, sql(query, params) for rows, batch([[query, params], …]) for all-or-nothing writes, and caller, which raiden sets: { kind: "captain" | "session" | "subagent", session, repo }, or { kind: "page" } for the Box's own app, which POSTs { call, input } to /_box/call. It has no network, files or container, and 10 seconds.`,
+run gets the checked input, sql(query, params) for rows, batch([[query, params], …]) for all-or-nothing writes, emit(event, data) to wake the sessions that follow that event (kept only if run succeeds), and caller, which raiden sets: { kind: "captain" | "session" | "subagent", session, repo }, or { kind: "page" } for the Box's own app, which POSTs { call, input } to /_box/call. It has no network, files or container, and 10 seconds.`,
     parameters: {
       type: "object",
       properties: {
@@ -624,6 +667,63 @@ run gets the checked input, sql(query, params) for rows, batch([[query, params],
     },
   } satisfies ToolRegistration;
 
+  const followTool = {
+    name: "box_follow",
+    description: `Follow events that calls emit in a Box owned by or shared with this project, so this session gets a new turn when another caller emits one. Only this session is followed up, never for its own events, and at most ${WAKES_AN_HOUR} times an hour; later events arrive with the next turn. Following again replaces the event names. Event turns are not the owner's words, so they cannot ship or merge.`,
+    parameters: {
+      type: "object",
+      properties: {
+        box: { type: "string", description: "Box name or id." },
+        events: {
+          type: "array",
+          items: { type: "string" },
+          minItems: 1,
+          maxItems: 16,
+          description: "Names of events to follow, e.g. claimed.",
+        },
+      },
+      required: ["box", "events"],
+      additionalProperties: false,
+    },
+    replay: "safe",
+    execute: async (args) => {
+      const parsed = followOf(args);
+
+      if (Option.isNone(parsed)) {
+        return fail("Provide box, and 1 to 16 event names as a call names them.");
+      }
+
+      const { box, events } = parsed.value;
+
+      const res = await host.follow(box, events);
+
+      return res.ok ? say(`Following ${events.join(", ")} on ${box}.`) : fail(res.error);
+    },
+  } satisfies ToolRegistration;
+
+  const unfollowTool = {
+    name: "box_unfollow",
+    description: "Stop following, in this session, a Box owned by or shared with this project.",
+    parameters: {
+      type: "object",
+      properties: { box: { type: "string", description: "Box name or id." } },
+      required: ["box"],
+      additionalProperties: false,
+    },
+    replay: "safe",
+    execute: async (args) => {
+      const parsed = unfollowOf(args);
+
+      if (Option.isNone(parsed)) {
+        return fail("Provide box.");
+      }
+
+      const res = await host.unfollow(parsed.value.box);
+
+      return res.ok ? say(`No longer following ${parsed.value.box}.`) : fail(res.error);
+    },
+  } satisfies ToolRegistration;
+
   return [
     listTool,
     createTool,
@@ -632,5 +732,7 @@ run gets the checked input, sql(query, params) for rows, batch([[query, params],
     fetchTool,
     sqlTool,
     callTool,
+    followTool,
+    unfollowTool,
   ] as const satisfies ReadonlyArray<ToolRegistration>;
 };
