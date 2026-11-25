@@ -83,7 +83,7 @@ Every event is appended to the log by the host, then folded. An event whose guar
 | `clone_failed`   | clone job                                 | `cloning`                                                                                    | `clone_failed`, prompt kept                      | —           |
 | `clone_retried`  | `retry_clone` command                     | `clone_failed` ∧ retryable                                                                   | `cloning`, attempt + 1                           | —           |
 | `drained`        | drain job, after pi accepts the prompt    | `ready` ∧ prompt with the same `operationId`                                                 | prompt cleared, id added to turns                | I1, I3      |
-| `submitted`      | `submit` command, before pi is called     | `ready` ∧ not shipping ∧ id not in turns                                                     | id added to turns                                | ship busy   |
+| `submitted`      | `submit` command, before pi is called     | `ready` ∧ not pulling ∧ id not in turns                                                      | id added to turns                                | ship busy   |
 | `turn_ended`     | pi `wait(operationId)` settles; bad body  | id in turns                                                                                  | id removed from turns                            | ship busy   |
 | `exec_started`   | container tool, before push to container  | `ready` ∧ lock free                                                                          | lock `exec{exec, command}`                       | I2          |
 | `exec_ended`     | container tool, deadline job or reconcile | lock `exec` with same id                                                                     | lock free                                        | I2          |
@@ -102,7 +102,7 @@ Every event is appended to the log by the host, then folded. An event whose guar
 
 `decide(state, observed, command)` answers each command with `go` (hand to pi or the Workspace), `append` (events to log), `duplicate`, `wait`, or `refuse{reason}`. In `deleted`, `delete` is `duplicate` and every other command is `refuse:deleted`. Elsewhere:
 
-- `submit` (also continue and steer): `ready` and not shipping → `append submitted`, or `go` when the id is already in turns; pi dedupes by `operationId` and queues when busy. While shipping → `refuse:locked`, and the composer is disabled. `pulled` → `refuse:pulled`; otherwise `refuse:not_ready`.
+- `submit` (also continue and steer): `ready` and not pulling → `append submitted`, or `go` when the id is already in turns; pi dedupes by `operationId` and queues when busy. While a ship writes, commits or pushes it queues and runs after the ship. While a pull commits or pushes → `refuse:locked`. `pulled` → `refuse:pulled`; otherwise `refuse:not_ready`.
 - `stop`: `ready` → `go` (pi `abort`, `dist/harness/pi/index.d.ts:411-415`). `set_model`: `pulled` → `refuse:pulled`, else `go` (`setModel`, `:422`).
 - `write` (file tools, worker-shell exec): lock free → `go`; held → `wait`.
 - `exec`: lock free → `append exec_started`; held → `wait`.
@@ -203,7 +203,7 @@ A user message with images is stored as one pi-durable record in a `TEXT` column
 | 13  | Ship opens a PR                                  | shipping → pr_open → settled{ship: update} when changes or ahead  | I2, I5             | pure + deploy (proxy)                                          |
 | 14  | Push rejected by the proxy                       | shipping → error{ship} → shipping on a new key                    | I5                 | pure + proxy contract test                                     |
 | 15  | Ship while a turn runs                           | refuse:busy                                                       | settled tree       | pure                                                           |
-| 16  | Submit while ship pushes                         | shipping, submit `refuse:locked`; a resumed run's writes `go`     | composer disabled  | pure                                                           |
+| 16  | Submit while ship pushes                         | shipping, submit queues; a pull's submit `refuse:locked`          | queued             | pure + `ship.test.ts`                                          |
 | 17  | Pull while a turn runs                           | refuse:busy                                                       | I6                 | pure                                                           |
 | 18  | Pull twice; submit, write, model while pulled    | duplicate, refuse:already_pulled, refuse:pulled                   | I6                 | pure                                                           |
 | 19  | Push after Take back and a new cloud turn        | ready → settled, push `refuse:stale`                              | I6                 | pure + CLI e2e                                                 |

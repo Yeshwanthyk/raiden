@@ -452,28 +452,34 @@ const rows: ReadonlyArray<Row> = [
   },
   {
     name: "the agent writes the pull request before the commit",
-    protects: "nothing writes, runs, submits or ships while it writes; the words reach the PR",
+    protects:
+      "nothing writes, runs or ships while it writes; a message waits; the words reach the PR",
     steps: [
       cmd(ship("s1"), "append", changed),
       see(busy),
       cmd(write, "refuse:locked", busy),
       cmd(exec("e1"), "refuse:locked", busy),
       cmd(serve, "go", busy),
-      cmd(submit("m1"), "refuse:locked", busy),
       cmd(rerun("m1"), "refuse:locked", unconfigured),
       cmd(ship("s2"), "refuse:locked", changed),
       cmd(pull("p1"), "refuse:locked", changed),
       cmd(Command.cases.pr.make({}), "refuse:locked", changed),
-      on(Event.cases.submitted.make({ operationId: "m1" }), busy),
+      cmd(submit("m1"), "append", busy),
       on(Event.cases.exec_started.make({ exec: "e1", command: "npm test" }), busy),
       on(worded("s1"), busy),
-      on(described("s1"), changed),
-      cmd(write, "wait", changed),
-      on(committed("s1"), changed),
-      on(opened("s1")),
+      on(described("s1"), busy),
+      cmd(write, "wait", busy),
+      on(committed("s1"), busy),
+      on(opened("s1"), busy),
+      on(turnEnded("m1")),
       cmd(ship("s1"), "duplicate"),
     ],
-    path: [...Array.from({ length: 16 }, () => "shipping"), "pr_open", "pr_open"],
+    path: [
+      ...Array.from({ length: 12 }, () => "shipping"),
+      ...Array.from({ length: 4 }, () => "running_turn"),
+      "pr_open",
+      "pr_open",
+    ],
   },
   {
     name: "stop while the agent writes the pull request",
@@ -570,25 +576,30 @@ const rows: ReadonlyArray<Row> = [
   },
   {
     name: "submit while ship pushes",
-    protects: "the composer is disabled while shipping; a resumed run's writes still go",
+    protects: "a message sent while shipping is taken; its turn writes only after the commit",
     steps: [
       cmd(ship("s1"), "append", edited),
-      cmd(submit("m2"), "refuse:locked", changed),
-      on(committed("s1"), changed),
-      cmd(submit("m2"), "refuse:locked", changed),
-      cmd(write, "go", busy),
-      on(opened("s1"), busy),
       cmd(submit("m2"), "append", changed),
+      cmd(write, "wait", busy),
+      on(committed("s1"), busy),
+      cmd(write, "go", busy),
+      cmd(submit("m3"), "append", busy),
+      on(opened("s1"), busy),
     ],
-    path: [
-      "shipping",
-      "shipping",
-      "shipping",
-      "shipping",
-      "running_turn",
-      "running_turn",
-      "running_turn",
+    path: ["shipping", ...Array.from({ length: 6 }, () => "running_turn")],
+  },
+  {
+    name: "submit while a pull pushes",
+    protects: "no turn runs on a branch that is moving to a machine",
+    steps: [
+      cmd(pull("p1"), "append", edited),
+      cmd(submit("m2"), "refuse:locked", changed),
+      on(committed("p1"), changed),
+      cmd(submit("m2"), "refuse:locked", changed),
+      on(Event.cases.submitted.make({ operationId: "m2" }), changed),
+      on(pulledAt("p1")),
     ],
+    path: ["shipping", "shipping", "shipping", "shipping", "shipping", "pulled"],
   },
   {
     name: "pull while a turn runs",
@@ -1116,7 +1127,12 @@ describe("out-of-phase events change nothing", () => {
     ["exec_settling with no lock", ready, Event.cases.exec_settling.make({ exec: "x" })],
     ["ship_started while locked", locked, Event.cases.ship_started.make({ key: "s" })],
     ["ship_started while writing", writing, Event.cases.ship_started.make({ key: "s3" })],
-    ["submitted while writing", writing, Event.cases.submitted.make({ operationId: "m1" })],
+    ["submitted while pulling", pulling, Event.cases.submitted.make({ operationId: "m1" })],
+    [
+      "submitted while a pull pushes",
+      pullPushing,
+      Event.cases.submitted.make({ operationId: "m1" }),
+    ],
     [
       "exec_started while writing",
       writing,
@@ -1414,7 +1430,12 @@ const check = (state: State, observed: Observed) => {
       Ship.guards.writing(state.phase.ship) ||
       Ship.guards.pushing(state.phase.ship))
   ) {
-    expect(label(decide(state, observed, submit("m9")))).toBe("refuse:locked");
+    expect(label(decide(state, observed, submit("m9")))).toBe(
+      (Lock.guards.commit(state.phase.lock) && state.phase.lock.machine !== undefined) ||
+        (Ship.guards.pushing(state.phase.ship) && state.phase.ship.machine !== undefined)
+        ? "refuse:locked"
+        : "append",
+    );
     expect(label(decide(state, idle, pull("p9")))).toBe(blockedPull(state.phase));
   }
 
