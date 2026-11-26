@@ -168,7 +168,7 @@ describe("MCP client", () => {
     const flaky = (await listed()).servers.find((server) => server.name === "flaky");
 
     expect(flaky?.error).toContain("503");
-    expect(flaky?.tools.length).toBe(6);
+    expect(flaky?.tools.length).toBe(7);
 
     expect((await sync(raiden([]), "flaky")).status).toBe(200);
     expect((await listed()).servers.find((server) => server.name === "flaky")?.error).toBeNull();

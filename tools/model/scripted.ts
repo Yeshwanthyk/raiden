@@ -1,5 +1,6 @@
 import { Option, Schema } from "effect";
 import { github } from "./github.ts";
+import { mcpServer } from "./mcp.ts";
 
 const MODEL_HOST = "api.anthropic.com";
 
@@ -165,7 +166,7 @@ export const scripted = async (call: Call) => {
   }
 
   if (url.host !== MODEL_HOST) {
-    return (await github(call)) ?? passed(call);
+    return mcpServer(url, call.method, call.body) ?? (await github(call)) ?? passed(call);
   }
 
   const asked = Option.getOrThrow(askedOf(new TextDecoder().decode(call.body)));

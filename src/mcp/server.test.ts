@@ -2,6 +2,7 @@ import { runInDurableObject, SELF } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { Schema } from "effect";
 import { describe, expect, it } from "vitest";
+import { MCP_HOST } from "../../tools/model/mcp.ts";
 import { OWNER } from "../home/object.ts";
 import { MCP_VERSION } from "../protocol/mcp.ts";
 import { Snapshot } from "../protocol/session.ts";
@@ -30,6 +31,7 @@ const Listed = Schema.Struct({
   tools: Schema.Array(
     Schema.Struct({
       name: Schema.String,
+      description: Schema.String,
       inputSchema: Schema.Struct({ type: Schema.Literal("object") }),
     }),
   ),
@@ -49,6 +51,30 @@ const Brief = Schema.Struct({
 const briefsOf = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Array(Brief)));
 
 const snapshotOf = Schema.decodeUnknownSync(Schema.fromJsonString(Snapshot));
+
+const Ran = Schema.Struct({ value: Schema.Json, output: Schema.Array(Schema.String) });
+
+const ranOf = Schema.decodeUnknownSync(Schema.fromJsonString(Ran));
+
+const callsOf = Schema.decodeUnknownSync(
+  Schema.fromJsonString(Schema.Array(Schema.Struct({ a: Schema.Number, b: Schema.Number }))),
+);
+
+const fixtureCalls = async () =>
+  runInDurableObject(env.Session.getByName("fixture"), async () =>
+    callsOf(await (await fetch(`https://${MCP_HOST}/calls`)).text()),
+  );
+
+const addServer = async (name: string) => {
+  const added = await SELF.fetch(`${ORIGIN}/api/mcp/servers`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ name, url: `https://${MCP_HOST}/mcp` }),
+  });
+
+  expect(added.status).toBe(200);
+  await added.text();
+};
 
 const post = async (body: string, headers: Record<string, string> = {}) =>
   SELF.fetch(`${ORIGIN}/mcp`, {
@@ -132,6 +158,7 @@ describe("MCP server", () => {
       "send_message",
       "get_diff",
       "ship_pr",
+      "run_code",
     ]);
   });
 
@@ -193,5 +220,58 @@ describe("MCP server", () => {
     expect(id).toMatch(/^mcp-[0-9a-f]{32}$/u);
     expect(await sessionIdFor("one key")).toBe(id);
     expect(await sessionIdFor("another key")).not.toBe(id);
+  });
+});
+
+describe("run_code", () => {
+  it("declares the owner's MCP tools in its description", async () => {
+    await addServer("listed");
+
+    const listed = listedOf((await rpc("tools/list", {})).result);
+
+    expect(listed.tools.find((tool) => tool.name === "run_code")?.description).toMatch(
+      /mcp__listed__add\(args: \{\s*a: number;\s*b: number;?\s*\}\)/u,
+    );
+  });
+
+  it("runs a script that fans out to an MCP server and returns only its result", async () => {
+    await addServer("ext");
+
+    const before = (await fixtureCalls()).length;
+
+    const result = await callTool("run_code", {
+      code: "const sums = await Promise.all([[1, 2], [3, 4]].map(([a, b]) => tools.mcp__ext__add({ a, b }))); console.log(sums.length); return sums.map((text) => JSON.parse(text).sum);",
+    });
+
+    expect(result.isError).toBeUndefined();
+    expect(ranOf(result.content[0].text)).toStrictEqual({ value: [3, 7], output: ["2"] });
+    expect((await fixtureCalls()).slice(before)).toStrictEqual(
+      expect.arrayContaining([
+        { a: 1, b: 2 },
+        { a: 3, b: 4 },
+      ]),
+    );
+  });
+
+  it("raises a failing MCP call in the script, where it can be caught", async () => {
+    await addServer("strict");
+
+    const result = await callTool("run_code", {
+      code: 'try { await tools.mcp__strict__add({ a: "one", b: 1 }); return "no error"; } catch (error) { return `caught: ${error.message}`; }',
+    });
+
+    expect(result.isError).toBeUndefined();
+    expect(ranOf(result.content[0].text).value).toMatch(/^caught: .*400/u);
+  });
+
+  it("ends a script that computes forever as a tool error", async () => {
+    const result = await callTool("run_code", { code: "while (true) {}" });
+
+    expect(result.isError).toBe(true);
+    expect(result.content[0].text).toMatch(/timeout/u);
+  });
+
+  it("refuses an empty script", async () => {
+    expect((await callTool("run_code", { code: "" })).isError).toBe(true);
   });
 });

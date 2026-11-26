@@ -4,6 +4,7 @@ import { Access } from "./access/wiring.ts";
 import { files } from "./files/store.ts";
 import { OWNER } from "./home/object.ts";
 import { RUNNER_PATH, RUNNERS_PATH } from "./home/runners.ts";
+import { ownerCall } from "./mcp/proxy.ts";
 import { mcp } from "./mcp/server.ts";
 import { FORK_PATH, SECRETS_SCAN } from "./protocol/home.ts";
 import { MCP_SERVERS_PATH } from "./protocol/mcp.ts";
@@ -105,7 +106,10 @@ const route: Route = async (request, env, url) => {
   }
 
   if (url.pathname === MCP_PATH) {
-    return mcp(request, async (inner) => route(inner, env, new URL(inner.url)));
+    return mcp(request, async (inner) => route(inner, env, new URL(inner.url)), {
+      tools: async () => env.Home.getByName(OWNER).mcpTools(),
+      call: ownerCall(env),
+    });
   }
 
   if (

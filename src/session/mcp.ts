@@ -1,14 +1,8 @@
-import type { ToolRegistration } from "@earendil-works/pi-durable";
+import type { Extension, ToolRegistration } from "@earendil-works/pi-durable";
 import { Option, Schema } from "effect";
-import type { Failed } from "../mcp/client.ts";
+import type { Failed, McpCall, McpCalled } from "../mcp/client.ts";
 import { toolName } from "../protocol/mcp.ts";
 import type { SessionTool } from "../protocol/mcp.ts";
-
-export type McpCalled =
-  | { readonly ok: true; readonly text: string; readonly isError: boolean }
-  | Failed;
-
-export type McpCall = (server: string, tool: string, args: Schema.Json) => Promise<McpCalled>;
 
 const jsonOf = Schema.decodeUnknownOption(Schema.Json);
 
@@ -24,6 +18,7 @@ export const createMcpTools = (tools: ReadonlyArray<SessionTool>, call: McpCall)
       description: `[MCP ${tool.server}] ${tool.description}`,
       parameters: tool.inputSchema,
       replay: "unsafe",
+      callers: ["tools"],
       execute: async (args) =>
         resultOf(
           await call(
@@ -38,3 +33,16 @@ export const createMcpTools = (tools: ReadonlyArray<SessionTool>, call: McpCall)
 
     return registration;
   });
+
+export const MCP_NAMESPACE = {
+  name: "mcp",
+  description:
+    "Tools of the owner's MCP servers, named mcp__<server>__<tool>. Call them from a codemode script; each call reaches the remote server.",
+};
+
+export const createMcpExtension = (tools: ReadonlyArray<SessionTool>, call: McpCall) =>
+  ({
+    name: "mcp",
+    namespace: MCP_NAMESPACE,
+    tools: createMcpTools(tools, call),
+  }) satisfies Extension;
