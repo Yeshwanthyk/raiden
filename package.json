@@ -31,6 +31,7 @@
     "@distilled.cloud/cloudflare": "1.0.0-rc.20",
     "@earendil-works/chord": "1.6.0",
     "@earendil-works/pi-ai": "1.6.0",
+    "@earendil-works/pi-codemode": "1.6.0",
     "@earendil-works/pi-durable": "1.6.0",
     "@earendil-works/pi-schema": "1.6.0",
     "@effect/platform-node": "4.1.5",

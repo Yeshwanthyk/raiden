@@ -1111,7 +1111,8 @@ const McpAdd = ({ run }: { run: (request: Promise<McpServers>) => Promise<void> 
       <div className="settings-text">
         <span className="settings-title">Add a server</span>
         <span className="quiet">
-          raiden lists its tools before saving. Sessions see them as mcp__name__tool.
+          raiden lists its tools before saving. Agents call them as tools.mcp__name__tool in a code
+          mode script.
         </span>
       </div>
       <form

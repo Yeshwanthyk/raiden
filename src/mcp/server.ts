@@ -2,10 +2,27 @@ import { Result, Schema } from "effect";
 import { CreateSession, Listing, SessionId } from "../protocol/home.ts";
 import type { Row } from "../protocol/home.ts";
 import { MCP_VERSION, MCP_VERSIONS } from "../protocol/mcp.ts";
+import type { SessionTool } from "../protocol/mcp.ts";
 import { IdempotencyKey, Snapshot } from "../protocol/session.ts";
 import { MCP } from "../session/words.ts";
+import type { McpCall } from "./client.ts";
+import { CODE_TIMEOUT_MS, codemodeFor } from "./codemode.ts";
 
 export type Inner = (request: Request) => Promise<Response>;
+
+export type Owner = {
+  readonly tools: () => Promise<ReadonlyArray<SessionTool>>;
+  readonly call: McpCall;
+};
+
+const MAX_CODE = 64 * 1024;
+
+const RUN_CODE = "run_code";
+
+const Code = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(MAX_CODE)).annotate({
+  description:
+    "The body of an async JavaScript function. Top-level await and return work. Call tools as `await tools.<name>(args)`; each resolves to the tool's text. console.log and text() add to the output.",
+});
 
 type ToolResult = {
   readonly content: ReadonlyArray<{ readonly type: "text"; readonly text: string }>;
@@ -101,7 +118,7 @@ const Key = Schema.optionalKey(IdempotencyKey.check(Schema.isMaxLength(MAX_KEY))
 
 const Text = CreateSession.fields.text;
 
-export const mcp = async (request: Request, inner: Inner) => {
+export const mcp = async (request: Request, inner: Inner, owner: Owner) => {
   const { origin } = new URL(request.url);
 
   const api = async (
@@ -241,6 +258,22 @@ export const mcp = async (request: Request, inner: Inner) => {
     ),
   ];
 
+  const coding = async () => {
+    const code = codemodeFor(await owner.tools().catch(() => []), owner.call);
+
+    return tool(
+      RUN_CODE,
+      `Run a JavaScript script in a sandbox that calls the owner's MCP server tools. Fan calls out with Promise.all, filter and join their results in the script, and return only what you need. The script has no network or timers and ends after ${CODE_TIMEOUT_MS / 1000} seconds. Its tools:\n\n${code.declarations}`,
+      Schema.Struct({ code: Code }),
+      false,
+      async (args) => {
+        const ran = await code.run(args.code);
+
+        return ran.ok ? text(ran.text) : failure(ran.text);
+      },
+    );
+  };
+
   if (request.method !== "POST") {
     return new Response("Use POST.", { status: 405, headers: { allow: "POST" } });
   }
@@ -281,15 +314,18 @@ export const mcp = async (request: Request, inner: Inner) => {
   }
 
   if (method === "tools/list") {
-    return rpc(id, { result: { tools: tools.map((entry) => entry.definition) } });
+    return rpc(id, {
+      result: { tools: [...tools, await coding()].map((entry) => entry.definition) },
+    });
   }
 
   if (method === "tools/call") {
     const call = callOf(params);
 
-    const found = Result.isSuccess(call)
-      ? tools.find((entry) => entry.definition.name === call.success.name)
-      : undefined;
+    const found = Result.isFailure(call)
+      ? undefined
+      : (tools.find((entry) => entry.definition.name === call.success.name) ??
+        (call.success.name === RUN_CODE ? await coding() : undefined));
 
     if (Result.isFailure(call) || found === undefined) {
       return rpc(id, { error: { code: -32_602, message: "Unknown tool" } });

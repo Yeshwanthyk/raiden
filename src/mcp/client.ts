@@ -17,6 +17,12 @@ export type McpTarget = { readonly url: string; readonly token: string | null };
 
 export type Failed = { readonly ok: false; readonly reason: string };
 
+export type McpCalled =
+  | { readonly ok: true; readonly text: string; readonly isError: boolean }
+  | Failed;
+
+export type McpCall = (server: string, tool: string, args: Schema.Json) => Promise<McpCalled>;
+
 type Opened = { readonly session: string | null; readonly version: string | null };
 
 type Outgoing = {

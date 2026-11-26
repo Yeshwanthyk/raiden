@@ -1,6 +1,8 @@
 import { DurableObject } from "cloudflare:workers";
 import { createModels } from "@earendil-works/pi-ai/models";
+import { createInlineCodemodeSandbox } from "@earendil-works/pi-codemode/cloudflare";
 import { createRegistry, Harness, InboxDoc, LiveDoc, UserEntry } from "@earendil-works/pi-durable";
+import { createCodemodeExtension } from "@earendil-works/pi-durable/codemode";
 import { createCloudflarePhotonImages } from "@earendil-works/pi-durable/images/cloudflare";
 import type {
   ConversationWatch,
@@ -126,7 +128,7 @@ import { callText, during, filesIn, narrow, newest, page } from "./read.ts";
 import { ChildDiff, createSubagentTools, kindOf, notInCrew, nounOf } from "./subagents.ts";
 import { createModelsSection } from "./models.ts";
 import type { ModelsHost } from "./models.ts";
-import { createMcpTools } from "./mcp.ts";
+import { createMcpExtension } from "./mcp.ts";
 import type { ChildRead, Delivery, ReadAt, Spawned, SubagentSummary } from "./subagents.ts";
 import {
   closing,
@@ -733,6 +735,9 @@ export class Session extends DurableObject<Env> {
 
     this.#install = Option.some(install);
     install();
+    this.#registry.install(
+      createCodemodeExtension({ sandbox: createInlineCodemodeSandbox(), models: false }),
+    );
     this.#lifecycle.use(this.#harness);
   }
 
@@ -747,12 +752,11 @@ export class Session extends DurableObject<Env> {
       return;
     }
 
-    this.#registry.install({
-      name: "mcp",
-      tools: createMcpTools(tools, async (server, tool, args) =>
+    this.#registry.install(
+      createMcpExtension(tools, async (server, tool, args) =>
         this.ctx.exports.McpProxy({ props: { session } }).call(server, tool, args),
       ),
-    });
+    );
   }
 
   async onStart() {
