@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { OWNER } from "../home/object.ts";
 import { decodeFrame } from "../protocol/client.ts";
 import { transcript } from "../protocol/conversation.ts";
+import { DESK_PATH, DeskView } from "../protocol/desk.ts";
 import { LiveFrame } from "../protocol/session.ts";
 import { Event, Ui } from "./state.ts";
 
@@ -324,5 +325,63 @@ describe("asking the owner", () => {
 
       expect(Ui.guards.waiting(ui) ? ui.question : ui._tag).toBe(QUESTION.question);
     }, WAIT);
+  });
+});
+
+const deskOf = Schema.decodeUnknownOption(DeskView);
+
+const chartOf = async (session: string, rev: number) => {
+  const response = await SELF.fetch(`${ORIGIN}/api/sessions/${session}/visuals/${rev}`);
+
+  return {
+    status: response.status,
+    type: response.headers.get("content-type"),
+    body: response.status === 200 ? await response.text() : (await response.body?.cancel(), ""),
+  };
+};
+
+describe("charts on the Desk", () => {
+  const TRACK_CHART = "== board Migration, by table\ncolumns: queued | done\n+users: users";
+
+  const ASK_CHART = "== hist Latency\nunit: ms\n50 120 | 100 400";
+
+  const tracked = {
+    key: "migrate",
+    title: "Migrate the tables",
+    steps: [
+      { label: "Copy users", state: "done" },
+      { label: "Copy orders", state: "now" },
+    ],
+    visual: TRACK_CHART,
+  };
+
+  it("keeps each chart in the Session that drew it and points the card and the ask at it", async () => {
+    await seed("charted", null);
+    await say(
+      "charted",
+      "m1",
+      `call track_work ${JSON.stringify(tracked)}\ncall ask_owner ${JSON.stringify({ ...QUESTION, visual: ASK_CHART })}`,
+    );
+
+    await shows("charted", Ui.cases.waiting.make({ ...WAITING, visual: 2 }), 1);
+
+    const desk = await SELF.fetch(`${ORIGIN}${DESK_PATH}`);
+
+    const view = Option.getOrThrow(deskOf(await desk.json()));
+
+    expect(view.tracks.find((each) => each.session === "charted")).toMatchObject({
+      key: "migrate",
+      status: "working",
+      steps: tracked.steps,
+      visual: 1,
+    });
+
+    expect(await chartOf("charted", 1)).toStrictEqual({
+      status: 200,
+      type: "text/plain; charset=utf-8",
+      body: TRACK_CHART,
+    });
+    expect((await chartOf("charted", 2)).body).toBe(ASK_CHART);
+    expect((await chartOf("charted", 9)).status).toBe(404);
   });
 });

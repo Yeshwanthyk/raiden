@@ -1,0 +1,80 @@
+import { runInDurableObject } from "cloudflare:test";
+import { env } from "cloudflare:workers";
+import { describe, expect, it } from "vitest";
+import { OPEN_TRACKS, TRACK_SHOWN_MS } from "../protocol/desk.ts";
+import type { TrackPosted } from "../protocol/desk.ts";
+import { openDesk } from "./desk.ts";
+import type { DeskStore } from "./desk.ts";
+
+const NOW = 1_800_000_000_000;
+
+const withDesk = async (name: string, run: (desk: DeskStore) => void) =>
+  runInDurableObject(env.Home.getByName(name), (_, state) => {
+    run(openDesk(state.storage.sql));
+  });
+
+const posted = (key: string, rev: number, extra: Partial<TrackPosted> = {}) =>
+  ({ key, title: `Track ${key}`, rev, ...extra }) satisfies TrackPosted;
+
+describe("desk tracks", () => {
+  it("replaces a card only with a newer rev, keeping fields the update leaves out", async () => {
+    await withDesk("desk-tracks-rev", (desk) => {
+      const steps = [{ label: "Build", state: "now" as const }];
+
+      expect(
+        desk.track("s", "c1", posted("build", 2, { steps, note: "first", visual: 2 }), NOW),
+      ).toBe("tracked");
+      expect(desk.track("s", "c0", posted("build", 1, { note: "replayed" }), NOW + 1)).toBe(
+        "older",
+      );
+      expect(desk.track("s", "c3", posted("build", 3, { status: "done" }), NOW + 2)).toBe(
+        "tracked",
+      );
+
+      const [shown] = desk.view(NOW + 3).tracks;
+
+      expect(shown).toMatchObject({
+        id: "s/build",
+        status: "done",
+        steps,
+        note: "first",
+        visual: 2,
+        at: NOW + 2,
+        dismissed: false,
+      });
+      expect(desk.view(NOW + 3).events.filter((event) => event.kind === "track")).toHaveLength(1);
+    });
+  });
+
+  it("refuses a new open card past the cap, but lets an open card update", async () => {
+    await withDesk("desk-tracks-cap", (desk) => {
+      for (const n of Array.from({ length: OPEN_TRACKS }, (_, index) => index + 1)) {
+        expect(desk.track("s", `c${n}`, posted(`t${n}`, n), NOW)).toBe("tracked");
+      }
+
+      expect(desk.track("s", "c9", posted("extra", 9), NOW)).toBe("full");
+      expect(desk.track("s", "c10", posted("t1", 10, { note: "still going" }), NOW)).toBe(
+        "tracked",
+      );
+      expect(desk.track("other", "c11", posted("extra", 11), NOW)).toBe("tracked");
+    });
+  });
+
+  it("hides a dismissed card and ages finished ones out, but never an open one", async () => {
+    await withDesk("desk-tracks-shown", (desk) => {
+      desk.track("s", "c1", posted("open", 1), NOW);
+      desk.track("s", "c2", posted("done", 2, { status: "done" }), NOW);
+      desk.track("s", "c3", posted("gone", 3, { status: "failed" }), NOW);
+
+      expect(desk.dismiss("s/gone", NOW)).toBe(true);
+      expect(desk.dismiss("s/gone", NOW)).toBe(false);
+      expect(
+        desk
+          .view(NOW + 1)
+          .tracks.map((each) => each.key)
+          .toSorted(),
+      ).toEqual(["done", "open"]);
+      expect(desk.view(NOW + TRACK_SHOWN_MS + 1).tracks.map((each) => each.key)).toEqual(["open"]);
+    });
+  });
+});

@@ -1,12 +1,37 @@
 import { Option, Schema } from "effect";
-import { Brief, briefId, DeskEvent, GUIDANCE_NOTES, guidanceText } from "../protocol/desk.ts";
-import type { AnsweredBy, BriefArgs, DeskEventKind, Verdict } from "../protocol/desk.ts";
+import {
+  Brief,
+  briefId,
+  DeskEvent,
+  GUIDANCE_NOTES,
+  guidanceText,
+  OPEN_TRACKS,
+  Track,
+  TRACK_SHOWN_MS,
+} from "../protocol/desk.ts";
+import type {
+  AnsweredBy,
+  DeskEventKind,
+  Posted,
+  Tracked,
+  TrackPosted,
+  Verdict,
+} from "../protocol/desk.ts";
 
 const briefOf = Schema.decodeUnknownOption(
   Schema.Struct({
     ...Brief.fields,
     files: Schema.fromJsonString(Schema.Array(Schema.String)),
     dismissed: Schema.Union([Schema.Boolean, Schema.Number]),
+  }),
+);
+
+const trackOf = Schema.decodeUnknownOption(
+  Schema.Struct({
+    ...Track.fields,
+    steps: Schema.fromJsonString(Track.fields.steps),
+    dismissed: Schema.Union([Schema.Boolean, Schema.Number]),
+    rev: Schema.Number,
   }),
 );
 
@@ -19,6 +44,8 @@ const noteOf = Schema.decodeUnknownOption(
 const BRIEFS_SHOWN = 100;
 
 const EVENTS_SHOWN = 1000;
+
+const TRACKS_SHOWN = 50;
 
 type Logged = {
   readonly session: string;
@@ -37,6 +64,36 @@ export const openDesk = (sql: SqlStorage) => {
     "CREATE TABLE IF NOT EXISTS desk_events (seq INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, session TEXT NOT NULL, call TEXT NOT NULL, kind TEXT NOT NULL, by TEXT, verdict TEXT, text TEXT)",
   );
   sql.exec("CREATE INDEX IF NOT EXISTS desk_events_call ON desk_events (session, call, kind)");
+  sql.exec(
+    "CREATE TABLE IF NOT EXISTS desk_tracks (session TEXT NOT NULL, key TEXT NOT NULL, title TEXT NOT NULL, status TEXT NOT NULL, steps TEXT NOT NULL, note TEXT, visual INTEGER, rev INTEGER NOT NULL, at INTEGER NOT NULL, dismissed INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (session, key))",
+  );
+
+  const briefCols = new Set(
+    sql
+      .exec("PRAGMA table_info(desk_briefs)")
+      .toArray()
+      .map((col) => String(col["name"])),
+  );
+
+  if (!briefCols.has("visual")) {
+    sql.exec("ALTER TABLE desk_briefs ADD COLUMN visual INTEGER");
+  }
+
+  const tracked = (session: string, key: string) =>
+    Option.getOrUndefined(
+      Option.flatMap(
+        Option.fromNullishOr(
+          sql
+            .exec(
+              "SELECT session || '/' || key AS id, * FROM desk_tracks WHERE session = ? AND key = ?",
+              session,
+              key,
+            )
+            .toArray()[0],
+        ),
+        trackOf,
+      ),
+    );
 
   const log = ({ session, call, kind, by, verdict, text }: Logged, at: number) => {
     sql.exec(
@@ -107,17 +164,18 @@ export const openDesk = (sql: SqlStorage) => {
       log({ session, call, kind: "stale" }, at);
     },
     withdraw,
-    brief: (session: string, call: string, posted: BriefArgs, at: number) => {
+    brief: (session: string, call: string, posted: Posted, at: number) => {
       const id = briefId(session, call);
 
       const written = sql.exec(
-        "INSERT OR IGNORE INTO desk_briefs (id, session, title, body, tone, files, at, dismissed) VALUES (?, ?, ?, ?, ?, ?, ?, 0)",
+        "INSERT OR IGNORE INTO desk_briefs (id, session, title, body, tone, files, visual, at, dismissed) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0)",
         id,
         session,
         posted.title,
         posted.body,
         posted.tone ?? "progress",
         JSON.stringify(posted.files ?? []),
+        posted.visual ?? null,
         at,
       ).rowsWritten;
 
@@ -127,13 +185,69 @@ export const openDesk = (sql: SqlStorage) => {
 
       return written > 0;
     },
+    track: (session: string, call: string, posted: TrackPosted, at: number) => {
+      const before = tracked(session, posted.key);
+
+      if (before !== undefined && before.rev >= posted.rev) {
+        return "older" satisfies Tracked;
+      }
+
+      const open = sql
+        .exec(
+          "SELECT count(*) AS open FROM desk_tracks WHERE session = ? AND status = 'working' AND dismissed = 0 AND key != ?",
+          session,
+          posted.key,
+        )
+        .toArray()
+        .map((row) => Number(row["open"]))[0];
+
+      const status = posted.status ?? before?.status ?? "working";
+
+      if (status === "working" && before?.status !== "working" && (open ?? 0) >= OPEN_TRACKS) {
+        return "full" satisfies Tracked;
+      }
+
+      sql.exec(
+        "INSERT INTO desk_tracks (session, key, title, status, steps, note, visual, rev, at, dismissed) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0) ON CONFLICT (session, key) DO UPDATE SET title = excluded.title, status = excluded.status, steps = excluded.steps, note = excluded.note, visual = excluded.visual, rev = excluded.rev, at = excluded.at, dismissed = 0",
+        session,
+        posted.key,
+        posted.title,
+        status,
+        JSON.stringify(posted.steps ?? before?.steps ?? []),
+        posted.note ?? before?.note ?? null,
+        posted.visual ?? before?.visual ?? null,
+        posted.rev,
+        at,
+      );
+
+      if (before === undefined) {
+        log({ session, call, kind: "track", text: posted.title }, at);
+      }
+
+      return "tracked" satisfies Tracked;
+    },
     dismiss: (id: string, at: number) => {
       const [stored] = sql
         .exec("SELECT session FROM desk_briefs WHERE id = ? AND dismissed = 0", id)
         .toArray();
 
       if (stored === undefined) {
-        return false;
+        const [session, key] = [id.slice(0, id.indexOf("/")), id.slice(id.indexOf("/") + 1)];
+
+        const track = id.includes("/") ? tracked(session, key) : undefined;
+
+        if (track === undefined || track.dismissed === true || track.dismissed === 1) {
+          return false;
+        }
+
+        sql.exec(
+          "UPDATE desk_tracks SET dismissed = 1 WHERE session = ? AND key = ?",
+          session,
+          key,
+        );
+        log({ session, call: key, kind: "dismissed" }, at);
+
+        return true;
       }
 
       sql.exec("UPDATE desk_briefs SET dismissed = 1 WHERE id = ?", id);
@@ -151,7 +265,7 @@ export const openDesk = (sql: SqlStorage) => {
     feedback: (session: string, call: string, verdict: Verdict, note: string, at: number) => {
       log({ session, call, kind: "feedback", verdict, text: note }, at);
     },
-    view: () => ({
+    view: (now: number) => ({
       briefs: sql
         .exec("SELECT * FROM desk_briefs ORDER BY at DESC LIMIT ?", BRIEFS_SHOWN)
         .toArray()
@@ -164,6 +278,25 @@ export const openDesk = (sql: SqlStorage) => {
                   ...brief,
                   dismissed: brief.dismissed === true || brief.dismissed === 1,
                 }) satisfies Brief,
+            ),
+          ),
+        ),
+      tracks: sql
+        .exec(
+          "SELECT session || '/' || key AS id, * FROM desk_tracks WHERE dismissed = 0 AND (status = 'working' OR at > ?) ORDER BY at DESC LIMIT ?",
+          now - TRACK_SHOWN_MS,
+          TRACKS_SHOWN,
+        )
+        .toArray()
+        .flatMap((raw) =>
+          Option.toArray(
+            Option.map(
+              trackOf(raw),
+              ({ rev: _rev, ...track }) =>
+                ({
+                  ...track,
+                  dismissed: track.dismissed === true || track.dismissed === 1,
+                }) satisfies Track,
             ),
           ),
         ),

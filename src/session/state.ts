@@ -1,5 +1,6 @@
 import { Schema } from "effect";
 import { FILE, MAX_FILES } from "../files/media.ts";
+import { VisualRev } from "../protocol/visual.ts";
 
 const Key = Schema.String;
 
@@ -107,7 +108,7 @@ const Option = Schema.Struct({
   detail: Schema.optionalKey(said(LABEL_CHARS)),
 });
 
-export const Question = Schema.Struct({
+export const Asked = Schema.Struct({
   question: said(QUESTION_CHARS),
   why: Schema.optionalKey(said(QUESTION_CHARS)),
   options: Schema.optionalKey(
@@ -123,14 +124,19 @@ export const Question = Schema.Struct({
   ),
 });
 
+export const Question = Schema.Struct({
+  ...Asked.fields,
+  visual: Schema.optionalKey(VisualRev),
+});
+
 export type Question = typeof Question.Type;
 
-const Asked = { call: Key, asked: Question };
+const Asking = { call: Key, asked: Question };
 
 export const State = Schema.Struct({
   keys: Schema.Array(Key),
   phase: Phase,
-  asking: Schema.optionalKey(Schema.Struct(Asked)),
+  asking: Schema.optionalKey(Schema.Struct(Asking)),
 });
 
 export type State = typeof State.Type;
@@ -149,7 +155,7 @@ export const Event = Schema.TaggedUnion({
   drained: { operationId: Key },
   submitted: { operationId: Key },
   turn_ended: { operationId: Key },
-  asked: Asked,
+  asked: Asking,
   answered: { call: Key },
   exec_started: { exec: Schema.String, command: Schema.String },
   exec_settling: { exec: Schema.String },
@@ -194,7 +200,7 @@ export const Command = Schema.TaggedUnion({
   retry_clone: { key: Key },
   submit: { key: Key },
   rerun: { key: Key },
-  ask: Asked,
+  ask: Asking,
   stop: {},
   set_model: { model: Schema.String },
   write: {},
@@ -280,6 +286,7 @@ export const Ui = Schema.TaggedUnion({
     question: Question.fields.question,
     why: Question.fields.why,
     options: Question.fields.options,
+    visual: Question.fields.visual,
     call: Schema.optionalKey(Key),
     ...Shippable,
   },

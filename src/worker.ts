@@ -30,7 +30,7 @@ export { Box } from "./box/object.ts";
 export { WorkspaceProxy, WorkspaceServiceProxy } from "@cloudflare/computer";
 
 const SESSION_PATH =
-  /^\/api\/sessions\/([A-Za-z0-9_-]{1,64})\/(?:ping|live|messages|answer|changes|snapshot|ship|pr|retry|rerun|model|sandbox|interrupt|queue|preview-start|setup|preview-stop\/\d{1,5}|preview-link\/\d{1,5})$/u;
+  /^\/api\/sessions\/([A-Za-z0-9_-]{1,64})\/(?:ping|live|messages|answer|changes|snapshot|ship|pr|retry|rerun|model|sandbox|interrupt|queue|preview-start|setup|preview-stop\/\d{1,5}|preview-link\/\d{1,5}|visuals\/\d{1,12})$/u;
 
 const HOME_BOX_PATH = /^\/api\/boxes\/(box_[A-Za-z0-9_-]{1,56})$/u;
 
