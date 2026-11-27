@@ -1,7 +1,17 @@
-import { useEffect, useRef, useState } from "react";
+import { Option } from "effect";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { Endpoint } from "../protocol/client.ts";
 import { previewLink, startPreview, stopPreview } from "../protocol/client.ts";
 import type { SandboxStatus, Server as ServerSchema } from "../protocol/session.ts";
+import type { AnnotationDraft, PreviewAnnotation, PreviewDevice } from "./annotate.ts";
+import {
+  ANNOTATE_HOST,
+  annotationsMessage,
+  decodeBridgeMessage,
+  draftFromTarget,
+  pageDraft,
+  pinsOf,
+} from "./annotate.ts";
 import { Icon, Spinner } from "./icon.tsx";
 import { Reveal } from "./motion.tsx";
 
@@ -18,6 +28,14 @@ const EXAMPLE = "pnpm dev --host 0.0.0.0 --port 5173";
 
 const servable = (port: string) =>
   Number(port) >= 1024 && Number(port) <= 65_535 && Number(port) !== 8080;
+
+const originOf = (href: string) => {
+  try {
+    return new URL(href).origin;
+  } catch {
+    return undefined;
+  }
+};
 
 type Command = { readonly command: string; readonly port: number };
 
@@ -117,6 +135,280 @@ const StartControls = ({
   );
 };
 
+const AnnotateComposer = ({
+  draft,
+  canSend,
+  sending,
+  onAdd,
+  onSendNow,
+  onCancel,
+}: {
+  draft: AnnotationDraft;
+  canSend: boolean;
+  sending: boolean;
+  onAdd: (note: string) => void;
+  onSendNow: (note: string) => void;
+  onCancel: () => void;
+}) => {
+  const [note, setNote] = useState("");
+
+  const trimmed = note.trim();
+
+  return (
+    <form
+      className="preview-annotate-sheet"
+      aria-label="Add annotation"
+      onSubmit={(event) => {
+        event.preventDefault();
+
+        if (trimmed !== "") {
+          onAdd(trimmed);
+        }
+      }}
+    >
+      <div className="preview-annotate-sheet-head">
+        <div className="preview-annotate-target">
+          <span className="preview-annotate-label mono">{draft.label}</span>
+          <span className="preview-annotate-path mono quiet">{draft.path}</span>
+        </div>
+        <button
+          type="button"
+          className="icon-button pressable"
+          aria-label="Cancel annotation"
+          onClick={onCancel}
+        >
+          <Icon name="x" size={13} />
+        </button>
+      </div>
+      {draft.selector === undefined ? null : (
+        <div className="preview-annotate-selector mono quiet" title={draft.selector}>
+          {draft.selector}
+        </div>
+      )}
+      <textarea
+        aria-label="Annotation feedback"
+        placeholder="What should change here?"
+        rows={2}
+        autoFocus
+        value={note}
+        onChange={(event) => setNote(event.target.value)}
+        onKeyDown={(event) => {
+          if (event.key === "Escape") {
+            event.preventDefault();
+            onCancel();
+          } else if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
+            event.preventDefault();
+
+            if (trimmed !== "") {
+              onAdd(trimmed);
+            }
+          }
+        }}
+      />
+      <div className="preview-annotate-sheet-actions">
+        <button type="button" className="button pressable" onClick={onCancel}>
+          Cancel
+        </button>
+        <button
+          type="submit"
+          className="button pressable"
+          data-primary={!canSend || undefined}
+          disabled={trimmed === "" || sending}
+        >
+          <Icon name="plus" size={12} />
+          <span>Add</span>
+        </button>
+        {canSend ? (
+          <button
+            type="button"
+            className="button pressable"
+            data-primary="true"
+            disabled={trimmed === "" || sending}
+            onClick={() => {
+              if (trimmed !== "") {
+                onSendNow(trimmed);
+              }
+            }}
+          >
+            <Icon name="arrowUp" size={13} />
+            <span>{sending ? "Sending…" : "Send now"}</span>
+          </button>
+        ) : null}
+      </div>
+    </form>
+  );
+};
+
+const AnnotateTray = ({
+  annotations,
+  selectedId,
+  open,
+  sending,
+  canAddToChat,
+  canSend,
+  onToggle,
+  onSelect,
+  onUpdate,
+  onRemove,
+  onClear,
+  onAddToChat,
+  onSend,
+}: {
+  annotations: ReadonlyArray<PreviewAnnotation>;
+  selectedId: string | undefined;
+  open: boolean;
+  sending: boolean;
+  canAddToChat: boolean;
+  canSend: boolean;
+  onToggle: () => void;
+  onSelect: (item: PreviewAnnotation) => void;
+  onUpdate: (id: string, note: string) => void;
+  onRemove: (id: string) => void;
+  onClear: () => void;
+  onAddToChat: () => void;
+  onSend: () => void;
+}) => {
+  const [editing, setEditing] = useState<string | null>(null);
+
+  const [value, setValue] = useState("");
+
+  const startEdit = (item: PreviewAnnotation) => {
+    setEditing(item.id);
+    setValue(item.note);
+  };
+
+  const commitEdit = (id: string) => {
+    const trimmed = value.trim();
+
+    if (trimmed !== "") {
+      onUpdate(id, trimmed);
+    }
+
+    setEditing(null);
+  };
+
+  return (
+    <section className="preview-annotate-tray" aria-label="Collected annotations">
+      <div className="preview-annotate-tray-head">
+        <button
+          type="button"
+          className="preview-annotate-tray-toggle pressable"
+          aria-expanded={open}
+          onClick={onToggle}
+        >
+          <Icon name={open ? "chevronDown" : "chevronUp"} size={13} />
+          <span className="tabular">
+            {annotations.length} {annotations.length === 1 ? "annotation" : "annotations"}
+          </span>
+        </button>
+        <div className="preview-annotate-actions">
+          <button type="button" className="button pressable" onClick={onClear}>
+            Clear
+          </button>
+          {canAddToChat ? (
+            <button
+              type="button"
+              className="button pressable"
+              data-primary={!canSend || undefined}
+              disabled={sending}
+              onClick={onAddToChat}
+            >
+              <Icon name="chat" size={12} />
+              <span>Add to chat</span>
+            </button>
+          ) : null}
+          {canSend ? (
+            <button
+              type="button"
+              className="button pressable"
+              data-primary="true"
+              disabled={sending}
+              onClick={onSend}
+            >
+              <Icon name="arrowUp" size={13} />
+              <span>{sending ? "Sending…" : "Send"}</span>
+            </button>
+          ) : null}
+        </div>
+      </div>
+      {open ? (
+        <ul className="preview-annotate-list">
+          {annotations.map((item, index) => (
+            <li
+              key={item.id}
+              className="preview-annotate-item"
+              data-selected={item.id === selectedId || undefined}
+            >
+              <button
+                type="button"
+                className="preview-annotate-badge tabular pressable"
+                aria-label={`Highlight annotation ${index + 1}`}
+                onClick={() => onSelect(item)}
+              >
+                {index + 1}
+              </button>
+              <div className="preview-annotate-item-body">
+                <button
+                  type="button"
+                  className="preview-annotate-item-meta"
+                  onClick={() => onSelect(item)}
+                >
+                  <span className="preview-annotate-label mono">{item.label}</span>
+                  <span className="preview-annotate-path mono quiet">{item.path}</span>
+                </button>
+                {editing === item.id ? (
+                  <form
+                    className="preview-annotate-edit"
+                    onSubmit={(event) => {
+                      event.preventDefault();
+                      commitEdit(item.id);
+                    }}
+                  >
+                    <input
+                      aria-label="Edit annotation"
+                      value={value}
+                      autoFocus
+                      onChange={(event) => setValue(event.target.value)}
+                      onKeyDown={(event) => {
+                        if (event.key === "Escape") {
+                          setEditing(null);
+                        }
+                      }}
+                    />
+                    <button type="submit" className="button pressable" data-primary="true">
+                      Save
+                    </button>
+                  </form>
+                ) : (
+                  <p className="preview-annotate-note">{item.note}</p>
+                )}
+              </div>
+              <div className="preview-annotate-item-tools">
+                <button
+                  type="button"
+                  className="icon-button pressable"
+                  aria-label="Edit annotation"
+                  onClick={() => startEdit(item)}
+                >
+                  <Icon name="pencil" size={12} />
+                </button>
+                <button
+                  type="button"
+                  className="icon-button pressable"
+                  aria-label="Remove annotation"
+                  onClick={() => onRemove(item.id)}
+                >
+                  <Icon name="x" size={12} />
+                </button>
+              </div>
+            </li>
+          ))}
+        </ul>
+      ) : null}
+    </section>
+  );
+};
+
 type Idle = {
   readonly state: "failed" | "stopped" | "none";
   readonly text: string;
@@ -142,10 +434,18 @@ export const Preview = ({
   endpoint,
   servers,
   onSandboxChange,
+  annotations,
+  onAnnotationsChange,
+  onAddToChat,
+  onSendFeedback,
 }: {
   endpoint: Endpoint;
   servers: ReadonlyArray<Server> | undefined;
   onSandboxChange?: ((status: SandboxStatus) => void) | undefined;
+  annotations?: ReadonlyArray<PreviewAnnotation> | undefined;
+  onAnnotationsChange?: ((next: ReadonlyArray<PreviewAnnotation>) => void) | undefined;
+  onAddToChat?: ((message: string) => void) | undefined;
+  onSendFeedback?: ((message: string) => Promise<void>) | undefined;
 }) => {
   const detectedPort =
     servers?.find((each) => each.state === "serving")?.port ?? servers?.[0]?.port;
@@ -157,7 +457,7 @@ export const Preview = ({
     readonly reload: number;
   }>({ port: undefined, reload: 0 });
 
-  const [device, setDevice] = useState<"desktop" | "phone">("desktop");
+  const [device, setDevice] = useState<PreviewDevice>("desktop");
 
   const [showLogs, setShowLogs] = useState(false);
 
@@ -168,6 +468,41 @@ export const Preview = ({
   const [copied, setCopied] = useState(false);
 
   const [link, setLink] = useState<Link>({ state: "loading" });
+
+  const [annotating, setAnnotating] = useState(false);
+
+  const [bridgeReady, setBridgeReady] = useState(false);
+
+  const [pagePath, setPagePath] = useState("/");
+
+  const [pageViewport, setPageViewport] = useState<{
+    readonly width: number;
+    readonly height: number;
+  }>();
+
+  const [draft, setDraft] = useState<AnnotationDraft | null>(null);
+
+  const [selectedId, setSelectedId] = useState<string>();
+
+  const [trayOpen, setTrayOpen] = useState(true);
+
+  const [sending, setSending] = useState(false);
+
+  const [sentNotice, setSentNotice] = useState(false);
+
+  const [localAnnotations, setLocalAnnotations] = useState<ReadonlyArray<PreviewAnnotation>>([]);
+
+  const frameRef = useRef<HTMLIFrameElement>(null);
+
+  const list = annotations ?? localAnnotations;
+
+  const setList = (next: ReadonlyArray<PreviewAnnotation>) => {
+    if (onAnnotationsChange === undefined) {
+      setLocalAnnotations(next);
+    } else {
+      onAnnotationsChange(next);
+    }
+  };
 
   const activePort = asked.port ?? (detectedPort === undefined ? "5173" : String(detectedPort));
 
@@ -215,8 +550,93 @@ export const Preview = ({
     was.current = state;
   }, [state]);
 
+  const frameOrigin = link.state === "ready" ? originOf(link.url) : undefined;
+
+  const postToFrame = (payload: {
+    readonly source: typeof ANNOTATE_HOST;
+    readonly type: string;
+  }) => {
+    if (frameOrigin === undefined) {
+      return;
+    }
+
+    frameRef.current?.contentWindow?.postMessage(payload, frameOrigin);
+  };
+
+  const pins = useMemo(() => pinsOf(list, activePort, selectedId), [list, activePort, selectedId]);
+
+  useEffect(() => {
+    const onMessage = (event: MessageEvent) => {
+      if (
+        frameOrigin === undefined ||
+        event.origin !== frameOrigin ||
+        event.source !== frameRef.current?.contentWindow
+      ) {
+        return;
+      }
+
+      const decoded = decodeBridgeMessage(event.data);
+
+      if (Option.isNone(decoded)) {
+        return;
+      }
+
+      const message = decoded.value;
+
+      if (message.type === "ready") {
+        setBridgeReady(true);
+        setPagePath(message.path);
+        setPageViewport(message.viewport);
+      } else if (message.type === "picked") {
+        setSentNotice(false);
+        setDraft(draftFromTarget(activePort, device, message.target));
+      } else if (message.type === "pin-click") {
+        setSelectedId(message.id);
+        setTrayOpen(true);
+      } else if (message.type === "escape") {
+        setDraft((current) => {
+          if (current !== null) {
+            return null;
+          }
+
+          setAnnotating(false);
+
+          return null;
+        });
+      }
+    };
+
+    window.addEventListener("message", onMessage);
+
+    return () => window.removeEventListener("message", onMessage);
+  }, [frameOrigin, activePort, device]);
+
+  useEffect(() => {
+    if (!bridgeReady || frameOrigin === undefined) {
+      return;
+    }
+
+    frameRef.current?.contentWindow?.postMessage(
+      { source: ANNOTATE_HOST, type: "set-mode", active: annotating },
+      frameOrigin,
+    );
+  }, [annotating, bridgeReady, frameOrigin]);
+
+  useEffect(() => {
+    if (!bridgeReady || frameOrigin === undefined) {
+      return;
+    }
+
+    frameRef.current?.contentWindow?.postMessage(
+      { source: ANNOTATE_HOST, type: "set-pins", pins },
+      frameOrigin,
+    );
+  }, [pins, bridgeReady, frameOrigin]);
+
   const openPort = (next: string) => {
     setEditedPort(next);
+    setBridgeReady(false);
+    setDraft(null);
     setLink({ state: "loading" });
     setAsked((last) => ({ port: next, reload: last.reload + 1 }));
   };
@@ -271,10 +691,85 @@ export const Preview = ({
     });
   };
 
+  const addDraft = (note: string) => {
+    if (draft === null) {
+      return;
+    }
+
+    const created: PreviewAnnotation = { ...draft, id: crypto.randomUUID(), note };
+
+    setList([...list, created]);
+    setSelectedId(created.id);
+    setDraft(null);
+    setSentNotice(false);
+  };
+
+  const sendItems = async (items: ReadonlyArray<PreviewAnnotation>) => {
+    if (onSendFeedback === undefined || items.length === 0 || sending) {
+      return;
+    }
+
+    setSending(true);
+    setSavedNotice(undefined);
+
+    try {
+      await onSendFeedback(annotationsMessage(items));
+      setList([]);
+      setDraft(null);
+      setSelectedId(undefined);
+      setAnnotating(false);
+      setSentNotice(true);
+    } catch (error) {
+      setSavedNotice(error instanceof Error ? error.message : String(error));
+    } finally {
+      setSending(false);
+    }
+  };
+
+  const sendDraftNow = (note: string) => {
+    if (draft === null) {
+      return;
+    }
+
+    const created: PreviewAnnotation = { ...draft, id: crypto.randomUUID(), note };
+
+    void sendItems([...list, created]);
+  };
+
+  const addToChat = () => {
+    if (onAddToChat === undefined || list.length === 0) {
+      return;
+    }
+
+    onAddToChat(annotationsMessage(list));
+    setList([]);
+    setDraft(null);
+    setSelectedId(undefined);
+    setAnnotating(false);
+  };
+
+  const selectItem = (item: PreviewAnnotation) => {
+    setSelectedId(item.id);
+
+    if (item.selector !== undefined && frameOrigin !== undefined) {
+      frameRef.current?.contentWindow?.postMessage(
+        { source: ANNOTATE_HOST, type: "focus-pin", selector: item.selector },
+        frameOrigin,
+      );
+    }
+  };
+
   const idle = idleOf(link, server, activePort);
 
+  const serving = link.state === "ready" && server?.state === "serving";
+
   return (
-    <div className="changes preview" data-state={link.state} data-device={device}>
+    <div
+      className="changes preview"
+      data-state={link.state}
+      data-device={device}
+      data-annotating={annotating || undefined}
+    >
       <form
         className="preview-bar"
         onSubmit={(event) => {
@@ -300,6 +795,31 @@ export const Preview = ({
             <Icon name="refresh" size={13} />
           </button>
         </div>
+        {serving ? (
+          <button
+            type="button"
+            className="preview-annotate-toggle pressable"
+            aria-label={annotating ? "Stop annotating" : "Annotate preview"}
+            title={annotating ? "Exit annotate mode" : "Annotate elements and feed into chat"}
+            aria-pressed={annotating}
+            onClick={() => {
+              setSentNotice(false);
+              setAnnotating((value) => {
+                if (value) {
+                  setDraft(null);
+                }
+
+                return !value;
+              });
+            }}
+          >
+            <Icon name="pencil" size={13} />
+            <span className="preview-annotate-toggle-label">Annotate</span>
+            {list.length > 0 ? (
+              <span className="preview-annotate-count tabular">{list.length}</span>
+            ) : null}
+          </button>
+        ) : null}
         <button
           type="button"
           className="icon-button pressable"
@@ -380,6 +900,12 @@ export const Preview = ({
         ) : null}
       </form>
       {savedNotice === undefined ? null : <div className="preview-notice quiet">{savedNotice}</div>}
+      {sentNotice ? (
+        <div className="preview-notice preview-notice-done" role="status">
+          <Icon name="check" size={13} />
+          <span>Sent preview feedback to thread.</span>
+        </div>
+      ) : null}
       {servers !== undefined && servers.length > 0 ? (
         <div className="preview-ports">
           {servers.map((each) => (
@@ -396,6 +922,33 @@ export const Preview = ({
               <span className="tabular">:{each.port}</span>
             </button>
           ))}
+        </div>
+      ) : null}
+      {annotating && serving && draft === null ? (
+        <div className="preview-annotate-bar" role="status">
+          <span className="preview-annotate-hint">
+            {bridgeReady ? "Tap or click an element to annotate" : "Add a note on this page"}
+          </span>
+          <span className="preview-annotate-path mono quiet">{pagePath}</span>
+          <div className="preview-annotate-bar-actions">
+            <button
+              type="button"
+              className="button pressable"
+              onClick={() => setDraft(pageDraft(activePort, device, pagePath, pageViewport))}
+            >
+              Page note
+            </button>
+            <button
+              type="button"
+              className="button pressable"
+              onClick={() => {
+                setAnnotating(false);
+                setDraft(null);
+              }}
+            >
+              Done
+            </button>
+          </div>
         </div>
       ) : null}
       {showLogs && server !== undefined ? (
@@ -427,16 +980,65 @@ export const Preview = ({
           {idle.tail.length === 0 ? null : <pre>{idle.tail.join("\n")}</pre>}
         </div>
       )}
-      {link.state === "ready" && server?.state === "serving" ? (
+      {serving ? (
         <div className="preview-stage">
           <iframe
+            ref={frameRef}
             key={link.url}
             className="preview-frame"
             src={link.url}
             sandbox={SANDBOX}
             title="Preview"
+            onLoad={() => {
+              postToFrame({ source: ANNOTATE_HOST, type: "ping" });
+
+              if (frameOrigin !== undefined) {
+                frameRef.current?.contentWindow?.postMessage(
+                  { source: ANNOTATE_HOST, type: "set-mode", active: annotating },
+                  frameOrigin,
+                );
+              }
+            }}
           />
         </div>
+      ) : null}
+      {draft === null ? null : (
+        <AnnotateComposer
+          draft={draft}
+          canSend={onSendFeedback !== undefined}
+          sending={sending}
+          onAdd={addDraft}
+          onSendNow={sendDraftNow}
+          onCancel={() => setDraft(null)}
+        />
+      )}
+      {list.length > 0 && draft === null ? (
+        <AnnotateTray
+          annotations={list}
+          selectedId={selectedId}
+          open={trayOpen}
+          sending={sending}
+          canAddToChat={onAddToChat !== undefined}
+          canSend={onSendFeedback !== undefined}
+          onToggle={() => setTrayOpen((value) => !value)}
+          onSelect={selectItem}
+          onUpdate={(id, note) =>
+            setList(list.map((each) => (each.id === id ? { ...each, note } : each)))
+          }
+          onRemove={(id) => {
+            setList(list.filter((each) => each.id !== id));
+
+            if (selectedId === id) {
+              setSelectedId(undefined);
+            }
+          }}
+          onClear={() => {
+            setList([]);
+            setSelectedId(undefined);
+          }}
+          onAddToChat={addToChat}
+          onSend={() => void sendItems(list)}
+        />
       ) : null}
     </div>
   );

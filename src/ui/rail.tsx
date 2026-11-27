@@ -200,6 +200,7 @@ export const Rail = ({
   panel,
   onPanel,
   diffFiles,
+  previewNotes = 0,
   serving,
   pr,
   shipping,
@@ -215,6 +216,7 @@ export const Rail = ({
   panel: Panel | undefined;
   onPanel: (panel: Panel) => void;
   diffFiles: number;
+  previewNotes?: number | undefined;
   serving: boolean;
   pr: PrStatus | undefined;
   shipping: boolean;
@@ -300,12 +302,20 @@ export const Rail = ({
           type="button"
           className="rail-button pressable"
           aria-label="Preview"
-          title="Preview"
+          title={
+            previewNotes > 0
+              ? `Preview (${previewNotes} ${previewNotes === 1 ? "annotation" : "annotations"})`
+              : "Preview"
+          }
           aria-pressed={panel === "preview"}
           onClick={() => onPanel("preview")}
         >
           <Icon name="globe" size={18} />
-          {serving ? <span className="rail-dot preview-live-dot" aria-hidden="true" /> : null}
+          {previewNotes > 0 ? (
+            <span className="rail-count tabular">{previewNotes}</span>
+          ) : serving ? (
+            <span className="rail-dot preview-live-dot" aria-hidden="true" />
+          ) : null}
         </button>
         <Status
           row={row}
