@@ -12,6 +12,7 @@ import { providers, reasonOf, refusedKey, testCall, viaCloudWhenTurnedAway } fro
 import { afterRenew, ChatGptFailed, loginOf, poll, REACH_TIMEOUT_MS, renew } from "./chatgpt.ts";
 import type { ChatGptLogin, Fetch } from "./chatgpt.ts";
 import { Egress } from "./egress.ts";
+import { waitForContainer } from "./readiness.ts";
 import { Effort, effortFor, Login, modelNamed, offered, OFFER } from "./contract.ts";
 import type { ModelChoice, ModelsStatus } from "./contract.ts";
 
@@ -406,23 +407,16 @@ describe("models", () => {
   });
 });
 
-const egressWith = (state: DurableObjectState, fetch: Fetcher["fetch"]) => {
-  class TestEgress extends Egress {
-    protected override openContainer() {
-      return {
-        running: true,
-        images: {},
-        start: () => {
-          throw new Error("The fixture port is already running.");
-        },
-        getTcpPort: () => ({ fetch }),
-        setInactivityTimeout: () => Promise.resolve(),
-      };
-    }
-  }
-
-  return new TestEgress(state, env);
-};
+const egressWith = (state: DurableObjectState, fetch: Fetcher["fetch"]) =>
+  new Egress(state, env, {
+    running: true,
+    images: {},
+    start: () => {
+      throw new Error("The fixture port is already running.");
+    },
+    getTcpPort: () => ({ fetch }),
+    setInactivityTimeout: () => Promise.resolve(),
+  });
 
 const egressId = (name: string) => {
   if (env.Egress === undefined) {
@@ -553,4 +547,15 @@ describe("Egress readiness", () => {
       }
     });
   });
+});
+
+it("does not retry a non-Error probe rejection under Claude's policy", async () => {
+  const refused = Promise.withResolvers<Response>();
+  const failure = { reason: "port unavailable" };
+  const port = { fetch: () => refused.promise };
+
+  const pending = waitForContainer(port, "http://claude/health", 30_000);
+
+  refused.reject(failure);
+  await expect(pending).rejects.toBe(failure);
 });

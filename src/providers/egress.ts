@@ -72,20 +72,25 @@ const server = http.createServer(async (req, res) => {
 server.listen(${PORT}, "0.0.0.0");
 `;
 
+type EgressContainer = Pick<Container, "running" | "images" | "start" | "setInactivityTimeout"> & {
+  getTcpPort: (port: number) => Pick<Fetcher, "fetch">;
+};
+
 export class Egress extends DurableObject<Env> {
   #starting: Promise<void> | undefined;
 
-  protected openContainer() {
-    const container:
-      | (Pick<Container, "running" | "images" | "start" | "setInactivityTimeout"> & {
-          getTcpPort: (port: number) => Pick<Fetcher, "fetch">;
-        })
-      | undefined = this.ctx.container;
+  readonly #container: EgressContainer | undefined;
 
-    return container;
+  constructor(
+    ctx: DurableObjectState,
+    env: Env,
+    container: EgressContainer | undefined = ctx.container,
+  ) {
+    super(ctx, env);
+    this.#container = container;
   }
 
-  async #ensure(container: NonNullable<ReturnType<Egress["openContainer"]>>) {
+  async #ensure(container: EgressContainer) {
     if (this.#starting !== undefined) {
       await this.#starting;
 
@@ -114,6 +119,7 @@ export class Egress extends DurableObject<Env> {
           container.getTcpPort(PORT),
           "http://egress/health",
           START_TIMEOUT_MS,
+          { retryNonErrors: true },
         ))
       ) {
         throw new Error("Egress container did not become ready in time.");
@@ -127,7 +133,7 @@ export class Egress extends DurableObject<Env> {
   }
 
   async chatgpt(headers: Record<string, string>, body: ArrayBuffer) {
-    const container = this.openContainer();
+    const container = this.#container;
 
     if (container === undefined) {
       throw new Error("This deploy has no egress container.");

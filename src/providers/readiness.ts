@@ -1,6 +1,11 @@
 const RETRY_MS = 250;
 
-const probe = async (port: Pick<Fetcher, "fetch">, url: string, remaining: number) => {
+const probe = async (
+  port: Pick<Fetcher, "fetch">,
+  url: string,
+  remaining: number,
+  retryNonErrors: boolean,
+) => {
   const controller = new AbortController();
   const { promise: expired, resolve } = Promise.withResolvers<undefined>();
 
@@ -11,7 +16,11 @@ const probe = async (port: Pick<Fetcher, "fetch">, url: string, remaining: numbe
 
   try {
     return await Promise.race([port.fetch(url, { signal: controller.signal }), expired]);
-  } catch {
+  } catch (error) {
+    if (!retryNonErrors && !(error instanceof Error)) {
+      throw error;
+    }
+
     return undefined;
   } finally {
     clearTimeout(timer);
@@ -22,12 +31,13 @@ export const waitForContainer = async (
   port: Pick<Fetcher, "fetch">,
   url: string,
   timeoutMs: number,
+  { retryNonErrors = false } = {},
 ) => {
   const deadline = Date.now() + timeoutMs;
   let remaining = deadline - Date.now();
 
   while (remaining > 0) {
-    const answer = await probe(port, url, remaining);
+    const answer = await probe(port, url, remaining, retryNonErrors);
 
     remaining = deadline - Date.now();
 
