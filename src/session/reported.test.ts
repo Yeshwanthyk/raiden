@@ -642,60 +642,52 @@ const fanOut = fc.array(
 const byName = (a: string, b: string) => a.localeCompare(b);
 
 describe("a fan-out", () => {
-  it(
-    "brings the parent one report from every child, whatever order they finish in",
-    { timeout: 30_000 },
-    async () => {
-      let run = 0;
+  const cases = fc
+    .sample(fanOut, { numRuns: 8, seed: 1 })
+    .map((children, run) => ({ children, run }));
 
-      await fc.assert(
-        fc.asyncProperty(fanOut, async (children) => {
-          run += 1;
+  it.each(cases)(
+    "brings the parent one report per child in finish order case $run",
+    async ({ children, run }) => {
+      const parent = `fan-${run}-parent`;
 
-          const parent = `fan-${run}-parent`;
+      const names = children.map((_, index) => `fan-${run}-child-${index}`);
 
-          const names = children.map((_, index) => `fan-${run}-child-${index}`);
+      await seed(parent, null);
 
-          await seed(parent, null);
+      for (const [index, name] of names.entries()) {
+        await seed(name, parent);
+        await send(
+          name,
+          "1",
+          `hold ${name}\n${ENDINGS[children[index]?.ending ?? "ended"].script(index)}`,
+        );
+        await working(name, 1);
+      }
 
-          for (const [index, name] of names.entries()) {
-            await seed(name, parent);
-            await send(
-              name,
-              "1",
-              `hold ${name}\n${ENDINGS[children[index]?.ending ?? "ended"].script(index)}`,
-            );
-            await working(name, 1);
-          }
+      const order = names
+        .map((name, index) => ({ name, at: children[index]?.at ?? 0, index }))
+        .toSorted((a, b) => a.at - b.at || a.index - b.index);
 
-          const order = names
-            .map((name, index) => ({ name, at: children[index]?.at ?? 0, index }))
-            .toSorted((a, b) => a.at - b.at || a.index - b.index);
+      for (const { name, index } of order) {
+        await release(name);
 
-          for (const { name, index } of order) {
-            await release(name);
+        if (children[index]?.evicted === true) {
+          await evictDurableObject(env.Session.getByName(name));
+        }
+      }
 
-            if (children[index]?.evicted === true) {
-              await evictDurableObject(env.Session.getByName(name));
-            }
-          }
+      const reports = await told(parent, names.length);
 
-          const reports = await told(parent, names.length);
-
-          expect(
-            reports.map(({ child, state }) => `${child} ${state}`).toSorted(byName),
-          ).toStrictEqual(
-            names
-              .map((name, index) => `${name} ${ENDINGS[children[index]?.ending ?? "ended"].state}`)
-              .toSorted(byName),
-          );
-
-          for (const name of names) {
-            await quiet(name);
-          }
-        }),
-        { numRuns: 8, seed: 1 },
+      expect(reports.map(({ child, state }) => `${child} ${state}`).toSorted(byName)).toStrictEqual(
+        names
+          .map((name, index) => `${name} ${ENDINGS[children[index]?.ending ?? "ended"].state}`)
+          .toSorted(byName),
       );
+
+      for (const name of names) {
+        await quiet(name);
+      }
     },
   );
 });

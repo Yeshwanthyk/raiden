@@ -1,6 +1,6 @@
 import { createCloudflarePhotonImages } from "@earendil-works/pi-durable/images/cloudflare";
 import fc from "fast-check";
-import { describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it } from "vitest";
 import { limitsFor, userInput } from "./fit.ts";
 import { IMAGE_BUDGET, MAX_IMAGES, MAX_TEXT_CHARS, ROW_BYTES } from "./media.ts";
 
@@ -108,8 +108,8 @@ const processor = createCloudflarePhotonImages();
 
 const WORST_TEXT = "\u0000".repeat(MAX_TEXT_CHARS);
 
-const fits = async (drawn: ReadonlyArray<Picture>) => {
-  const originals = await Promise.all(
+const originalsFor = (drawn: ReadonlyArray<Picture>) =>
+  Promise.all(
     drawn.map(async (each, index) => ({
       tile: {
         kind: "image",
@@ -121,6 +121,7 @@ const fits = async (drawn: ReadonlyArray<Picture>) => {
     })),
   );
 
+const fits = async (originals: Awaited<ReturnType<typeof originalsFor>>) => {
   const input = await userInput(WORST_TEXT, originals, processor);
 
   const images = input.flatMap((part) => (part.type === "image" ? [part.data.length] : []));
@@ -130,7 +131,7 @@ const fits = async (drawn: ReadonlyArray<Picture>) => {
   ).length;
 
   expect(images.reduce((total, size) => total + size, 0)).toBeLessThanOrEqual(IMAGE_BUDGET);
-  expect(images).toHaveLength(drawn.length);
+  expect(images).toHaveLength(originals.length);
   expect(row).toBeLessThan(ROW_BYTES);
 };
 
@@ -142,12 +143,24 @@ describe("a message's images", () => {
   });
 
   it("stays under the Durable Object row limit after base64", async () => {
-    await fc.assert(fc.asyncProperty(pictures, fits), { numRuns: 3 });
+    await fc.assert(
+      fc.asyncProperty(pictures, async (drawn) => fits(await originalsFor(drawn))),
+      { numRuns: 3 },
+    );
   });
 
-  it("fits one image six times over its byte limit", { timeout: 30_000 }, async () => {
-    const limit = limitsFor(1).maxBytes;
+  describe("one image six times over its byte limit", () => {
+    let originals: Awaited<ReturnType<typeof originalsFor>>;
 
-    await fits([{ width: 3000, height: Math.ceil((limit * 6) / 3 / 3000), seed: 7 }]);
+    beforeAll(async () => {
+      const limit = limitsFor(1).maxBytes;
+      originals = await originalsFor([
+        { width: 3000, height: Math.ceil((limit * 6) / 3 / 3000), seed: 7 },
+      ]);
+    });
+
+    it("fits within the row budget", async () => {
+      await fits(originals);
+    });
   });
 });
