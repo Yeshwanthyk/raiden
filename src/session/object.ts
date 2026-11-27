@@ -44,6 +44,7 @@ import {
   BOX_EVENTS,
   CHILD_REPORT,
   fromOwner,
+  HistoryQuery,
   PARENT_TAG,
   queuedAmong,
   saidIn,
@@ -3416,6 +3417,38 @@ export class Session extends DurableObject<Env> {
     }, BACKGROUND_CONTEXT);
   }
 
+  async #history(url: URL) {
+    const query = Schema.decodeUnknownOption(HistoryQuery)(Object.fromEntries(url.searchParams));
+
+    if (Option.isNone(query)) {
+      return refuse("Invalid history page.", 400);
+    }
+
+    const { limit, ...bounds } = query.value;
+
+    if (
+      bounds.minEntryId !== undefined &&
+      bounds.maxEntryId !== undefined &&
+      bounds.minEntryId > bounds.maxEntryId
+    ) {
+      return Response.json({ items: [] });
+    }
+
+    const conversation = await this.#harness.conversation(ROOT_SESSION);
+
+    const { items, next } = await conversation.entries(
+      bounds,
+      limit,
+      undefined,
+      BACKGROUND_CONTEXT,
+    );
+
+    return Response.json({
+      items: items.map(({ id, kind, model }) => ({ id, kind, model })),
+      next,
+    });
+  }
+
   async #snapshot() {
     const model =
       this.#model ??
@@ -3519,6 +3552,10 @@ export class Session extends DurableObject<Env> {
 
     if (url.pathname.endsWith("/live")) {
       return this.#live(request);
+    }
+
+    if (url.pathname.endsWith("/history") && request.method === "GET") {
+      return this.#history(url);
     }
 
     if (url.pathname.endsWith("/answer") && post) {

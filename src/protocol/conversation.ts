@@ -1,5 +1,13 @@
 import { Option, Predicate, Schema } from "effect";
-import type { ConversationWatch, EntryRecord, InboxItem } from "@earendil-works/pi-durable";
+import { ROOT_CONVERSATION_ID } from "@earendil-works/pi-durable";
+import type {
+  ConversationView,
+  EntryId,
+  EntryRecord,
+  InboxItem,
+  JsonObject,
+  TranscriptView,
+} from "@earendil-works/pi-durable";
 import { readFiles } from "../files/media.ts";
 import type { Tile } from "../files/media.ts";
 import type { View } from "./session.ts";
@@ -40,6 +48,68 @@ const Entry = Schema.Struct({
   kind: Schema.String,
   model: Schema.optional(Schema.Array(Message)),
 });
+
+const EntryNumber = Schema.declare(
+  (value: unknown): value is EntryId =>
+    Predicate.isNumber(value) && Number.isSafeInteger(value) && value > 0,
+);
+
+const HistoryEntry = Schema.Struct({
+  id: EntryNumber,
+  kind: Schema.String,
+  model: Schema.optional(Schema.MutableJson),
+});
+
+const HistoryOrder = Schema.Literals(["ascending", "descending"]);
+
+const EntryParameter = Schema.NumberFromString.pipe(Schema.decodeTo(EntryNumber));
+
+export const HistoryQuery = Schema.Struct({
+  minEntryId: Schema.optionalKey(EntryParameter),
+  maxEntryId: Schema.optionalKey(EntryParameter),
+  order: HistoryOrder,
+  limit: Schema.NumberFromString.check(
+    Schema.isInt(),
+    Schema.isBetween({ minimum: 1, maximum: 50 }),
+  ),
+});
+
+export const HistoryPage = Schema.Struct({
+  items: Schema.Array(HistoryEntry),
+  next: Schema.optionalKey(Schema.Record(Schema.String, Schema.MutableJson)),
+});
+
+const Window = Schema.Struct({
+  entries: Schema.Array(HistoryEntry),
+  before: Schema.optionalKey(EntryNumber),
+  docs: Schema.Record(Schema.String, Schema.Record(Schema.String, Schema.MutableJson)),
+});
+
+const windowOf = Schema.decodeUnknownOption(Window);
+
+export const historyEntryOf = ({ id, kind, model }: typeof HistoryEntry.Type) =>
+  ({ id, kind, conversationId: ROOT_CONVERSATION_ID, data: model ?? null }) satisfies EntryRecord;
+
+export const historyWindow = (view: View) =>
+  Option.map(windowOf(view), ({ entries, before, docs }) => {
+    const window = {
+      conversation: { id: ROOT_CONVERSATION_ID },
+      entries: entries.map(historyEntryOf),
+      docs,
+    } satisfies ConversationView;
+
+    return before === undefined ? window : { ...window, before };
+  });
+
+export const historyTranscript = ({ items, docs }: TranscriptView) =>
+  transcript({
+    docs,
+    entries: items.flatMap((item) =>
+      item.kind === "entry"
+        ? [{ id: item.entry.id, kind: item.entry.kind, model: item.entry.data ?? [] }]
+        : [],
+    ),
+  });
 
 const Live = Schema.Struct({
   run: Schema.optional(Schema.MutableJson),
@@ -412,7 +482,9 @@ const queueOf = (inbox: typeof Inbox.Type | undefined) => {
 export const queuedAmong = (items: ReadonlyArray<InboxItem>) =>
   Option.match(inboxOf({ items }), { onNone: () => [], onSome: queueOf });
 
-export const transcript = (view: View | ConversationWatch["value"]) =>
+export const transcript = (
+  view: View | ConversationView | { entries: ReadonlyArray<JsonObject>; docs: JsonObject },
+) =>
   Option.map(conversationOf(view), (conversation) => {
     const live = conversation.docs["pi.live"];
 
