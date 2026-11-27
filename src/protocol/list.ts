@@ -191,6 +191,29 @@ export const spentLabel = ({ dollars, estimated }: Spend) => {
   return estimated ? `~${amount}` : amount;
 };
 
+const TOKEN_UNITS = [
+  [1e12, "T"],
+  [1e9, "B"],
+  [1e6, "M"],
+  [1e3, "K"],
+] as const;
+
+export const tokensLabel = (tokens: number) => {
+  if (tokens < 100) {
+    return Math.round(tokens).toString();
+  }
+
+  for (const [size, unit] of TOKEN_UNITS) {
+    if (tokens >= size * 0.9995 || (unit === "K" && tokens >= 100)) {
+      const rounded = Math.round((tokens / size) * 10) / 10;
+
+      return `${Number.isInteger(rounded) ? rounded.toFixed(0) : rounded.toFixed(1)}${unit}`;
+    }
+  }
+
+  return Math.round(tokens).toString();
+};
+
 const topicOf = (text: string) =>
   firstLine(text)
     .replace(/^\s*(?:#+|>|[*-]|\d+[.)])\s+/u, "")

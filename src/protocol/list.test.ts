@@ -12,6 +12,7 @@ import {
   crewOf,
   crewSpend,
   spentLabel,
+  tokensLabel,
   foldBoxes,
   groups,
   openCrewOf,
@@ -397,5 +398,20 @@ describe("crew spend", () => {
     [42.6, true, "~$43"],
   ])("formats %s with estimated %s as %s", (dollars, estimated, label) => {
     expect(spentLabel({ dollars, estimated, tokens: 0 })).toBe(label);
+  });
+
+  it.each([
+    [0, "0"],
+    [42, "42"],
+    [700, "0.7K"],
+    [999, "1K"],
+    [48_200, "48.2K"],
+    [420_000, "420K"],
+    [999_500, "1M"],
+    [15_254_436, "15.3M"],
+    [1_200_000_000, "1.2B"],
+    [1_500_000_000_000, "1.5T"],
+  ])("formats %s tokens as %s", (tokens, label) => {
+    expect(tokensLabel(tokens)).toBe(label);
   });
 });
