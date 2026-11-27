@@ -127,6 +127,13 @@ export const ModelMenu = ({
 
   const menuRef = useRef<HTMLDivElement>(null);
 
+  const trigger = useRef<HTMLButtonElement>(null);
+
+  const dismiss = () => {
+    setOpen(false);
+    trigger.current?.focus();
+  };
+
   const [room, setRoom] = useState<number>();
 
   useLayoutEffect(() => {
@@ -152,6 +159,7 @@ export const ModelMenu = ({
     const picked = list?.querySelector<HTMLElement>(".model-option[aria-checked=true]");
 
     if (open && list !== null && picked !== undefined && picked !== null) {
+      picked.focus({ preventScroll: true });
       list.scrollTop = picked.offsetTop - (list.clientHeight - picked.offsetHeight) / 2;
     }
   }, [open, room]);
@@ -164,6 +172,7 @@ export const ModelMenu = ({
         type="button"
         className="model-chip pressable"
         aria-label={label ? `${label}: ${caption}` : undefined}
+        ref={trigger}
         aria-haspopup="menu"
         aria-expanded={open}
         aria-busy={saving}
@@ -188,6 +197,34 @@ export const ModelMenu = ({
         <div
           className="model-menu"
           role="menu"
+          aria-label={label ?? "Model"}
+          onKeyDown={(event) => {
+            if (event.key === "Escape") {
+              dismiss();
+
+              return;
+            }
+
+            const items = [
+              ...event.currentTarget.querySelectorAll<HTMLElement>("button:enabled, a[href]"),
+            ];
+
+            const index = event.target instanceof HTMLElement ? items.indexOf(event.target) : -1;
+
+            const next = new Map([
+              ["Home", 0],
+              ["End", items.length - 1],
+              ["ArrowDown", index + 1],
+              ["ArrowUp", index - 1],
+            ]).get(event.key);
+
+            if (next === undefined) {
+              return;
+            }
+
+            event.preventDefault();
+            items.at((next + items.length) % items.length)?.focus();
+          }}
           data-below={(below && room === undefined) || undefined}
           ref={menuRef}
           style={room === undefined ? undefined : { maxHeight: `min(60dvh, ${room}px)` }}
@@ -200,7 +237,7 @@ export const ModelMenu = ({
               className="model-option"
               aria-checked={inherit.selected}
               onClick={() => {
-                setOpen(false);
+                dismiss();
                 inherit.choose();
               }}
             >
@@ -229,7 +266,7 @@ export const ModelMenu = ({
                       aria-checked={current === name}
                       disabled={locked}
                       onClick={() => {
-                        setOpen(false);
+                        dismiss();
 
                         if (current !== name) {
                           onChoose({
