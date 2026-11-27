@@ -2,7 +2,7 @@ import { Link, useNavigate } from "@tanstack/react-router";
 import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import type { Origin } from "../protocol/client.ts";
 import { answerAsk, deskView, dismissBrief, sendFeedback, submit } from "../protocol/client.ts";
-import { askKey, asksOf, audit, freshBriefs, progressOf, queueOf } from "../protocol/desk.ts";
+import { askKey, asksOf, audit, progressOf, queueOf } from "../protocol/desk.ts";
 import type {
   Ask,
   Brief,
@@ -17,7 +17,7 @@ import type { Row } from "../protocol/home.ts";
 import { captainsOf, crewOf, displayName } from "../protocol/list.ts";
 import type { Rows } from "../protocol/list.ts";
 import { Icon, Spinner } from "./icon.tsx";
-import { ago, markOf, SidebarButton, StatusMark, useNow } from "./layout.tsx";
+import { ago, markOf, SidebarButton, ViewSwitch, StatusMark, useNow } from "./layout.tsx";
 import { Markdown } from "./markdown.tsx";
 import { PAGE, useSessions } from "./sessions.tsx";
 import { Visual } from "./visual.tsx";
@@ -58,6 +58,16 @@ const useDeskView = (seq: number) => {
 
   const [error, setError] = useState<string>();
 
+  const [revision, setRevision] = useState(0);
+
+  const reviewed = (id: string) => {
+    setView((current) => ({
+      ...current,
+      briefs: current.briefs.filter((brief) => brief.id !== id),
+    }));
+    setRevision((value) => value + 1);
+  };
+
   useEffect(() => {
     let current = true;
 
@@ -81,9 +91,9 @@ const useDeskView = (seq: number) => {
     return () => {
       current = false;
     };
-  }, [seq]);
+  }, [seq, revision]);
 
-  return { view, error };
+  return { view, error, reviewed };
 };
 
 const nameOf = (rows: Rows, session: string) => {
@@ -94,14 +104,16 @@ const nameOf = (rows: Rows, session: string) => {
 
 type Moved = { readonly key: string; readonly error: string; readonly text: string };
 
-type Tab = "desk" | "audit";
+const TABS = { desk: "Briefs", activity: "Activity", audit: "Audit" } as const;
+
+type Tab = keyof typeof TABS;
 
 export const Desk = () => {
   const sessions = useSessions();
 
   const now = useNow();
 
-  const { view, error } = useDeskView(sessions.desk);
+  const { view, error, reviewed } = useDeskView(sessions.desk);
 
   const [tab, setTab] = useState<Tab>("desk");
 
@@ -129,17 +141,16 @@ export const Desk = () => {
           <h1>Desk</h1>
         </div>
         <div className="segmented desk-tabs" role="tablist" aria-label="Desk view">
-          {(["desk", "audit"] as const).map((each) => (
+          {(["desk", "activity", "audit"] as const).map((each) => (
             <button
               key={each}
               type="button"
               role="tab"
-              aria-checked={tab === each}
               aria-selected={tab === each}
               className="segmented-option pressable"
               onClick={() => setTab(each)}
             >
-              {each === "desk" ? "Desk" : "Audit"}
+              {TABS[each]}
             </button>
           ))}
         </div>
@@ -151,44 +162,24 @@ export const Desk = () => {
             <span>{error}</span>
           </div>
         )}
-        {tab === "desk" ? (
-          <DeskBoard rows={sessions.rows} view={view} visit={visit} now={now} />
-        ) : (
+        {tab === "audit" ? (
           <AuditBoard rows={sessions.rows} events={view.events} now={now} />
+        ) : (
+          <DeskBoard
+            activity={tab === "activity"}
+            loading={view === EMPTY_VIEW && error === undefined}
+            onReviewed={reviewed}
+            rows={sessions.rows}
+            view={view}
+            visit={visit}
+            now={now}
+          />
         )}
       </main>
+      <footer className="desk-mobile-foot mobile-only">
+        <ViewSwitch asking={asksOf(sessions.rows).length} />
+      </footer>
     </div>
-  );
-};
-
-const Away = ({
-  asks,
-  briefs,
-  events,
-  visit,
-}: {
-  asks: number;
-  briefs: ReadonlyArray<Brief>;
-  events: ReadonlyArray<DeskEvent>;
-  visit: number;
-}) => {
-  const landed = briefs.filter((brief) => brief.at > visit).length;
-
-  const byCaptain = events.filter(
-    (event) => event.kind === "answered" && event.by === "captain" && event.at > visit,
-  ).length;
-
-  const parts = [
-    asks > 0 ? `${asks} ${asks === 1 ? "ask waits" : "asks wait"} on you` : "nothing waits on you",
-    landed > 0 ? `${landed} new ${landed === 1 ? "brief" : "briefs"}` : undefined,
-    byCaptain > 0 ? `${byCaptain} answered by a Captain` : undefined,
-  ].filter((part) => part !== undefined);
-
-  return (
-    <p className="desk-away">
-      <span className="desk-away-label">{visit === 0 ? "Today" : "While you were away"}</span>
-      <span>{parts.join(" · ")}</span>
-    </p>
   );
 };
 
@@ -280,12 +271,11 @@ const CaptainStrip = ({
         </button>
       )}
       {idle.length === 0 ? null : (
-        <details className="fold-group desk-idle">
-          <summary className="fold-toggle">
-            <Icon name="chevronRight" size={12} className="fold-chevron" />
-            <span className="fold-name">Idle Captains</span>
-            <span className="fold-count">{idle.length}</span>
-          </summary>
+        <section className="desk-section desk-idle">
+          <div className="desk-section-head">
+            <h2>Idle captains</h2>
+            <span className="desk-hint">{idle.length}</span>
+          </div>
           <div className="desk-idle-list">
             {idle.map(({ captain, crew }) => (
               <Link
@@ -299,7 +289,7 @@ const CaptainStrip = ({
               </Link>
             ))}
           </div>
-        </details>
+        </section>
       )}
     </div>
   );
@@ -331,11 +321,17 @@ const useQueue = (rows: Rows) => {
 };
 
 const DeskBoard = ({
+  activity,
+  loading,
+  onReviewed,
   rows,
   view,
   visit,
   now,
 }: {
+  activity: boolean;
+  loading: boolean;
+  onReviewed: (id: string) => void;
   rows: Rows;
   view: DeskView;
   visit: number;
@@ -343,68 +339,94 @@ const DeskBoard = ({
 }) => {
   const { asks, queue, defer, done } = useQueue(rows);
 
-  const briefs = freshBriefs(view.briefs);
+  const [reviewedOne, setReviewedOne] = useState(false);
+
+  const { briefs } = view;
+  const [brief] = briefs;
 
   const progress = progressOf(view.tracks, rows);
 
+  if (activity) {
+    return (
+      <div className="desk-board">
+        {progress.length > 0 ? (
+          <section className="desk-section">
+            <div className="desk-section-head">
+              <h2>Work status</h2>
+              <span className="desk-hint">{progress.length}</span>
+            </div>
+            <div className="desk-list">
+              {progress.map((each) => (
+                <ProgressRow key={progressKey(each)} progress={each} rows={rows} now={now} />
+              ))}
+            </div>
+          </section>
+        ) : (
+          <p className="desk-empty">No work in progress.</p>
+        )}
+        <CaptainStrip rows={rows} asks={asks} now={now} />
+      </div>
+    );
+  }
+
   return (
     <div className="desk-board">
-      <Away asks={queue.length} briefs={briefs} events={view.events} visit={visit} />
-      <CaptainStrip rows={rows} asks={asks} now={now} />
-      <section className="desk-section" aria-label="Only you can decide">
-        <div className="desk-section-head">
-          <h2>Only you can decide</h2>
-          {queue.length > 0 ? <span className="desk-count">{queue.length}</span> : null}
-          <span className="desk-keys desktop-only">
-            <kbd>1</kbd>–<kbd>4</kbd> pick · <kbd>r</kbd> reply · <kbd>l</kbd> later · <kbd>o</kbd>{" "}
-            open
-          </span>
-        </div>
-        {queue.length === 0 ? (
-          <div className="desk-clear">
-            <Icon name="check" size={16} />
-            <span>Your crew has nothing to ask you.</span>
+      {(brief !== undefined || loading || reviewedOne || queue.length === 0) && (
+        <section className="desk-section brief-review" aria-label="Briefs">
+          {brief !== undefined && (
+            <div className="desk-section-head">
+              <h2>Briefs to review</h2>
+              <span className="desk-hint">{briefs.length} left</span>
+            </div>
+          )}
+          {brief === undefined ? (
+            <p
+              className="desk-empty"
+              data-reserved={reviewedOne || loading || undefined}
+              role="status"
+            >
+              {loading ? "Loading briefs…" : "No briefs to review."}
+            </p>
+          ) : (
+            <div className="brief-stack" data-depth={Math.min(PEEK, briefs.length - 1)}>
+              {briefs.slice(0, PEEK + 1).map((item, depth) => (
+                <div
+                  className="brief-sheet"
+                  key={item.id}
+                  data-depth={depth}
+                  aria-hidden={depth > 0 || undefined}
+                >
+                  {depth === 0 ? (
+                    <BriefCard
+                      brief={item}
+                      rows={rows}
+                      fresh={item.at > visit}
+                      now={now}
+                      onReviewed={(id) => {
+                        setReviewedOne(true);
+                        onReviewed(id);
+                      }}
+                    />
+                  ) : null}
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+      )}
+      {queue.length > 0 && (
+        <section className="desk-section" aria-label="Questions to answer">
+          <div className="desk-section-head">
+            <h2>Questions to answer</h2>
+            {queue.length > 0 ? <span className="desk-count">{queue.length}</span> : null}
+            <span className="desk-keys desktop-only">
+              <kbd>1</kbd>–<kbd>4</kbd> pick · <kbd>r</kbd> reply · <kbd>l</kbd> later ·{" "}
+              <kbd>o</kbd> open
+            </span>
           </div>
-        ) : (
           <Deck queue={queue} rows={rows} now={now} onLater={defer} onDone={done} />
-        )}
-      </section>
-      <section className="desk-section" aria-label="Briefs">
-        <div className="desk-section-head">
-          <h2>Briefs</h2>
-          <span className="desk-hint">No action needed</span>
-        </div>
-        {briefs.length === 0 ? (
-          <p className="desk-empty">No briefs yet. Captains and Threads post them as work moves.</p>
-        ) : (
-          <div className="desk-list">
-            {briefs.map((brief) => (
-              <BriefRow
-                key={brief.id}
-                brief={brief}
-                rows={rows}
-                fresh={brief.at > visit}
-                now={now}
-              />
-            ))}
-          </div>
-        )}
-      </section>
-      <section className="desk-section" aria-label="Working on it">
-        <div className="desk-section-head">
-          <h2>Working on it</h2>
-          {progress.length > 0 ? <span className="desk-hint">{progress.length}</span> : null}
-        </div>
-        {progress.length === 0 ? (
-          <p className="desk-empty">Nobody is working right now.</p>
-        ) : (
-          <div className="desk-list">
-            {progress.map((each) => (
-              <ProgressRow key={progressKey(each)} progress={each} rows={rows} now={now} />
-            ))}
-          </div>
-        )}
-      </section>
+        </section>
+      )}
     </div>
   );
 };
@@ -844,7 +866,9 @@ const Rate = ({
         </form>
       ) : (
         <>
-          <span className="desk-rate-label">Was this worth your time?</span>
+          {what === "question" ? (
+            <span className="desk-rate-label">Was this worth your time?</span>
+          ) : null}
           <button
             type="button"
             className="desk-rate-button pressable"
@@ -857,7 +881,7 @@ const Rate = ({
             className="desk-rate-button pressable"
             onClick={() => setNoting(true)}
           >
-            {what === "question" ? "Shouldn't have asked" : "Not worth a brief"}
+            {what === "question" ? "Shouldn't have asked" : "Unnecessary"}
           </button>
         </>
       )}
@@ -866,24 +890,35 @@ const Rate = ({
   );
 };
 
-const BriefRow = ({
+const BriefCard = ({
+  onReviewed,
   brief,
   rows,
   fresh,
   now,
 }: {
+  onReviewed: (id: string) => void;
   brief: Brief;
   rows: Rows;
   fresh: boolean;
   now: number;
 }) => {
-  const [gone, setGone] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [failed, setFailed] = useState(false);
 
-  const [open, setOpen] = useState(false);
+  const finish = async () => {
+    setSaving(true);
+    setFailed(false);
 
-  if (gone) {
-    return null;
-  }
+    try {
+      await dismissBrief(origin(), brief.id);
+      onReviewed(brief.id);
+    } catch {
+      setFailed(true);
+    } finally {
+      setSaving(false);
+    }
+  };
 
   return (
     <article className="desk-brief" data-tone={brief.tone} data-fresh={fresh || undefined}>
@@ -891,7 +926,7 @@ const BriefRow = ({
         <div className="desk-brief-head">
           <span className="desk-brief-tone">
             {fresh ? <span className="sr-only">New: </span> : null}
-            {brief.tone}
+            {brief.tone === "progress" ? "Update" : brief.tone}
           </span>
           <Link
             to="/s/$sessionId"
@@ -900,50 +935,42 @@ const BriefRow = ({
           >
             {nameOf(rows, brief.session)}
           </Link>
-          {brief.visual === null ? null : (
-            <span className="desk-chart-chip" title="Has a chart">
-              <Icon name="chart" size={11} />
-            </span>
-          )}
           <span className="desk-spacer" />
           <span className="desk-ago">{ago(brief.at, now)}</span>
-          <button
-            type="button"
-            className="icon-button pressable"
-            aria-label={`Dismiss ${brief.title}`}
-            title="Dismiss"
-            onClick={() => {
-              setGone(true);
-              void dismissBrief(origin(), brief.id).catch(() => setGone(false));
-            }}
-          >
-            <Icon name="x" size={13} />
-          </button>
         </div>
-        <h3 className="desk-brief-heading">
-          <button
-            type="button"
-            className="desk-brief-title pressable"
-            onClick={() => setOpen((was) => !was)}
-            aria-expanded={open}
-          >
-            <span>{brief.title}</span>
-            <Icon name={open ? "chevronUp" : "chevronDown"} size={14} />
-          </button>
+        <h3 className="desk-brief-heading" aria-live="polite">
+          {brief.title}
         </h3>
-        <div inert={!open} className="desk-brief-body" data-open={open || undefined}>
+        <div className="desk-brief-body">
           <Markdown text={brief.body} />
         </div>
-        {open && brief.visual !== null ? (
-          <Visual session={brief.session} rev={brief.visual} />
-        ) : null}
-        {open ? (
+        {brief.visual === null ? null : (
+          <Visual session={brief.session} rev={brief.visual} compact />
+        )}
+      </div>
+      <div className="brief-footer">
+        <details className="brief-feedback">
+          <summary>Feedback</summary>
           <Rate
             session={brief.session}
             call={brief.id.slice(brief.session.length + 1)}
             rows={rows}
             what="brief"
           />
+        </details>
+        <button
+          type="button"
+          className="button pressable"
+          data-primary="true"
+          disabled={saving}
+          onClick={() => void finish()}
+        >
+          <Icon name="check" size={14} /> Done
+        </button>
+        {failed ? (
+          <span className="desk-rate-error" role="alert">
+            Couldn’t save. Try Done again.
+          </span>
         ) : null}
       </div>
     </article>
@@ -986,7 +1013,7 @@ const TrackCard = ({
 }) => {
   const finished = track.status !== "working";
 
-  const [open, setOpen] = useState(!finished);
+  const [open, setOpen] = useState(false);
 
   const [gone, setGone] = useState(false);
 

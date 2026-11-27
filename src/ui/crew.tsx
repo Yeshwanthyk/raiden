@@ -2,16 +2,17 @@ import { Link } from "@tanstack/react-router";
 import { Fragment, useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import type { Row } from "../protocol/home.ts";
-import { crewOf, displayName, subagentsOf, threadsOf } from "../protocol/list.ts";
+import { childrenOf, crewOf, displayName } from "../protocol/list.ts";
 import type { Rows } from "../protocol/list.ts";
 import { reportsIn } from "../protocol/report.ts";
 import { Ui } from "../session/state.ts";
-import { TierBadge } from "./captain.tsx";
+import { TIERS } from "./captain.tsx";
 import { DotGrid, Icon } from "./icon.tsx";
 import type { IconName } from "./icon.tsx";
-import { markOf, slotOf, StatusMark } from "./layout.tsx";
+import { markOf, slotOf } from "./layout.tsx";
 import { Markdown } from "./markdown.tsx";
-import { Reveal, Tick } from "./motion.tsx";
+import { Reveal } from "./motion.tsx";
+import { usePopover } from "./popover.ts";
 import { markSeen } from "./sessions.tsx";
 import { briefOf } from "./tools.tsx";
 
@@ -171,25 +172,26 @@ export const doingOf = (row: Row, now: number) => {
     : { brief: full, full: Ui.guards.error(row.ui) ? row.ui.detail : full };
 };
 
-const DrawerRow = ({ row, now, nested }: { row: Row; now: number; nested: boolean }) => {
+const DrawerRow = ({ row, now }: { row: Row; now: number }) => {
   const mark = markOf(row, false, now);
 
   const doing = doingOf(row, now);
+  const tier = TIERS[row.kind ?? "session"];
 
   return (
     <Link
       to="/s/$sessionId"
       params={{ sessionId: row.id }}
       className="crew-row pressable"
-      data-nested={nested || undefined}
       data-crew={row.id}
       data-mark={mark}
     >
-      <StatusMark mark={mark} />
-      <span className="crew-row-title">{displayName(row)}</span>
-      <TierBadge kind={row.kind} />
-      <span className="crew-row-slot tabular" title={doing.full}>
-        {doing.brief}
+      <Icon name={tier.icon} size={16} />
+      <span className="crew-row-copy">
+        <span className="crew-row-title">{displayName(row)}</span>
+        <span className="crew-row-meta" title={doing.full}>
+          {tier.label} · {doing.brief}
+        </span>
       </span>
     </Link>
   );
@@ -206,8 +208,6 @@ export const CrewBar = ({
   waits: boolean;
   now: number;
 }) => {
-  const [open, setOpen] = useState(false);
-
   const roster = rosterOf(rows, session, now);
 
   const shown = useRef<ReadonlyArray<Row>>([]);
@@ -225,66 +225,97 @@ export const CrewBar = ({
     [],
   );
 
-  const listed = new Set(roster.map((row) => row.id));
+  const lead = leadOf(roster, waits, now);
 
-  const lead = open ? undefined : leadOf(roster, waits, now);
-
-  const threads = threadsOf(rows, session).filter((row) => listed.has(row.id));
-
-  const helpers = subagentsOf(rows, session).filter((row) => listed.has(row.id));
+  if (lead === undefined) {
+    return null;
+  }
 
   return (
-    <Reveal open={roster.length > 0}>
-      <section className="crew" aria-label="Crew" data-open={open || undefined}>
-        <Reveal open={open}>
-          <div className="crew-drawer" data-scroll>
-            {threads.length === 0 ? null : <h2 className="crew-heading">Threads</h2>}
-            {threads.map((thread) => (
-              <Fragment key={thread.id}>
-                <DrawerRow row={thread} now={now} nested={false} />
-                {subagentsOf(rows, thread.id).map((row) =>
-                  listed.has(row.id) ? <DrawerRow key={row.id} row={row} now={now} nested /> : null,
-                )}
-              </Fragment>
-            ))}
-            {helpers.length === 0 ? null : <h2 className="crew-heading">Subagents</h2>}
-            {helpers.map((row) => (
-              <DrawerRow key={row.id} row={row} now={now} nested={false} />
-            ))}
-          </div>
-        </Reveal>
-        <div className="crew-pill" data-tone={lead?.tone}>
-          {lead?.row === undefined ? null : (
-            <Link
-              to="/s/$sessionId"
-              params={{ sessionId: lead.row.id }}
-              className="crew-lead pressable"
-            >
-              <LeadText lead={lead} />
-            </Link>
-          )}
-          <button
-            type="button"
-            className="crew-toggle pressable"
-            aria-expanded={open}
-            aria-label={open ? "Hide crew" : `Show crew, ${roster.length}`}
-            onClick={() => setOpen((value) => !value)}
+    <div className="crew">
+      <div className="crew-pill" data-tone={lead.tone}>
+        {lead.row === undefined ? (
+          <span className="crew-lead">
+            <LeadText lead={lead} />
+          </span>
+        ) : (
+          <Link
+            to="/s/$sessionId"
+            params={{ sessionId: lead.row.id }}
+            className="crew-lead pressable"
           >
-            {lead === undefined ? (
-              <>
-                <Tick value={roster.length} />
-                <span>{roster.length === 1 ? "agent" : "agents"}</span>
-              </>
-            ) : lead.row === undefined ? (
-              <LeadText lead={lead} />
-            ) : roster.length === 1 ? null : (
-              <Tick value={roster.length} />
-            )}
-            <Icon name="chevronUp" size={12} className="crew-chevron" />
-          </button>
+            <LeadText lead={lead} />
+          </Link>
+        )}
+      </div>
+    </div>
+  );
+};
+
+export const CrewMenu = ({ rows, session, now }: { rows: Rows; session: string; now: number }) => {
+  const { open, setOpen, rootRef, mounted, menu } = usePopover();
+  const trigger = useRef<HTMLButtonElement>(null);
+  const parent = rows.get(rows.get(session)?.parent ?? "");
+  const root = rows.get(parent?.parent ?? "") ?? parent ?? rows.get(session);
+  const rootId = root?.id ?? session;
+  const members = childrenOf(rows, rootId);
+
+  return (
+    <div
+      className="popover"
+      ref={rootRef}
+      onKeyDown={(event) => {
+        if (open && event.key === "Escape") {
+          trigger.current?.focus();
+        }
+      }}
+    >
+      <button
+        type="button"
+        ref={trigger}
+        className="rail-button pressable"
+        aria-label="Crew"
+        title="Crew"
+        aria-expanded={open}
+        aria-haspopup="dialog"
+        onClick={() => setOpen((value) => !value)}
+      >
+        <Icon name="people" size={18} />
+      </button>
+      {mounted ? (
+        <div
+          className="popover-menu crew-menu"
+          data-align="side"
+          role="dialog"
+          aria-label="Crew"
+          {...menu}
+        >
+          <h2 className="crew-menu-title">Crew</h2>
+          {members.length === 0 ? <p className="crew-menu-empty">No delegated work yet.</p> : null}
+          {root !== undefined && members.length > 0 ? <DrawerRow row={root} now={now} /> : null}
+          {members.length > 0 ? (
+            <div className="crew-branch">
+              {members.map((member) => {
+                const children = childrenOf(rows, member.id);
+
+                return (
+                  <Fragment key={member.id}>
+                    <DrawerRow row={member} now={now} />
+                    {children.length > 0 ? (
+                      <div className="crew-branch">
+                        {children.map((child) => (
+                          <DrawerRow key={child.id} row={child} now={now} />
+                        ))}
+                      </div>
+                    ) : null}
+                  </Fragment>
+                );
+              })}
+            </div>
+          ) : null}
         </div>
-      </section>
-    </Reveal>
+      ) : null}
+    </div>
   );
 };
 

@@ -227,10 +227,12 @@ export const Visual = ({
   session,
   rev,
   actions,
+  compact = false,
 }: {
   session: string;
   rev: number;
   actions?: ReactNode;
+  compact?: boolean;
 }) => {
   const loaded = useLoaded(session, rev);
 
@@ -277,35 +279,37 @@ export const Visual = ({
         <span className="desk-spacer" />
         <button type="button" className="visual-expand pressable" onClick={() => setOpen(true)}>
           <Icon name="expand" size={12} />
-          Expand
+          {compact ? "Open chart" : "Expand"}
         </button>
       </figcaption>
       {error === undefined ? null : <VisualError error={error} />}
-      <div
-        ref={box}
-        className="visual-box"
-        style={{ height: height === 0 ? undefined : height }}
-        data-measured={height > 0 || undefined}
-      >
-        <Frame
-          source={loaded.source}
-          script={loaded.script}
-          frame="card"
-          title={title}
-          onHeight={setHeight}
-          onError={setError}
-        />
-        {clipped ? (
-          <button
-            type="button"
-            className="visual-fade pressable"
-            onClick={() => setOpen(true)}
-            aria-label="Show the whole chart"
-          >
-            <span>Show all</span>
-          </button>
-        ) : null}
-      </div>
+      {compact ? null : (
+        <div
+          ref={box}
+          className="visual-box"
+          style={{ height: height === 0 ? undefined : height }}
+          data-measured={height > 0 || undefined}
+        >
+          <Frame
+            source={loaded.source}
+            script={loaded.script}
+            frame="card"
+            title={title}
+            onHeight={setHeight}
+            onError={setError}
+          />
+          {clipped ? (
+            <button
+              type="button"
+              className="visual-fade pressable"
+              onClick={() => setOpen(true)}
+              aria-label="Show the whole chart"
+            >
+              <span>Show all</span>
+            </button>
+          ) : null}
+        </div>
+      )}
       {open ? (
         <Viewer
           title={title}

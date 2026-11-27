@@ -16,6 +16,22 @@ const withDesk = async (name: string, run: (desk: DeskStore) => void) =>
 const posted = (key: string, rev: number, extra: Partial<TrackPosted> = {}) =>
   ({ key, title: `Track ${key}`, rev, ...extra }) satisfies TrackPosted;
 
+describe("desk briefs", () => {
+  it("serves pending briefs in arrival order across a full review window", async () => {
+    await withDesk("desk-brief-order", (desk) => {
+      for (let index = 0; index < 101; index++) {
+        desk.brief("s", String(index), { title: String(index), body: "Report" }, NOW);
+      }
+
+      expect(desk.view(NOW).briefs[0]?.title).toBe("0");
+      desk.dismiss("s:0", NOW);
+      const remaining = desk.view(NOW).briefs;
+      expect(remaining[0]?.title).toBe("1");
+      expect(remaining.at(-1)?.title).toBe("100");
+    });
+  });
+});
+
 describe("desk tracks", () => {
   it("replaces a card only with a newer rev, keeping fields the update leaves out", async () => {
     await withDesk("desk-tracks-rev", (desk) => {

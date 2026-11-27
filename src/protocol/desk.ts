@@ -345,9 +345,6 @@ export const progressOf = (tracks: ReadonlyArray<Track>, rows: Rows) => {
   ] satisfies ReadonlyArray<Progress>;
 };
 
-export const freshBriefs = (briefs: ReadonlyArray<Brief>) =>
-  briefs.filter((brief) => !brief.dismissed).toSorted((a, b) => b.at - a.at);
-
 const middle = (values: ReadonlyArray<number>, at: number) => {
   const sorted = values.toSorted((a, b) => a - b);
 

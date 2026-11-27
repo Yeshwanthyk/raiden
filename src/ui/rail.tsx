@@ -197,6 +197,7 @@ export const Rail = ({
   row,
   session,
   captain,
+  crew,
   panel,
   onPanel,
   diffFiles,
@@ -213,6 +214,7 @@ export const Rail = ({
   row: Row | undefined;
   session: string;
   captain: Row | undefined;
+  crew: ReactNode;
   panel: Panel | undefined;
   onPanel: (panel: Panel) => void;
   diffFiles: number;
@@ -267,6 +269,7 @@ export const Rail = ({
             <Icon name="helm" size={18} />
           </Link>
         )}
+        {crew}
         <button
           type="button"
           className="rail-button pressable changes-button"

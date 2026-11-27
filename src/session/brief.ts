@@ -47,11 +47,16 @@ export const createBriefTool = (host: BriefHost) => {
     parameters: {
       type: "object",
       properties: {
-        title: { type: "string", maxLength: BRIEF_TITLE_CHARS, description: "What changed." },
+        title: {
+          type: "string",
+          maxLength: BRIEF_TITLE_CHARS,
+          description: "Name the concrete result or risk in one line.",
+        },
         body: {
           type: "string",
           maxLength: BRIEF_CHARS,
-          description: "What happened and what the owner might do about it, in a few lines.",
+          description:
+            "Use everyday words. Say who or what is affected. Give one detail that supports the title, such as a test result or a number you measured. Keep qualifications that matter. Cut repeated context, praise and generic conclusions.",
         },
         tone: {
           type: "string",
@@ -64,7 +69,11 @@ export const createBriefTool = (host: BriefHost) => {
           items: { type: "string" },
           description: "Ids of files in this chat that show it, such as screenshots.",
         },
-        visual: { type: "string", maxLength: VISUAL_CHARS, description: VISUAL_GUIDE },
+        visual: {
+          type: "string",
+          maxLength: VISUAL_CHARS,
+          description: `Add a visual only when it explains something faster than the text, such as a measured comparison or a dependency. ${VISUAL_GUIDE}`,
+        },
       },
       required: ["title", "body"],
       additionalProperties: false,

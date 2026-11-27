@@ -1,12 +1,12 @@
 import { Link, Outlet, useMatches, useParams } from "@tanstack/react-router";
 import { createContext, useCallback, useContext, useEffect, useState } from "react";
+import { settle } from "../protocol/client.ts";
 import type { Row } from "../protocol/home.ts";
 import {
   captainSubtitle,
   captainsOf,
   childrenOf,
   crewOf,
-  openCrewOf,
   displayName,
   groups,
   isRoot,
@@ -18,13 +18,12 @@ import { asksOf } from "../protocol/desk.ts";
 import { Ui } from "../session/state.ts";
 import { CaptainAvatar, CaptainIdentityMenu } from "./captain.tsx";
 import { CommandMenu } from "./command-menu.tsx";
-import { BrandMark, DotGrid, Icon } from "./icon.tsx";
+import { DotGrid, Icon } from "./icon.tsx";
 import { glide, usePresence, useReorder, useRevisions } from "./motion.tsx";
 import { usePopover } from "./popover.ts";
 import { useKnownPr } from "./pr.tsx";
 import { ChecksDot } from "./pr-parts.tsx";
-import { isFolded, keepFolded, seenRev, SessionsProvider, useSessions } from "./sessions.tsx";
-import { signedIn, useModels } from "./settings.tsx";
+import { PAGE, seenRev, SessionsProvider, useSessions } from "./sessions.tsx";
 import { useTheme } from "./theme.ts";
 
 const SHOWN = 5;
@@ -345,38 +344,6 @@ const subtitleOf = (row: Row, crew: ReadonlyArray<Row>, now: number) => {
   });
 };
 
-const CaptainSignal = ({
-  asking,
-  mark,
-  active,
-}: {
-  asking: number;
-  mark: Mark;
-  active: boolean;
-}) => {
-  const changed = useRevisions(asking) > 0;
-
-  if (asking > 0) {
-    return (
-      <span
-        key={asking}
-        className="unread-pill tabular"
-        data-pop={changed || undefined}
-        aria-label={`${asking} ${asking === 1 ? "needs" : "need"} you`}
-        role="img"
-      >
-        {asking}
-      </span>
-    );
-  }
-
-  if (mark === "failed") {
-    return <StatusMark mark={mark} />;
-  }
-
-  return active ? <DotGrid size={12} tone="working" /> : null;
-};
-
 const CaptainRow = ({
   row,
   crew,
@@ -398,41 +365,77 @@ const CaptainRow = ({
 
   const flash = useFlash(mark);
 
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string>();
+
+  const toggleSettled = async () => {
+    setSaving(true);
+    setError(undefined);
+
+    try {
+      await settle({ ...PAGE, session: row.id }, row.settled !== true);
+    } catch (error_) {
+      setError(String(error_));
+    } finally {
+      setSaving(false);
+    }
+  };
+
   return (
-    <Link
-      to="/s/$sessionId"
-      params={{ sessionId: row.id }}
-      className="session-row captain-row pressable"
-      data-flash={flash}
-      onClick={onPick}
-      {...rowData(row, mark)}
-    >
-      <CaptainAvatar id={row.id} avatar={row.avatar} travels={travels} />
-      <span className="captain-text">
-        <span className="captain-name">
-          <span
-            className="title"
-            data-untitled={row.title === null || undefined}
-            title={displayName(row)}
-          >
-            {displayName(row)}
+    <>
+      <div className="captain-branch-head">
+        <Link
+          to="/s/$sessionId"
+          params={{ sessionId: row.id }}
+          className="session-row captain-row pressable"
+          data-flash={flash}
+          onClick={onPick}
+          {...rowData(row, mark)}
+        >
+          <CaptainAvatar id={row.id} avatar={row.avatar} travels={travels} />
+          <span className="captain-text">
+            <span className="captain-name">
+              <span
+                className="title"
+                data-untitled={row.title === null || undefined}
+                title={displayName(row)}
+              >
+                {displayName(row)}
+              </span>
+            </span>
+            <span
+              className="captain-sub"
+              data-failed={mark === "failed" || undefined}
+              title={subtitleOf(row, crew, now)}
+            >
+              {subtitleOf(row, crew, now)}
+            </span>
           </span>
-        </span>
-        <span className="captain-sub" title={captainSubtitle(row, crew)}>
-          {subtitleOf(row, crew, now)}
-        </span>
-      </span>
-      <span className="captain-side">
-        <span className="captain-age tabular">{ago(row.updated, now)}</span>
-        <span className="captain-signals">
-          <CaptainSignal
-            asking={active.filter((each) => needsOwner(each, crew, current, now)).length}
-            mark={mark}
-            active={active.some((each) => markOf(each, each.id === current, now) === "working")}
+          <span className="captain-side">
+            <span className="captain-age tabular">{ago(row.updated, now)}</span>
+            <span className="captain-signals">
+              {active.some((each) => markOf(each, each.id === current, now) === "working") ? (
+                <span className="captain-working">
+                  <DotGrid size={10} tone="working" /> Working
+                </span>
+              ) : null}
+            </span>
+          </span>
+        </Link>
+        <div className="captain-branch-edit">
+          <CaptainIdentityMenu
+            row={row}
+            onToggleSettled={() => void toggleSettled()}
+            settling={saving}
           />
-        </span>
-      </span>
-    </Link>
+        </div>
+      </div>
+      {error === undefined ? null : (
+        <div className="notice" role="alert" data-tone="error">
+          {error}
+        </div>
+      )}
+    </>
   );
 };
 
@@ -459,86 +462,39 @@ const Children = ({
     return null;
   }
 
-  const open = all || kids.slice(SHOWN).some((kid) => kid.id === current);
+  const containsCurrent = (kid: Row) =>
+    kid.id === current || crewOf(rows, kid.id).some((member) => member.id === current);
+
+  const open = all || kids.slice(SHOWN).some(containsCurrent);
+
+  const branch = (kid: Row) => (
+    <div key={kid.id} className="session-branch" data-tier={kid.kind}>
+      <SessionRow row={kid} crew={crewOf(rows, kid.id)} current={current} now={now} nested />
+      {containsCurrent(kid) ? (
+        <Children rows={rows} parent={kid.id} current={current} now={now} />
+      ) : null}
+    </div>
+  );
 
   return (
     <div className="session-children">
-      {(open ? kids : kids.slice(0, SHOWN)).map((kid) => (
-        <div key={kid.id} className="session-branch" data-tier={kid.kind}>
-          <SessionRow row={kid} crew={crewOf(rows, kid.id)} current={current} now={now} nested />
-          <Children rows={rows} parent={kid.id} current={current} now={now} />
-        </div>
-      ))}
+      {(open ? kids : kids.slice(0, SHOWN)).map(branch)}
       {open || kids.length <= SHOWN ? null : (
         <button className="show-more" type="button" onClick={() => setAll(true)}>
           Show {kids.length - SHOWN} more
         </button>
       )}
       {settled.length === 0 ? null : (
-        <details className="fold-group crew-settled">
+        <details className="fold-group crew-settled" open={settled.some(containsCurrent)}>
           <summary className="fold-toggle">
             <Icon name="chevronRight" size={12} className="fold-chevron" />
             <span className="fold-name">Settled</span>
             <span className="fold-count">{settled.length}</span>
           </summary>
-          {settled.map((kid) => (
-            <div key={kid.id} className="session-branch" data-tier={kid.kind}>
-              <SessionRow
-                row={kid}
-                crew={crewOf(rows, kid.id)}
-                current={current}
-                now={now}
-                nested
-              />
-            </div>
-          ))}
+          {settled.map(branch)}
         </details>
       )}
     </div>
-  );
-};
-
-const CrewFold = ({
-  rows,
-  captain,
-  current,
-  now,
-}: {
-  rows: Rows;
-  captain: string;
-  current: string | undefined;
-  now: number;
-}) => {
-  const [open, setOpen] = useState(() => !isFolded(captain));
-
-  const crew = openCrewOf(rows, captain);
-
-  const working = crew.filter(
-    (each) => markOf(each, each.id === current, now) === "working",
-  ).length;
-
-  if (childrenOf(rows, captain).length === 0) {
-    return null;
-  }
-
-  return (
-    <details
-      className="fold-group crew-fold"
-      open={open}
-      onToggle={(event) => {
-        setOpen(event.currentTarget.open);
-        keepFolded(captain, !event.currentTarget.open);
-      }}
-    >
-      <summary className="fold-toggle">
-        <Icon name="chevronRight" size={12} className="fold-chevron" />
-        <span className="fold-name">Crew</span>
-        <span className="fold-count">
-          {open || working === 0 ? crew.length : `${working} working · ${crew.length}`}
-        </span>
-      </summary>
-      <Children rows={rows} parent={captain} current={current} now={now} />
-    </details>
   );
 };
 
@@ -562,7 +518,6 @@ const Fold = ({
       <summary className="fold-toggle" title={group.repo}>
         <Icon name="chevronRight" size={12} className="fold-chevron" />
         <span className="fold-name">{shortRepo(group.repo)}</span>
-        <span className="fold-count">{group.rows.length}</span>
         <Link
           to="/new"
           search={{ repo: group.repo }}
@@ -573,6 +528,7 @@ const Fold = ({
         >
           <Icon name="plus" size={13} />
         </Link>
+        <span className="fold-count">{group.rows.length}</span>
       </summary>
       <div className="fold-rows">
         {shown.map((row) => (
@@ -591,13 +547,7 @@ const Fold = ({
   );
 };
 
-const SidebarMenu = ({
-  onSearch,
-  onCollapse,
-}: {
-  onSearch: () => void;
-  onCollapse: () => void;
-}) => {
+const SidebarMenu = ({ onCollapse }: { onCollapse: () => void }) => {
   const { open, setOpen, rootRef, mounted, menu } = usePopover();
 
   const { resolved, toggleTheme } = useTheme();
@@ -621,11 +571,6 @@ const SidebarMenu = ({
       </button>
       {mounted ? (
         <div className="popover-menu" data-align="end" role="menu" {...menu}>
-          <button type="button" role="menuitem" className="popover-item" onClick={pick(onSearch)}>
-            <Icon name="search" size={15} />
-            <span>Search</span>
-            <kbd className="desktop-only">⌘K</kbd>
-          </button>
           <button
             type="button"
             role="menuitem"
@@ -636,13 +581,13 @@ const SidebarMenu = ({
             <span>{resolved === "dark" ? "Light mode" : "Dark mode"}</span>
           </button>
           <Link
-            to="/settings"
+            to="/b/new"
+            search={{ repo: undefined }}
             role="menuitem"
             className="popover-item"
             onClick={() => setOpen(false)}
           >
-            <Icon name="settings" size={15} />
-            <span>Settings</span>
+            <Icon name="box" size={15} /> New Box
           </Link>
           <button
             type="button"
@@ -735,6 +680,29 @@ const useArriving = (loaded: boolean) => {
   return arriving;
 };
 
+export const ViewSwitch = ({ asking }: { asking: number }) => (
+  <nav className="segmented sidebar-tabs" aria-label="Views">
+    <Link
+      to="/"
+      className="segmented-option pressable"
+      activeOptions={{ exact: true }}
+      activeProps={{ "aria-current": "page" }}
+    >
+      <Icon name="helm" size={15} /> Home
+    </Link>
+    <Link
+      to="/desk"
+      className="segmented-option pressable"
+      aria-label={asking > 0 ? `Desk, ${asking} waiting` : "Desk"}
+      title={asking > 0 ? `${asking} waiting on you` : undefined}
+      activeProps={{ "aria-current": "page" }}
+    >
+      <Icon name="list" size={16} /> Desk
+      {asking > 0 ? <span className="sidebar-tab-count">{asking}</span> : null}
+    </Link>
+  </nav>
+);
+
 export const Sidebar = ({
   current,
   now,
@@ -763,20 +731,10 @@ export const Sidebar = ({
   const folds = groups(sessions.rows, sessions.projects).flatMap((group) => {
     const threads = group.rows.filter((row) => row.kind !== "captain");
 
-    return group.rows.length > 0 && threads.length === 0 ? [] : [{ ...group, rows: threads }];
+    return threads.length === 0 ? [] : [{ ...group, rows: threads }];
   });
 
   const settled = settledRoots(sessions.rows);
-
-  const page = usePage();
-
-  const models = useModels(page !== "/settings");
-
-  const working = [...sessions.rows.values()].some(
-    (row) => markOf(row, row.id === current, now) === "working",
-  );
-
-  const activeModels = signedIn(models.status);
 
   const asks = asksOf(sessions.rows);
 
@@ -787,26 +745,16 @@ export const Sidebar = ({
   return (
     <aside className="sidebar" aria-label="Sessions">
       <div className="sidebar-top">
-        <nav className="segmented sidebar-tabs" aria-label="Views">
-          <Link
-            to="/"
-            className="segmented-option pressable"
-            activeOptions={{ exact: true }}
-            activeProps={{ "aria-current": "page" }}
-          >
-            Home
-          </Link>
-          <Link
-            to="/desk"
-            className="segmented-option pressable"
-            aria-label={asking > 0 ? `Desk, ${asking} waiting` : "Desk"}
-            title={asking > 0 ? `${asking} waiting on you` : undefined}
-            activeProps={{ "aria-current": "page" }}
-          >
-            Desk
-            {asking > 0 ? <span className="sidebar-tab-count">{asking}</span> : null}
-          </Link>
-        </nav>
+        <Link
+          to="/new"
+          search={{ repo: undefined }}
+          className="sidebar-new pressable"
+          aria-label="New session"
+          title="New session"
+          activeProps={{ "aria-current": "page" }}
+        >
+          <Icon name="plus" size={16} /> New session
+        </Link>
         <span
           className="list-connection"
           data-state={sessions.connection}
@@ -817,18 +765,9 @@ export const Sidebar = ({
             {sessions.connection === "open" ? "" : sessions.connection}
           </span>
         </span>
-        <Link
-          to="/new"
-          search={{ repo: undefined }}
-          className="sidebar-new round-button pressable"
-          aria-label="New session"
-          title="New session"
-          activeProps={{ "aria-current": "page" }}
-        >
-          <Icon name="plus" />
-        </Link>
-        <SidebarMenu onSearch={onSearch} onCollapse={onCollapse} />
+        <SidebarMenu onCollapse={onCollapse} />
       </div>
+
       <nav
         className="session-groups"
         data-scroll
@@ -848,25 +787,22 @@ export const Sidebar = ({
             <span className="sidebar-waiting-from">{displayName(oldest.row)}</span>
           </Link>
         )}
-        {sessions.loaded ? <h3 className="sidebar-section sidebar-first">Captains</h3> : null}
         {captains.length === 0 ? null : (
           <div className="captain-list">
             {captains.map((captain) => (
               <div key={captain.id} className="session-branch" data-tier="captain">
-                <div className="captain-branch-head">
-                  <CaptainRow
-                    row={captain}
-                    crew={crewOf(sessions.rows, captain.id)}
-                    current={current}
-                    now={now}
-                    travels={captain.id === traveler}
-                    onPick={() => setTraveler(captain.id)}
-                  />
-                  <div className="captain-branch-edit desktop-only">
-                    <CaptainIdentityMenu row={captain} />
-                  </div>
-                </div>
-                <CrewFold rows={sessions.rows} captain={captain.id} current={current} now={now} />
+                <CaptainRow
+                  row={captain}
+                  crew={crewOf(sessions.rows, captain.id)}
+                  current={current}
+                  now={now}
+                  travels={captain.id === traveler}
+                  onPick={() => setTraveler(captain.id)}
+                />
+                {current === captain.id ||
+                crewOf(sessions.rows, captain.id).some((kid) => kid.id === current) ? (
+                  <Children rows={sessions.rows} parent={captain.id} current={current} now={now} />
+                ) : null}
               </div>
             ))}
           </div>
@@ -886,8 +822,6 @@ export const Sidebar = ({
             </span>
           </Link>
         ) : null}
-        {sessions.loaded ? <BoxesSection boxes={sessions.boxes} /> : null}
-        {folds.length === 0 ? null : <h3 className="sidebar-section">Threads</h3>}
         {folds.map((group) => (
           <Fold key={group.repo} group={group} rows={sessions.rows} current={current} now={now} />
         ))}
@@ -901,34 +835,53 @@ export const Sidebar = ({
             <div className="fold-rows">
               {settled.map((row) => (
                 <div key={row.id} className="session-branch">
-                  <SessionRow
-                    row={row}
-                    crew={crewOf(sessions.rows, row.id)}
-                    current={current}
-                    now={now}
-                  />
+                  {row.kind === "captain" ? (
+                    <>
+                      <CaptainRow
+                        row={row}
+                        crew={crewOf(sessions.rows, row.id)}
+                        current={current}
+                        now={now}
+                        travels={row.id === traveler}
+                        onPick={() => setTraveler(row.id)}
+                      />
+                      {current === row.id ||
+                      crewOf(sessions.rows, row.id).some((kid) => kid.id === current) ? (
+                        <Children
+                          rows={sessions.rows}
+                          parent={row.id}
+                          current={current}
+                          now={now}
+                        />
+                      ) : null}
+                    </>
+                  ) : (
+                    <SessionRow
+                      row={row}
+                      crew={crewOf(sessions.rows, row.id)}
+                      current={current}
+                      now={now}
+                    />
+                  )}
                 </div>
               ))}
             </div>
           </details>
         ) : null}
+        {sessions.loaded && sessions.boxes.size > 0 ? (
+          <BoxesSection boxes={sessions.boxes} />
+        ) : null}
       </nav>
       <div className="sidebar-foot">
-        <Link to="/" className="brand">
-          <BrandMark working={working} />
-          <span>raiden</span>
-        </Link>
+        <ViewSwitch asking={asking} />
         <div className="sidebar-foot-actions">
           <Link
             to="/settings"
-            className="round-button sidebar-settings pressable"
+            className="round-button pressable"
             aria-label="Settings"
-            title={activeModels.length > 0 ? `Settings · ${activeModels.join(" · ")}` : "Settings"}
+            title="Settings"
           >
             <Icon name="settings" />
-            {activeModels.length > 0 ? (
-              <span className="sidebar-models-dot" aria-hidden="true" />
-            ) : null}
           </Link>
           <button
             type="button"

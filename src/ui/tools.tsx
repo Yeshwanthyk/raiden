@@ -103,14 +103,14 @@ const phrase = (tool: Tool) => {
   return tense[tool.running ? 0 : 1];
 };
 
-const Output = ({ text, running }: { text: string; running: boolean }) => {
+const Output = ({ text, fromEnd }: { text: string; fromEnd: boolean }) => {
   const [all, setAll] = useState(false);
 
   const lines = text.split("\n");
 
   const cut = !all && lines.length > SHOWN + 2;
 
-  const shown = running ? lines.slice(-SHOWN) : lines.slice(0, SHOWN);
+  const shown = fromEnd ? lines.slice(-SHOWN) : lines.slice(0, SHOWN);
 
   return (
     <>
@@ -163,7 +163,7 @@ const Mark = ({ running }: { running: boolean }) => (
 const failedOf = (tool: Tool) => tool.failed || (tool.exit !== undefined && tool.exit !== 0);
 
 const ToolRow = ({ line, tool }: { line: Line; tool: Tool }) => {
-  const [open, setOpen] = useState<boolean>();
+  const [open, setOpen] = useState(false);
 
   const command = COMMANDS.has(tool.name);
 
@@ -174,22 +174,37 @@ const ToolRow = ({ line, tool }: { line: Line; tool: Tool }) => {
   const named =
     command || brief === "" || TENSES.has(tool.name) ? brief : `${tool.name} · ${brief}`;
 
+  const target = named || tool.name;
+
+  const verb = phrase(tool);
+
   const shortened = brief !== line.text.trim();
 
   const failed = failedOf(tool);
 
-  const { name, output: raw, patch, failed: errored, running } = tool;
+  const exit = tool.exit !== undefined && tool.exit !== 0 ? `exit ${tool.exit}` : undefined;
+
+  const failure = exit ?? (failed ? "failed" : undefined);
+
+  const { name, output: raw, patch, running } = tool;
 
   const files = useMemo(
-    () => editsOf(line.text, { name, output: raw, patch, failed: errored, running }),
-    [line.text, name, raw, patch, errored, running],
+    () => editsOf(line.text, { name, output: raw, patch, failed, running }),
+    [line.text, name, raw, patch, failed, running],
   );
 
   const expandable = output !== "" || shortened || files.length > 0;
 
-  const shown = open ?? (tool.running && command && output !== "");
+  const tail =
+    !open && (failed || (tool.running && command))
+      ? output.slice(output.lastIndexOf("\n") + 1)
+      : "";
 
-  const full = command ? open === true || !shortened : shortened;
+  const action = open ? "Hide details" : "Show details";
+
+  const label = [`${action}: ${verb} ${target}`, failure].filter(Boolean).join(", ");
+
+  const full = command || shortened;
 
   return (
     <div
@@ -201,36 +216,34 @@ const ToolRow = ({ line, tool }: { line: Line; tool: Tool }) => {
       <button
         type="button"
         className="tool-row"
-        aria-expanded={expandable ? shown : undefined}
+        aria-expanded={expandable ? open : undefined}
+        aria-label={expandable ? label : undefined}
         disabled={!expandable}
-        onClick={() => setOpen(!shown)}
+        onClick={() => setOpen((value) => !value)}
         title={line.text}
       >
         <Mark running={tool.running} />
-        <span className="verb">{phrase(tool)}</span>
-        <span className={command ? "target mono" : "target"}>{named || tool.name}</span>
+        <span className="verb">{verb}</span>
+        <span className={command ? "target mono" : "target"}>{target}</span>
         <span className="trail">
-          {tool.name === "container" || tool.name === "serve" ? (
-            <span className="chip">container</span>
-          ) : null}
           {files.length === 0 ? null : <EditStat files={files} />}
-          {tool.exit !== undefined && tool.exit !== 0 ? (
-            <span className="tabular exit">exit {tool.exit}</span>
-          ) : tool.failed ? (
-            <span className="exit">failed</span>
-          ) : null}
+          {failure === undefined ? null : <span className="tabular exit">{failure}</span>}
           {expandable ? <Icon name="chevronRight" size={12} className="chevron" /> : null}
         </span>
       </button>
-      {shown && files.length > 0 ? <EditBody files={files} /> : null}
-      {shown && expandable && files.length === 0 ? (
+      {tail === "" ? null : <p className="tool-tail">{tail}</p>}
+      {open && files.length > 0 ? <EditBody files={files} /> : null}
+      {open && expandable && files.length === 0 ? (
         <div className="tool-output">
+          {tool.name === "container" || tool.name === "serve" ? (
+            <span className="tool-runtime">Container</span>
+          ) : null}
           {full ? (
             <pre className="tool-input" data-prompt={command || undefined}>
               {line.text}
             </pre>
           ) : null}
-          {output === "" ? null : <Output text={output} running={tool.running} />}
+          {output === "" ? null : <Output text={output} fromEnd={tool.running || failed} />}
         </div>
       ) : null}
     </div>
@@ -258,17 +271,24 @@ const ExploreGroup = ({ calls }: { calls: ReadonlyArray<Call> }) => {
 
   const running = calls.some(({ tool }) => tool.running);
 
+  const verb = running ? "Exploring" : "Explored";
+
+  const target = exploredOf(calls);
+
+  const action = open ? "Hide details" : "Show details";
+
   return (
     <div className="tool group-row" data-tool="explore" data-running={running || undefined}>
       <button
         type="button"
         className="tool-row"
         aria-expanded={open}
+        aria-label={`${action}: ${verb} ${target}`}
         onClick={() => setOpen((value) => !value)}
       >
         <Mark running={running} />
-        <span className="verb">{running ? "Exploring" : "Explored"}</span>
-        <span className="target">{exploredOf(calls)}</span>
+        <span className="verb">{verb}</span>
+        <span className="target">{target}</span>
         <span className="trail">
           <Icon name="chevronRight" size={12} className="chevron" />
         </span>

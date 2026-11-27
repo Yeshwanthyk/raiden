@@ -191,12 +191,26 @@ const CaptainIdentity = ({ row, onClose }: { row: Row; onClose: () => void }) =>
   );
 };
 
+const showActions = (element: HTMLDivElement | null) => element?.showPopover();
+
 const reveal = (element: HTMLDivElement | null) => element?.scrollIntoView({ block: "nearest" });
 
-export const CaptainIdentityMenu = ({ row }: { row: Row }) => {
+export const CaptainIdentityMenu = ({
+  row,
+  onToggleSettled,
+  settling,
+}: {
+  row: Row;
+  onToggleSettled?: () => void;
+  settling?: boolean;
+}) => {
   const { open, setOpen, rootRef, mounted, menu } = usePopover();
 
   const trigger = useRef<HTMLButtonElement>(null);
+
+  const [editing, setEditing] = useState(false);
+  const actions = onToggleSettled !== undefined;
+  const label = actions ? `Actions for ${displayName(row)}` : "Edit Captain";
 
   return (
     <div className="popover captain-identity-menu" ref={rootRef}>
@@ -204,37 +218,63 @@ export const CaptainIdentityMenu = ({ row }: { row: Row }) => {
         ref={trigger}
         type="button"
         className="captain-edit fold-new pressable"
-        aria-label="Edit Captain"
-        title="Edit name and avatar"
+        aria-label={label}
+        title={label}
         aria-haspopup="dialog"
         aria-expanded={open}
-        onClick={() => setOpen((shown) => !shown)}
+        onClick={() => {
+          setEditing(false);
+          setOpen((shown) => !shown);
+        }}
       >
-        <Icon name="pencil" size={13} />
+        <Icon name={actions ? "more" : "pencil"} size={actions ? 16 : 13} />
       </button>
       {mounted ? (
         <div
           className="popover-menu"
           data-align="end"
           role="dialog"
-          aria-label="Edit Captain"
-          ref={reveal}
+          aria-label={editing ? "Edit Captain" : label}
+          data-actions={(actions && !editing) || undefined}
+          popover={actions ? "manual" : undefined}
+          ref={actions ? showActions : reveal}
           {...menu}
         >
-          <CaptainIdentity
-            row={row}
-            onClose={() => {
-              setOpen(false);
-              trigger.current?.focus();
-            }}
-          />
+          {onToggleSettled !== undefined && !editing ? (
+            <>
+              <button
+                type="button"
+                className="popover-item"
+                disabled={settling}
+                onClick={() => {
+                  setOpen(false);
+                  onToggleSettled();
+                }}
+              >
+                <Icon name={row.settled ? "refresh" : "check"} size={14} />
+                {row.settled ? "Unsettle" : "Settle"}
+              </button>
+              <button type="button" className="popover-item" onClick={() => setEditing(true)}>
+                <Icon name="pencil" size={14} />
+                Edit name &amp; avatar
+              </button>
+            </>
+          ) : (
+            <CaptainIdentity
+              row={row}
+              onClose={() => {
+                setOpen(false);
+                trigger.current?.focus();
+              }}
+            />
+          )}
         </div>
       ) : null}
     </div>
   );
 };
 
-const TIERS = {
+export const TIERS = {
   captain: { tier: "captain", icon: "helm", label: "Captain" },
   session: { tier: "thread", icon: "thread", label: "Thread" },
   subagent: { tier: "subagent", icon: "scout", label: "Subagent" },

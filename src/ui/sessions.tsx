@@ -112,24 +112,6 @@ export const markSeen = (id: string, rev: number) => {
   }
 };
 
-const FOLD = "raiden:fold:";
-
-export const isFolded = (id: string) => {
-  try {
-    return localStorage.getItem(`${FOLD}${id}`) === "closed";
-  } catch {
-    return false;
-  }
-};
-
-export const keepFolded = (id: string, folded: boolean) => {
-  try {
-    localStorage.setItem(`${FOLD}${id}`, folded ? "closed" : "open");
-  } catch {
-    return;
-  }
-};
-
 const SEEN_LINE = "raiden:seen-line:";
 
 export const seenLine = (id: string) => {
