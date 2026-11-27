@@ -50,7 +50,7 @@ export const runTrack = async (
 export const createTrackTool = (host: TrackHost) => {
   const tool: ToolRegistration = {
     name: "track_work",
-    description: `Keep a live progress card on the owner's Desk for work that takes a while, so they can follow it without opening this chat. Call it with a new key to open a card, then with the same key as the work moves: each call replaces the card, and fields you leave out keep their last value. Set status done or failed when it ends. Use post_brief for a one-off update and ask_owner for a decision; the card shows "Needs you" by itself while you wait on the owner.`,
+    description: `Show ongoing work on the owner's Desk. Reuse the same key as work moves. Omitted fields keep their last value. Name the task and give each step a concrete verb. Add a note if a blocker or next check needs explaining. Finish with status done or failed. Use post_brief for a result and ask_owner for a decision. The card shows "Needs you" while you wait for the owner.`,
     parameters: {
       type: "object",
       properties: {

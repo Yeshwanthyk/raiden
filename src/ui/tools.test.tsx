@@ -302,7 +302,7 @@ describe("an edit", () => {
 });
 
 describe("a command", () => {
-  it("shows git diff output as quiet text", () => {
+  it("shows one live output line until the command is expanded", () => {
     const out = html({
       name: "shell",
       arguments: { command: "git diff" },
@@ -310,10 +310,37 @@ describe("a command", () => {
       running: true,
     });
 
-    expect(out).toContain('<pre class="tool-input" data-prompt="true">git diff</pre>');
-    expect(out).toContain("<pre>diff --git a/a b/a\n--- src/a.ts");
+    expect(out).toContain('aria-expanded="false"');
+    expect(out).toContain(String.raw`<p class="tool-tail">\ No newline at end of file</p>`);
     expect(out).not.toContain("code-block");
     expect(out).not.toContain("diff-line");
     expect(out).not.toContain("Copy");
+  });
+
+  it("shows a failed command's final line and gives its disclosure a short action name", () => {
+    const out = html({
+      name: "container",
+      arguments: { command: "cd /workspace\npnpm test" },
+      output: "Running checks\n\nTwo checks failed\n[exit 1]",
+      details: { exit: 1 },
+    });
+
+    expect(out).toContain('aria-label="Show details: Ran pnpm test, exit 1"');
+    expect(out).toContain('<p class="tool-tail">Two checks failed</p>');
+    expect(out).not.toContain("<pre>");
+    expect(out).not.toContain("data-running");
+  });
+
+  it("shows progress only for the command that is still running", () => {
+    const out = html(
+      { name: "shell", arguments: { command: "pnpm test" }, output: "Passed" },
+      { name: "shell", arguments: { command: "pnpm build" }, output: "Bundling", running: true },
+    );
+
+    expect(out.match(/data-running="true"/gu)).toHaveLength(1);
+    expect(out).toContain('aria-label="Show details: Ran pnpm test"');
+    expect(out).toContain('aria-label="Show details: Running pnpm build"');
+    expect(out).not.toContain("Passed");
+    expect(out).toContain('<p class="tool-tail">Bundling</p>');
   });
 });

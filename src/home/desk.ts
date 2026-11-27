@@ -267,7 +267,7 @@ export const openDesk = (sql: SqlStorage) => {
     },
     view: (now: number) => ({
       briefs: sql
-        .exec("SELECT * FROM desk_briefs ORDER BY at DESC LIMIT ?", BRIEFS_SHOWN)
+        .exec("SELECT * FROM desk_briefs WHERE dismissed = 0 ORDER BY rowid LIMIT ?", BRIEFS_SHOWN)
         .toArray()
         .flatMap((raw) =>
           Option.toArray(

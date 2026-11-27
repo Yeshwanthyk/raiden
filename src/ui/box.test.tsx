@@ -656,10 +656,10 @@ describe("New Box", () => {
 });
 
 describe("Sidebar Boxes", () => {
-  it("sits between Captains and Threads", async () => {
+  it("lists Boxes after the session groups", async () => {
     const page = await sidebar(SESSIONS);
 
-    const at = [">Captains<", "Add a Captain", ">Boxes<", "/b/box_board", ">Threads<"].map((text) =>
+    const at = ["Add a Captain", THREAD.title, ">Boxes<", "/b/box_board"].map((text) =>
       page.indexOf(text),
     );
 
@@ -693,11 +693,10 @@ describe("Sidebar Boxes", () => {
     );
   });
 
-  it("keeps the header when there are no Boxes, once the list has loaded", async () => {
+  it("omits the Boxes section when there are no Boxes", async () => {
     const empty = await sidebar({ ...SESSIONS, boxes: new Map() });
 
-    expect(empty).toContain(">Boxes<");
-    expect(empty).toContain('aria-label="New Box"');
+    expect(empty).not.toContain(">Boxes<");
     expect(empty).not.toContain("box-row");
     expect(await sidebar({ ...SESSIONS, boxes: new Map(), loaded: false })).not.toContain(
       ">Boxes<",

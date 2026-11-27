@@ -29,7 +29,7 @@ import { INSTRUCTIONS_BYTES } from "../protocol/skills.ts";
 import type { NewCode, RunnerView } from "../runner/contract.ts";
 import type { SkillSource, SkillsStatus } from "../protocol/skills.ts";
 import { CLAUDE_PROMPT } from "../providers/claude/prompt.ts";
-import { DEFAULT_MODEL, effortFor, Login, nameOf, OFFER, unlocked } from "../providers/contract.ts";
+import { DEFAULT_MODEL, effortFor, Login, nameOf, unlocked } from "../providers/contract.ts";
 import type { ModelChoice, ModelsStatus, Vendor } from "../providers/contract.ts";
 import { Icon, Spinner } from "./icon.tsx";
 import { SidebarButton } from "./layout.tsx";
@@ -90,22 +90,6 @@ export const useModels = (live: boolean) => {
   }, [live, pending]);
 
   return { status, error, run };
-};
-
-export const signedIn = (status: ModelsStatus | undefined) => {
-  if (status === undefined) {
-    return [];
-  }
-
-  const names: Array<string> = [];
-
-  for (const entry of OFFER) {
-    if (unlocked(status, entry.provider)) {
-      names.push(entry.name);
-    }
-  }
-
-  return names;
 };
 
 type Defaults = typeof Preferences.Type;

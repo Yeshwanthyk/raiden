@@ -48,6 +48,8 @@ const PATHS = {
   phone: "M4.75 2.25h6.5v11.5h-6.5zM7.25 11.5h1.5",
   more: "M3.25 8.35a.35.35 0 1 0 0-.7.35.35 0 0 0 0 .7ZM8 8.35a.35.35 0 1 0 0-.7.35.35 0 0 0 0 .7ZM12.75 8.35a.35.35 0 1 0 0-.7.35.35 0 0 0 0 .7Z",
   chevronUp: "M4.25 9.75 8 6l3.75 3.75",
+  people:
+    "M6 8a2.4 2.4 0 1 0 0-4.8A2.4 2.4 0 0 0 6 8Zm-4 5v-1a4 4 0 0 1 8 0v1M10.8 3.5a2.2 2.2 0 0 1 0 4.3M11.7 9.2a3.5 3.5 0 0 1 2.5 3.4",
   helm: "M8 9.4a1.4 1.4 0 1 0 0-2.8 1.4 1.4 0 0 0 0 2.8ZM8 12.1a4.1 4.1 0 1 0 0-8.2 4.1 4.1 0 0 0 0 8.2ZM8 1.4v5.2M8 9.4v5.2M9.21 7.3l4.51-2.6M6.79 8.7l-4.51 2.6M9.21 8.7l4.51 2.6M6.79 7.3 2.28 4.7",
   thread: "M3.25 4.25h9.5M3.25 8h9.5M3.25 11.75h5.5",
   scout: "M3.75 2.75v4.5a3 3 0 0 0 3 3h5.5M9.5 7.25l3 3-3 3",
@@ -132,17 +134,4 @@ export const Spinner = ({ size = 13 }: { size?: number }) => (
       strokeLinecap="round"
     />
   </svg>
-);
-
-export const BrandMark = ({ working }: { working: boolean }) => (
-  <img
-    className="brand-mark"
-    data-working={working || undefined}
-    src="/icon-192.png"
-    width={20}
-    height={20}
-    alt=""
-    aria-hidden="true"
-    decoding="async"
-  />
 );

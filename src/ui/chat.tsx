@@ -22,7 +22,7 @@ import type { HandedBack } from "../protocol/session.ts";
 import { Ui } from "../session/state.ts";
 import { CaptainAvatar, CaptainIdentityMenu, TierBadge } from "./captain.tsx";
 import { CaptainChanges, Changes, useChanges, useCrewChanges } from "./changes.tsx";
-import { BoxEvents, CrewBar, CrewEvent, childReports, reportOf } from "./crew.tsx";
+import { BoxEvents, CrewBar, CrewMenu, CrewEvent, childReports, reportOf } from "./crew.tsx";
 import { DotGrid, Icon } from "./icon.tsx";
 import { markOf, SidebarButton, StatusMark, useNow } from "./layout.tsx";
 import { useLive } from "./live.ts";
@@ -110,17 +110,24 @@ const earlierOf = (lines: ReadonlyArray<Line>, unseen: number, reached: number |
     : { from, hidden, step, next: lines[asks[hidden - step] ?? 0]?.id ?? 0 };
 };
 
-const ChangesRow = ({ summary, onOpen }: { summary: PatchSummary; onOpen: () => void }) => (
-  <button type="button" className="changes-row pressable" onClick={onOpen}>
-    <Icon name="diff" size={13} />
-    <span>
-      {summary.files} {summary.files === 1 ? "file" : "files"} changed
-    </span>
-    <span className="diff-plus tabular">+{summary.additions}</span>
-    <span className="diff-minus tabular">−{summary.deletions}</span>
-    <Icon name="chevronRight" size={12} />
-  </button>
-);
+const ChangesRow = ({ summary, onOpen }: { summary: PatchSummary; onOpen: () => void }) => {
+  const changed = `${summary.files} ${summary.files === 1 ? "file" : "files"} changed`;
+
+  return (
+    <button
+      type="button"
+      className="changes-row pressable"
+      aria-label={`View changes, ${changed}`}
+      onClick={onOpen}
+    >
+      <Icon name="diff" size={13} />
+      <span>{changed}</span>
+      <span className="diff-plus tabular">+{summary.additions}</span>
+      <span className="diff-minus tabular">−{summary.deletions}</span>
+      <Icon name="chevronRight" size={12} />
+    </button>
+  );
+};
 
 const CopyButton = ({ text, label = "Copy response" }: { text: string; label?: string }) => {
   const [copied, setCopied] = useState(false);
@@ -345,6 +352,15 @@ const Thread = ({
 
   const blocks = blocksOf(model.lines, splits).filter((block) => block.index >= from);
 
+  const showWorking =
+    model.busy &&
+    model.streaming === "" &&
+    !blocks.some(
+      (block) => block.kind === "work" && block.lines.some((line) => line.tool?.running),
+    );
+
+  const showChanges = summary !== undefined && summary.files > 0;
+
   useLayoutEffect(() => {
     if (loading === undefined) {
       anchor.current?.();
@@ -494,13 +510,17 @@ const Thread = ({
           <Markdown text={model.streaming} streaming />
         </div>
       ) : null}
-      {summary === undefined || summary.files === 0 ? null : (
-        <ChangesRow summary={summary} onOpen={onChanges} />
-      )}
-      {model.busy ? (
-        <div className="live">
-          <DotGrid size={13} tone="working" />
-          <span className="shimmer">Working</span>
+      {showChanges || showWorking ? (
+        <div className="turn-activity">
+          {showWorking ? (
+            <div className="live" role="status">
+              <DotGrid size={13} tone="working" />
+              <span>Working</span>
+            </div>
+          ) : null}
+          {summary !== undefined && showChanges ? (
+            <ChangesRow summary={summary} onOpen={onChanges} />
+          ) : null}
         </div>
       ) : null}
       {!model.busy && model.stopped ? <p className="turn-stopped">Stopped</p> : null}
@@ -1001,15 +1021,12 @@ export const Chat = ({ session }: { session: string }) => {
 
   const queued = Option.match(model, { onNone: () => [], onSome: (value) => value.queued });
 
+  const showsTurn = Option.exists(model, ({ busy }) => busy);
+
   const stoppable =
     draft.trim() === "" &&
     attachments.held.length === 0 &&
-    (stopping ||
-      (row !== undefined &&
-        runs(
-          row.ui,
-          Option.exists(model, ({ busy }) => busy),
-        )));
+    (stopping || (row !== undefined && runs(row.ui, showsTurn)));
 
   const settled = Option.match(model, {
     onNone: () => 0,
@@ -1545,6 +1562,7 @@ export const Chat = ({ session }: { session: string }) => {
         row={row}
         session={session}
         captain={captain}
+        crew={<CrewMenu key={session} rows={sessions.rows} session={session} now={now} />}
         panel={panel}
         onPanel={togglePanel}
         diffFiles={diffState.summary?.files ?? 0}
@@ -1591,7 +1609,10 @@ export const Chat = ({ session }: { session: string }) => {
         }
         status={
           <>
-            {row === undefined || (pr !== undefined && Ui.guards.pr_open(row.ui)) ? null : (
+            {row === undefined ||
+            (pr !== undefined && Ui.guards.pr_open(row.ui)) ||
+            (showsTurn &&
+              (Ui.guards.running_turn(row.ui) || Ui.guards.running_command(row.ui))) ? null : (
               <StatusPill row={row} />
             )}
             {pr === undefined ? null : <PrPill pr={pr} onOpen={() => openPanel("pr")} />}
