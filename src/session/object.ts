@@ -764,7 +764,7 @@ export class Session extends DurableObject<Env> {
     this.#install = Option.some(install);
     install();
     this.#registry.install(
-      createCodemodeExtension({ sandbox: createInlineCodemodeSandbox(), models: false }),
+      createCodemodeExtension({ sandbox: this.openCodemodeSandbox(), models: false }),
     );
     this.#lifecycle.use(this.#harness);
   }
@@ -1298,6 +1298,10 @@ export class Session extends DurableObject<Env> {
     const { phase } = this.#log.state();
 
     return Phase.guards.ready(phase) ? phase.defaultBranch : null;
+  }
+
+  protected openCodemodeSandbox() {
+    return createInlineCodemodeSandbox();
   }
 
   protected openSandbox() {

@@ -185,6 +185,6 @@ describe("MCP code mode", () => {
     const tools = await asked("spin", script("while (true) {}"));
 
     expect(tools.map(({ failed }) => failed)).toStrictEqual([true]);
-    expect(tools[0]?.output).toMatch(/time|interrupt/iu);
+    expect(tools[0]?.output).toContain("Script timed out: Execution exceeded its interrupt budget");
   });
 });

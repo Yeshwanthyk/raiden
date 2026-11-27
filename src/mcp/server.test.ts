@@ -267,7 +267,7 @@ describe("run_code", () => {
     const result = await callTool("run_code", { code: "while (true) {}" });
 
     expect(result.isError).toBe(true);
-    expect(result.content[0].text).toMatch(/timeout/u);
+    expect(result.content[0].text).toContain("timeout: Execution exceeded its interrupt budget");
   });
 
   it("refuses an empty script", async () => {

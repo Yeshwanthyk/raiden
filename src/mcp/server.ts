@@ -118,7 +118,12 @@ const Key = Schema.optionalKey(IdempotencyKey.check(Schema.isMaxLength(MAX_KEY))
 
 const Text = CreateSession.fields.text;
 
-export const mcp = async (request: Request, inner: Inner, owner: Owner) => {
+export const mcp = async (
+  request: Request,
+  inner: Inner,
+  owner: Owner,
+  interruptBudget?: number,
+) => {
   const { origin } = new URL(request.url);
 
   const api = async (
@@ -251,7 +256,7 @@ export const mcp = async (request: Request, inner: Inner, owner: Owner) => {
   ];
 
   const coding = async () => {
-    const code = codemodeFor(await owner.tools().catch(() => []), owner.call);
+    const code = codemodeFor(await owner.tools().catch(() => []), owner.call, interruptBudget);
 
     return tool(
       RUN_CODE,
