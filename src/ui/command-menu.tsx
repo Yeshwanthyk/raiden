@@ -1,7 +1,7 @@
 import { useNavigate } from "@tanstack/react-router";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
-import { displayName } from "../protocol/list.ts";
+import { captainsOf, displayName } from "../protocol/list.ts";
 import { Ui } from "../session/state.ts";
 import { Icon } from "./icon.tsx";
 import { glide } from "./motion.tsx";
@@ -69,6 +69,20 @@ export const CommandMenu = ({
 
     const needle = query.trim().toLowerCase();
 
+    const matches = (command: Command) =>
+      `${command.label} ${command.detail}`.toLowerCase().includes(needle);
+
+    const destinations: Array<Command> = [
+      {
+        id: "desk",
+        label: "Desk",
+        detail: "Work waiting on you",
+        section: "Go to",
+        mark: <Icon name="list" size={14} />,
+        run: go(() => navigate({ to: "/desk" })),
+      },
+    ];
+
     const actions: Array<Command> = [
       {
         id: "new",
@@ -116,6 +130,10 @@ export const CommandMenu = ({
       .filter((row) => !Ui.guards.deleted(row.ui))
       .toSorted((a, b) => b.updated - a.updated);
 
+    const openCaptains = new Set(captainsOf(rows).map((row) => row.id));
+
+    const captains: Array<Command> = [];
+
     const matching: Array<Command> = [];
 
     const running: Array<Command> = [];
@@ -133,12 +151,18 @@ export const CommandMenu = ({
         id: row.id,
         label: title,
         detail: `${row.repo} · ${formatAgo(row.updated)}`,
-        section: isWorking(row.ui) ? "Running" : "Sessions",
+        section: openCaptains.has(row.id)
+          ? "Open Captains"
+          : isWorking(row.ui)
+            ? "Running"
+            : "Sessions",
         mark: renderMark(row.id),
         run: go(() => navigate({ to: "/s/$sessionId", params: { sessionId: row.id } })),
       };
 
-      if (isWorking(row.ui)) {
+      if (openCaptains.has(row.id)) {
+        captains.push(item);
+      } else if (isWorking(row.ui)) {
         running.push(item);
       } else {
         matching.push(item);
@@ -178,12 +202,15 @@ export const CommandMenu = ({
       }
     }
 
-    const filteredActions = actions.filter(
-      (command) =>
-        needle === "" || `${command.label} ${command.detail}`.toLowerCase().includes(needle),
-    );
-
-    return [...running, ...filteredActions, ...shared, ...repos, ...matching];
+    return [
+      ...destinations.filter(matches),
+      ...captains,
+      ...actions.filter(matches),
+      ...running,
+      ...shared,
+      ...repos,
+      ...matching,
+    ];
   }, [
     rows,
     boxes,
@@ -235,8 +262,8 @@ export const CommandMenu = ({
           <input
             autoFocus
             value={query}
-            placeholder="Search sessions, Boxes, repos and actions"
-            aria-label="Search sessions, Boxes, repos and actions"
+            placeholder="Search destinations, sessions and actions"
+            aria-label="Search destinations, sessions and actions"
             onChange={(event) => {
               setQuery(event.target.value);
               setActive(0);
@@ -251,8 +278,6 @@ export const CommandMenu = ({
               } else if (event.key === "Enter") {
                 event.preventDefault();
                 commands[clamped]?.run();
-              } else if (event.key === "Escape") {
-                onClose();
               }
             }}
           />

@@ -928,6 +928,10 @@ const Shell = () => {
         setMenu((open) => !open);
       }
 
+      if (event.key === "Escape") {
+        setMenu(false);
+      }
+
       if ((event.metaKey || event.ctrlKey) && event.key === "\\") {
         event.preventDefault();
         setSidebar((open) => !open);
