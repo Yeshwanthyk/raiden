@@ -71,6 +71,7 @@ type Enclosed = {
 
 export type SubagentHost = {
   readonly isCaptain: () => boolean;
+  readonly subagentDefault: () => Promise<ModelChoice | undefined>;
   readonly own: () => ModelChoice;
   readonly spawn: (
     callId: string,
@@ -328,6 +329,10 @@ export const runSpawn = async (
 
   const own = host.own();
 
+  const subagent = list.some((task) => (task.kind ?? params.kind) !== "thread")
+    ? await host.subagentDefault()
+    : undefined;
+
   const asked = list.map((task) => {
     const kind = KIND[task.kind ?? params.kind ?? "subagent"];
 
@@ -335,7 +340,11 @@ export const runSpawn = async (
       title: task.title,
       prompt: task.prompt,
       kind,
-      model: modelOf(own, task.model ?? params.model, task.effort ?? params.effort),
+      model: modelOf(
+        kind === "subagent" ? (subagent ?? own) : own,
+        task.model ?? params.model,
+        task.effort ?? params.effort,
+      ),
       words: task.words ?? params.words ?? WORDS[kind],
       files: task.files ?? params.files ?? [],
     };
@@ -633,13 +642,13 @@ export const createSubagentTools = (host: SubagentHost) => {
           type: "string",
           enum: MODEL_NAMES,
           description:
-            "Model for the children; also the default for tasks that set none. Omit to use your own model. The models section of your instructions says which ones are signed in.",
+            "Model for the children; also the default for tasks that set none. Without an override, Subagents use their saved default if signed in, otherwise your model. Threads inherit your model. The models section of your instructions says which ones are signed in.",
         },
         effort: {
           type: "string",
           enum: Effort.literals,
           description:
-            "How hard the children think; also the default for tasks that set none. Omit to use your own effort, or the nearest the model takes.",
+            "How hard the children think; also the default for tasks that set none. Without an override, use the applicable default’s effort or the nearest the selected model takes.",
         },
         tasks: {
           type: "array",

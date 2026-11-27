@@ -47,7 +47,11 @@ const DefaultModel = ModelChoice.check(
   ),
 );
 
-export const Preferences = Schema.Struct({ captain: DefaultModel, thread: DefaultModel });
+export const Preferences = Schema.Struct({
+  captain: DefaultModel,
+  thread: DefaultModel,
+  subagent: Schema.optional(DefaultModel),
+});
 
 export const Spend = Schema.Struct({
   dollars: Schema.Number,

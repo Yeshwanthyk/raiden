@@ -1453,15 +1453,22 @@ export class Home extends DurableObject<Env> {
     return Response.json(row);
   }
 
+  subagentDefault() {
+    const { subagent } = this.#preferences();
+
+    return subagent !== undefined && unlocked(this.models(), subagent.provider)
+      ? subagent
+      : undefined;
+  }
+
   #preferences() {
     const [stored] = this.ctx.storage.sql
       .exec("SELECT body FROM preferences WHERE slot = 0")
       .toArray();
 
-    return Option.getOrElse(preferencesOf(stored?.body), () => ({
-      captain: defaultModel,
-      thread: defaultModel,
-    }));
+    const fallback: typeof Preferences.Type = { captain: defaultModel, thread: defaultModel };
+
+    return Option.getOrElse(preferencesOf(stored?.body), () => fallback);
   }
 
   async #savePreferences(request: Request) {

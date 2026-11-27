@@ -7,6 +7,7 @@ import { decodeListFrame } from "../protocol/client.ts";
 import { BoxRow } from "../protocol/box.ts";
 import { ListFrame } from "../protocol/home.ts";
 import type { Listing, Refused, Row, ScanAnswer } from "../protocol/home.ts";
+import { DEFAULT_MODEL } from "../providers/contract.ts";
 import { Event, Ui } from "../session/state.ts";
 import { captainName } from "../protocol/list.ts";
 import { digest, LIST_READ_ONLY, OWNER } from "./object.ts";
@@ -356,6 +357,17 @@ describe("Home", () => {
       thread: { provider: "anthropic", model: "claude-sonnet-5-5" },
     };
 
+    expect((await put(JSON.stringify(prefs))).status).toBe(200);
+    const configured = { ...prefs, subagent: prefs.captain };
+
+    expect((await put(JSON.stringify(configured))).status).toBe(200);
+    expect(await (await SELF.fetch(url)).json()).toStrictEqual(configured);
+    expect(await home().subagentDefault()).toBeUndefined();
+    const available = { provider: DEFAULT_MODEL.provider, model: DEFAULT_MODEL.id };
+
+    expect((await put(JSON.stringify({ ...prefs, subagent: available }))).status).toBe(200);
+    expect(await home().subagentDefault()).toStrictEqual(available);
+    expect((await put(JSON.stringify({ ...prefs, subagent: {} }))).status).toBe(400);
     expect((await put(JSON.stringify(prefs))).status).toBe(200);
     expect(
       (await put(JSON.stringify({ ...prefs, thread: { ...prefs.thread, model: "unknown" } })))

@@ -92,6 +92,7 @@ const makeHost = (tier: SessionKind = "session", refusing = "", crew?: ReadonlyA
   const host: SubagentHost = {
     isCaptain: () => tier === "captain",
     own: () => OWN,
+    subagentDefault: async () => undefined,
     spawn: async (_callId, tasks) =>
       tasks.map((task, index) => {
         const id = `sub_${index}`;
@@ -351,6 +352,36 @@ describe("subagent tools", () => {
       { provider: "chatgpt", model: "gpt-6.2-sol", effort: "low" },
       OWN,
       { provider: "opencode-go", model: "kimi-k3", effort: "max" },
+    ]);
+  });
+
+  it("uses the saved default for Subagents but not Threads", async () => {
+    const { host, spawned } = makeHost("captain");
+
+    const saved = {
+      provider: "chatgpt",
+      model: "gpt-6.2-sol",
+      effort: "low",
+    } satisfies ModelChoice;
+
+    await runSpawn(
+      { ...host, subagentDefault: async () => saved },
+      {
+        tasks: [
+          { title: "Scout", prompt: "Go" },
+          { title: "Override", prompt: "Go", effort: "high" },
+          { title: "Different model", prompt: "Go", model: "opencode-go/kimi-k3" },
+          { title: "Thread", prompt: "Go", kind: "thread" },
+        ],
+      },
+      "call_defaults",
+    );
+
+    expect(spawned.map(({ model }) => model)).toStrictEqual([
+      saved,
+      { ...saved, effort: "high" },
+      { provider: "opencode-go", model: "kimi-k3", effort: "max" },
+      OWN,
     ]);
   });
 

@@ -8,6 +8,7 @@ import {
   ago,
   defaultDetail,
   FIRST_DEFAULTS,
+  inheritSubagent,
   instructionsState,
   mcpDetail,
   mcpReady,
@@ -77,6 +78,12 @@ describe("default models", () => {
     expect(FIRST_DEFAULTS).toStrictEqual({ captain: first, thread: first });
   });
 
+  it("resets delegated work to inheritance without changing other defaults", () => {
+    const saved = { captain: sonnet, thread: astra, subagent: first };
+
+    expect(inheritSubagent(saved)).toStrictEqual({ captain: sonnet, thread: astra });
+  });
+
   it("starts on the saved model while its provider is signed in", () => {
     expect(startingModel(sonnet, { ...locked, anthropic: "active" })).toStrictEqual(sonnet);
     expect(startingModel(astra, { ...locked, chatgpt: Login.cases.active.make({}) })).toStrictEqual(
@@ -100,9 +107,7 @@ describe("default models", () => {
     expect(defaultDetail("Captain", sonnet, locked)).toBe(
       "Anthropic is signed out. A new Captain starts on Workers AI until you sign in.",
     );
-    expect(defaultDetail("Thread", sonnet, { ...locked, anthropic: "active" })).toBe(
-      "A new Thread starts on this model unless you pick another.",
-    );
+    expect(defaultDetail("Thread", sonnet, { ...locked, anthropic: "active" })).toBe("");
     expect(defaultDetail("Thread", { ...sonnet, provider: "claude" }, locked)).toBe(
       "Claude is signed out. A new Thread starts on Workers AI until you sign in.",
     );
