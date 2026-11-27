@@ -124,11 +124,11 @@ import type { ExecOutcome, Observed, Published, Question } from "./state.ts";
 import type { Origin } from "./preview.ts";
 import {
   admit,
+  exchangePreviewLink,
   APP_TARGET,
   onPreview,
   PREVIEW_PARAM,
   portOf,
-  previewCookie,
   previewLink,
   previewOrigin,
   withoutToken,
@@ -3126,33 +3126,9 @@ export class Session extends DurableObject<Env> {
     }
 
     if (url.searchParams.has(PREVIEW_PARAM)) {
-      const fresh =
-        Option.isSome(admission.link) &&
-        this.#spend(admission.link.value.nonce, admission.link.value.expires);
-
-      if (!fresh && !admission.held) {
-        return refuse(
-          "This preview link was already used; open the preview from raiden again.",
-          403,
-        );
-      }
-
-      url.searchParams.delete(PREVIEW_PARAM);
-
-      const headers = new Headers({
-        Location: url.href,
-        "Cache-Control": "no-store",
-        "Referrer-Policy": "no-referrer",
-      });
-
-      if (fresh) {
-        headers.set(
-          "Set-Cookie",
-          await previewCookie(origin, admission.session, admission.target, now),
-        );
-      }
-
-      return new Response(null, { status: 302, headers });
+      return exchangePreviewLink(origin, url, admission, now, (nonce, expires) =>
+        this.#spend(nonce, expires),
+      );
     }
 
     await this.#lifecycle.start();

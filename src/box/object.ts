@@ -35,12 +35,12 @@ import {
 import type { Origin } from "../session/preview.ts";
 import {
   admit,
+  exchangePreviewLink,
   APP_TARGET,
   onPreview,
   portOf,
   PREVIEW_BASE,
   PREVIEW_PARAM,
-  previewCookie,
   previewLink,
   previewOrigin,
   withoutToken,
@@ -1148,35 +1148,11 @@ export class Box extends withWorkspaceContainer(class extends DurableObject<Env>
     }
 
     if (url.searchParams.has(PREVIEW_PARAM)) {
-      const fresh =
-        Option.isSome(admission.link) &&
-        this.#spend(admission.link.value.nonce, admission.link.value.expires);
+      const response = await exchangePreviewLink(origin, url, admission, now, (nonce, expires) =>
+        this.#spend(nonce, expires),
+      );
 
-      if (!fresh && !admission.held) {
-        return refuse(
-          "This preview link was already used; open the preview from raiden again.",
-          403,
-        );
-      }
-
-      url.searchParams.delete(PREVIEW_PARAM);
-
-      const headers = new Headers({
-        Location: url.href,
-        "Cache-Control": "no-store",
-        "Referrer-Policy": "no-referrer",
-      });
-
-      if (fresh) {
-        headers.set(
-          "Set-Cookie",
-          await previewCookie(origin, admission.session, admission.target, now),
-        );
-      }
-
-      return this.#gone()
-        ? refuse(DELETED, DELETED_STATUS)
-        : new Response(null, { status: 302, headers });
+      return this.#gone() ? refuse(DELETED, DELETED_STATUS) : response;
     }
 
     if (admission.target === APP_TARGET) {
