@@ -1,0 +1,82 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    concurrency:
+      group: check-${{ github.ref }}
+      cancel-in-progress: true
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          submodules: true
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Fetch the recorded Effect release tag
+        run: git -C vendor/effect fetch --depth 1 origin "tag" "effect@$(node -p 'require("./package.json").dependencies.effect')"
+      - run: pnpm check
+      - run: pnpm verify:smoke
+        env:
+          RAIDEN_OFFLINE: "1"
+
+  deploy:
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    needs: check
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment:
+      name: raiden-dev
+      url: https://raiden-dev.yeshyendamuri.dev
+    concurrency:
+      group: deploy-raiden-dev
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+        env:
+          CLOUDFLARE_ENV: dev
+      - name: Publish the dev Worker and verify its rollout
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          : "${CLOUDFLARE_API_TOKEN:?missing deployment token}" "${CLOUDFLARE_ACCOUNT_ID:?missing account ID}"
+          if [[ "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" != "$GITHUB_SHA" ]]; then
+            echo "Superseded by a newer main commit." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          config=dist/raiden/wrangler.json
+          jq -e '.name == "raiden-dev" and .vars.RAIDEN_STAGE == "dev"' "$config" >/dev/null
+          node --experimental-strip-types deploy/image.ts
+          pnpm exec wrangler deploy --config "$config" --tag "$GITHUB_SHA"
+          pnpm exec wrangler deployments list --name raiden-dev --json > "$RUNNER_TEMP/deployments.json"
+          version=$(jq -er 'max_by(.created_on).versions | select(length == 1 and .[0].percentage == 100) | .[0].version_id' "$RUNNER_TEMP/deployments.json")
+          pnpm exec wrangler versions view "$version" --name raiden-dev --json | jq -e --arg sha "$GITHUB_SHA" '.annotations["workers/tag"] == $sha'
+          response=$(curl --silent --show-error --output /dev/null --write-out '%{http_code} %{redirect_url}' https://raiden-dev.yeshyendamuri.dev/api/health)
+          [[ "$response" == "302 https://little-firefly-fba8.cloudflareaccess.com/cdn-cgi/access/login/"* ]]
+          printf 'Deployed %s to [raiden-dev](https://raiden-dev.yeshyendamuri.dev/desk), version %s.\n' "$GITHUB_SHA" "$version" >> "$GITHUB_STEP_SUMMARY"
