@@ -49,6 +49,14 @@ const DefaultModel = ModelChoice.check(
 
 export const Preferences = Schema.Struct({ captain: DefaultModel, thread: DefaultModel });
 
+export const Spend = Schema.Struct({
+  dollars: Schema.Number,
+  tokens: Schema.Number,
+  estimated: Schema.Boolean,
+});
+
+export type Spend = typeof Spend.Type;
+
 export const Row = Schema.Struct({
   id: Schema.String,
   repo: Schema.String,
@@ -56,6 +64,7 @@ export const Row = Schema.Struct({
   title: Schema.NullOr(Schema.String),
   summary: Schema.optional(Schema.NullOr(Schema.String)),
   avatar: Schema.optional(Schema.NullOr(Avatar)),
+  spend: Schema.optional(Schema.NullOr(Spend)),
   rev: Schema.Number,
   ui: Ui,
   updated: Schema.Number,

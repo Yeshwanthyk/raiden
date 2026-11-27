@@ -1,7 +1,14 @@
 import { DurableObject } from "cloudflare:workers";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { createInlineCodemodeSandbox } from "@earendil-works/pi-codemode/cloudflare";
-import { createRegistry, Harness, InboxDoc, LiveDoc, UserEntry } from "@earendil-works/pi-durable";
+import {
+  createRegistry,
+  Harness,
+  InboxDoc,
+  LiveDoc,
+  UsageDoc,
+  UserEntry,
+} from "@earendil-works/pi-durable";
 import { createCodemodeExtension } from "@earendil-works/pi-durable/codemode";
 import { createCloudflarePhotonImages } from "@earendil-works/pi-durable/images/cloudflare";
 import type {
@@ -43,7 +50,7 @@ import {
   transcript,
 } from "../protocol/conversation.ts";
 import type { Transcript } from "../protocol/conversation.ts";
-import { SessionKind } from "../protocol/home.ts";
+import { SessionKind, Spend } from "../protocol/home.ts";
 import {
   AttachRequest,
   IdempotencyKey,
@@ -79,7 +86,7 @@ import type {
   Stopped,
 } from "../protocol/session.ts";
 import type { Down, ExecFrame } from "../runner/contract.ts";
-import { decide, fold, held, owed, publish, reconcile, view } from "./fold.ts";
+import { decide, fold, held, owed, publish, reconcile, spendOf, view } from "./fold.ts";
 import { importEntries, readEntries } from "./fork.ts";
 import { ROOT } from "./root.ts";
 import { createAskTool } from "./ask.ts";
@@ -275,8 +282,38 @@ const NOT_TRACKED: Tracked = "failed";
 
 const VISUAL_ROUTE = /\/visuals\/(\d{1,12})$/u;
 
+const usageBucket = Schema.Struct({
+  totalTokens: Schema.Number,
+  cost: Schema.Struct({
+    input: Schema.Number,
+    output: Schema.Number,
+    cacheRead: Schema.Number,
+    cacheWrite: Schema.Number,
+    total: Schema.Number,
+    totalFromProvider: Schema.optionalKey(Schema.Boolean),
+  }),
+  input: Schema.Number,
+  output: Schema.Number,
+  cacheRead: Schema.Number,
+  cacheWrite: Schema.Number,
+});
+
+const usageOf = Schema.decodeUnknownOption(
+  Schema.Struct({
+    models: Schema.Record(Schema.String, usageBucket),
+    tools: Schema.Record(Schema.String, usageBucket),
+  }),
+);
+
+const sameSpend = Schema.toEquivalence(Schema.NullOr(Spend));
+
 const publishedOf = Schema.decodeUnknownOption(
-  Schema.Struct({ rev: Schema.Number, ui: Schema.fromJsonString(Ui), acked: Schema.Number }),
+  Schema.Struct({
+    rev: Schema.Number,
+    ui: Schema.fromJsonString(Ui),
+    acked: Schema.Number,
+    spend: Schema.NullOr(Schema.fromJsonString(Spend)),
+  }),
 );
 
 const tierOf = Schema.decodeUnknownOption(
@@ -520,7 +557,7 @@ export class Session extends DurableObject<Env> {
       "CREATE TABLE IF NOT EXISTS preview_spent (nonce TEXT PRIMARY KEY, expires INTEGER NOT NULL)",
     );
     ctx.storage.sql.exec(
-      "CREATE TABLE IF NOT EXISTS published (slot INTEGER PRIMARY KEY CHECK (slot = 0), rev INTEGER NOT NULL, ui TEXT NOT NULL, acked INTEGER NOT NULL)",
+      "CREATE TABLE IF NOT EXISTS published (slot INTEGER PRIMARY KEY CHECK (slot = 0), rev INTEGER NOT NULL, ui TEXT NOT NULL, acked INTEGER NOT NULL, spend TEXT)",
     );
     ctx.storage.sql.exec(
       "CREATE TABLE IF NOT EXISTS pr_answers (key TEXT PRIMARY KEY, answer TEXT NOT NULL)",
@@ -531,6 +568,12 @@ export class Session extends DurableObject<Env> {
     ctx.storage.sql.exec(
       "CREATE TABLE IF NOT EXISTS fork (slot INTEGER PRIMARY KEY CHECK (slot = 0), origin TEXT NOT NULL, key TEXT NOT NULL)",
     );
+
+    const publishedCols = ctx.storage.sql.exec("PRAGMA table_info(published)").toArray();
+
+    if (!publishedCols.some((col) => col.name === "spend")) {
+      ctx.storage.sql.exec("ALTER TABLE published ADD COLUMN spend TEXT");
+    }
 
     const metaCols = new Set(
       ctx.storage.sql
@@ -2312,7 +2355,7 @@ export class Session extends DurableObject<Env> {
 
   #published() {
     const [row] = this.ctx.storage.sql
-      .exec("SELECT rev, ui, acked FROM published WHERE slot = 0")
+      .exec("SELECT rev, ui, acked, spend FROM published WHERE slot = 0")
       .toArray()
       .flatMap((raw) => Option.toArray(publishedOf(raw)));
 
@@ -2330,11 +2373,17 @@ export class Session extends DurableObject<Env> {
 
     const next = publish(last, view(this.#log.state(), this.#observed()));
 
-    if (next !== last) {
+    const spend = Option.match(usageOf(this.#mirror?.value.docs[UsageDoc.definition.kind]), {
+      onNone: () => last?.spend ?? null,
+      onSome: spendOf,
+    });
+
+    if (next !== last || !sameSpend(spend, last.spend)) {
       this.ctx.storage.sql.exec(
-        "INSERT OR REPLACE INTO published (slot, rev, ui, acked) VALUES (0, ?, ?, 0)",
-        next.rev,
+        "INSERT OR REPLACE INTO published (slot, rev, ui, acked, spend) VALUES (0, ?, ?, 0, ?)",
+        (last?.rev ?? 0) + 1,
         JSON.stringify(next.ui),
+        spend === null ? null : JSON.stringify(spend),
       );
     }
 
@@ -2414,7 +2463,12 @@ export class Session extends DurableObject<Env> {
           .slice(0, 120)
       : undefined;
 
-    const ack = await this.env.Home.getByName(OWNER).publish(id, published, excerpt || undefined);
+    const ack = await this.env.Home.getByName(OWNER).publish(
+      id,
+      published,
+      excerpt || undefined,
+      row.spend,
+    );
 
     this.ctx.storage.sql.exec("UPDATE published SET acked = 1 WHERE rev = ?", row.rev);
 

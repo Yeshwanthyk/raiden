@@ -10,6 +10,7 @@ import {
   PageQuery,
   Preferences,
   Row,
+  Spend,
   ScanBody,
   SessionIdentity,
   SECRETS_SCAN,
@@ -84,6 +85,7 @@ const dbRowOf = Schema.decodeUnknownOption(
   Schema.Struct({
     ...Row.fields,
     ui: Schema.fromJsonString(Ui),
+    spend: Schema.optional(Schema.NullOr(Schema.fromJsonString(Spend))),
     settled: Schema.optional(Schema.NullOr(Schema.Union([Schema.Boolean, Schema.Number]))),
   }),
 );
@@ -265,7 +267,7 @@ export class Home extends DurableObject<Env> {
     super(ctx, env);
     ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS projects (repo TEXT PRIMARY KEY)");
     ctx.storage.sql.exec(
-      "CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, repo TEXT NOT NULL, prompt TEXT NOT NULL, title TEXT, rev INTEGER NOT NULL, ui TEXT NOT NULL, updated INTEGER NOT NULL, parent TEXT, kind TEXT NOT NULL DEFAULT 'session', settled INTEGER NOT NULL DEFAULT 0, forkedFrom TEXT, runner TEXT, summary TEXT, avatar TEXT)",
+      "CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, repo TEXT NOT NULL, prompt TEXT NOT NULL, title TEXT, rev INTEGER NOT NULL, ui TEXT NOT NULL, updated INTEGER NOT NULL, parent TEXT, kind TEXT NOT NULL DEFAULT 'session', settled INTEGER NOT NULL DEFAULT 0, forkedFrom TEXT, runner TEXT, summary TEXT, avatar TEXT, spend TEXT)",
     );
     ctx.storage.sql.exec(
       "CREATE TABLE IF NOT EXISTS creates (id TEXT PRIMARY KEY, key TEXT NOT NULL UNIQUE, body TEXT NOT NULL)",
@@ -327,6 +329,10 @@ export class Home extends DurableObject<Env> {
       ctx.storage.sql.exec("ALTER TABLE sessions ADD COLUMN avatar TEXT");
     }
 
+    if (!cols.has("spend")) {
+      ctx.storage.sql.exec("ALTER TABLE sessions ADD COLUMN spend TEXT");
+    }
+
     respell(ctx.storage.sql);
   }
 
@@ -347,7 +353,7 @@ export class Home extends DurableObject<Env> {
 
   #write(row: Row) {
     this.ctx.storage.sql.exec(
-      "INSERT OR REPLACE INTO sessions (id, repo, prompt, title, rev, ui, updated, parent, kind, settled, forkedFrom, runner, summary, avatar) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      "INSERT OR REPLACE INTO sessions (id, repo, prompt, title, rev, ui, updated, parent, kind, settled, forkedFrom, runner, summary, avatar, spend) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
       row.id,
       row.repo,
       row.prompt,
@@ -362,6 +368,7 @@ export class Home extends DurableObject<Env> {
       row.runner ?? null,
       row.summary ?? null,
       row.avatar ?? null,
+      (row.spend ?? null) === null ? null : JSON.stringify(row.spend),
     );
   }
 
@@ -1013,7 +1020,7 @@ export class Home extends DurableObject<Env> {
     return new Response(null, { status: 101, webSocket: pair[0] });
   }
 
-  publish(id: string, incoming: Published, excerpt?: string) {
+  publish(id: string, incoming: Published, excerpt?: string, spend?: Spend | null) {
     const stored = this.#row(id);
 
     if (stored === undefined) {
@@ -1039,6 +1046,7 @@ export class Home extends DurableObject<Env> {
         summary:
           stored.summary ??
           (stored.kind === "captain" && Ui.guards.settled(incoming.ui) ? (excerpt ?? null) : null),
+        spend: spend ?? stored.spend ?? null,
         rev: incoming.rev,
         ui: incoming.ui,
         updated: Date.now(),

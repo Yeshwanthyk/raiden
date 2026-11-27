@@ -10,6 +10,8 @@ import {
   captainsOf,
   childrenOf,
   crewOf,
+  crewSpend,
+  spentLabel,
   foldBoxes,
   groups,
   openCrewOf,
@@ -358,5 +360,42 @@ describe("Boxes", () => {
     expect(names("acme/three")).toStrictEqual(["board"]);
     expect(names("Acme/TWO")).toStrictEqual(["mistakes", "tracker"]);
     expect(names("acme/four")).toStrictEqual([]);
+  });
+});
+
+describe("crew spend", () => {
+  it("includes the captain and historical descendants of any depth", () => {
+    const spend = { dollars: 0.25, tokens: 10, estimated: false };
+
+    const rows = [
+      { ...tier("captain", "captain", null, 1), spend },
+      settle({ ...tier("thread", "session", "captain", 1), spend }),
+      gone({ ...tier("scout", "subagent", "thread", 1), spend }),
+      { ...tier("nested", "subagent", "scout", 1), spend: { ...spend, estimated: true } },
+      { ...tier("other", "captain", null, 1), spend },
+    ];
+
+    expect(crewSpend(new Map(rows.map((row) => [row.id, row])), "captain")).toEqual({
+      dollars: 1,
+      tokens: 40,
+      estimated: true,
+    });
+  });
+
+  it("has no total when the crew has no recorded usage", () => {
+    expect(crewSpend(crew, "captain")).toBeNull();
+  });
+
+  it.each([
+    [0, false, "$0.00"],
+    [0.004, false, "<$0.01"],
+    [0.004, true, "~<$0.01"],
+    [0.005, false, "$0.01"],
+    [0.12, true, "~$0.12"],
+    [9.99, false, "$9.99"],
+    [10, false, "$10"],
+    [42.6, true, "~$43"],
+  ])("formats %s with estimated %s as %s", (dollars, estimated, label) => {
+    expect(spentLabel({ dollars, estimated, tokens: 0 })).toBe(label);
   });
 });
