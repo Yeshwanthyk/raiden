@@ -1,7 +1,7 @@
 import { Ui } from "../session/state.ts";
 import type { BoxRow } from "./box.ts";
 import { ListFrame } from "./home.ts";
-import type { Row } from "./home.ts";
+import type { Row, Spend } from "./home.ts";
 import { sameRepo } from "./repo.ts";
 
 export type Rows = ReadonlyMap<string, Row>;
@@ -158,6 +158,38 @@ export const crewOf = (rows: Rows, rootId: string) =>
   below(rows, rootId)
     .flatMap((child) => [child, ...below(rows, child.id)])
     .filter(alive);
+
+export const crewSpend: (rows: Rows, rootId: string) => Spend | null = (rows, rootId) => {
+  const pending = new Set([rootId]);
+  const spends: Array<Spend> = [];
+
+  for (const id of pending) {
+    for (const child of below(rows, id)) {
+      pending.add(child.id);
+    }
+
+    const spend = rows.get(id)?.spend;
+
+    if (spend !== undefined && spend !== null) {
+      spends.push(spend);
+    }
+  }
+
+  return spends.length === 0
+    ? null
+    : {
+        dollars: spends.reduce((sum, spend) => sum + spend.dollars, 0),
+        tokens: spends.reduce((sum, spend) => sum + spend.tokens, 0),
+        estimated: spends.some((spend) => spend.estimated),
+      };
+};
+
+export const spentLabel = ({ dollars, estimated }: Spend) => {
+  const amount =
+    dollars > 0 && dollars < 0.005 ? "<$0.01" : `$${dollars.toFixed(dollars < 10 ? 2 : 0)}`;
+
+  return estimated ? `~${amount}` : amount;
+};
 
 const topicOf = (text: string) =>
   firstLine(text)

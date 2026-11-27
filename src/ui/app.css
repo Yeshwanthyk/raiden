@@ -1090,6 +1090,18 @@ kbd {
   color: var(--ink);
 }
 
+.session-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.session-spend {
+  color: var(--quiet);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
 .session-row .slot {
   display: inline-flex;
   align-items: center;
@@ -5349,6 +5361,10 @@ button.diff-line:active:not(:disabled) {
 
   .captain-age {
     font-size: 12.5px;
+  }
+
+  .session-spend {
+    font-size: 12px;
   }
 
   .unread-pill {

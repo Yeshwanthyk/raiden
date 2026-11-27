@@ -1,6 +1,6 @@
 import { describe, expect, it } from "@effect/vitest";
 import { Arbitrary, Schema } from "effect";
-import { decide, fold, invariants, keep, owed, publish, reconcile, view } from "./fold.ts";
+import { decide, fold, invariants, keep, owed, publish, reconcile, spendOf, view } from "./fold.ts";
 import type { Observed, Published, State } from "./state.ts";
 import { Command, Decision, Event, Lock, Phase, Ship, Ui, initial } from "./state.ts";
 
@@ -1373,3 +1373,36 @@ it.prop(
   },
   { arbitrary: { runs: 500 } },
 );
+
+describe("session spend", () => {
+  const cost = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0.125 };
+
+  const billed = {
+    input: 3,
+    output: 2,
+    cacheRead: 0,
+    cacheWrite: 0,
+    totalTokens: 5,
+    cost: { ...cost, totalFromProvider: true },
+  };
+
+  it("sums model and tool usage and flags any estimates", () => {
+    const models = { first: billed, second: billed };
+    const tool = { ...billed, totalTokens: 3, cost };
+
+    expect(spendOf({ models, tools: { search: tool } })).toEqual({
+      dollars: 0.375,
+      tokens: 13,
+      estimated: true,
+    });
+    expect(spendOf({ models, tools: { search: billed } })).toEqual({
+      dollars: 0.375,
+      tokens: 15,
+      estimated: false,
+    });
+  });
+
+  it("has no spend before the first usage bucket", () => {
+    expect(spendOf({ models: {}, tools: {} })).toBeNull();
+  });
+});

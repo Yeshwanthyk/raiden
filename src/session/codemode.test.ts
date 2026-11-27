@@ -6,6 +6,7 @@ import { MCP_HOST } from "../../tools/model/mcp.ts";
 import { OWNER } from "../home/object.ts";
 import { decodeFrame } from "../protocol/client.ts";
 import { transcript } from "../protocol/conversation.ts";
+import { Listing } from "../protocol/home.ts";
 import { LiveFrame } from "../protocol/session.ts";
 import { Event, Ui } from "./state.ts";
 
@@ -165,6 +166,17 @@ describe("MCP code mode", () => {
 
     expect(tools.map(({ failed }) => failed)).toStrictEqual([true]);
     expect((await fixtureCalls()).length).toBe(before);
+
+    await vi.waitFor(async () => {
+      const response = await SELF.fetch(`${ORIGIN}/api/sessions`);
+
+      const listing = Schema.decodeUnknownSync(Listing)(await response.json());
+
+      const spend = listing.sessions.find((row) => row.id === "direct")?.spend;
+
+      expect(spend?.tokens).toBeGreaterThan(0);
+      expect(spend?.estimated).toBe(true);
+    }, WAIT);
   });
 
   it("ends a script that computes forever without stalling the Session", async () => {

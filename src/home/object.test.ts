@@ -276,6 +276,21 @@ describe("Home", () => {
     });
   });
 
+  it("preserves recorded spend across stale and UI-only publishes", async () => {
+    await seed("spend-1");
+
+    const ui = Ui.cases.settled.make({});
+
+    const spend = { dollars: 0.25, tokens: 150, estimated: true };
+
+    expect((await rowIn("spend-1"))?.spend).toBeNull();
+    await home().publish("spend-1", { rev: 3, ui }, undefined, spend);
+    await home().publish("spend-1", { rev: 2, ui }, undefined, { ...spend, dollars: 0 });
+    await home().publish("spend-1", { rev: 4, ui });
+
+    expect((await rowIn("spend-1"))?.spend).toEqual(spend);
+  });
+
   it("sets a title once and pushes it to the list socket", async () => {
     await seed("title-1");
 

@@ -1,3 +1,5 @@
+import type { UsageState } from "@earendil-works/pi-durable";
+import type { Spend } from "../protocol/home.ts";
 import { Schema } from "effect";
 import { CHATGPT_BLOCKED } from "../providers/contract.ts";
 import type { ExecOutcome, Job, Observed, Published, Refusal, State } from "./state.ts";
@@ -611,6 +613,18 @@ const modeled = (lock: typeof Lock.Type) => (Lock.guards.fork(lock) ? "exec" : l
 
 export const held: (state: State) => Modeled["lock"] | undefined = (state) =>
   Phase.guards.ready(state.phase) ? modeled(state.phase.lock) : undefined;
+
+export const spendOf: (ledger: Readonly<UsageState>) => Spend | null = (ledger) => {
+  const buckets = [...Object.values(ledger.models), ...Object.values(ledger.tools)];
+
+  return buckets.length === 0
+    ? null
+    : {
+        dollars: buckets.reduce((sum, usage) => sum + usage.cost.total, 0),
+        tokens: buckets.reduce((sum, usage) => sum + usage.totalTokens, 0),
+        estimated: buckets.some((usage) => usage.cost.totalFromProvider !== true),
+      };
+};
 
 const sameUi = Schema.toEquivalence(Ui);
 
