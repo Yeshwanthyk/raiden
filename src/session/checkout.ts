@@ -25,6 +25,8 @@ const RESTARTED_LATE = `${RESTARTED}\n[changes made since that save are gone too
 
 const KINDS = ["bundle", "patch"] as const;
 
+const RUNNER_LANDING = "runner-landing";
+
 const HEADER =
   /^raiden-save (?<head>[0-9a-f]+) (?<base>[0-9a-f]+) (?<changes>[01]) (?<full>[01]) (?<bundle>\d+) (?<patch>\d+) (?<agents>\d+) (?<branch>\S+)$/u;
 
@@ -156,12 +158,13 @@ const receive = async (stdout: ReadableStream<Uint8Array>, saves: Saves) => {
 
   return header.pipe(
     Option.filter((sizes) => sizes.bundle + sizes.patch + sizes.agents === seen),
-    Option.map(({ head, base, branch, changes, full }) => ({
+    Option.map(({ head, base, branch, changes, full, bundle }) => ({
       head,
       base,
       branch,
       changes,
       full,
+      bundleBytes: bundle,
       agents: agents.length === 0 ? null : new TextDecoder().decode(joined(agents)),
     })),
   );
@@ -186,61 +189,74 @@ export const openCheckout = (host: CheckoutHost) => {
 
   let notice = Option.none<string>();
 
+  let lastExit: { readonly exec: string; readonly at: number } | null = null;
+
+  let lastSave: { readonly at: number; readonly bundleBytes: number } | null = null;
+
   const touch = () => {
     writes += 1;
     saves.stale();
   };
 
-  const save = async () =>
-    chain(async () => {
-      const row = saves.row();
+  const writeSave = async (signal?: AbortSignal) => {
+    signal?.throwIfAborted();
 
-      if (row === undefined || row.stale === 0) {
+    const row = saves.row();
+
+    if (row === undefined || row.stale === 0) {
+      return;
+    }
+
+    if (!sandbox.running()) {
+      throw new Error("The sandbox stopped before its changes were saved.");
+    }
+
+    await sandbox.start();
+
+    const before = writes;
+
+    try {
+      const saved = await finished(
+        await bash(sandbox, "save", [
+          ROOT,
+          host.base() ?? row.base,
+          String(MAX_UNTRACKED),
+          String(MAX_SAVE_BYTES),
+        ]),
+        async (stdout) => receive(stdout, saves),
+      );
+
+      if (Option.isNone(saved)) {
+        throw new Error("The save did not all arrive.");
+      }
+
+      signal?.throwIfAborted();
+      const { bundleBytes, ...headline } = saved.value;
+
+      saves.flip(headline);
+
+      if (writes !== before) {
+        saves.stale();
+      }
+
+      await host.storage.sync();
+      lastSave = { at: Date.now(), bundleBytes };
+    } catch (error) {
+      if (isScriptFailed(error) && error.exit === TOO_LARGE) {
+        saves.note(error.message);
+
         return;
       }
 
-      if (!sandbox.running()) {
-        throw new Error("The sandbox stopped before its changes were saved.");
+      if (isScriptFailed(error) && error.exit === GONE) {
+        ready = false;
       }
 
-      await sandbox.start();
+      throw error;
+    }
+  };
 
-      const before = writes;
-
-      try {
-        const saved = await finished(
-          await bash(sandbox, "save", [
-            ROOT,
-            host.base() ?? row.base,
-            String(MAX_UNTRACKED),
-            String(MAX_SAVE_BYTES),
-          ]),
-          async (stdout) => receive(stdout, saves),
-        );
-
-        if (Option.isNone(saved)) {
-          throw new Error("The save did not all arrive.");
-        }
-
-        saves.flip(saved.value);
-
-        if (writes !== before) {
-          saves.stale();
-        }
-      } catch (error) {
-        if (isScriptFailed(error) && error.exit === TOO_LARGE) {
-          saves.note(error.message);
-
-          return;
-        }
-
-        if (isScriptFailed(error) && error.exit === GONE) {
-          ready = false;
-        }
-
-        throw error;
-      }
-    });
+  const save = async () => chain(writeSave);
 
   const marked = async () => {
     const probe = await sandbox.exec(["test", "-f", `${ROOT}/.git/raiden/ready`]);
@@ -353,15 +369,63 @@ export const openCheckout = (host: CheckoutHost) => {
       host.saved(
         chain(async () => {
           queued = false;
-        }).then(save),
+          await writeSave();
+        }),
       );
     }
   };
 
+  const destroy = async () => {
+    ready = false;
+    await sandbox.destroy();
+  };
+
+  const discard = async (exec: string) => {
+    if (host.storage.kv.get(RUNNER_LANDING) === exec) {
+      await destroy();
+      host.storage.kv.delete(RUNNER_LANDING);
+    }
+  };
+
+  const land = async (exec: string, apply: () => Promise<void>, signal: AbortSignal) => {
+    await wake();
+
+    await chain(async () => {
+      signal.throwIfAborted();
+      host.storage.kv.put(RUNNER_LANDING, exec);
+      touch();
+
+      try {
+        await host.storage.sync();
+        signal.throwIfAborted();
+        await apply();
+        await writeSave(signal);
+
+        const note = saves.row()?.note;
+
+        if (note !== undefined && note !== null) {
+          throw new Error(note);
+        }
+
+        host.storage.kv.delete(RUNNER_LANDING);
+      } catch (error) {
+        await discard(exec);
+
+        throw error;
+      }
+    });
+  };
+
   return {
     sandbox,
+    commandExited: (exec: string) => {
+      lastExit = { exec, at: Date.now() };
+    },
+    timings: () => ({ lastExit, lastSave }),
     wake,
     touch,
+    land,
+    discard: async (exec: string) => chain(async () => discard(exec)),
     save,
     saveSoon,
     settled,
@@ -449,10 +513,7 @@ export const openCheckout = (host: CheckoutHost) => {
 
       saves.put({ ...row, branch });
     },
-    destroy: async () => {
-      ready = false;
-      await sandbox.destroy();
-    },
+    destroy,
   };
 };
 

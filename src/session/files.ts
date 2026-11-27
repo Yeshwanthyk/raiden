@@ -201,6 +201,15 @@ export const openFiles = (checkout: Checkout) => {
     read: async (path: string) => read(`${ROOT}/${path}`),
     land: async (edits: ReadonlyArray<Edit>) =>
       change(["apply", ROOT, ""], joined([...framesOf(edits), ENDED])),
+    landRunner: async (exec: string, edits: ReadonlyArray<Edit>, signal: AbortSignal) =>
+      checkout.land(
+        exec,
+        async () => {
+          await op(["apply", ROOT, ""], joined([...framesOf(edits), ENDED]));
+        },
+        signal,
+      ),
+    discardRunner: checkout.discard,
   };
 };
 

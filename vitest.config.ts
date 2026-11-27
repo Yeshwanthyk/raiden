@@ -10,6 +10,7 @@ const OWNER = "owner@raiden.test";
 
 export default defineConfig({
   test: {
+    maxWorkers: 2,
     projects: [
       {
         test: {

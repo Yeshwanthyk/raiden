@@ -118,6 +118,12 @@ export const SessionDebug = Schema.Struct({
   phase: Phase,
   sandbox: SandboxStatus,
   events: Schema.Array(SessionEvent),
+  checkoutTimings: Schema.optionalKey(
+    Schema.Struct({
+      lastExit: Schema.NullOr(Schema.Struct({ exec: Schema.String, at: Schema.Number })),
+      lastSave: Schema.NullOr(Schema.Struct({ at: Schema.Number, bundleBytes: Schema.Number })),
+    }),
+  ),
 });
 
 export type SessionDebug = typeof SessionDebug.Type;

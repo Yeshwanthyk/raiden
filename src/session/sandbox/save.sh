@@ -24,13 +24,26 @@ if [ "$count" -gt "$most" ]; then
 fi
 export GIT_INDEX_FILE="$dir/index"
 cp -p .git/index "$GIT_INDEX_FILE"
+head=$(git rev-parse HEAD)
+parents=(-p "$head")
+if ! git diff-index --cached --quiet "$head" --; then
+  git ls-files --stage -z > "$dir/stages"
+  index=$(git hash-object -w "$dir/stages")
+  {
+    printf '100644 blob %s\tentries\n' "$index"
+    {
+      git diff-index --cached --raw --no-abbrev --no-renames "$head" -- | awk '$2 ~ /^(100644|100755|120000)$/ {print $4}'
+      git ls-files --unmerged | awk '$1 != "160000" {print $2}'
+    } | sort -u | awk '!/^0+$/ {print "100644 blob " $1 "\t" $1}'
+  } | git mktree > "$dir/index-tree"
+  parents+=(-p "$(git commit-tree "$(cat "$dir/index-tree")" -p "$head" -m index)")
+fi
 git add -A 2> /dev/null || git ls-files -m -o --exclude-standard -z |
   node -e 'process.stdout.write(require("node:fs").readFileSync(0, "utf8").split("\0").filter((path) => path !== "" && !path.endsWith("/")).map((path) => path + "\0").join(""))' |
   git --literal-pathspecs add -A --pathspec-from-file=- --pathspec-file-nul
 tree=$(git write-tree)
-head=$(git rev-parse HEAD)
 changes=1
-if [ "$tree" = "$(git rev-parse 'HEAD^{tree}')" ]; then
+if [ "${#parents[@]}" -eq 2 ] && [ "$tree" = "$(git rev-parse 'HEAD^{tree}')" ]; then
   changes=0
 fi
 git -c core.quotePath=false diff --no-color --no-ext-diff --no-textconv --no-renames --src-prefix=a/ --dst-prefix=b/ "$base" "$tree" > "$dir/patch"
@@ -45,7 +58,7 @@ git -c core.quotePath=false diff --no-color --no-ext-diff --no-textconv --no-ren
 if [ -s "$dir/ignored" ]; then
   git --literal-pathspecs add -f --pathspec-from-file="$dir/ignored" --pathspec-file-nul
 fi
-save=$(git commit-tree "$(git write-tree)" -p "$head" -m save)
+save=$(git commit-tree "$(git write-tree)" "${parents[@]}" -m save)
 git update-ref refs/raiden/save "$save"
 git bundle create -q "$dir/bundle" refs/raiden/save --branches --not refs/raiden/base --remotes=origin 2> "$dir/said" || {
   cat "$dir/said" >&2

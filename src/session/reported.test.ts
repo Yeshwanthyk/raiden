@@ -406,6 +406,36 @@ const excerpt = async (session: string) =>
   (await env.Session.getByName(session).summary("Title")).excerpt;
 
 describe("a child's status", () => {
+  it("shows the Captain its grandchild's effective configuration and clone error", async () => {
+    const captain = "inspect-captain";
+    const thread = "inspect-thread";
+    const child = "inspect-grandchild";
+
+    await seed(captain, null);
+    await seed(thread, captain);
+    await seed(child, thread, false);
+    await record(child, [
+      Event.cases.created.make({
+        repo: REPO,
+        branch: "raiden/test",
+        key: "seed",
+        prompt: undefined,
+      }),
+      Event.cases.clone_failed.make({ reason: "repository unavailable", retryable: true }),
+    ]);
+    await runInDurableObject(env.Session.getByName(child), (_, state) => {
+      state.storage.sql.exec("UPDATE meta SET runner = 'studio' WHERE slot = 0");
+    });
+    await evictDurableObject(env.Session.getByName(child));
+    await send(captain, "1", `call subagent_status {"id":"${child}"}`);
+    await settled(captain, 1);
+    const output = (await look(captain)).lines.find((line) => line.role === "tool")?.tool?.output;
+
+    expect(output).toContain("Model: anthropic/claude-haiku-4-5, effort ");
+    expect(output).toContain("Command backend: paired runner studio");
+    expect(output).toContain("Failure (clone): repository unavailable");
+  });
+
   it("keeps an old report apart from the work after it", async () => {
     const { child } = await family("status");
 
