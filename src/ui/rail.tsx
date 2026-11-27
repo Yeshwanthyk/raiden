@@ -1,7 +1,7 @@
 import { Link } from "@tanstack/react-router";
 import type { ReactNode } from "react";
 import type { Row, Spend } from "../protocol/home.ts";
-import { spentLabel } from "../protocol/list.ts";
+import { spentLabel, tokensLabel } from "../protocol/list.ts";
 import type { PrStatus } from "../protocol/session.ts";
 import type { Connection } from "./live.ts";
 import { Icon, Spinner } from "./icon.tsx";
@@ -114,7 +114,7 @@ const Actions = ({ settle, fork, spend }: RailActions) => {
                   <span className="popover-spend-amount tabular">{spentLabel(spend.spend)}</span>
                 </div>
                 <div className="popover-spend-detail tabular">
-                  {spend.spend.tokens.toLocaleString()} tokens
+                  {tokensLabel(spend.spend.tokens)} tokens
                   {spend.spend.estimated ? " · estimated" : ""}
                 </div>
               </div>
