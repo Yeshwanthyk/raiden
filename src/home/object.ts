@@ -1453,7 +1453,15 @@ export class Home extends DurableObject<Env> {
     return Response.json(row);
   }
 
-  preferences() {
+  subagentDefault() {
+    const { subagent } = this.#preferences();
+
+    return subagent !== undefined && unlocked(this.models(), subagent.provider)
+      ? subagent
+      : undefined;
+  }
+
+  #preferences() {
     const [stored] = this.ctx.storage.sql
       .exec("SELECT body FROM preferences WHERE slot = 0")
       .toArray();
@@ -1653,7 +1661,7 @@ export class Home extends DurableObject<Env> {
     }
 
     if (pathname === "/api/preferences" && request.method === "GET") {
-      return Response.json(this.preferences());
+      return Response.json(this.#preferences());
     }
 
     if (pathname === "/api/preferences" && request.method === "PUT") {

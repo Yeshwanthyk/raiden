@@ -107,9 +107,7 @@ describe("default models", () => {
     expect(defaultDetail("Captain", sonnet, locked)).toBe(
       "Anthropic is signed out. A new Captain starts on Workers AI until you sign in.",
     );
-    expect(defaultDetail("Thread", sonnet, { ...locked, anthropic: "active" })).toBe(
-      "A new Thread starts on this model unless you pick another.",
-    );
+    expect(defaultDetail("Thread", sonnet, { ...locked, anthropic: "active" })).toBe("");
     expect(defaultDetail("Thread", { ...sonnet, provider: "claude" }, locked)).toBe(
       "Claude is signed out. A new Thread starts on Workers AI until you sign in.",
     );

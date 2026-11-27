@@ -4818,6 +4818,13 @@ button.diff-line:active:not(:disabled) {
   font-weight: 600;
 }
 
+.settings-intro {
+  color: var(--muted);
+  margin: -6px 0 14px;
+  font-size: 0.875rem;
+  line-height: 1.5;
+}
+
 .settings-section .notice {
   margin-bottom: 12px;
 }

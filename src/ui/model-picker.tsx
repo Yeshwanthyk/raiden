@@ -105,12 +105,14 @@ const Efforts = ({
 export const ModelMenu = ({
   value,
   saving,
+  label,
   below = false,
   inherit,
   onChoose,
 }: {
   value: Shown;
   saving: boolean;
+  label?: string;
   below?: boolean;
   inherit?: { selected: boolean; choose: () => void };
   onChoose: (choice: ModelChoice) => void;
@@ -154,11 +156,14 @@ export const ModelMenu = ({
     }
   }, [open, room]);
 
+  const caption = inherit?.selected ? "Inherit from parent" : `${short(value.model)} ${effort}`;
+
   return (
     <div className="model-picker" ref={rootRef}>
       <button
         type="button"
         className="model-chip pressable"
+        aria-label={label ? `${label}: ${caption}` : undefined}
         aria-haspopup="menu"
         aria-expanded={open}
         aria-busy={saving}

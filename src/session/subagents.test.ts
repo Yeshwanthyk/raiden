@@ -370,6 +370,7 @@ describe("subagent tools", () => {
         tasks: [
           { title: "Scout", prompt: "Go" },
           { title: "Override", prompt: "Go", effort: "high" },
+          { title: "Different model", prompt: "Go", model: "opencode-go/kimi-k3" },
           { title: "Thread", prompt: "Go", kind: "thread" },
         ],
       },
@@ -379,6 +380,7 @@ describe("subagent tools", () => {
     expect(spawned.map(({ model }) => model)).toStrictEqual([
       saved,
       { ...saved, effort: "high" },
+      { provider: "opencode-go", model: "kimi-k3", effort: "max" },
       OWN,
     ]);
   });
