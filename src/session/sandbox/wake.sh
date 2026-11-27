@@ -33,7 +33,12 @@ else
 fi
 if [ -s "$bundle" ]; then
   git read-tree -m -u HEAD refs/raiden/save
-  git reset -q
+  if git rev-parse -q --verify 'refs/raiden/save^2' > /dev/null; then
+    git read-tree --empty
+    git show 'refs/raiden/save^2:entries' | git update-index -z --index-info
+  else
+    git reset -q
+  fi
 fi
 rm -f "$bundle"
 : > .git/raiden/ready

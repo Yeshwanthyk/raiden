@@ -2,11 +2,14 @@ import { runInDurableObject, SELF } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { Option, Schema } from "effect";
 import { Base64 } from "effect/encoding";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { OWNER } from "../home/object.ts";
 import { sha256 } from "../home/runners.ts";
 import { runnerBox } from "../session/runner.ts";
 import { ROOT } from "../session/root.ts";
+import { SessionDebug } from "../protocol/session.ts";
+import { Lock, Phase } from "../session/state.ts";
+import { settle } from "../session/exec.ts";
 import type { RunEvent } from "../session/exec.ts";
 import { inCheckout, seedCheckout } from "../../tools/sandbox/seed.ts";
 import { Down, downOf, NewCode, Paired, REVOKED, RunnerList, Up } from "./contract.ts";
@@ -299,7 +302,7 @@ describe("runner exec", () => {
 
     const result = await inCheckout(
       "runner-roundtrip",
-      async ({ files, read, run: shell, write }) => {
+      async ({ checkout, files, read, run: shell, write }) => {
         await write(`${ROOT}/kept.txt`, "keep me\n");
         await write(`${ROOT}/gone.txt`, "delete me\n");
 
@@ -316,7 +319,12 @@ describe("runner exec", () => {
           events.push(event);
         }
 
-        const landed = await box.pull(new AbortController().signal);
+        const landed = await box.pull(new AbortController().signal, run.id);
+
+        await checkout.destroy();
+        await expect(box.pull(new AbortController().signal, run.id)).rejects.toThrow(
+          "command record is gone",
+        );
 
         const names = (await shell(`ls -A ${ROOT}`)).split("\n").toSorted();
 
@@ -389,7 +397,9 @@ describe("runner exec", () => {
         expect(event.name).not.toBe("exit");
       }
 
-      const pulled = await box.pull(new AbortController().signal).then(() => "landed", String);
+      const pulled = await box
+        .pull(new AbortController().signal, run.id)
+        .then(() => "landed", String);
 
       const kept = await read("kept.txt");
 
@@ -398,6 +408,208 @@ describe("runner exec", () => {
 
     expect(outcome.pulled).toContain("disconnected");
     expect(outcome.kept).toBe("keep me\n");
+  });
+
+  it("releases an interrupted command once as lost without replay or partial files", async () => {
+    const name = "interrupted";
+
+    await runInDurableObject(home(), (_, state) => {
+      state.storage.sql.exec(
+        "INSERT OR REPLACE INTO vault_keys (vendor, value, updated) VALUES ('anthropic', 'sk-ant-api-scripted', 0)",
+      );
+      state.storage.sql.exec(
+        "INSERT OR REPLACE INTO vault_secrets (kind, value, status, updated) VALUES ('github', 'scripted', 'active', 0)",
+      );
+    });
+
+    const runner = await dial(name, await paired(name));
+
+    runner.listeners.add((frame) => {
+      if (Down.guards.exec(frame)) {
+        runner.send(
+          Up.cases.changed.make({
+            id: frame.id,
+            files: [{ path: "partial.txt", mode: 0o644, data: text("partial"), done: true }],
+          }),
+        );
+      }
+    });
+
+    const created = await SELF.fetch(`${ORIGIN}/api/sessions`, {
+      method: "POST",
+      headers: { "idempotency-key": name },
+      body: JSON.stringify({
+        id: name,
+        repo: `scripted/${name}`,
+        runner: name,
+        text: 'call container {"command":"write files"}',
+        model: { provider: "anthropic", model: "claude-haiku-4-5" },
+      }),
+    });
+
+    expect(created.status).toBe(202);
+    await created.text();
+
+    const debugOf = Schema.decodeUnknownSync(Schema.fromJsonString(SessionDebug));
+
+    const debug = async () => {
+      const response = await SELF.fetch(`${ORIGIN}/api/sessions/${name}/debug`);
+
+      return debugOf(await response.text());
+    };
+
+    const exec = await vi.waitFor(
+      async () => {
+        const command = runner.frames.find(Down.guards.exec);
+
+        if (command === undefined) {
+          throw new Error(
+            `The Session has not dispatched the command: ${JSON.stringify((await debug()).ui)}`,
+          );
+        }
+
+        return command.id;
+      },
+      { timeout: 3000 },
+    );
+
+    const session = env.Session.getByName(name);
+
+    await expect(
+      runInDurableObject(session, async (_, state) => {
+        await state.storage.sync();
+        state.abort("interrupted runner command");
+      }),
+    ).rejects.toThrow("interrupted runner command");
+
+    await vi.waitFor(debug);
+    await runInDurableObject(env.Session.getByName(name), async (object) =>
+      object.onJob({
+        attempt: 1,
+        job: {
+          id: "work",
+          capability: "host",
+          fn: "work",
+          time: Date.now(),
+          payload: undefined,
+          retry: undefined,
+          singleflight: true,
+          exclusive: false,
+          recoveryLoop: false,
+          createdAt: Math.floor(Date.now() / 1000),
+        },
+      }),
+    );
+
+    const { phase, events } = await debug();
+
+    expect(Phase.guards.ready(phase) && Lock.guards.free(phase.lock)).toBe(true);
+    expect(events.filter(({ kind }) => kind === "exec_ended")).toMatchObject([
+      { data: { exec, outcome: "lost" } },
+    ]);
+
+    expect(runner.frames.filter(Down.guards.exec)).toHaveLength(1);
+    expect(await inCheckout(name, async ({ run }) => run(`ls -A ${ROOT}`))).not.toContain(
+      "partial.txt",
+    );
+    runner.socket.close(1000, "done");
+  });
+
+  it("requires the matching exit, even for a command that changes nothing", async () => {
+    const runner = await dial("matching", await paired("matching"));
+
+    runner.listeners.add((frame) => {
+      if (Down.guards.exec(frame)) {
+        runner.send(Up.cases.exit.make({ id: frame.id, code: 0, changed: [], deleted: [] }));
+      }
+    });
+
+    await seedCheckout("runner-matching");
+
+    const seen = await inCheckout("runner-matching", async ({ files, read }) => {
+      const box = () =>
+        runnerBox(files, "runner-matching", "matching", {
+          exec: async (frame) => home().runnerExec("matching", frame),
+          send: async (frame) => home().runnerSend("matching", frame),
+        });
+
+      const original = box();
+
+      const run = await original.exec("true", { cwd: ROOT });
+
+      for await (const event of run.events()) {
+        expect(event).toEqual({ name: "exit", code: 0 });
+      }
+
+      const lost = await settle(box(), run.id, 1000);
+
+      const other = await original
+        .pull(new AbortController().signal, "another")
+        .then(() => "landed", String);
+
+      const done = await settle(original, run.id, 1000);
+
+      const repeated = await settle(original, run.id, 1000);
+
+      return { lost, other, done, repeated, readme: await read("README.md") };
+    });
+
+    expect(seen).toMatchObject({
+      lost: "lost",
+      other: "Error: The runner's command record is gone.",
+      done: "pulled",
+      repeated: "lost",
+      readme: "# seeded\n",
+    });
+    expect(runner.frames.filter(Down.guards.exec)).toHaveLength(1);
+    runner.socket.close(1000, "done");
+  });
+
+  it("discards a sandbox left with an uncommitted runner batch after a Session abort", async () => {
+    const id = "runner-abort-in-apply";
+    const exec = "pending-batch";
+
+    await seedCheckout(id);
+    await expect(
+      inCheckout(id, async ({ checkout, run, write }, state) => {
+        await write(`${ROOT}/kept.txt`, "kept");
+        await checkout.land(
+          exec,
+          async () => {
+            await run(`echo partial > ${ROOT}/partial.txt`);
+            state.abort("interrupted landing");
+          },
+          new AbortController().signal,
+        );
+      }),
+    ).rejects.toThrow("interrupted landing");
+
+    const seen = await inCheckout(id, async ({ checkout, files, read, run }) => {
+      const box = runnerBox(files, id, id, {
+        exec: async (frame) => home().runnerExec(id, frame),
+        send: async (frame) => home().runnerSend(id, frame),
+      });
+
+      const runningBeforeRecovery = checkout.sandbox.running();
+
+      const outcome = await settle(box, exec, 1000);
+
+      return {
+        runningBeforeRecovery,
+        outcome,
+        running: checkout.sandbox.running(),
+        names: (await run(`ls -A ${ROOT}`)).split("\n").toSorted(),
+        kept: await read("kept.txt"),
+      };
+    });
+
+    expect(seen).toEqual({
+      outcome: "lost",
+      runningBeforeRecovery: true,
+      running: false,
+      names: [".git", "README.md", "kept.txt"],
+      kept: "kept",
+    });
   });
 
   it("drops a runner that sends a path outside the repo", async () => {

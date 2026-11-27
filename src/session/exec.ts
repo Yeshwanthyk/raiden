@@ -165,8 +165,8 @@ export type Box = {
   readonly kill: (exec: string) => Promise<void>;
   readonly installed: (cwd: string) => Promise<boolean>;
   readonly push: () => Promise<number>;
-  readonly pull: (signal: AbortSignal) => Promise<number>;
-  readonly destroy: () => Promise<void>;
+  readonly pull: (signal: AbortSignal, exec?: string) => Promise<number>;
+  readonly destroy: (exec?: string) => Promise<void>;
   readonly fetchPort: (port: number, request: Request) => Promise<Response>;
   readonly unsaved?: () => Option.Option<string>;
   readonly setup?: {
@@ -397,7 +397,7 @@ export const settle = async (box: Box, exec: string, ms: number) => {
 
   const stop = new AbortController();
 
-  const pull = box.pull(stop.signal).then(
+  const pull = box.pull(stop.signal, exec).then(
     () => true,
     () => false,
   );
@@ -409,7 +409,7 @@ export const settle = async (box: Box, exec: string, ms: number) => {
   }
 
   stop.abort();
-  await box.destroy();
+  await box.destroy(exec);
   await within(pull, ms).catch(() => false);
 
   const outcome: typeof ExecOutcome.Type = "lost";
@@ -594,12 +594,12 @@ export const createExecTools = (
     done: (setup: Setup) => void,
     kept: (call: ServeCall) => void,
   ) => {
-    const destroy = async () => {
+    const destroy = async (exec?: string) => {
       for (const [port, server] of served) {
         stopped(port, server.run);
       }
 
-      await box.destroy();
+      await box.destroy(exec);
     };
 
     const settled = { ...box, destroy };
@@ -1025,7 +1025,7 @@ export const createExecTools = (
 
       const outcome = unfinished < UNFINISHED_SETTLES ? await settle(settled, exec, ms) : lost;
 
-      await destroy();
+      await destroy(exec);
 
       return outcome;
     };

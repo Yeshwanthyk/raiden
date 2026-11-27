@@ -510,7 +510,9 @@ export class Session extends DurableObject<Env> {
 
   #waiting = Option.none<number>();
 
-  #execs = this.#execsFor(null);
+  #cloudExecs = this.#execsFor(null);
+
+  #execs = this.#cloudExecs;
 
   #install = Option.none<() => void>();
 
@@ -1453,11 +1455,18 @@ export class Session extends DurableObject<Env> {
 
     const state = view(this.#log.state(), this.#observed());
 
+    const runner = this.#runner();
+
+    const cloud = Option.isSome(this.#execs.container) ? "cloud" : "unavailable";
+
     return {
       id: this.ctx.id.name ?? "",
       title: fallbackTitle,
       state: state._tag,
-      excerpt: this.#model?.failure ?? standing(this.#reports.last(), this.#model?.lines ?? []),
+      failure: Ui.guards.error(state) ? state : null,
+      model: this.#own(),
+      backend: runner === null ? cloud : `paired runner ${runner}`,
+      excerpt: standing(this.#reports.last(), this.#model?.lines ?? []),
     } satisfies SubagentSummary;
   }
 
@@ -2412,40 +2421,25 @@ export class Session extends DurableObject<Env> {
   }
 
   async #rest(id: string, unsaved: "keep" | "drop") {
-    const container = this.#execs.container;
+    const container = this.#cloudExecs.container;
+    const home = this.env.Home.getByName(OWNER);
 
-    if (!this.#checkout.sandbox.running() || this.#working()) {
+    if (Option.isNone(container) || !this.#checkout.sandbox.running() || this.#working()) {
       return true;
     }
 
     const close = async () => {
-      if (this.#working()) {
+      if (!(await home.resting(id)) || this.#working()) {
         throw new Error(WORKING);
       }
     };
 
     const rested = await this.#lock.rest(async () => {
-      if (this.#working() || !(await this.env.Home.getByName(OWNER).resting(id))) {
+      if (!(await home.resting(id)) || this.#working()) {
         return true;
       }
 
-      if (Option.isSome(container) && container.value.previews) {
-        return container.value.rest(close, unsaved);
-      }
-
-      const kept = await this.#checkout.save().then(
-        () => true,
-        () => false,
-      );
-
-      if (!kept && unsaved === "keep") {
-        return false;
-      }
-
-      await close();
-      await this.#checkout.destroy();
-
-      return true;
+      return container.value.rest(close, unsaved);
     });
 
     return Option.getOrElse(rested, () => true);
@@ -3476,6 +3470,7 @@ export class Session extends DurableObject<Env> {
       phase: state.phase,
       sandbox: this.#sandboxStatus(),
       events: this.#log.recent(100),
+      checkoutTimings: this.#checkout.timings(),
     } satisfies SessionDebug);
   }
 

@@ -12,7 +12,10 @@ import { SEND } from "./words.ts";
 export type SubagentSummary = {
   readonly id: string;
   readonly title: string;
-  readonly state: string;
+  readonly state: Ui["_tag"];
+  readonly failure: Extract<Ui, { _tag: "error" }> | null;
+  readonly model: ModelChoice;
+  readonly backend: string;
   readonly excerpt: string;
 };
 
@@ -413,8 +416,11 @@ export const runStatus = async (host: SubagentHost, args: Parameters<typeof stat
       return notYours(id);
     }
 
+    const failure =
+      info.failure !== null ? `\nFailure (${info.failure.cause}): ${info.failure.detail}` : "";
+
     return text(
-      `${info.title} (${info.id})\nState: ${info.state}\n\n${info.excerpt || "No output yet."}`,
+      `${info.title} (${info.id})\nState: ${info.state}\nModel: ${runsOn(info.model)}\nCommand backend: ${info.backend}${failure}\n\n${info.excerpt || "No output yet."}`,
     );
   }
 
@@ -678,7 +684,7 @@ export const createSubagentTools = (host: SubagentHost) => {
   const statusTool: ToolRegistration = {
     name: "subagent_status",
     description:
-      "Your whole crew as a tree: every Thread and Subagent below you, what each is doing and which are settled. With id, its last report. For details use subagent_diff or subagent_read.",
+      "Your whole crew as a tree: every Thread and Subagent below you, what each is doing and which are settled. With id, its model, effort, command backend, failure details and latest output. For details use subagent_diff or subagent_read.",
     parameters: {
       type: "object",
       properties: {

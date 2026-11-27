@@ -60,12 +60,14 @@ const relativeCwd = (cwd: string) =>
       : Option.none();
 
 export const runnerBox = (
-  files: Pick<Files, "list" | "read" | "land">,
+  files: Pick<Files, "list" | "read" | "landRunner" | "discardRunner">,
   session: string,
   name: string,
   link: RunnerLink,
 ) => {
   const records = new Map<string, Flight>();
+
+  let landing: Promise<Option.Option<number>> | undefined;
 
   const manifest = async () => {
     const found = await files.list();
@@ -180,7 +182,11 @@ export const runnerBox = (
     record.ended.resolve({ kind: "lost", reason: "the runner stream ended without an exit" });
   };
 
-  const land = async (record: Flight, ending: Extract<Ending, { readonly kind: "exit" }>) => {
+  const land = async (
+    record: Flight,
+    ending: Extract<Ending, { readonly kind: "exit" }>,
+    signal: AbortSignal,
+  ) => {
     const changed = ending.changed.filter((path) => relative(path) && kept(path));
 
     const deleted = ending.deleted.filter((path) => relative(path) && kept(path));
@@ -207,7 +213,7 @@ export const runnerBox = (
     }
 
     if (edits.length > 0) {
-      await files.land(edits);
+      await files.landRunner(record.id, edits, signal);
     }
 
     return Option.some(changed.length + deleted.length);
@@ -264,47 +270,54 @@ export const runnerBox = (
     },
     installed: async () => true,
     push: async () => 0,
-    pull: async (signal) => {
-      const done = [...records.values()];
+    pull: async (signal, exec) => {
+      const record = exec === undefined ? undefined : records.get(exec);
 
-      let count = 0;
-
-      for (const record of done) {
-        const aborted = Promise.withResolvers<Ending>();
-
-        signal.addEventListener(
-          "abort",
-          () => aborted.resolve({ kind: "lost", reason: "settling timed out" }),
-          { once: true },
-        );
-
-        const ending = await Promise.race([record.ended.promise, aborted.promise]);
-
-        records.delete(record.id);
-
-        if (ending.kind === "lost") {
-          throw new Error(ending.reason);
-        }
-
-        if (ending.kind === "exit") {
-          const landed = await land(record, ending);
-
-          if (Option.isNone(landed)) {
-            throw new Error("the runner's changed files did not all arrive");
-          }
-
-          count += landed.value;
-        }
+      if (record === undefined) {
+        throw new Error("The runner's command record is gone.");
       }
 
-      return count;
+      records.delete(record.id);
+      signal.throwIfAborted();
+
+      const aborted = Promise.withResolvers<never>();
+
+      const stop = () => aborted.reject(signal.reason);
+
+      signal.addEventListener("abort", stop, { once: true });
+
+      const ending = await Promise.race([record.ended.promise, aborted.promise]).finally(() =>
+        signal.removeEventListener("abort", stop),
+      );
+
+      if (ending.kind !== "exit") {
+        throw new Error(ending.kind === "lost" ? ending.reason : "The runner refused the command.");
+      }
+
+      signal.throwIfAborted();
+      landing = land(record, ending, signal);
+
+      const landed = await landing.finally(() => {
+        landing = undefined;
+      });
+
+      if (Option.isNone(landed)) {
+        throw new Error("the runner's changed files did not all arrive");
+      }
+
+      return landed.value;
     },
-    destroy: async () => {
+    destroy: async (exec) => {
       for (const record of records.values()) {
         record.ended.resolve({ kind: "lost", reason: "the runner box was reset" });
       }
 
       records.clear();
+      await landing?.catch(() => undefined);
+
+      if (exec !== undefined) {
+        await files.discardRunner(exec);
+      }
     },
     fetchPort: async () =>
       Response.json({ error: "Runner sessions have no previews." }, { status: 404 }),

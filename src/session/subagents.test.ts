@@ -126,7 +126,15 @@ const makeHost = (tier: SessionKind = "session", refusing = "", crew?: ReadonlyA
 
       return found === undefined
         ? null
-        : { id: found.id, title: found.title, state: "settled", excerpt: "Done!" };
+        : {
+            id: found.id,
+            title: found.title,
+            state: "error",
+            failure: Ui.cases.error.make({ cause: "clone", detail: "repo missing" }),
+            model: found.model,
+            backend: "paired runner studio",
+            excerpt: "Done!",
+          };
     },
     diff: async (id) => DIFFS.get(id) ?? null,
     read: async (id, { call }) =>
@@ -198,6 +206,11 @@ describe("subagent tools", () => {
     const inspected = await runStatus(host, { id: "sub_0" });
 
     expect(inspected.output[0]?.text).toContain("Done!");
+    expect(inspected.output[0]?.text).toContain("Command backend: paired runner studio");
+    expect(inspected.output[0]?.text).toContain("Failure (clone): repo missing");
+    expect(inspected.output[0]?.text).toContain(
+      `Model: ${OWN.provider}/${OWN.model}, effort ${OWN.effort}`,
+    );
 
     const delivered = await runSend(host, { id: "sub_0", message: "Also check logout" }, "call_2");
 

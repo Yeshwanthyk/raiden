@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { inCheckout, seedCheckout } from "../../tools/sandbox/seed.ts";
+import { ROOT } from "./root.ts";
 
 describe("a session's checkout", () => {
   it("wakes with its edits after the sandbox is lost", async () => {
@@ -30,6 +31,41 @@ describe("a session's checkout", () => {
 });
 
 describe("a session's checkout after trouble", () => {
+  it("drops every edit if a runner's batch fails partway through applying", async () => {
+    const id = "runner-partial-batch";
+
+    await seedCheckout(id);
+
+    const seen = await inCheckout(id, async ({ checkout, files, read, run, write }) => {
+      await write(`${ROOT}/kept.txt`, "kept");
+
+      const bytes = new TextEncoder().encode("partial");
+
+      await expect(
+        files.landRunner(
+          "exec-1",
+          [
+            { kind: "file", path: "partial.txt", mode: 0o644, bytes },
+            { kind: "file", path: "README.md/invalid.txt", mode: 0o644, bytes },
+          ],
+          new AbortController().signal,
+        ),
+      ).rejects.toThrow();
+
+      return {
+        running: checkout.sandbox.running(),
+        names: (await run(`ls -A ${ROOT}`)).split("\n").toSorted(),
+        kept: await read("kept.txt"),
+      };
+    });
+
+    expect(seen).toEqual({
+      running: false,
+      names: [".git", "README.md", "kept.txt"],
+      kept: "kept",
+    });
+  });
+
   it("keeps an edit of the same size made in the second after the clone", async () => {
     await seedCheckout("same-size");
 
@@ -72,18 +108,18 @@ describe("a session's checkout after trouble", () => {
 
     const seen = await inCheckout("rich", async ({ checkout, run }) => {
       await run(
-        "cd /workspace && echo .env > .gitignore && echo SECRET=1 > .env && git add -A && git commit -qm one && git branch side && echo two >> README.md && ln -s README.md link",
+        "cd /workspace && echo .env > .gitignore && echo SECRET=1 > .env && git add -A && git commit -qm one && git branch side && echo staged > README.md && git add README.md && echo working > README.md && ln -s README.md link",
       );
       checkout.touch();
       await checkout.save();
       await checkout.destroy();
 
       return run(
-        "cd /workspace && cat .env && git log -1 --format=%s && git rev-parse side HEAD | uniq | wc -l | tr -d ' ' && git status --porcelain && readlink link",
+        "cd /workspace && cat .env && git log -1 --format=%s && git rev-parse side HEAD | uniq | wc -l | tr -d ' ' && git status --porcelain && git show :README.md && cat README.md && readlink link",
       );
     });
 
-    expect(seen).toBe("SECRET=1\none\n1\n M README.md\n?? link\nREADME.md");
+    expect(seen).toBe("SECRET=1\none\n1\nMM README.md\n?? link\nstaged\nworking\nREADME.md");
   });
 
   it("keeps the last save and says so when the new files are too large to save", async () => {

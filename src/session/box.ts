@@ -81,6 +81,8 @@ export const checkoutBox = (checkout: Checkout) => {
       { env },
     );
 
+    void process.exitCode.then(() => checkout.commandExited(id)).catch(() => undefined);
+
     if (options.timeoutMs !== undefined) {
       const limit = setTimeout(() => void kill(id).catch(() => undefined), options.timeoutMs);
 

@@ -315,6 +315,80 @@ describe("a command whose sandbox dies", () => {
   });
 });
 
+describe("a paired session going to sleep", () => {
+  it.each(["shrink", "expire", "unsettle"])(
+    "keeps an oversized checkout until %s",
+    async (finish) => {
+      const id = `paired-rest-${finish}`;
+
+      await seed(id);
+      const session = env.Session.getByName(id);
+
+      await inCheckout(id, async ({ checkout, run, write }, state) => {
+        state.storage.sql.exec("UPDATE meta SET runner = 'offline-paired' WHERE slot = 0");
+        await write(`${ROOT}/prior.txt`, "prior");
+        await run(`cd ${ROOT} && echo ready > saved-later && truncate -s 300M oversized`);
+        checkout.touch();
+      });
+      await evictDurableObject(session);
+      await runInDurableObject(env.Home.getByName(OWNER), (_, state) => {
+        state.storage.sql.exec("UPDATE sessions SET settled = 1 WHERE id = ?", id);
+      });
+
+      const retry = async (age: number) =>
+        runInDurableObject(session, async (object) =>
+          object.onJob({
+            attempt: 1,
+            job: {
+              id: "rest",
+              capability: "host",
+              fn: "rest",
+              time: Date.now(),
+              payload: undefined,
+              retry: undefined,
+              singleflight: true,
+              exclusive: false,
+              recoveryLoop: false,
+              createdAt: Math.floor((Date.now() - age) / 1000),
+            },
+          }),
+        );
+
+      expect(await retry(0)).toHaveProperty("rescheduleAt");
+      expect(
+        await inCheckout(id, async ({ checkout, read }) => ({
+          running: checkout.sandbox.running(),
+          note: Option.getOrNull(checkout.unsaved()),
+          live: await read("saved-later"),
+        })),
+      ).toEqual({ running: true, note: expect.stringContaining("300 MB"), live: "ready\n" });
+
+      if (finish === "shrink") {
+        await inCheckout(id, async ({ run }) => run(`rm ${ROOT}/oversized`));
+      } else if (finish === "unsettle") {
+        await env.Home.getByName(OWNER).wake(id);
+      }
+
+      expect(await retry(finish === "shrink" ? 0 : 120_000)).toBeUndefined();
+      expect(
+        await inCheckout(id, async ({ checkout, read }) => {
+          const running = checkout.sandbox.running();
+
+          return {
+            running,
+            prior: await read("prior.txt"),
+            later: await read("saved-later").catch(() => "gone"),
+          };
+        }),
+      ).toEqual({
+        running: finish === "unsettle",
+        prior: "prior",
+        later: finish === "expire" ? "gone" : "ready\n",
+      });
+    },
+  );
+});
+
 describe("a pull request the agent opened", () => {
   it("is linked by number, and the row shows it", async () => {
     await seed("linked");
