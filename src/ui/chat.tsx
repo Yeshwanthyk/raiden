@@ -31,6 +31,7 @@ import type { Panel } from "./rail.tsx";
 import type { PatchSummary } from "./review.ts";
 import { SetupRow, useSandbox } from "./sandbox.tsx";
 import { markSeen, markSeenLine, seenLine, seenRev, useSessions } from "./sessions.tsx";
+import { shareText } from "./share.ts";
 import { runs, StopButton } from "./stop.tsx";
 import type { Picked } from "./tiles.tsx";
 import { Lightbox, Strip, Tiles, useAttachments } from "./tiles.tsx";
@@ -105,7 +106,7 @@ const ChangesRow = ({ summary, onOpen }: { summary: PatchSummary; onOpen: () => 
   </button>
 );
 
-const CopyButton = ({ text }: { text: string }) => {
+const CopyButton = ({ text, label = "Copy response" }: { text: string; label?: string }) => {
   const [copied, setCopied] = useState(false);
 
   useEffect(() => {
@@ -123,8 +124,8 @@ const CopyButton = ({ text }: { text: string }) => {
       type="button"
       className="icon-button pressable"
       data-copied={copied || undefined}
-      aria-label={copied ? "Copied" : "Copy response"}
-      title={copied ? "Copied" : "Copy"}
+      aria-label={copied ? "Copied" : label}
+      title={copied ? "Copied" : label}
       onClick={() => {
         void navigator.clipboard.writeText(text).then(() => setCopied(true));
       }}
@@ -1078,6 +1079,12 @@ export const Chat = ({ session }: { session: string }) => {
                   Reconnecting…
                 </span>
               ) : null}
+              {row === undefined ? null : (
+                <CopyButton
+                  text={shareText(row, window.location.origin)}
+                  label="Copy for a local agent"
+                />
+              )}
             </div>
           </header>
           <div
