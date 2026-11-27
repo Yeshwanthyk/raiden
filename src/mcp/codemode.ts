@@ -41,8 +41,17 @@ const codemodeTools = (tools: ReadonlyArray<SessionTool>, call: McpCall) =>
 const printed = (result: CodemodeResult) =>
   result.output.flatMap((item) => (item.type === "text" ? [item.text] : [`[${item.mimeType}]`]));
 
-const run = async (code: string, tools: ReadonlyArray<CodemodeTool>) => {
-  const sandbox = createInlineCodemodeSandbox({ tools: [...tools], timeoutMs: CODE_TIMEOUT_MS });
+const run = async (code: string, tools: ReadonlyArray<CodemodeTool>, interruptBudget?: number) => {
+  const options: NonNullable<Parameters<typeof createInlineCodemodeSandbox>[0]> = {
+    tools: [...tools],
+    timeoutMs: CODE_TIMEOUT_MS,
+  };
+
+  if (interruptBudget !== undefined) {
+    options.interruptBudget = interruptBudget;
+  }
+
+  const sandbox = createInlineCodemodeSandbox(options);
 
   const result = await sandbox.execute(code);
 
@@ -59,11 +68,15 @@ const run = async (code: string, tools: ReadonlyArray<CodemodeTool>) => {
       };
 };
 
-export const codemodeFor = (tools: ReadonlyArray<SessionTool>, call: McpCall) => {
+export const codemodeFor = (
+  tools: ReadonlyArray<SessionTool>,
+  call: McpCall,
+  interruptBudget?: number,
+) => {
   const entries = codemodeTools(tools, call);
 
   return {
     declarations: renderDeclarations({ tools: entries }),
-    run: async (code: string) => run(code, entries),
+    run: async (code: string) => run(code, entries, interruptBudget),
   };
 };

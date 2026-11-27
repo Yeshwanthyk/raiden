@@ -102,18 +102,25 @@ const previewRoute = async (request: Request, env: Env, origin: Origin) => {
     : env.Session.getByName(admission.session).fetch(request);
 };
 
-type Route = (request: Request, env: Env, url: URL) => Promise<Response>;
+type Route = (
+  request: Request,
+  env: Env,
+  url: URL,
+  codemodeInterruptBudget?: number,
+) => Promise<Response>;
 
-const route: Route = async (request, env, url) => {
+const route: Route = async (request, env, url, codemodeInterruptBudget) => {
   if (url.pathname === "/api/health") {
     return Response.json({ name: "raiden", version: env.CF_VERSION_METADATA });
   }
 
   if (url.pathname === MCP_PATH) {
-    return mcp(request, async (inner) => route(inner, env, new URL(inner.url)), {
-      tools: async () => env.Home.getByName(OWNER).mcpTools(),
-      call: ownerCall(env),
-    });
+    return mcp(
+      request,
+      async (inner) => route(inner, env, new URL(inner.url), codemodeInterruptBudget),
+      { tools: async () => env.Home.getByName(OWNER).mcpTools(), call: ownerCall(env) },
+      codemodeInterruptBudget,
+    );
   }
 
   if (
@@ -161,7 +168,7 @@ const route: Route = async (request, env, url) => {
   return env.ASSETS.fetch(request);
 };
 
-export const worker = (access: Access) =>
+export const worker = (access: Access, codemodeInterruptBudget?: number) =>
   ({
     async fetch(request: Request, env: Env) {
       const url = new URL(request.url);
@@ -187,7 +194,7 @@ export const worker = (access: Access) =>
           return new Response("Forbidden.", { status: 403 });
         }
 
-        return await route(request, env, url);
+        return await route(request, env, url, codemodeInterruptBudget);
       } catch (error) {
         return Response.json({ error: String(error) }, { status: 500 });
       }
