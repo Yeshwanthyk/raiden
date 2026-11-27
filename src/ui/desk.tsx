@@ -192,6 +192,44 @@ const Away = ({
   );
 };
 
+const CAPTAINS_SHOWN = 6;
+
+const CaptainCard = ({
+  captain,
+  asking,
+  working,
+  crew,
+  waiting,
+}: {
+  captain: Row;
+  asking: number;
+  working: number;
+  crew: number;
+  waiting: boolean;
+}) => {
+  const total = Math.max(1, crew + (waiting ? 1 : 0));
+
+  const rest = Math.max(0, total - asking - working);
+
+  return (
+    <Link to="/s/$sessionId" params={{ sessionId: captain.id }} className="desk-captain pressable">
+      <span className="desk-captain-head">
+        <span className="desk-captain-name">{displayName(captain)}</span>
+        {asking > 0 ? <span className="desk-count">{asking}</span> : null}
+      </span>
+      <span className="desk-funnel" aria-hidden="true">
+        <i data-part="ask" style={{ flexGrow: asking }} />
+        <i data-part="working" style={{ flexGrow: working }} />
+        <i data-part="rest" style={{ flexGrow: rest }} />
+      </span>
+      <span className="desk-captain-sub">
+        {asking > 0 ? `${asking} for you · ` : ""}
+        {working} working · {crew} in crew
+      </span>
+    </Link>
+  );
+};
+
 const CaptainStrip = ({
   rows,
   asks,
@@ -201,48 +239,68 @@ const CaptainStrip = ({
   asks: ReadonlyArray<Ask>;
   now: number;
 }) => {
-  const captains = captainsOf(rows);
+  const [all, setAll] = useState(false);
+
+  const captains = captainsOf(rows).map((captain) => {
+    const crew = crewOf(rows, captain.id);
+
+    return {
+      captain,
+      asking: asks.filter((ask) => ask.chain[0]?.id === captain.id).length,
+      working: crew.filter((row) => markOf(row, false, now) === "working").length,
+      crew: crew.length,
+      waiting: Ui.guards.waiting(captain.ui),
+    };
+  });
 
   if (captains.length === 0) {
     return null;
   }
 
+  const active = captains
+    .filter((each) => each.asking > 0 || each.working > 0)
+    .toSorted((a, b) => b.asking - a.asking || b.working - a.working);
+
+  const idle = captains.filter((each) => each.asking === 0 && each.working === 0);
+
+  const shown = all ? active : active.slice(0, CAPTAINS_SHOWN);
+
   return (
-    <div className="desk-captains">
-      {captains.map((captain) => {
-        const crew = crewOf(rows, captain.id);
-
-        const asking = asks.filter((ask) => ask.chain[0]?.id === captain.id).length;
-
-        const working = crew.filter((row) => markOf(row, false, now) === "working").length;
-
-        const total = Math.max(1, crew.length + (Ui.guards.waiting(captain.ui) ? 1 : 0));
-
-        const rest = Math.max(0, total - asking - working);
-
-        return (
-          <Link
-            key={captain.id}
-            to="/s/$sessionId"
-            params={{ sessionId: captain.id }}
-            className="desk-captain pressable"
-          >
-            <span className="desk-captain-head">
-              <span className="desk-captain-name">{displayName(captain)}</span>
-              {asking > 0 ? <span className="desk-count">{asking}</span> : null}
-            </span>
-            <span className="desk-funnel" aria-hidden="true">
-              <i data-part="ask" style={{ flexGrow: asking }} />
-              <i data-part="working" style={{ flexGrow: working }} />
-              <i data-part="rest" style={{ flexGrow: rest }} />
-            </span>
-            <span className="desk-captain-sub">
-              {asking > 0 ? `${asking} for you · ` : ""}
-              {working} working · {crew.length} in crew
-            </span>
-          </Link>
-        );
-      })}
+    <div className="desk-crew">
+      {shown.length === 0 ? null : (
+        <div className="desk-captains">
+          {shown.map((each) => (
+            <CaptainCard key={each.captain.id} {...each} />
+          ))}
+        </div>
+      )}
+      {all || active.length <= CAPTAINS_SHOWN ? null : (
+        <button className="show-more" type="button" onClick={() => setAll(true)}>
+          Show {active.length - CAPTAINS_SHOWN} more active
+        </button>
+      )}
+      {idle.length === 0 ? null : (
+        <details className="fold-group desk-idle">
+          <summary className="fold-toggle">
+            <Icon name="chevronRight" size={12} className="fold-chevron" />
+            <span className="fold-name">Idle Captains</span>
+            <span className="fold-count">{idle.length}</span>
+          </summary>
+          <div className="desk-idle-list">
+            {idle.map(({ captain, crew }) => (
+              <Link
+                key={captain.id}
+                to="/s/$sessionId"
+                params={{ sessionId: captain.id }}
+                className="desk-idle-chip pressable"
+              >
+                <span className="desk-idle-name">{displayName(captain)}</span>
+                {crew > 0 ? <span className="desk-idle-crew">{crew}</span> : null}
+              </Link>
+            ))}
+          </div>
+        </details>
+      )}
     </div>
   );
 };

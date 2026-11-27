@@ -7811,6 +7811,69 @@ button.diff-line:active:not(:disabled) {
   gap: 8px;
 }
 
+.desk-crew {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.desk-crew > .show-more {
+  align-self: flex-start;
+  padding: 4px 2px;
+}
+
+.desk-idle .fold-toggle {
+  width: fit-content;
+  padding: 0 8px 0 2px;
+}
+
+.desk-idle .fold-count {
+  margin-left: 4px;
+}
+
+.desk-idle-list {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 0;
+  padding: 2px 0 4px 20px;
+  font-size: 12.5px;
+}
+
+.desk-idle-chip {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 4px;
+  max-width: 220px;
+  color: var(--muted);
+  text-decoration: none;
+  transition: color var(--fast) var(--ease-out);
+}
+
+.desk-idle-chip:hover,
+.desk-idle-chip:focus-visible {
+  color: var(--ink);
+}
+
+.desk-idle-chip + .desk-idle-chip::before {
+  content: "·";
+  margin: 0 8px;
+  color: var(--quiet);
+}
+
+.desk-idle-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.desk-idle-crew {
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--quiet);
+}
+
 .desk-captain {
   display: flex;
   flex-direction: column;
