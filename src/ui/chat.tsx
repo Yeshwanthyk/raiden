@@ -23,6 +23,8 @@ import { LostLogin, ModelPicker } from "./model-picker.tsx";
 import { glide, Reveal, still, usePresence } from "./motion.tsx";
 import { PrPanel, PrPill, usePr } from "./pr.tsx";
 import { ChecksDot } from "./pr-parts.tsx";
+import type { PreviewAnnotation } from "./annotate.ts";
+import { mergeDraft } from "./annotate.ts";
 import { Preview } from "./preview.tsx";
 import { BoxesPanel } from "./box.tsx";
 import { QueueTray } from "./queue.tsx";
@@ -759,6 +761,27 @@ export const Chat = ({ session }: { session: string }) => {
 
   const sendFeedback = async (message: string) => sendFeedbackTo(session, message);
 
+  const [storedPreviewNotes, setStoredPreviewNotes] = useState<{
+    readonly session: string;
+    readonly items: ReadonlyArray<PreviewAnnotation>;
+  }>({ session, items: [] });
+
+  const previewNotes = storedPreviewNotes.session === session ? storedPreviewNotes.items : [];
+
+  const setPreviewNotes = (items: ReadonlyArray<PreviewAnnotation>) =>
+    setStoredPreviewNotes({ session, items });
+
+  const addPreviewToChat = (message: string) => {
+    setDraft((current) => mergeDraft(current, message));
+    setPreviewNotes([]);
+
+    if (typeof window !== "undefined" && window.matchMedia("(max-width: 900px)").matches) {
+      openPanel(undefined);
+    }
+
+    requestAnimationFrame(() => composer.current?.focus());
+  };
+
   const keys = useRef(new Map<string, string>());
 
   const act: Act = (name, run) => {
@@ -1285,6 +1308,9 @@ export const Chat = ({ session }: { session: string }) => {
               >
                 {serving ? <span className="preview-live-dot" aria-hidden="true" /> : null}
                 <span>Preview</span>
+                {previewNotes.length === 0 ? null : (
+                  <span className="tab-count tabular">{previewNotes.length}</span>
+                )}
               </button>
               {row === undefined ? null : (
                 <button
@@ -1364,6 +1390,10 @@ export const Chat = ({ session }: { session: string }) => {
                   endpoint={endpoint}
                   servers={sandbox.status?.servers}
                   onSandboxChange={sandbox.setStatus}
+                  annotations={previewNotes}
+                  onAnnotationsChange={setPreviewNotes}
+                  onAddToChat={addPreviewToChat}
+                  onSendFeedback={sendFeedback}
                 />
               ) : null}
               {panel === "boxes" && row !== undefined ? <BoxesPanel repo={row.repo} /> : null}
@@ -1378,6 +1408,7 @@ export const Chat = ({ session }: { session: string }) => {
         panel={panel}
         onPanel={togglePanel}
         diffFiles={diffState.summary?.files ?? 0}
+        previewNotes={previewNotes.length}
         serving={serving}
         pr={pr}
         shipping={row !== undefined && Ui.guards.shipping(row.ui)}

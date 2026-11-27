@@ -132,6 +132,7 @@ import {
   previewOrigin,
   withoutToken,
 } from "./preview.ts";
+import { withAnnotateBridge } from "./preview-bridge.ts";
 import { BoxServeBody } from "../protocol/box.ts";
 import type { BoxEvent } from "../protocol/box.ts";
 import { createSetupSection, PREVIEW_SCRIPT } from "./setup.ts";
@@ -3194,16 +3195,22 @@ export class Session extends DurableObject<Env> {
 
     headers.set("Cookie", withoutToken(request.headers.get("Cookie")));
 
+    if (!isUpgrade && (dest === null || NAVIGATION.has(dest))) {
+      headers.delete("Accept-Encoding");
+    }
+
     if (!this.#checkout.sandbox.running()) {
       return refuse(OFF, 503);
     }
 
-    return this.#checkout.sandbox.fetchPort(
+    const answer = await this.#checkout.sandbox.fetchPort(
       admission.target,
       new Request(new Request(`http://localhost${url.pathname}${url.search}`, request), {
         headers,
       }),
     );
+
+    return isUpgrade ? answer : withAnnotateBridge(answer);
   }
 
   async #control(request: Request) {
