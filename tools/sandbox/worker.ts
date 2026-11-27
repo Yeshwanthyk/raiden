@@ -16,7 +16,7 @@ export {
   WorkspaceServiceProxy,
 } from "../../src/worker.ts";
 
-const INTERRUPT_BUDGET = 1_000;
+const INTERRUPT_BUDGET = 1000;
 
 export default worker(new Access(), INTERRUPT_BUDGET);
 

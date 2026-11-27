@@ -42,11 +42,16 @@ const printed = (result: CodemodeResult) =>
   result.output.flatMap((item) => (item.type === "text" ? [item.text] : [`[${item.mimeType}]`]));
 
 const run = async (code: string, tools: ReadonlyArray<CodemodeTool>, interruptBudget?: number) => {
-  const sandbox = createInlineCodemodeSandbox({
+  const options: NonNullable<Parameters<typeof createInlineCodemodeSandbox>[0]> = {
     tools: [...tools],
     timeoutMs: CODE_TIMEOUT_MS,
-    ...(interruptBudget === undefined ? {} : { interruptBudget }),
-  });
+  };
+
+  if (interruptBudget !== undefined) {
+    options.interruptBudget = interruptBudget;
+  }
+
+  const sandbox = createInlineCodemodeSandbox(options);
 
   const result = await sandbox.execute(code);
 
