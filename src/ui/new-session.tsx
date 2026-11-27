@@ -490,152 +490,154 @@ export const NewSession = ({
         />
         <div className="new-session-inner">
           <h1 className="sr-only">New session</h1>
-          <form
-            className="composer"
-            data-card="true"
-            data-open="true"
-            onDragOver={(event) => {
-              if (event.dataTransfer.types.includes("Files")) {
-                event.preventDefault();
-              }
-            }}
-            onDrop={(event) => {
-              const dropped = Array.from(event.dataTransfer.files);
+          <div className="composer-tray">
+            <form
+              className="composer"
+              data-card="true"
+              data-open="true"
+              onDragOver={(event) => {
+                if (event.dataTransfer.types.includes("Files")) {
+                  event.preventDefault();
+                }
+              }}
+              onDrop={(event) => {
+                const dropped = Array.from(event.dataTransfer.files);
 
-              if (dropped.length > 0) {
+                if (dropped.length > 0) {
+                  event.preventDefault();
+                  attach(dropped.map((file) => ({ blob: file, name: file.name })));
+                }
+              }}
+              onSubmit={(event) => {
                 event.preventDefault();
-                attach(dropped.map((file) => ({ blob: file, name: file.name })));
-              }
-            }}
-            onSubmit={(event) => {
-              event.preventDefault();
-              void send();
-            }}
-          >
-            <Reveal open={kind === "captain"}>
-              <label className="captain-field">
-                <span className="captain-field-mark">
-                  <Icon name="helm" size={16} />
-                </span>
-                <input
-                  aria-label="Captain name"
-                  placeholder={suggested}
-                  maxLength={80}
-                  value={name}
-                  onChange={(event) => setName(event.target.value)}
-                />
-                <span className="captain-field-hint">Optional</span>
-              </label>
-            </Reveal>
-            <Strip
-              held={attachments.held}
-              onRemove={(id) => {
-                if (!sending) {
-                  attachments.remove(id);
-                }
+                void send();
               }}
-            />
-            <textarea
-              aria-label="First message"
-              placeholder={
-                kind === "captain"
-                  ? "What should this Captain run for you?"
-                  : "Ask raiden to build, fix or explain… or paste a GitHub link"
-              }
-              rows={2}
-              autoFocus
-              value={draft}
-              onFocus={(event) => {
-                if (event.currentTarget.value === prompt) {
-                  event.currentTarget.setSelectionRange(prompt.length, prompt.length);
-                }
-              }}
-              onChange={(event) => typed(event.target.value)}
-              onKeyDown={onKeyDown}
-              onPaste={onPaste}
-            />
-            <div className="composer-bar">
-              <RepoPicker
-                value={repo}
-                known={projects}
-                onChange={(next) => {
-                  setRepo(fromLink(next));
-                  setFilled("");
+            >
+              <Reveal open={kind === "captain"}>
+                <label className="captain-field">
+                  <span className="captain-field-mark">
+                    <Icon name="helm" size={16} />
+                  </span>
+                  <input
+                    aria-label="Captain name"
+                    placeholder={suggested}
+                    maxLength={80}
+                    value={name}
+                    onChange={(event) => setName(event.target.value)}
+                  />
+                  <span className="captain-field-hint">Optional</span>
+                </label>
+              </Reveal>
+              <Strip
+                held={attachments.held}
+                onRemove={(id) => {
+                  if (!sending) {
+                    attachments.remove(id);
+                  }
                 }}
               />
-              <label
-                className="composer-tool icon-button pressable"
-                aria-label="Attach"
-                title="Attach image or video"
-              >
-                <Icon name="plus" size={16} />
-                <input
-                  type="file"
-                  accept="image/*,video/*"
-                  multiple
-                  hidden
-                  disabled={sending}
-                  onChange={(event) => {
-                    attach(
-                      Array.from(event.target.files ?? [], (file) => ({
-                        blob: file,
-                        name: file.name,
-                      })),
-                    );
-                    event.target.value = "";
+              <textarea
+                aria-label="First message"
+                placeholder={
+                  kind === "captain"
+                    ? "What should this Captain run for you?"
+                    : "Ask raiden to build, fix or explain… or paste a GitHub link"
+                }
+                rows={2}
+                autoFocus
+                value={draft}
+                onFocus={(event) => {
+                  if (event.currentTarget.value === prompt) {
+                    event.currentTarget.setSelectionRange(prompt.length, prompt.length);
+                  }
+                }}
+                onChange={(event) => typed(event.target.value)}
+                onKeyDown={onKeyDown}
+                onPaste={onPaste}
+              />
+              <div className="composer-bar">
+                <RepoPicker
+                  value={repo}
+                  known={projects}
+                  onChange={(next) => {
+                    setRepo(fromLink(next));
+                    setFilled("");
                   }}
                 />
-              </label>
-              <div className="segmented" role="radiogroup" aria-label="Thread mode">
-                <button
-                  type="button"
-                  role="radio"
-                  aria-checked={kind === "session"}
-                  className="segmented-option pressable"
-                  onClick={() => setKind("session")}
+                <label
+                  className="composer-tool icon-button pressable"
+                  aria-label="Attach"
+                  title="Attach image or video"
                 >
-                  Thread
-                </button>
+                  <Icon name="paperclip" size={18} />
+                  <input
+                    type="file"
+                    accept="image/*,video/*"
+                    multiple
+                    hidden
+                    disabled={sending}
+                    onChange={(event) => {
+                      attach(
+                        Array.from(event.target.files ?? [], (file) => ({
+                          blob: file,
+                          name: file.name,
+                        })),
+                      );
+                      event.target.value = "";
+                    }}
+                  />
+                </label>
+                <div className="segmented" role="radiogroup" aria-label="Thread mode">
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked={kind === "session"}
+                    className="segmented-option pressable"
+                    onClick={() => setKind("session")}
+                  >
+                    Thread
+                  </button>
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked={kind === "captain"}
+                    className="segmented-option pressable"
+                    onClick={() => setKind("captain")}
+                  >
+                    Captain
+                  </button>
+                </div>
+                {runners === undefined || runners.length === 0 ? null : (
+                  <label className="runner-picker" data-runner={runner ?? "cloud"}>
+                    <Icon name="terminal" size={13} />
+                    <select
+                      aria-label="Run on"
+                      value={runner ?? ""}
+                      onChange={(event) => setMachine(event.target.value)}
+                    >
+                      <option value="">Cloud</option>
+                      {runners.map((each) => (
+                        <option key={each.name} value={each.name}>
+                          {each.name}
+                          {each.online ? "" : " (offline)"}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                )}
+                <div className="composer-spacer" />
+                <ModelMenu value={model} saving={!modelReady} onChoose={setPicked} />
                 <button
-                  type="button"
-                  role="radio"
-                  aria-checked={kind === "captain"}
-                  className="segmented-option pressable"
-                  onClick={() => setKind("captain")}
+                  className="send-button pressable"
+                  type="submit"
+                  disabled={!sendable}
+                  aria-label="Start session"
                 >
-                  Captain
+                  <Icon name="arrowUp" size={15} />
                 </button>
               </div>
-              {runners === undefined || runners.length === 0 ? null : (
-                <label className="runner-picker" data-runner={runner ?? "cloud"}>
-                  <Icon name="terminal" size={13} />
-                  <select
-                    aria-label="Run on"
-                    value={runner ?? ""}
-                    onChange={(event) => setMachine(event.target.value)}
-                  >
-                    <option value="">Cloud</option>
-                    {runners.map((each) => (
-                      <option key={each.name} value={each.name}>
-                        {each.name}
-                        {each.online ? "" : " (offline)"}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-              )}
-              <div className="composer-spacer" />
-              <ModelMenu value={model} saving={!modelReady} onChoose={setPicked} />
-              <button
-                className="send-button pressable"
-                type="submit"
-                disabled={!sendable}
-                aria-label="Start session"
-              >
-                <Icon name="arrowUp" size={15} />
-              </button>
-            </div>
-          </form>
+            </form>
+          </div>
           {filled !== "" ? (
             <p className="composer-note">
               <Icon name="check" size={13} />

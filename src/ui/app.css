@@ -45,6 +45,10 @@
   --overlay: rgb(0 0 0 / 0.18);
   --signal: #2f4fe0;
   --signal-ink: #ffffff;
+  --accent-ink: #ffffff;
+  --tray: #f2f2f0;
+  --well: #ffffff;
+  --field-ring: rgb(0 0 0 / 0.075);
   --bubble: #f0f0f2;
   --field: #ffffff;
   --frost: rgb(255 255 255 / 0.78);
@@ -82,6 +86,10 @@
   --overlay: rgb(0 0 0 / 0.45);
   --signal: #8fa2ff;
   --signal-ink: #10131f;
+  --accent-ink: #1c0f09;
+  --tray: #1f1f1e;
+  --well: #282827;
+  --field-ring: transparent;
   --bubble: #262628;
   --field: #1c1c1e;
   --frost: rgb(34 34 34 / 0.76);
@@ -120,6 +128,10 @@
     --overlay: rgb(0 0 0 / 0.45);
     --signal: #8fa2ff;
     --signal-ink: #10131f;
+    --accent-ink: #1c0f09;
+    --tray: #1f1f1e;
+    --well: #282827;
+    --field-ring: transparent;
     --bubble: #262628;
     --field: #1c1c1e;
     --frost: rgb(34 34 34 / 0.76);
@@ -1437,15 +1449,14 @@ kbd {
   }
 }
 
-.new-session .composer {
+.new-session .composer-tray {
   position: relative;
   z-index: 1;
   width: 100%;
 }
 
 .new-session .composer textarea {
-  min-height: 82px;
-  padding: 16px 18px 8px;
+  min-height: 84px;
 }
 
 .captain-field {
@@ -1496,7 +1507,7 @@ kbd {
 }
 
 .new-session .send-button {
-  --send-fill: var(--ink);
+  --send-fill: var(--accent);
   width: calc(var(--composer-b) - 2px);
   height: calc(var(--composer-b) - 2px);
   margin: 1px;
@@ -3633,21 +3644,54 @@ button.diff-line:active:not(:disabled) {
   font-weight: 500;
 }
 
+.composer-tray {
+  max-width: var(--thread-width);
+  margin: 0 auto;
+  padding: 6px;
+  border-radius: 28px;
+  background: var(--tray);
+}
+
+.composer-tray > .reveal .session-state {
+  margin: 0 0 6px;
+  padding: 8px 8px 8px 16px;
+  border-radius: 22px;
+  background: transparent;
+}
+
+.composer-tray > .reveal .session-state[data-tone="error"] {
+  background: color-mix(in srgb, var(--danger) 8%, transparent);
+}
+
+.composer-tray .asked-option {
+  min-height: 32px;
+  border-radius: 12px;
+}
+
+.composer-tray .asked-question {
+  background:
+    linear-gradient(var(--tray) 40%, transparent) top / 100% 24px no-repeat local,
+    linear-gradient(transparent, var(--tray) 60%) bottom / 100% 24px no-repeat local,
+    linear-gradient(var(--line-strong), transparent) 0 1px / 100% 8px no-repeat scroll,
+    linear-gradient(transparent, var(--line-strong)) 0 calc(100% - 1px) / 100% 8px no-repeat scroll;
+  color: var(--ink);
+  font-size: 13.5px;
+  line-height: 20px;
+}
+
 .composer {
   --composer-h: 54px;
-  --composer-b: 34px;
-  --composer-line: 22px;
+  --composer-b: 36px;
+  --composer-line: 24px;
   --composer-lift: 0 2px 4px rgb(0 0 0 / 0.04), 0 12px 32px rgb(0 0 0 / 0.08);
   position: relative;
   display: flex;
   flex-direction: column;
   align-items: stretch;
-  max-width: var(--thread-width);
-  margin: 0 auto;
   border-radius: 22px;
-  background: var(--field);
+  background: var(--well);
   box-shadow:
-    0 0 0 1px var(--line-strong),
+    0 0 0 1px var(--field-ring),
     var(--shadow);
   transition: box-shadow 200ms var(--ease-out);
 }
@@ -3661,12 +3705,6 @@ button.diff-line:active:not(:disabled) {
   opacity: 0;
   pointer-events: none;
   transition: opacity 200ms var(--ease-out);
-}
-
-.composer:focus-within {
-  box-shadow:
-    0 0 0 1px var(--line-hover),
-    var(--shadow);
 }
 
 .composer:focus-within::after {
@@ -3686,9 +3724,11 @@ button.diff-line:active:not(:disabled) {
   resize: none;
   border: 0;
   outline: 0;
+  min-height: 48px;
   background: transparent;
-  padding: 14px 18px 8px;
-  font-size: 14px;
+  padding: 18px 20px 6px;
+  font-size: 16px;
+  font-weight: 450;
   line-height: var(--composer-line);
   color: var(--ink);
 }
@@ -3702,15 +3742,23 @@ button.diff-line:active:not(:disabled) {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 8px 12px 12px 12px;
+  padding: 4px 10px 10px;
 }
 
 .composer-tool {
-  width: 34px;
-  height: 34px;
+  width: 32px;
+  height: 32px;
   border-radius: 50%;
-  background: var(--bubble);
+  background: transparent;
+  color: var(--quiet);
   cursor: pointer;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .composer-tool:hover {
+    background: var(--hover);
+    color: var(--ink);
+  }
 }
 
 .composer-bar .send-button {
@@ -3765,8 +3813,8 @@ button.diff-line:active:not(:disabled) {
   display: grid;
   place-items: center;
   border-radius: 50%;
-  background: var(--ink);
-  color: var(--bg);
+  background: var(--accent);
+  color: var(--accent-ink);
 }
 
 .send-button:disabled {
@@ -3822,14 +3870,14 @@ button.diff-line:active:not(:disabled) {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  max-width: min(14rem, 100%);
+  max-width: min(18rem, 100%);
   min-width: 0;
   height: 28px;
   padding: 0 10px;
   border-radius: 999px;
   background: transparent;
   color: var(--muted);
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 500;
   white-space: nowrap;
 }
@@ -5089,14 +5137,6 @@ button.diff-line:active:not(:disabled) {
 }
 
 @media (max-width: 767px), (pointer: coarse) {
-  .composer {
-    --composer-line: 24px;
-  }
-
-  .composer textarea {
-    font-size: 16px;
-  }
-
   .code-block-actions .icon-button {
     min-width: 36px;
     min-height: 36px;
@@ -5490,6 +5530,11 @@ button.diff-line:active:not(:disabled) {
 
   .composer-wrap {
     padding: 6px 10px max(10px, env(safe-area-inset-bottom));
+  }
+
+  .composer-tray {
+    padding: 4px;
+    border-radius: 26px;
   }
 
   .composer-bar {
@@ -6098,7 +6143,7 @@ button.diff-line:active:not(:disabled) {
     view-transition-name: rail;
   }
 
-  .composer {
+  .composer-tray {
     view-transition-name: composer;
   }
 }
