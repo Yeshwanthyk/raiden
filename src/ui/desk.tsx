@@ -237,17 +237,7 @@ const CaptainStrip = ({
   );
 };
 
-const DeskBoard = ({
-  rows,
-  view,
-  visit,
-  now,
-}: {
-  rows: Rows;
-  view: DeskView;
-  visit: number;
-  now: number;
-}) => {
+const useQueue = (rows: Rows) => {
   const asks = useMemo(() => asksOf(rows), [rows]);
 
   const [later, setLater] = useState<ReadonlyArray<string>>([]);
@@ -259,10 +249,6 @@ const DeskBoard = ({
     later,
   );
 
-  const briefs = freshBriefs(view.briefs);
-
-  const working = workingOf(rows);
-
   const defer = useCallback((ask: Ask) => {
     const key = askKey(ask);
 
@@ -272,6 +258,26 @@ const DeskBoard = ({
   const done = useCallback((ask: Ask) => {
     setSent((keys) => new Set(keys).add(askKey(ask)));
   }, []);
+
+  return { asks, queue, defer, done };
+};
+
+const DeskBoard = ({
+  rows,
+  view,
+  visit,
+  now,
+}: {
+  rows: Rows;
+  view: DeskView;
+  visit: number;
+  now: number;
+}) => {
+  const { asks, queue, defer, done } = useQueue(rows);
+
+  const briefs = freshBriefs(view.briefs);
+
+  const working = workingOf(rows);
 
   return (
     <div className="desk-board">
@@ -346,6 +352,40 @@ const DeskBoard = ({
   );
 };
 
+export const Waiting = ({ rows, now }: { rows: Rows; now: number }) => {
+  const { queue, defer, done } = useQueue(rows);
+
+  const [top] = queue;
+
+  if (top === undefined) {
+    return null;
+  }
+
+  return (
+    <section className="waiting" aria-labelledby="waiting-label">
+      <div className="waiting-head">
+        <h2 id="waiting-label">Waiting on you</h2>
+        <span className="desk-count">{queue.length}</span>
+        <Link to="/desk" className="waiting-all pressable">
+          Open Desk
+          <Icon name="arrowRight" size={12} />
+        </Link>
+      </div>
+      <AskCard
+        key={askKey(top)}
+        ask={top}
+        rows={rows}
+        now={now}
+        position={1}
+        total={queue.length}
+        place="home"
+        onLater={defer}
+        onDone={done}
+      />
+    </section>
+  );
+};
+
 const Deck = ({
   queue,
   rows,
@@ -384,6 +424,7 @@ const Deck = ({
           now={now}
           position={1}
           total={queue.length}
+          place="desk"
           onLater={onLater}
           onDone={onDone}
         />
@@ -428,6 +469,7 @@ const AskCard = ({
   now,
   position,
   total,
+  place,
   onLater,
   onDone,
 }: {
@@ -436,6 +478,7 @@ const AskCard = ({
   now: number;
   position: number;
   total: number;
+  place: "desk" | "home";
   onLater: (ask: Ask) => void;
   onDone: (ask: Ask) => void;
 }) => {
@@ -519,7 +562,7 @@ const AskCard = ({
   const open = () => void navigate({ to: "/s/$sessionId", params: { sessionId: ask.row.id } });
 
   const onKey = useEffectEvent((event: KeyboardEvent) => {
-    if (event.metaKey || event.ctrlKey || event.altKey || editing()) {
+    if (place === "home" || event.metaKey || event.ctrlKey || event.altKey || editing()) {
       return;
     }
 
@@ -573,7 +616,9 @@ const AskCard = ({
                 <span>{option.label}</span>
                 {option.detail === undefined ? null : <small>{option.detail}</small>}
               </span>
-              {index < OPTION_KEYS.length ? <kbd>{OPTION_KEYS[index]}</kbd> : null}
+              {place === "desk" && index < OPTION_KEYS.length ? (
+                <kbd>{OPTION_KEYS[index]}</kbd>
+              ) : null}
             </button>
           ))}
         </div>
@@ -643,12 +688,14 @@ const AskCard = ({
           </button>
         </div>
       </form>
-      <Rate
-        session={ask.row.id}
-        call={ask.call ?? `rev:${ask.row.rev}`}
-        rows={rows}
-        what="question"
-      />
+      {place === "home" ? null : (
+        <Rate
+          session={ask.row.id}
+          call={ask.call ?? `rev:${ask.row.rev}`}
+          rows={rows}
+          what="question"
+        />
+      )}
     </article>
   );
 };

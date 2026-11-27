@@ -10,6 +10,7 @@ import type { Rows } from "../protocol/list.ts";
 import type { ModelChoice } from "../providers/contract.ts";
 import { Ui } from "../session/state.ts";
 import { CaptainAvatar } from "./captain.tsx";
+import { Waiting } from "./desk.tsx";
 import { Icon } from "./icon.tsx";
 import { ago, markOf, SidebarButton, StatusMark, useNow } from "./layout.tsx";
 import { ModelMenu } from "./model-picker.tsx";
@@ -647,6 +648,7 @@ export const NewSession = ({
               <span>{problem}</span>
             </p>
           )}
+          <Waiting rows={rows} now={now} />
           {recent.length > 0 ? <PickUp items={recent} rows={rows} now={now} /> : null}
           {loaded && recent.length === 0 ? (
             <section className="first-run" aria-label="Getting started">

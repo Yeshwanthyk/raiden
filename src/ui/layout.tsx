@@ -778,12 +778,35 @@ export const Sidebar = ({
 
   const activeModels = signedIn(models.status);
 
-  const asking = asksOf(sessions.rows).length;
+  const asks = asksOf(sessions.rows);
+
+  const asking = asks.length;
+
+  const [oldest] = asks;
 
   return (
     <aside className="sidebar" aria-label="Sessions">
       <div className="sidebar-top">
-        <h2 className="sidebar-title">Captains</h2>
+        <nav className="segmented sidebar-tabs" aria-label="Views">
+          <Link
+            to="/"
+            className="segmented-option pressable"
+            activeOptions={{ exact: true }}
+            activeProps={{ "aria-current": "page" }}
+          >
+            Home
+          </Link>
+          <Link
+            to="/desk"
+            className="segmented-option pressable"
+            aria-label={asking > 0 ? `Desk, ${asking} waiting` : "Desk"}
+            title={asking > 0 ? `${asking} waiting on you` : undefined}
+            activeProps={{ "aria-current": "page" }}
+          >
+            Desk
+            {asking > 0 ? <span className="sidebar-tab-count">{asking}</span> : null}
+          </Link>
+        </nav>
         <span
           className="list-connection"
           data-state={sessions.connection}
@@ -814,6 +837,18 @@ export const Sidebar = ({
         ref={list}
       >
         {sessions.loaded ? null : <Waking lost={sessions.connection === "reconnecting"} />}
+        {oldest === undefined ? null : (
+          <Link to="/desk" className="sidebar-waiting mobile-only-block pressable">
+            <span className="sidebar-waiting-head">
+              <span className="sidebar-tab-count">{asking}</span>
+              <span>Waiting on you</span>
+              <Icon name="chevronRight" size={14} />
+            </span>
+            <span className="sidebar-waiting-question">{oldest.question}</span>
+            <span className="sidebar-waiting-from">{displayName(oldest.row)}</span>
+          </Link>
+        )}
+        {sessions.loaded ? <h3 className="sidebar-section sidebar-first">Captains</h3> : null}
         {captains.length === 0 ? null : (
           <div className="captain-list">
             {captains.map((captain) => (
@@ -884,16 +919,6 @@ export const Sidebar = ({
           <span>raiden</span>
         </Link>
         <div className="sidebar-foot-actions">
-          <Link
-            to="/desk"
-            className="round-button sidebar-desk pressable"
-            aria-label={asking > 0 ? `Desk, ${asking} waiting` : "Desk"}
-            title={asking > 0 ? `Desk · ${asking} waiting on you` : "Desk"}
-            activeProps={{ "aria-current": "page" }}
-          >
-            <Icon name="list" />
-            {asking > 0 ? <span className="sidebar-desk-count">{asking}</span> : null}
-          </Link>
           <Link
             to="/settings"
             className="round-button sidebar-settings pressable"
