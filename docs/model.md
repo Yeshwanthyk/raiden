@@ -1,5 +1,7 @@
 # State model
 
+> Ship was removed (`docs/decisions.md`, "Ship was removed"). The agent pushes and opens pull requests with `git` and `gh` and links one with `link_pr`; the `ship` names below now mean a pull's hand-off, and there is no Ship button.
+
 The states a session and Home can be in, who owns each one, and which transitions are legal. The pure code is `src/session/state.ts` (schemas) and `src/session/fold.ts` (`fold`, `decide`, `view`, `owed`, `reconcile`, `publish`, `keep`, `invariants`); `src/session/fold.test.ts` runs every scenario below that does not need a real DO. Invariants I1–I6 are the ones in `docs/plan.md`. Harness facts are measured in `docs/spikes/s2-harness.md`; container facts in `docs/spikes/s1-container.md`. Library citations are to agents 0.34.0, `@cloudflare/computer` 0.11.4 and `@earendil-works/pi-durable` 1.6.0.
 
 ## Owners
@@ -60,15 +62,13 @@ Raiden stores only facts no library records. Turn state belongs to pi-durable an
 | Resuming after a redeploy | `ready` ∧ recovering                                                          |
 | Running a command         | `ready` ∧ lock `exec`; shows `command`                                        |
 | Running a turn            | `ready` ∧ (busy ∨ prompt waiting ∨ turns non-empty)                           |
-| Shipping                  | `ready` ∧ (lock `commit` ∨ ship `pushing`), for a ship or a pull              |
+| Handing off               | `ready` ∧ (lock `commit` ∨ ship `pushing`), for a pull                        |
 | Error (run)               | `ready` ∧ failure: `sign_in` ("Provider is not configured"), `blocked` (HTML) |
 |                           | → "ChatGPT blocked this request", else `run`; Sign in again or Retry turn     |
-| Error (ship)              | `ready` ∧ ship `failed`; Ship again when changes ∨ ahead                      |
-| PR open                   | `ready` ∧ pr ∧ ¬changes ∧ ¬ahead; shows the PR number, no Ship button         |
+| Error (ship)              | `ready` ∧ ship `failed`: a pull's hand-off failed                             |
+| PR open                   | `ready` ∧ pr ∧ ¬changes ∧ ¬ahead; shows the linked PR's number and status     |
 | Settled                   | `ready` ∧ answered                                                            |
 | Ready                     | `ready` otherwise                                                             |
-
-Ready, Settled and Error carry `ship` exactly when `decide(ship)` would append: `ship` ("Ship") with no PR, `update` ("Push update") with one; a clean tree carries none and the button is hidden. Error (clone) never carries it.
 
 The sandbox chip is container status, not session phase, and is not modeled here. It reads `GET /api/sessions/<id>/sandbox` (`running`, and each dev server's port, command, `serving` or `stopped`, and last 40 output lines) after each settled tool call and each phase change: off, on, or a command running. The app shows it in Status and has no Stop or Restart; settling the row turns the sandbox off (`docs/decisions.md`). `raiden sandbox <id> stop|restart` goes through `decide` as `sandbox`; both destroy the container.
 

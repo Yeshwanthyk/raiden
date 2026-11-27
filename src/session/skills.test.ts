@@ -138,7 +138,7 @@ describe("skill tool", () => {
     });
   });
 
-  it("names the skills it has when asked for one it lacks, and waits out a ship lock", async () => {
+  it("names the skills it has when asked for one it lacks, and waits out a pull lock", async () => {
     await synced();
 
     await inCheckout("skills-missing", async (opened) => {

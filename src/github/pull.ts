@@ -19,7 +19,6 @@ import type { Login } from "./proxy.ts";
 export type Target = {
   readonly fetch: Fetch;
   readonly login: Login;
-  readonly branch: string;
 };
 
 export type Failed = { readonly ok: false; readonly status: number; readonly message: string };
@@ -181,10 +180,6 @@ const errorsOf = Schema.decodeUnknownOption(
   ),
 );
 
-const mutatedOf = Schema.decodeUnknownOption(
-  Schema.fromJsonString(Schema.Struct({ data: Schema.Struct({}) })),
-);
-
 const assetOf = Schema.decodeUnknownOption(
   Schema.fromJsonString(Schema.Struct({ url: Schema.String.check(Schema.isMinLength(1)) })),
 );
@@ -252,10 +247,6 @@ const STATUS = `query($owner: String!, $name: String!, $number: Int!) {
       }
     }
   }
-}`;
-
-const READY = `mutation($id: ID!) {
-  markPullRequestReadyForReview(input: { pullRequestId: $id }) { pullRequest { id } }
 }`;
 
 const headers = (token: string) => ({
@@ -503,22 +494,12 @@ type Inspected = {
 export const guard = (target: Target, repository: Repository, pull: PullNode) => {
   const repo = target.login.repo ?? "";
 
-  const base = repository.defaultBranchRef?.name;
-
   if (!same(repository.nameWithOwner, repo) || pull.headRepository === null) {
     return failed(403, "This PR is not on the session's repo");
   }
 
   if (!same(pull.headRepository.nameWithOwner, repo)) {
     return failed(403, "This PR's head is on a fork");
-  }
-
-  if (pull.headRefName !== target.branch) {
-    return failed(403, `This session reaches only PRs from ${target.branch}`);
-  }
-
-  if (base === undefined || pull.baseRefName !== base) {
-    return failed(403, `This PR does not target ${base ?? "the default branch"}`);
   }
 
   return undefined;
@@ -607,76 +588,6 @@ const refreshed = async (target: Target, number: number, note: string) => {
   const after = await pullStatus(target, number);
 
   return after.ok ? ({ ok: true, answer: { ...after.answer, note } } satisfies Answered) : after;
-};
-
-export const markReady = async (target: Target, number: number) => {
-  const inspected = await inspect(target, number);
-
-  if (!inspected.ok) {
-    return inspected;
-  }
-
-  const state = stateOf(inspected.pull);
-
-  if (state !== "draft") {
-    return state === "open"
-      ? ({
-          ok: true,
-          answer: { pr: toStatus(inspected.pull), note: "Already ready" },
-        } satisfies Answered)
-      : failed(409, `This PR is ${state}`);
-  }
-
-  const answer = await graphql(target, inspected.token, READY, { id: inspected.pull.id });
-
-  if (!answer.ok) {
-    return rejected(answer);
-  }
-
-  const text = await answer.text();
-
-  if (Option.isNone(mutatedOf(text)) || Option.isSome(errorsOf(text))) {
-    const [first] = Option.getOrUndefined(errorsOf(text))?.errors ?? [];
-
-    return failed(409, first?.message ?? "GitHub did not mark the PR ready");
-  }
-
-  return refreshed(target, number, "Marked ready for review");
-};
-
-export const mergePull = async (target: Target, number: number, head: string) => {
-  const inspected = await inspect(target, number);
-
-  if (!inspected.ok) {
-    return inspected;
-  }
-
-  const state = stateOf(inspected.pull);
-
-  if (state !== "open") {
-    return failed(
-      409,
-      state === "draft" ? "Mark the PR ready before merging" : `This PR is ${state}`,
-    );
-  }
-
-  if (inspected.pull.headRefOid !== head) {
-    return failed(409, "The PR head moved; refresh and confirm again");
-  }
-
-  const answer = await target.fetch(`${API}/repos/${inspected.repo}/pulls/${number}/merge`, {
-    method: "PUT",
-    headers: { ...headers(inspected.token), "content-type": "application/json" },
-    body: JSON.stringify({ merge_method: "merge", sha: head }),
-  });
-
-  if (!answer.ok) {
-    return rejected(answer);
-  }
-
-  await answer.body?.cancel();
-
-  return refreshed(target, number, "Merged");
 };
 
 export const escapeAlt = (name: string) =>

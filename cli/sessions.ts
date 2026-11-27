@@ -5,10 +5,8 @@ import {
   changes,
   createSession,
   decodeFrame,
-  decodeListFrame,
   interrupt as interruptSession,
   listSessions,
-  listUrl,
   liveUrl,
   modelsStatus,
   previewLink,
@@ -17,13 +15,12 @@ import {
   sandboxStatus,
   setModel,
   settle as settleSession,
-  ship as shipSession,
   submit,
 } from "../src/protocol/client.ts";
 import type { Endpoint, Origin } from "../src/protocol/client.ts";
 import { transcript } from "../src/protocol/conversation.ts";
 import type { Line, Transcript } from "../src/protocol/conversation.ts";
-import { ListFrame, SessionId } from "../src/protocol/home.ts";
+import { SessionId } from "../src/protocol/home.ts";
 import { Repo } from "../src/protocol/repo.ts";
 import type { Row } from "../src/protocol/home.ts";
 import { advance } from "../src/protocol/live.ts";
@@ -147,7 +144,7 @@ export const uiState = (row: Row) =>
     running_command: ({ command }) => `exec: ${command.slice(0, 24)}`,
     settled: () => (row.settled === true ? "settled" : "idle"),
     waiting: () => "waiting on you",
-    shipping: () => "shipping",
+    shipping: () => "handing off",
     pr_open: ({ number, merged }) => {
       const pr = merged === true ? `pr #${number} merged` : `pr #${number}`;
 
@@ -457,58 +454,6 @@ const watchLive = (endpoint: Endpoint, mode: "forever" | "until-settled" | "afte
         "watch_failed",
         error instanceof Error ? error.message : "Live watch failed",
         "raiden doctor",
-      ),
-  });
-
-const watchShip = (from: Origin, id: string) =>
-  Effect.tryPromise({
-    try: () =>
-      new Promise<Row>((resolve, reject) => {
-        const socket = new WebSocket(listUrl(from), { headers: { ...from.headers } });
-
-        const timer = setTimeout(() => {
-          socket.close();
-          reject(new Error("Timed out waiting for ship to finish"));
-        }, 120_000);
-
-        const done = (error?: Error, row?: Row) => {
-          clearTimeout(timer);
-          socket.close();
-
-          if (error !== undefined) {
-            reject(error);
-          } else if (row !== undefined) {
-            resolve(row);
-          }
-        };
-
-        socket.addEventListener("error", () => {
-          done(new Error("Could not connect to live list socket"));
-        });
-
-        socket.addEventListener("message", (event) => {
-          const frame = decodeListFrame(String(event.data));
-
-          if (Option.isNone(frame) || !ListFrame.guards.row(frame.value)) {
-            return;
-          }
-
-          const row = frame.value.row;
-
-          if (row.id !== id) {
-            return;
-          }
-
-          if (Ui.guards.pr_open(row.ui) || Ui.guards.error(row.ui)) {
-            done(undefined, row);
-          }
-        });
-      }),
-    catch: (error) =>
-      failure(
-        "ship_watch_failed",
-        error instanceof Error ? error.message : "Ship watch failed",
-        `raiden ls`,
       ),
   });
 
@@ -868,57 +813,6 @@ export const diff = Command.make("diff", { id: Argument.String("id") }, ({ id })
 
     yield* output({ id: row.id, diff: result.diff }, result.diff || dim("(no changes)"));
   }),
-);
-
-export const ship = Command.make(
-  "ship",
-  {
-    id: Argument.String("id"),
-    key: Flag.String("key").pipe(Flag.optional),
-    watch: Flag.Boolean("watch").pipe(Flag.withAlias("w"), Flag.withDefault(false)),
-  },
-  ({ id, key, watch }) =>
-    Effect.gen(function* () {
-      const { origin: from } = yield* connect;
-
-      const row = yield* resolveRow(from, id, "ship");
-
-      const opKey = Option.getOrElse(key, () => randomUUID());
-
-      const receipt = yield* served("raiden ls", async () =>
-        shipSession({ ...from, session: row.id }, opKey),
-      );
-
-      if (!watch) {
-        yield* output(
-          { id: row.id, operationId: receipt.operationId, accepted: receipt.accepted },
-          `${green("✓")} Shipping ${bold(short(row.id))} ${dim(receipt.accepted ? "" : "(duplicate)")}`,
-        );
-
-        return;
-      }
-
-      if (!json) {
-        yield* say(`${green("✓")} Shipping ${bold(short(row.id))}…`);
-      }
-
-      const finalRow = yield* watchShip(from, row.id);
-
-      if (Ui.guards.pr_open(finalRow.ui)) {
-        const prUrl = `https://github.com/${finalRow.repo}/pull/${finalRow.ui.number}`;
-
-        yield* output(
-          { id: row.id, pr: finalRow.ui.number, url: prUrl },
-          `${green("✓")} PR #${finalRow.ui.number}  ${prUrl}`,
-        );
-
-        return;
-      }
-
-      if (Ui.guards.error(finalRow.ui)) {
-        return yield* failure("ship_failed", finalRow.ui.detail, `raiden debug ${short(row.id)}`);
-      }
-    }),
 );
 
 export const retry = Command.make(

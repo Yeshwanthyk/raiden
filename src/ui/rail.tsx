@@ -19,10 +19,9 @@ type Action = { readonly label: string; readonly run: () => void; readonly disab
 export type RailActions = {
   readonly settle: (Action & { readonly settled: boolean }) | undefined;
   readonly fork: Action | undefined;
-  readonly ship: Action | undefined;
 };
 
-const Actions = ({ settle, fork, ship }: RailActions) => {
+const Actions = ({ settle, fork }: RailActions) => {
   const { open, setOpen, rootRef, mounted, menu } = usePopover();
 
   const { resolved, toggleTheme } = useTheme();
@@ -47,12 +46,6 @@ const Actions = ({ settle, fork, ship }: RailActions) => {
       </button>
       {mounted ? (
         <div className="popover-menu" data-align="end" role="menu" {...menu}>
-          {ship === undefined ? null : (
-            <button type="button" role="menuitem" className="popover-item" onClick={pick(ship.run)}>
-              <Icon name="branch" size={15} />
-              <span>{ship.label}</span>
-            </button>
-          )}
           {settle === undefined ? null : (
             <button
               type="button"
@@ -210,7 +203,7 @@ export const Rail = ({
         <Link to="/" className="back round-button pressable mobile-only" aria-label="Sessions">
           <Icon name="chevronLeft" />
         </Link>
-        <Actions settle={actions.settle} fork={actions.fork} ship={actions.ship} />
+        <Actions settle={actions.settle} fork={actions.fork} />
         <Link
           to="/new"
           search={{ repo: row?.repo }}
@@ -262,20 +255,10 @@ export const Rail = ({
           type="button"
           className="rail-button pressable"
           aria-label="PR"
-          title={
-            pr === undefined
-              ? (actions.ship?.label ?? "No pull request yet")
-              : `Pull request #${pr.number}`
-          }
+          title={pr === undefined ? "No pull request yet" : `Pull request #${pr.number}`}
           aria-pressed={panel === "pr"}
-          disabled={pr === undefined && actions.ship === undefined}
-          onClick={() => {
-            if (pr === undefined) {
-              actions.ship?.run();
-            } else {
-              onPanel("pr");
-            }
-          }}
+          disabled={pr === undefined}
+          onClick={() => onPanel("pr")}
         >
           {shipping ? <Spinner size={16} /> : <Icon name="branch" size={18} />}
           {pr === undefined ? null : (

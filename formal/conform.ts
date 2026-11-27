@@ -357,7 +357,7 @@ const steps = {
     await flush();
   },
   ship: async () => {
-    const decision = asks(Command.cases.ship.make({ key: "ship" }));
+    const decision = asks(Command.cases.pull.make({ key: "ship", machine: "laptop" }));
 
     if (Decision.guards.append(decision)) {
       apply(decision.events);

@@ -6,8 +6,6 @@ const Key = Schema.String;
 
 export const Words = Schema.Struct({ title: Schema.String, body: Schema.String });
 
-const Draft = { words: Schema.optional(Words), was: Schema.optional(Schema.String) };
-
 export const Lock = Schema.TaggedUnion({
   free: {},
   exec: {
@@ -15,7 +13,7 @@ export const Lock = Schema.TaggedUnion({
     command: Schema.String,
     settles: Schema.optionalKey(Schema.Number),
   },
-  commit: { ship: Key, machine: Schema.optional(Schema.String), ...Draft },
+  commit: { ship: Key, machine: Schema.String },
   fork: { fork: Schema.String },
 });
 
@@ -30,13 +28,7 @@ export const ShipFailure = Schema.Literals([
 
 export const Ship = Schema.TaggedUnion({
   idle: {},
-  writing: { ship: Key, ...Draft },
-  pushing: {
-    ship: Key,
-    head: Schema.String,
-    machine: Schema.optional(Schema.String),
-    ...Draft,
-  },
+  pushing: { ship: Key, head: Schema.String, machine: Schema.String },
   failed: { ship: Key, reason: ShipFailure },
 });
 
@@ -208,11 +200,8 @@ export const Command = Schema.TaggedUnion({
   serve: { command: Schema.String },
   preview: {},
   sandbox: { action: SandboxAction },
-  ship: { key: Key },
-  ship_with: { key: Key, ...Words.fields, was: Schema.optional(Schema.String) },
   link_pr: { key: Key, pr: Pr },
   pr: {},
-  merge: {},
   pull: { key: Key, machine: Schema.String },
   reclaim: { key: Key },
   push: { key: Key, pull: Key, hash: Schema.String },
@@ -264,40 +253,31 @@ export const Job = Schema.Literals([
   "commit",
   "push",
   "reconcile",
-  "describe",
   "import",
   "purge",
 ]);
 
-export const ShipAction = Schema.Literals(["ship", "update"]);
-
-export const ShipStage = Schema.Literals(["writing", "sending"]);
-
-const Shippable = { ship: Schema.optional(ShipAction) };
-
 export const Ui = Schema.TaggedUnion({
   new: {},
   cloning: {},
-  ready: { ...Shippable },
+  ready: {},
   running_turn: {},
   running_command: { command: Schema.String },
-  settled: { ...Shippable },
+  settled: {},
   waiting: {
     question: Question.fields.question,
     why: Question.fields.why,
     options: Question.fields.options,
     visual: Question.fields.visual,
     call: Schema.optionalKey(Key),
-    ...Shippable,
   },
-  shipping: { stage: Schema.optionalKey(ShipStage) },
+  shipping: {},
   pr_open: { number: Schema.Number, merged: Schema.optionalKey(Schema.Boolean) },
   pulled: { machine: Schema.String },
   resuming: {},
   error: {
     cause: Schema.Literals(["clone", "sign_in", "blocked", "run", "ship"]),
     detail: Schema.String,
-    ...Shippable,
   },
   deleted: {},
 });

@@ -1,0 +1,340 @@
+import { evictDurableObject, runInDurableObject, SELF } from "cloudflare:test";
+import { env } from "cloudflare:workers";
+import { Option, Schema } from "effect";
+import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { inCheckout, seedCheckout } from "../../tools/sandbox/seed.ts";
+import { OWNER } from "../home/object.ts";
+import { decodeFrame } from "../protocol/client.ts";
+import { transcript } from "../protocol/conversation.ts";
+import type { SessionKind } from "../protocol/home.ts";
+import { firstLine } from "../protocol/list.ts";
+import { LiveFrame } from "../protocol/session.ts";
+import { Event, Ui } from "./state.ts";
+import { ROOT } from "./root.ts";
+
+const ORIGIN = "https://raiden.test";
+
+const WAIT = { timeout: 4500 };
+
+const repoOf = (session: string) => `scripted/${session}`;
+
+const branchOf = (session: string) => `raiden/${session}`;
+
+const Hub = Schema.Struct({
+  refs: Schema.Record(Schema.String, Schema.String),
+  calls: Schema.Array(Schema.String),
+  pulls: Schema.Array(
+    Schema.Struct({
+      number: Schema.Number,
+      title: Schema.String,
+      body: Schema.String,
+      merged: Schema.Boolean,
+      head: Schema.String,
+    }),
+  ),
+});
+
+const hubOf = Schema.decodeUnknownSync(Schema.fromJsonString(Hub));
+
+const uiOf = Schema.decodeUnknownOption(Schema.Struct({ ui: Schema.fromJsonString(Ui) }));
+
+const hub = async (session: string, staged?: Schema.Json) =>
+  runInDurableObject(env.Session.getByName("hub"), async () => {
+    const answer = await fetch(
+      `https://github.raiden.test/${repoOf(session)}`,
+      staged === undefined ? {} : { method: "POST", body: JSON.stringify(staged) },
+    );
+
+    return hubOf(await answer.text());
+  });
+
+const listed = async (session: string, parent: string | null, kind: SessionKind) => {
+  await runInDurableObject(env.Home.getByName(OWNER), (_, state) => {
+    state.storage.sql.exec(
+      "INSERT INTO sessions (id, repo, prompt, title, rev, ui, updated, parent, kind) VALUES (?, ?, 'Seeded', ?, 0, ?, 0, ?, ?)",
+      session,
+      repoOf(session),
+      `Title ${session}`,
+      JSON.stringify(Ui.cases.new.make({})),
+      parent,
+      kind,
+    );
+  });
+};
+
+type Seeded = { readonly pr?: boolean; readonly parent?: string; readonly kind?: SessionKind };
+
+const seed = async (session: string, { pr = false, parent, kind = "session" }: Seeded = {}) => {
+  const stub = env.Session.getByName(session);
+
+  const head = await seedCheckout(session);
+
+  const opened = pr
+    ? [
+        Event.cases.pr_linked.make({
+          key: "seeded-pr",
+          pr: { number: 1, url: `https://github.com/${repoOf(session)}/pull/1`, head },
+        }),
+      ]
+    : [];
+
+  const events = [
+    Event.cases.created.make({ repo: repoOf(session), branch: branchOf(session), key: "seed" }),
+    Event.cases.cloned.make({ head, defaultBranch: "main" }),
+    ...opened,
+  ];
+
+  await runInDurableObject(stub, (_, state) => {
+    for (const event of events) {
+      state.storage.sql.exec(
+        "INSERT INTO events (at, src, kind, op, data) VALUES (?, 'seed', ?, NULL, ?)",
+        Date.now(),
+        event._tag,
+        JSON.stringify(event),
+      );
+    }
+
+    state.storage.sql.exec(
+      "INSERT INTO meta (slot, parent, kind) VALUES (0, ?, ?)",
+      parent ?? null,
+      kind,
+    );
+  });
+  await listed(session, parent ?? null, kind);
+
+  if (pr) {
+    await hub(session, { open: { branch: branchOf(session), head } });
+  }
+
+  await evictDurableObject(stub);
+
+  const chosen = await SELF.fetch(`${ORIGIN}/api/sessions/${session}/model`, {
+    method: "PUT",
+    body: JSON.stringify({ provider: "anthropic", model: "claude-haiku-4-5" }),
+  });
+
+  expect(chosen.status).toBe(200);
+  await chosen.text();
+};
+
+const say = async (session: string, key: string, text: string) => {
+  const sent = await SELF.fetch(`${ORIGIN}/api/sessions/${session}/messages`, {
+    method: "POST",
+    headers: { "content-type": "application/json", "idempotency-key": key },
+    body: JSON.stringify({ text }),
+  });
+
+  expect(sent.status).toBe(202);
+  await sent.text();
+};
+
+const look = async (session: string) => {
+  const response = await SELF.fetch(`${ORIGIN}/api/sessions/${session}/live`, {
+    headers: { Upgrade: "websocket" },
+  });
+
+  const socket = response.webSocket;
+
+  if (!socket) {
+    throw new Error("The Session answered without a WebSocket.");
+  }
+
+  const first = new Promise<string>((resolve) => {
+    socket.addEventListener("message", (event) => resolve(String(event.data)), { once: true });
+  });
+
+  socket.accept();
+
+  const frame = Option.getOrThrow(decodeFrame(await first));
+
+  socket.close();
+
+  const model = LiveFrame.guards.snapshot(frame)
+    ? Option.getOrUndefined(transcript(frame.view))
+    : undefined;
+
+  const lines = model?.lines ?? [];
+
+  return {
+    busy: model?.busy ?? true,
+    users: lines.filter(({ role }) => role === "user").length,
+    said: lines.flatMap(({ role, text }) => (text === "" ? [] : [`${role}: ${firstLine(text)}`])),
+    tools: lines.flatMap(({ tool }) =>
+      tool === undefined ? [] : [{ failed: tool.failed, output: tool.output }],
+    ),
+  };
+};
+
+const settled = async (session: string, users: number) =>
+  vi.waitFor(async () => {
+    const now = await look(session);
+
+    expect({ busy: now.busy, users: now.users }).toStrictEqual({ busy: false, users });
+
+    return now.tools;
+  }, WAIT);
+
+const row = async (session: string) =>
+  runInDurableObject(env.Home.getByName(OWNER), (_, state) =>
+    Option.getOrThrow(
+      uiOf(state.storage.sql.exec("SELECT ui FROM sessions WHERE id = ?", session).one()),
+    ),
+  );
+
+const rowIs = async (session: string, ui: Ui) =>
+  vi.waitFor(async () => {
+    expect(await row(session)).toStrictEqual({ ui });
+  }, WAIT);
+
+const OPEN = Ui.cases.pr_open.make({ number: 1 });
+
+const asked = async (session: string, text: string) => {
+  await say(session, "owner-1", text);
+
+  return settled(session, 1);
+};
+
+const connected = async () => {
+  await runInDurableObject(env.Home.getByName(OWNER), (_, state) => {
+    state.storage.sql.exec(
+      "INSERT OR REPLACE INTO vault_keys (vendor, value, updated) VALUES ('anthropic', 'sk-ant-api-scripted', 0)",
+    );
+    state.storage.sql.exec(
+      "INSERT OR REPLACE INTO vault_secrets (kind, value, status, updated) VALUES ('github', 'scripted', 'active', 0)",
+    );
+  });
+};
+
+beforeEach(connected);
+
+const MODEL = { provider: "anthropic", model: "claude-haiku-4-5" } as const;
+
+const call = (tool: "read" | "container", input: Schema.Json) =>
+  `call ${tool} ${JSON.stringify(input)}`;
+
+const start = async (session: string, repo: string, prompt: string) => {
+  await listed(session, null, "session");
+  await env.Session.getByName(session).begin(repo, prompt, "start-1", undefined, MODEL);
+};
+
+const alarmOf = async (session: string) =>
+  runInDurableObject(env.Session.getByName(session), async (_, state) => state.storage.getAlarm());
+
+const kinds = async (session: string) =>
+  runInDurableObject(env.Session.getByName(session), (_, state) =>
+    state.storage.sql
+      .exec("SELECT kind FROM events ORDER BY seq")
+      .toArray()
+      .map((stored) => stored.kind),
+  );
+
+describe("a new session", () => {
+  beforeAll(async () => {
+    await connected();
+    await start(
+      "fresh",
+      repoOf("fresh"),
+      call("container", { command: "cat README.md; echo edited >> README.md" }),
+    );
+    await settled("fresh", 1);
+  });
+
+  it("shows git's own reason when the repository will not clone", async () => {
+    await start("missing", "elsewhere/missing", "Hello");
+    await rowIs(
+      "missing",
+      Ui.cases.error.make({
+        cause: "clone",
+        detail:
+          "Repository not found.\nrepository 'https://github.com/elsewhere/missing.git/' not found",
+      }),
+    );
+  });
+
+  it("clones and edits", async () => {
+    const [edit] = await settled("fresh", 1);
+
+    expect(edit).toMatchObject({ failed: false });
+    expect(edit?.output).toContain("# seeded");
+  });
+
+  it("clones again when the object dies while it clones", async () => {
+    await start("dies-cloning", repoOf("dies"), call("read", { path: "README.md" }));
+    await expect(
+      runInDurableObject(env.Session.getByName("dies-cloning"), async (_, state) => {
+        await state.storage.sync();
+        state.abort("died");
+      }),
+    ).rejects.toThrow("died");
+    expect(await kinds("dies-cloning")).not.toContain("cloned");
+
+    const [read] = await settled("dies-cloning", 1);
+
+    expect(read?.output).toContain("# seeded");
+    expect(await kinds("dies-cloning")).toContain("woke");
+  });
+});
+
+describe("a command that ends", () => {
+  it("leaves no alarm to wake its Session later", async () => {
+    await seed("quiet");
+
+    const [ran] = await asked("quiet", call("container", { command: "echo done" }));
+
+    expect(ran).toMatchObject({ failed: false });
+    await vi.waitFor(async () => {
+      expect(await alarmOf("quiet")).toBeNull();
+    }, WAIT);
+  });
+});
+
+describe("a command whose sandbox dies", () => {
+  it("fails and says so, and the next command has the last save", async () => {
+    await seed("killed");
+    await asked("killed", call("container", { command: "echo kept > kept.txt" }));
+    await say("killed", "owner-2", call("container", { command: "echo > lost.txt; sleep 60" }));
+    await vi.waitFor(async () => {
+      expect(await inCheckout("killed", async ({ run }) => run(`ls ${ROOT}`))).toContain(
+        "lost.txt",
+      );
+    }, WAIT);
+    await inCheckout("killed", async ({ checkout }) => checkout.destroy());
+
+    const [, killed] = await settled("killed", 2);
+
+    expect(killed).toMatchObject({ failed: true });
+    expect(killed?.output).toContain("the sandbox restarted from the last save");
+    await say("killed", "owner-3", call("container", { command: "ls" }));
+
+    const [, , after] = await settled("killed", 3);
+
+    expect(after).toMatchObject({ failed: false });
+    expect(after?.output).toContain("[changes made since that save are gone too]");
+    expect(after?.output).toContain("kept.txt");
+    expect(after?.output).not.toContain("lost.txt");
+  });
+});
+
+describe("a pull request the agent opened", () => {
+  it("is linked by number, and the row shows it", async () => {
+    await seed("linked");
+    await hub("linked", { open: { branch: branchOf("linked"), head: "0".repeat(40) } });
+    await say("linked", "owner-1", 'call link_pr {"number":1}');
+
+    const [linked] = await settled("linked", 1);
+
+    expect(linked).toMatchObject({ failed: false });
+    expect(linked?.output).toContain("Linked #1");
+    await rowIs("linked", OPEN);
+  });
+
+  it("is not linked when the number names no pull request", async () => {
+    await seed("unlinked");
+    await say("unlinked", "owner-1", 'call link_pr {"number":9}');
+
+    const [refused] = await settled("unlinked", 1);
+
+    expect(refused).toMatchObject({ failed: true });
+    expect(refused?.output).toContain("Not linked");
+  });
+});

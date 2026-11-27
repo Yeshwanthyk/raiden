@@ -288,7 +288,7 @@ const STOPPED = {
   sign_in: "Stopped: needs sign-in",
   blocked: "Stopped: blocked",
   run: "Stopped: run failed",
-  ship: "Stopped: ship failed",
+  ship: "Stopped: hand-off failed",
 } as const;
 
 export const trackShown = (track: Track, row: Row | undefined) => {

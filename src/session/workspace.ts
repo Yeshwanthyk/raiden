@@ -14,7 +14,7 @@ type ToolFs = Parameters<typeof createPiTools>[0]["workspace"]["fs"];
 const WRITERS = new Set(["write", "edit", "delete"]);
 
 const LOCKED = [
-  { type: "text", text: "The workspace is locked while a ship commits or a fork copies it." },
+  { type: "text", text: "The workspace is locked while a pull commits or a fork copies it." },
 ] as const;
 
 export const UNSYNCED = UNKEPT.map((name) => `**/${name}`);

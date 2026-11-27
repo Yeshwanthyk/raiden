@@ -1,5 +1,7 @@
 # UI design
 
+> Ship was removed (`docs/decisions.md`, "Ship was removed"). The agent pushes and opens pull requests with `git` and `gh` and links one with `link_pr`; the `ship` names below now mean a pull's hand-off, and there is no Ship button.
+
 The design for raiden's web UI: a sidebar of chats grouped by project, one chat per session, and a side panel for the session's diff, files and media. It covers layout, components, session states, the chat stream, the create flows, the model picker and login. It has no app code and no backend design.
 
 - Mock: `mock.html` (self-contained; open the file). The bar at the bottom switches Desktop/Phone, the phone screen, and Light/Dark. The same state can be set in the URL hash, for example `mock.html#theme=dark&device=phone&screen=panel&tab=files`; `&bare` hides the bar.

@@ -247,12 +247,6 @@ export const AttachRequest = Schema.Struct({
 export type AttachRequest = typeof AttachRequest.Type;
 
 export const PrAction = Schema.Union([
-  Schema.Struct({ action: Schema.Literal("ready") }),
-  Schema.Struct({
-    action: Schema.Literal("merge"),
-    confirm: Schema.Literal(true),
-    head: Schema.String.check(Schema.isPattern(/^[0-9a-f]{40}$/u)),
-  }),
   Schema.Struct({
     action: Schema.Literal("link"),
     number: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 2_147_483_647 })),

@@ -126,19 +126,16 @@ export const nounOf = (row: Row) => NOUN[row.kind ?? "subagent"];
 
 export const notInCrew = (id: string) => `No session with id ${id} is below yours.`;
 
-const shippable = ({ ship }: { readonly ship?: "ship" | "update" | undefined }) =>
-  ship === undefined ? "" : ", changes to ship";
-
 const stateOf = (row: Row) =>
   Ui.match(row.ui, {
     new: () => "starting",
     cloning: () => "cloning",
-    ready: (ui) => `idle${shippable(ui)}`,
+    ready: () => "idle",
     running_turn: () => "working",
     running_command: ({ command }) => `running ${firstLine(command)}`,
-    settled: (ui) => `idle${shippable(ui)}`,
+    settled: () => "idle",
     waiting: ({ question }) => `waiting for the owner: ${firstLine(question)}`,
-    shipping: () => "shipping",
+    shipping: () => "handing off to a machine",
     pr_open: ({ number, merged }) => `pull request #${number}${merged === true ? " merged" : ""}`,
     pulled: ({ machine }) => `pulled to ${machine}`,
     resuming: () => "resuming",
@@ -672,7 +669,7 @@ export const createSubagentTools = (host: SubagentHost) => {
   const statusTool: ToolRegistration = {
     name: "subagent_status",
     description:
-      "Your whole crew as a tree: every Thread and Subagent below you, what each is doing, what it has to ship, and which are settled. With id, its last report. For details use subagent_diff or subagent_read.",
+      "Your whole crew as a tree: every Thread and Subagent below you, what each is doing and which are settled. With id, its last report. For details use subagent_diff or subagent_read.",
     parameters: {
       type: "object",
       properties: {

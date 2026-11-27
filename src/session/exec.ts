@@ -656,7 +656,7 @@ export const createExecTools = (
       if (!(await host.take(exec, command))) {
         live.delete(exec);
 
-        return refusal("Another command or a ship holds the workspace; try again when it ends.");
+        return refusal("Another command or a pull holds the workspace; try again when it ends.");
       }
 
       try {

@@ -157,7 +157,6 @@ describe("MCP server", () => {
       "read_session",
       "send_message",
       "get_diff",
-      "ship_pr",
       "run_code",
     ]);
   });

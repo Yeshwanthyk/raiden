@@ -1,5 +1,7 @@
 # Ease design
 
+> Ship was removed (`docs/decisions.md`, "Ship was removed"). The agent pushes and opens pull requests with `git` and `gh` and links one with `link_pr`; the `ship` names below now mean a pull's hand-off, and there is no Ship button.
+
 Additions to `design.md` that make raiden as easy to drive as Codex desktop or T3 Code: a Needs-you inbox across every chat, status on each project and chat, a ⌘K bar that goes to, sends or answers, one composer for new and existing chats with a repo picker that reaches any repo the token can see, and a run view dense enough to read a turn at a glance. Everything in `design.md` still holds; this file says what changes and what is new. It has no app code; the backend it names is the minimum the surfaces need, written as states and contracts so `docs/model.md` can take them over.
 
 - Mock: `mock-ease.html` (self-contained; open the file). The bar at the bottom switches Desktop/Phone, the screen (Chats on phone, Needs you, Chat, Preview on phone, New, Repo, ⌘K) and Light/Dark. The same state can be set in the hash, for example `mock-ease.html#theme=dark&device=phone&screen=inbox`; `&bare` hides the bar; `&width=320&height=568` sizes the phone frame and `&kb=1` shows the chat composer with the keyboard open.

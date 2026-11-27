@@ -37,6 +37,14 @@ const LIBFUSE = {
   sha256: "92e2d521ff872755a13aa69dba7b24025a7dc0f0f5aa708c9a86cd3565f570da",
 };
 
+const GH = {
+  url: "https://github.com/cli/cli/releases/download/v2.103.3/gh_2.103.3_linux_amd64.tar.gz",
+  path: "gh_2.103.3_linux_amd64/bin/gh",
+  sha256: "4c806978ffce1cec70853302a56d70ac6da4f19bae7adca4e1a8ab00633dd91d",
+};
+
+const MAX_GH_BYTES = 256 * 1024 * 1024;
+
 const COREPACK = "../lib/node_modules/corepack/dist";
 
 const PNPM_STORE = "/var/cache/pnpm";
@@ -63,7 +71,17 @@ const member = (deb: Uint8Array, path: string) => {
   throw new Error(`no ${name} in the package`);
 };
 
-const fuseLayer = async () => {
+const ghBinary = async () =>
+  new Uint8Array(
+    execFileSync("tar", ["-xOzf", "-", GH.path], {
+      input: pinned(await fetched(GH.url, {}, "gh"), `sha256:${GH.sha256}`, "gh"),
+      maxBuffer: MAX_GH_BYTES,
+    }),
+  );
+
+const toolsLayer = async () => {
+  const gh = await ghBinary();
+
   const [fuse, lib] = await Promise.all(
     [FUSE, LIBFUSE].map(async (deb) =>
       pinned(await fetched(`${DEBS}/${deb.name}`, {}, "deb"), `sha256:${deb.sha256}`, "deb"),
@@ -86,6 +104,7 @@ const fuseLayer = async () => {
       body: member(lib, `./${libdir}libfuse3.so.3.17.2`),
     },
     { path: `${libdir}libfuse3.so.4`, mode: 0o777, link: "libfuse3.so.3.17.2" },
+    { path: "usr/local/bin/gh", mode: 0o755, body: gh },
     { path: "workspace/", mode: 0o755 },
     { path: "usr/local/bin/pnpm", mode: 0o777, link: `${COREPACK}/pnpm.js` },
     { path: "usr/local/bin/pnpx", mode: 0o777, link: `${COREPACK}/pnpx.js` },
@@ -105,7 +124,7 @@ const sandbox = async () => {
 
   return assemble(
     SANDBOX,
-    [pulled(base), pulled(await open(COMPUTERD)), layerOf(await fuseLayer())],
+    [pulled(base), pulled(await open(COMPUTERD)), layerOf(await toolsLayer())],
     {
       Env: [...base.config.config.Env, "PORT=8080", "MOUNT_POINT=/workspace", "FUSE_MOUNT=auto"],
       Entrypoint: ["/usr/local/bin/computerd"],

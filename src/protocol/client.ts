@@ -233,9 +233,6 @@ export const upload = async (endpoint: Endpoint, blob: Blob, name: string) => {
   return answered(response, uploadedOf, "Upload");
 };
 
-export const ship = (endpoint: Endpoint, key: string) =>
-  command(endpoint, sessionUrl(endpoint, "ship"), key, "{}", receiptOf);
-
 export const retryClone = (endpoint: Endpoint, key: string) =>
   command(endpoint, sessionUrl(endpoint, "retry"), key, "{}", receiptOf);
 

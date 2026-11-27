@@ -108,7 +108,7 @@ const FAILURES = {
   sign_in: "Sign in again",
   blocked: "Blocked",
   run: "Turn failed",
-  ship: "Ship failed",
+  ship: "Hand-off failed",
 } as const;
 
 export const ago = (at: number, now: number) => {
@@ -208,7 +208,7 @@ export const slotOf = (row: Row, now: number) =>
     running_command: (running) => running.command,
     settled: () => ago(row.updated, now),
     waiting: () => "Waiting on you",
-    shipping: () => "Shipping",
+    shipping: () => "Handing off",
     pr_open: ({ number, merged }) => (merged === true ? "Merged" : `#${number}`),
     pulled: (pulled) => `↓ ${pulled.machine}`,
     resuming: () => "Resuming",
@@ -335,7 +335,7 @@ const subtitleOf = (row: Row, crew: ReadonlyArray<Row>, now: number) => {
     running_command: () => topic,
     settled: () => topic,
     waiting: ({ question }) => `Waiting on you: ${question}`,
-    shipping: () => "Shipping",
+    shipping: () => "Handing off",
     pr_open: ({ number, merged }) =>
       merged === true ? `Merged #${number}` : `Pull request #${number}`,
     pulled: (pulled) => `Pulled to ${pulled.machine}`,

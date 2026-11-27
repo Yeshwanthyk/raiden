@@ -106,7 +106,7 @@ export const createSkillSections = (host: SkillHost) => {
   return [owner, repo, skills];
 };
 
-const LOCKED = "The workspace is locked while a ship commits or a fork copies it.";
+const LOCKED = "The workspace is locked while a pull commits or a fork copies it.";
 
 export const loadSkill = async (host: SkillHost, asked: Option.Option<typeof SkillArgs.Type>) => {
   if (Option.isNone(asked)) {

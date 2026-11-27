@@ -548,7 +548,7 @@ describe("setting the repository up", () => {
 });
 
 describe("lock while a container command runs", () => {
-  it("refuses file writes, ship, serve and preview, and frees them after release", async () => {
+  it("refuses file writes, pull, serve and preview, and frees them after release", async () => {
     const at = world();
 
     const running = at.sandbox.run({ command: "npm test" }, "e1", at.api, undefined);
@@ -558,7 +558,9 @@ describe("lock while a container command runs", () => {
     expect(at.lock.host.writable()).toBe(false);
     expect(Decision.guards.wait(at.asks(Command.cases.write.make({})))).toBe(true);
 
-    expect(Decision.guards.append(at.asks(Command.cases.ship.make({ key: "ship" })))).toBe(false);
+    expect(
+      Decision.guards.append(at.asks(Command.cases.pull.make({ key: "pull", machine: "mbp" }))),
+    ).toBe(false);
     expect(
       await at.lock.preview(
         { push: async () => 1, destroy: async () => undefined },
@@ -574,7 +576,9 @@ describe("lock while a container command runs", () => {
     await running;
 
     expect(at.lock.host.writable()).toBe(true);
-    expect(Decision.guards.append(at.asks(Command.cases.ship.make({ key: "ship" })))).toBe(true);
+    expect(
+      Decision.guards.append(at.asks(Command.cases.pull.make({ key: "pull", machine: "mbp" }))),
+    ).toBe(true);
   });
 
   it("makes take wait for a preview push that passed its check", async () => {
