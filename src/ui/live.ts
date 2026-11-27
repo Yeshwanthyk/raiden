@@ -1,12 +1,18 @@
+import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import { ConversationTranscript } from "@earendil-works/pi-durable";
+import type { TranscriptItem, TranscriptView } from "@earendil-works/pi-durable";
 import { Option } from "effect";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import type { Endpoint } from "../protocol/client.ts";
-import { decodeFrame, liveUrl } from "../protocol/client.ts";
+import { decodeFrame, historyLoader, liveUrl } from "../protocol/client.ts";
+import { historyWindow } from "../protocol/conversation.ts";
 import { advance } from "../protocol/live.ts";
 import type { Held } from "../protocol/live.ts";
 import type { View } from "../protocol/session.ts";
 
 export type Connection = "connecting" | "open" | "reconnecting";
+
+export type HistoryGap = Extract<TranscriptItem, { kind: "gap" }>;
 
 const FIRST_DELAY = 1000;
 
@@ -107,11 +113,38 @@ const openLive = (
   );
 
 export const useLive = (endpoint: Endpoint) => {
+  const transcript = useMemo(() => new ConversationTranscript(historyLoader(endpoint)), [endpoint]);
+
   const [view, setView] = useState<View>();
+
+  const [history, setHistory] = useState<TranscriptView>();
 
   const [connection, setConnection] = useState<Connection>("connecting");
 
-  useEffect(() => openLive(endpoint, setView, setConnection), [endpoint]);
+  useEffect(
+    () =>
+      openLive(
+        endpoint,
+        (next) => {
+          setView(next);
+          setHistory(
+            Option.getOrUndefined(
+              Option.map(historyWindow(next), (window) => transcript.merge(window)),
+            ),
+          );
+        },
+        setConnection,
+      ),
+    [endpoint, transcript],
+  );
 
-  return { view, connection };
+  const loadHistory = async (gap?: HistoryGap) => {
+    const next = await (gap === undefined
+      ? transcript.loadEarlier(BACKGROUND_CONTEXT)
+      : transcript.fillGap(gap, BACKGROUND_CONTEXT));
+
+    setHistory(next);
+  };
+
+  return { view, history, loadHistory, connection };
 };

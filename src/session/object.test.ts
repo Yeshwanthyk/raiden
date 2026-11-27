@@ -1,10 +1,14 @@
+import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import { createModels } from "@earendil-works/pi-ai/models";
+import { createRegistry, Harness, UserEntry } from "@earendil-works/pi-durable";
+import { openPiSessionStore } from "agents/harness/pi";
 import { evictDurableObject, runInDurableObject, SELF } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { Option, Schema } from "effect";
 import { describe, expect, it } from "vitest";
 import { OWNER } from "../home/object.ts";
 import { decodeFrame } from "../protocol/client.ts";
-import { PARENT_TAG, transcript } from "../protocol/conversation.ts";
+import { HistoryPage, historyWindow, PARENT_TAG, transcript } from "../protocol/conversation.ts";
 import { READ_ONLY } from "./object.ts";
 import { AgentDoc } from "../providers/contract.ts";
 import { LiveFrame } from "../protocol/session.ts";
@@ -166,6 +170,81 @@ describe("Session", () => {
     expect(frame._tag).toBe("snapshot");
     expect(frame.rev).toBe(0);
     socket.close();
+  });
+
+  it("pages saved prompts outside the live transcript window", async () => {
+    const session = "captain-history";
+
+    const stub = env.Session.getByName(session);
+
+    const prompts = Array.from({ length: 103 }, (_, index) => `Captain prompt ${index + 1}`);
+
+    await SELF.fetch(`${ORIGIN}/api/sessions`);
+    await ready(session);
+    await runInDurableObject(stub, async (_, state) => {
+      const storage = await openPiSessionStore(state.storage);
+
+      const harness = await Harness.open(
+        storage,
+        { models: createModels(), registry: createRegistry() },
+        BACKGROUND_CONTEXT,
+      );
+
+      try {
+        const conversation = await harness.root(BACKGROUND_CONTEXT);
+
+        await conversation.commit(async (tx) => {
+          for (const content of prompts) {
+            await tx.appendEntry(UserEntry, conversation.id, {
+              model: [{ role: "user", content, timestamp: Date.now() }],
+            });
+          }
+        }, BACKGROUND_CONTEXT);
+      } finally {
+        await harness.close(BACKGROUND_CONTEXT);
+      }
+    });
+    await evictDurableObject(stub);
+
+    const { socket, frame } = await open(session);
+
+    socket.close();
+
+    if (!LiveFrame.guards.snapshot(frame)) {
+      throw new Error("Missing live snapshot.");
+    }
+
+    const live = Option.getOrThrow(transcript(frame.view));
+
+    expect(live.lines.map(({ text }) => text)).toStrictEqual(prompts.slice(53));
+
+    const window = Option.getOrThrow(historyWindow(frame.view));
+
+    let maxEntryId = "before" in window ? Number(window.before) : Number.NaN;
+
+    const older = [];
+
+    for (const count of [50, 3]) {
+      const response = await SELF.fetch(
+        `${ORIGIN}/api/sessions/${session}/history?order=descending&limit=50&maxEntryId=${maxEntryId}`,
+      );
+
+      expect(response.status).toBe(200);
+
+      const page = Schema.decodeUnknownSync(HistoryPage)(await response.json());
+
+      expect(page.items).toHaveLength(count);
+      expect(page.next === undefined).toBe(count === 3);
+
+      const entries = page.items.map(({ id, kind, model }) => ({ id, kind, model: model ?? [] }));
+
+      const value = Option.getOrThrow(transcript({ entries, docs: {} }));
+
+      older.unshift(...value.lines.map(({ text }) => text).reverse());
+      maxEntryId = Number(page.items.at(-1)?.id) - 1;
+    }
+
+    expect(older).toStrictEqual(prompts.slice(0, 53));
   });
 
   it("closes the live socket with 1008 when the client sends a frame", async () => {

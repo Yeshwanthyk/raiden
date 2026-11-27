@@ -1,11 +1,19 @@
 import { Link, useNavigate } from "@tanstack/react-router";
 import { Option, Predicate } from "effect";
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  Fragment,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import type { ClipboardEvent, KeyboardEvent, ReactNode } from "react";
 import type { Endpoint } from "../protocol/client.ts";
 import { forkSession, interrupt, rerun, retryClone, settle, submit } from "../protocol/client.ts";
 import type { Line, Transcript } from "../protocol/conversation.ts";
-import { transcript } from "../protocol/conversation.ts";
+import { historyTranscript } from "../protocol/conversation.ts";
 import type { Row } from "../protocol/home.ts";
 import { crewOf, crewSpend, displayName, threadsOf } from "../protocol/list.ts";
 import type { Rows } from "../protocol/list.ts";
@@ -18,6 +26,7 @@ import { BoxEvents, CrewBar, CrewEvent, childReports, reportOf } from "./crew.ts
 import { DotGrid, Icon } from "./icon.tsx";
 import { markOf, SidebarButton, StatusMark, useNow } from "./layout.tsx";
 import { useLive } from "./live.ts";
+import type { HistoryGap } from "./live.ts";
 import { Markdown } from "./markdown.tsx";
 import { LostLogin, ModelPicker } from "./model-picker.tsx";
 import { glide, Reveal, still, usePresence } from "./motion.tsx";
@@ -52,7 +61,7 @@ type Block =
   | { readonly kind: "line"; readonly line: Line; readonly index: number }
   | { readonly kind: "work"; readonly lines: ReadonlyArray<Line>; readonly index: number };
 
-const blocksOf = (lines: ReadonlyArray<Line>, split: number) => {
+const blocksOf = (lines: ReadonlyArray<Line>, split: ReadonlySet<number>) => {
   const blocks: Array<Block> = [];
 
   for (const [index, line] of lines.entries()) {
@@ -60,7 +69,7 @@ const blocksOf = (lines: ReadonlyArray<Line>, split: number) => {
 
     if (line.role !== "tool") {
       blocks.push({ kind: "line", line, index });
-    } else if (last?.kind === "work" && index !== split) {
+    } else if (last?.kind === "work" && !split.has(index)) {
       blocks[blocks.length - 1] = { ...last, lines: [...last.lines, line] };
     } else {
       blocks.push({ kind: "work", lines: [line], index });
@@ -85,13 +94,18 @@ const earlierOf = (lines: ReadonlyArray<Line>, unseen: number, reached: number |
 
   const folded = Math.max(0, asks.length - OPEN_TURNS);
 
-  const hidden = Math.min(folded, reached ?? folded);
+  const opened =
+    reached === undefined ? folded : asks.findIndex((index) => (lines[index]?.id ?? 0) >= reached);
+
+  const hidden = Math.min(folded, Math.max(0, opened));
 
   const from = hidden === 0 ? 0 : (asks[hidden] ?? 0);
 
+  const step = hidden > EARLIER_AT_ONCE ? EARLIER_STEP : hidden;
+
   return from === 0 || (unseen >= 0 && unseen < from)
-    ? { from: 0, hidden: 0, step: 0 }
-    : { from, hidden, step: hidden > EARLIER_AT_ONCE ? EARLIER_STEP : hidden };
+    ? { from: 0, hidden: 0, step: 0, next: 0 }
+    : { from, hidden, step, next: lines[asks[hidden - step] ?? 0]?.id ?? 0 };
 };
 
 const ChangesRow = ({ summary, onOpen }: { summary: PatchSummary; onOpen: () => void }) => (
@@ -282,6 +296,10 @@ const Thread = ({
   rows,
   parent,
   unseen,
+  hasEarlier,
+  gaps,
+  loadHistory,
+  onReadHistory,
   summary,
   onOpen,
   onChanges,
@@ -292,6 +310,10 @@ const Thread = ({
   rows: Rows;
   parent: Row | undefined;
   unseen: number;
+  hasEarlier: boolean;
+  gaps: ReadonlyArray<HistoryGap>;
+  loadHistory: (gap?: HistoryGap) => Promise<void>;
+  onReadHistory: () => void;
   summary: PatchSummary | undefined;
   onOpen: (src: string) => void;
   onChanges: () => void;
@@ -299,22 +321,124 @@ const Thread = ({
 }) => {
   const worked = workedOf(model.lines, model.busy);
 
-  const [first] = useState(() => model.lines.length);
+  const [first] = useState(() => model.lines.at(-1)?.id ?? 0);
 
   const [reached, setReached] = useState<number>();
 
-  const { from, hidden, step } = earlierOf(model.lines, unseen, reached);
+  const [loading, setLoading] = useState<number>();
 
-  const blocks = blocksOf(model.lines, unseen).filter((block) => block.index >= from);
+  const [failed, setFailed] = useState<number>();
+
+  const inner = useRef<HTMLDivElement>(null);
+
+  const anchor = useRef<() => void>(undefined);
+
+  const unseenIndex = model.lines.findIndex((line) => line.id === unseen);
+
+  const { from, hidden, step, next } = earlierOf(model.lines, unseenIndex, reached);
+
+  const gapsAt = Map.groupBy(gaps, (gap) => model.lines.findIndex((line) => line.id >= gap.upTo));
+
+  const splits = new Set([unseenIndex, ...gapsAt.keys()]);
+
+  const blocks = blocksOf(model.lines, splits).filter((block) => block.index >= from);
+
+  useLayoutEffect(() => {
+    if (loading === undefined) {
+      anchor.current?.();
+      anchor.current = undefined;
+    }
+  }, [loading, reached]);
+
+  const holdPosition = () => {
+    const scroller = inner.current?.parentElement;
+
+    if (scroller === null || scroller === undefined) {
+      return;
+    }
+
+    const edge = scroller.getBoundingClientRect().top;
+
+    const shown = Array.from(inner.current?.children ?? []).find(
+      (child) =>
+        !child.classList.contains("earlier") && child.getBoundingClientRect().bottom > edge,
+    );
+
+    if (shown !== undefined) {
+      const top = shown.getBoundingClientRect().top + scroller.scrollTop;
+
+      anchor.current = () => {
+        if (shown.isConnected) {
+          const shifted = shown.getBoundingClientRect().top + scroller.scrollTop;
+
+          scroller.scrollTop += shifted - top;
+        }
+      };
+    }
+
+    onReadHistory();
+  };
+
+  const fetchPage = async (gap?: HistoryGap) => {
+    const page = gap?.upTo ?? 0;
+
+    holdPosition();
+    setLoading(page);
+    setFailed(undefined);
+
+    try {
+      await loadHistory(gap);
+
+      if (gap === undefined) {
+        setReached(0);
+      }
+    } catch {
+      setFailed(page);
+    } finally {
+      setLoading(undefined);
+    }
+  };
+
+  const pageButton = (gap?: HistoryGap) => {
+    const page = gap?.upTo ?? 0;
+
+    const label = gap === undefined ? "Load earlier history" : "Load missing history";
+
+    return (
+      <button
+        type="button"
+        className="earlier pressable"
+        disabled={loading !== undefined}
+        key={page}
+        onClick={() => void fetchPage(gap)}
+      >
+        <Icon name="chevronDown" size={14} />
+        <span aria-live="polite">
+          {loading === page
+            ? "Loading history…"
+            : failed === page
+              ? "Retry loading history"
+              : label}
+        </span>
+      </button>
+    );
+  };
 
   return (
-    <div className="thread-inner">
-      {from === 0 ? null : (
+    <div className="thread-inner" ref={inner}>
+      {from === 0 ? (
+        hasEarlier ? (
+          pageButton()
+        ) : null
+      ) : (
         <button
           type="button"
           className="earlier pressable"
           aria-expanded={false}
-          onClick={() => setReached(hidden - step)}
+          onClick={() => {
+            holdPosition();
+            setReached(next);
+          }}
         >
           <Icon name="chevronDown" size={14} />
           <span>
@@ -326,22 +450,25 @@ const Thread = ({
       {blocks.map((block) => {
         const took = worked.get(block.index);
 
+        const entry = model.lines[block.index]?.id ?? 0;
+
         return (
-          <Fragment key={`${block.kind}-${block.index}`}>
-            {block.index === unseen ? (
+          <Fragment key={`${block.kind}-${entry}`}>
+            {gapsAt.get(block.index)?.map(pageButton)}
+            {block.index === unseenIndex ? (
               <div className="new-divider" role="separator">
                 <span>New</span>
               </div>
             ) : null}
             {took === undefined ? null : (
-              <div className="worked" data-arrived={block.index >= first || undefined}>
+              <div className="worked" data-arrived={entry > first || undefined}>
                 {workedLabel(took)}
               </div>
             )}
             {block.kind === "line" ? (
               <Said
                 line={block.line}
-                arrived={block.index >= first}
+                arrived={entry > first}
                 endpoint={endpoint}
                 rows={rows}
                 parent={parent}
@@ -350,7 +477,7 @@ const Thread = ({
             ) : (
               <div
                 className="worklog"
-                data-arrived={block.index >= first || undefined}
+                data-arrived={entry > first || undefined}
                 data-live={block.lines.some((line) => line.tool?.running === true) || undefined}
               >
                 <WorkRows lines={block.lines} />
@@ -359,6 +486,7 @@ const Thread = ({
           </Fragment>
         );
       })}
+      {gapsAt.get(-1)?.map(pageButton)}
       {model.busy && model.streaming !== "" ? (
         <div className="answer" data-streaming="true">
           <Markdown text={model.streaming} streaming />
@@ -626,7 +754,9 @@ const useUnseen = (session: string, row: Row | undefined, model: Option.Option<T
   const lines = Option.getOrUndefined(model)?.lines;
 
   if (unseen === undefined && row !== undefined && lines !== undefined) {
-    setUnseen(before.rev > 0 && row.rev > before.rev ? firstUnseen(lines, before.line) : -1);
+    const index = before.rev > 0 && row.rev > before.rev ? firstUnseen(lines, before.line) : -1;
+
+    setUnseen(lines[index]?.id ?? -1);
   }
 
   const lastLine = lines?.at(-1)?.id ?? 0;
@@ -646,7 +776,7 @@ export const Chat = ({ session }: { session: string }) => {
     [session],
   );
 
-  const { view, connection } = useLive(endpoint);
+  const { view, history, loadHistory, connection } = useLive(endpoint);
 
   const sessions = useSessions();
 
@@ -839,7 +969,10 @@ export const Chat = ({ session }: { session: string }) => {
 
   const thread = useRef<HTMLDivElement>(null);
 
-  const model = view === undefined ? Option.none() : transcript(view);
+  const model = useMemo(
+    () => (history === undefined ? Option.none() : historyTranscript(history)),
+    [history],
+  );
 
   const unseen = useUnseen(session, row, model);
 
@@ -1131,6 +1264,13 @@ export const Chat = ({ session }: { session: string }) => {
                   rows={sessions.rows}
                   parent={parentRow}
                   unseen={unseen}
+                  hasEarlier={history?.items[0]?.kind === "earlier"}
+                  gaps={history?.items.filter((item) => item.kind === "gap") ?? []}
+                  loadHistory={loadHistory}
+                  onReadHistory={() => {
+                    pinned.current = false;
+                    gliding.current = false;
+                  }}
                   summary={diffState.summary}
                   onOpen={setOpened}
                   onChanges={() => openPanel("changes")}

@@ -1,4 +1,6 @@
 import { Option, Schema } from "effect";
+import type { EntryLoader } from "@earendil-works/pi-durable";
+import { HistoryPage, historyEntryOf } from "./conversation.ts";
 import { ModelChoice, ModelsStatus } from "../providers/contract.ts";
 import type { Vendor } from "../providers/contract.ts";
 import {
@@ -73,6 +75,8 @@ const receiptOf = Schema.decodeUnknownOption(Schema.fromJsonString(Receipt));
 const uploadedOf = Schema.decodeUnknownOption(Schema.fromJsonString(Uploaded));
 
 const changesOf = Schema.decodeUnknownOption(Schema.fromJsonString(Changes));
+
+const historyOf = Schema.decodeUnknownOption(Schema.fromJsonString(HistoryPage));
 
 const previewLinkOf = Schema.decodeUnknownOption(Schema.fromJsonString(PreviewLink));
 
@@ -269,6 +273,35 @@ export const changes = async (endpoint: Endpoint, of: "session" | "pr" = "sessio
 
   return answered(response, changesOf, "Changes");
 };
+
+export const historyLoader = (endpoint: Endpoint) =>
+  (async ({ order, minEntryId, maxEntryId }, limit, context) => {
+    const url = sessionUrl(endpoint, "history");
+
+    url.searchParams.set("order", order ?? "descending");
+    url.searchParams.set("limit", String(limit));
+
+    if (minEntryId !== undefined) {
+      url.searchParams.set("minEntryId", String(minEntryId));
+    }
+
+    if (maxEntryId !== undefined) {
+      url.searchParams.set("maxEntryId", String(maxEntryId));
+    }
+
+    const response = await fetch(url, {
+      headers: { ...endpoint.headers, accept: "application/json" },
+      credentials: "same-origin",
+      cache: "no-store",
+      signal: context.abortSignal ?? null,
+    });
+
+    const { items, next } = await answered(response, historyOf, "History");
+
+    const page = { items: items.map(historyEntryOf) };
+
+    return next === undefined ? page : { ...page, next };
+  }) satisfies EntryLoader;
 
 export const previewLink = async (endpoint: Endpoint, port: string) => {
   const response = await fetch(sessionUrl(endpoint, `preview-link/${port}`), {
