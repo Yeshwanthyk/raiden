@@ -14,7 +14,10 @@ const text = modelsText({ provider: "claude", model: "claude-opus-5-5", effort: 
 
 describe("the models an agent is told about", () => {
   it("names its own model and effort", () => {
-    expect(text).toContain("You run on claude/claude-opus-5-5 at effort high,");
+    expect(text).toContain("You run on claude/claude-opus-5-5 at effort high.");
+    expect(text).toContain(
+      "Children inherit your model and effort unless a signed-in Subagent default applies or subagent_spawn overrides them.",
+    );
   });
 
   it("lists every model it can start, with the efforts each takes", () => {
