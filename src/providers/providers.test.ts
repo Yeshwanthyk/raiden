@@ -4,13 +4,14 @@ import { createModels, getSupportedThinkingLevels } from "@earendil-works/pi-ai/
 import { createAI } from "agents/models/pi-ai";
 import { Effect, Fiber, Layer, Result } from "effect";
 import { TestClock } from "effect/testing";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { openEdge } from "../core/edge.ts";
 import { OWNER } from "../home/object.ts";
 import { devOnly } from "../access/contract.ts";
 import { providers, reasonOf, refusedKey, testCall, viaCloudWhenTurnedAway } from "./catalog.ts";
 import { afterRenew, ChatGptFailed, loginOf, poll, REACH_TIMEOUT_MS, renew } from "./chatgpt.ts";
 import type { ChatGptLogin, Fetch } from "./chatgpt.ts";
+import { Egress } from "./egress.ts";
 import { Effort, effortFor, Login, modelNamed, offered, OFFER } from "./contract.ts";
 import type { ModelChoice, ModelsStatus } from "./contract.ts";
 
@@ -402,5 +403,154 @@ describe("models", () => {
     expect(devOnly({ RAIDEN_STAGE: "dev" })).toBe(true);
     expect(devOnly({})).toBe(false);
     expect(devOnly({ RAIDEN_DEV: "0", RAIDEN_STAGE: "prod" })).toBe(false);
+  });
+});
+
+const egressWith = (state: DurableObjectState, fetch: Fetcher["fetch"]) => {
+  class TestEgress extends Egress {
+    protected override openContainer() {
+      return {
+        running: true,
+        images: {},
+        start: () => {
+          throw new Error("The fixture port is already running.");
+        },
+        getTcpPort: () => ({ fetch }),
+        setInactivityTimeout: () => Promise.resolve(),
+      };
+    }
+  }
+
+  return new TestEgress(state, env);
+};
+
+const egressId = (name: string) => {
+  if (env.Egress === undefined) {
+    throw new Error("The contract worker has no Egress binding.");
+  }
+
+  return env.Egress.getByName(name);
+};
+
+describe("Egress readiness", () => {
+  it("waits 250 ms after each 503 before forwarding the request", async () => {
+    await runInDurableObject(egressId("backoff"), async (_, state) => {
+      vi.useFakeTimers({ now: 0, toFake: ["Date", "setTimeout", "clearTimeout"] });
+
+      try {
+        const calls: Array<[string, number]> = [];
+
+        const egress = egressWith(state, async (input) => {
+          const path = new URL(String(input)).pathname;
+
+          calls.push([path, Date.now()]);
+
+          return calls.length < 3 ? new Response(null, { status: 503 }) : new Response("ready");
+        });
+
+        const answer = egress.chatgpt({}, new ArrayBuffer(0));
+
+        await vi.advanceTimersByTimeAsync(249);
+        expect(calls).toEqual([["/health", 0]]);
+        await vi.advanceTimersByTimeAsync(250);
+        expect(calls).toEqual([
+          ["/health", 0],
+          ["/health", 250],
+        ]);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(calls).toEqual([
+          ["/health", 0],
+          ["/health", 250],
+          ["/health", 500],
+          ["/chatgpt", 500],
+        ]);
+        expect(await (await answer).text()).toBe("ready");
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+  });
+
+  it("bounds a silent probe by the startup deadline and recovers on the same instance", async () => {
+    await runInDurableObject(egressId("recovery"), async (_, state) => {
+      vi.useFakeTimers({ now: 0, toFake: ["Date", "setTimeout", "clearTimeout"] });
+
+      try {
+        const silent = Promise.withResolvers<Response>();
+        const calls: Array<[string, number]> = [];
+        let signal: AbortSignal | null | undefined;
+
+        const egress = egressWith(state, async (input, init) => {
+          calls.push([new URL(String(input)).pathname, Date.now()]);
+
+          if (calls.length === 1) {
+            return new Response(null, { status: 503 });
+          }
+
+          if (calls.length === 2) {
+            signal = init?.signal;
+
+            return silent.promise;
+          }
+
+          return new Response("recovered");
+        });
+
+        let failure: unknown;
+
+        const first = (async () => {
+          try {
+            await egress.chatgpt({}, new ArrayBuffer(0));
+          } catch (error) {
+            failure = error;
+          }
+        })();
+
+        await vi.advanceTimersByTimeAsync(29_999);
+        expect(failure).toBeUndefined();
+        expect(calls).toHaveLength(2);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(failure).toEqual(new Error("Egress container did not become ready in time."));
+        expect(signal?.aborted).toBe(true);
+        await first;
+
+        const next = await egress.chatgpt({}, new ArrayBuffer(0));
+
+        expect(await next.text()).toBe("recovered");
+        expect(calls).toEqual([
+          ["/health", 0],
+          ["/health", 250],
+          ["/health", 30_000],
+          ["/chatgpt", 30_000],
+        ]);
+        silent.resolve(new Response("late"));
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+  });
+
+  it("does not let the final 503 backoff outlive the startup deadline", async () => {
+    await runInDurableObject(egressId("last-backoff"), async (_, state) => {
+      vi.useFakeTimers({ now: 0, toFake: ["Date", "setTimeout", "clearTimeout"] });
+
+      try {
+        const health = Promise.withResolvers<Response>();
+
+        const egress = egressWith(state, () => health.promise);
+
+        const answer = egress.chatgpt({}, new ArrayBuffer(0)).then(
+          () => 0,
+          () => Date.now(),
+        );
+
+        await vi.advanceTimersByTimeAsync(29_900);
+        health.resolve(new Response(null, { status: 503 }));
+        await vi.advanceTimersByTimeAsync(350);
+        expect(await answer).toBe(30_000);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
   });
 });
