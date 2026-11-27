@@ -524,6 +524,59 @@ describe("Box app", () => {
     });
   });
 
+  it("exchanges a Box port link once and redirects a cookie-backed replay without refreshing it", async () => {
+    const { id } = await createBox("acme/port-exchange", "exchange");
+
+    const link = new URL(await mintLink(id));
+
+    link.pathname = "/dashboard";
+    link.searchParams.set("page", "2");
+
+    const wrongTarget = new URL(link);
+
+    wrongTarget.hostname = wrongTarget.hostname.replace("-5173", "-5174");
+
+    const misplaced = await visit(wrongTarget.href, "");
+
+    expect(misplaced.status).toBe(403);
+    expect(misplaced.headers.get("Set-Cookie")).toBeNull();
+
+    const first = await visit(link.href, "");
+
+    const location = `${link.origin}/dashboard?page=2`;
+
+    expect(first.status).toBe(302);
+    expect(first.headers.get("Location")).toBe(location);
+    expect(first.headers.get("Cache-Control")).toBe("no-store");
+    expect(first.headers.get("Referrer-Policy")).toBe("no-referrer");
+
+    const setCookie = first.headers.get("Set-Cookie");
+
+    expect(setCookie).toMatch(
+      new RegExp(
+        `^${PREVIEW_COOKIE}=${id}\\.5173\\.\\d+\\.[0-9a-f]{64}; Path=/; Max-Age=43200; HttpOnly; Secure; SameSite=Lax$`,
+        "u",
+      ),
+    );
+
+    const replay = await visit(link.href, "");
+
+    expect(replay).toMatchObject({
+      status: 403,
+      body: '{"error":"This preview link was already used; open the preview from raiden again."}',
+    });
+    expect(replay.headers.get("Set-Cookie")).toBeNull();
+    expect(replay.headers.get("Location")).toBeNull();
+
+    const held = await visit(link.href, pairOf(setCookie));
+
+    expect(held.status).toBe(302);
+    expect(held.headers.get("Location")).toBe(location);
+    expect(held.headers.get("Set-Cookie")).toBeNull();
+    expect(held.headers.get("Cache-Control")).toBe("no-store");
+    expect(held.headers.get("Referrer-Policy")).toBe("no-referrer");
+  });
+
   it("keeps the app host and a port host of the same Box apart", async () => {
     const id = newBoxId();
 
@@ -1293,6 +1346,52 @@ describe("Box DO", () => {
       tables: ["_box_deleted"],
       alarm: null,
       file: undefined,
+    });
+  });
+
+  it("refuses to issue a preview cookie when remove starts after the link nonce was spent", async () => {
+    const { id } = await createBox("acme/delete-signing", "signing");
+
+    const stub = env.Box.getByName(id);
+
+    const link = new URL(await mintLink(id));
+
+    const nonce = link.searchParams.get(PREVIEW_PARAM)?.split(".")[3];
+
+    expect(nonce).toMatch(/^[0-9a-f]{32}$/u);
+
+    const answer = await runInDurableObject(stub, async (box, state) => {
+      const response = box.fetch(new Request(link));
+
+      let spent = false;
+
+      for (let step = 0; step < 100 && !spent; step++) {
+        await Promise.resolve();
+
+        spent =
+          tablesOf(state).includes("_box_spent") &&
+          state.storage.sql.exec("SELECT nonce FROM _box_spent WHERE nonce = ?", nonce).toArray()
+            .length === 1;
+      }
+
+      expect(spent).toBe(true);
+      await box.remove();
+
+      const reply = await response;
+
+      return {
+        status: reply.status,
+        location: reply.headers.get("Location"),
+        cookie: reply.headers.get("Set-Cookie"),
+        body: await reply.text(),
+      };
+    });
+
+    expect(answer).toStrictEqual({
+      status: 410,
+      location: null,
+      cookie: null,
+      body: JSON.stringify(GONE),
     });
   });
 

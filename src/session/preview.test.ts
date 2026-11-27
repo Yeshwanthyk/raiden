@@ -45,6 +45,8 @@ const visit = async (url: string, cookie?: string) => {
     status: response.status,
     location: response.headers.get("Location"),
     cookie: response.headers.get("Set-Cookie"),
+    cacheControl: response.headers.get("Cache-Control"),
+    referrerPolicy: response.headers.get("Referrer-Policy"),
     body: await response.text(),
   };
 };
@@ -130,11 +132,16 @@ describe("preview origin", () => {
   it("trades the link once for a host-only cookie, then serves past the gate", async () => {
     const url = await minted("pv-trade");
 
+    url.pathname = "/dashboard";
     url.searchParams.set("page", "2");
     const first = await visit(url.href);
 
-    expect(first.status).toBe(302);
-    expect(first.location).toBe(`${url.origin}/?page=2`);
+    expect(first).toMatchObject({
+      status: 302,
+      location: `${url.origin}/dashboard?page=2`,
+      cacheControl: "no-store",
+      referrerPolicy: "no-referrer",
+    });
     expect(first.cookie).toMatch(
       new RegExp(
         `^${PREVIEW_COOKIE}=pv-trade\\.5173\\.\\d+\\.[0-9a-f]{64}; Path=/; Max-Age=43200; HttpOnly; Secure; SameSite=Lax$`,
@@ -150,11 +157,15 @@ describe("preview origin", () => {
     });
     expect(await visit(url.href)).toMatchObject({
       status: 403,
+      location: null,
+      cookie: null,
       body: '{"error":"This preview link was already used; open the preview from raiden again."}',
     });
     expect(await visit(url.href, cookie)).toMatchObject({
       status: 302,
-      location: `${url.origin}/?page=2`,
+      location: `${url.origin}/dashboard?page=2`,
+      cacheControl: "no-store",
+      referrerPolicy: "no-referrer",
       cookie: null,
     });
   });
