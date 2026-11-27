@@ -357,6 +357,12 @@ describe("Home", () => {
     };
 
     expect((await put(JSON.stringify(prefs))).status).toBe(200);
+    const configured = { ...prefs, subagent: prefs.captain };
+
+    expect((await put(JSON.stringify(configured))).status).toBe(200);
+    expect(await (await SELF.fetch(url)).json()).toStrictEqual(configured);
+    expect((await put(JSON.stringify({ ...prefs, subagent: {} }))).status).toBe(400);
+    expect((await put(JSON.stringify(prefs))).status).toBe(200);
     expect(
       (await put(JSON.stringify({ ...prefs, thread: { ...prefs.thread, model: "unknown" } })))
         .status,

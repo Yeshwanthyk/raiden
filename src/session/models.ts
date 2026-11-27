@@ -13,7 +13,7 @@ export const modelsText = (own: ModelChoice, status: ModelsStatus) => {
   const signedOut = OFFER.filter((entry) => !unlocked(status, entry.provider));
 
   return [
-    `You run on ${own.provider}/${own.model}${own.effort === undefined ? "" : ` at effort ${own.effort}`}, and children do too unless subagent_spawn sets model or effort. These are all the models you can start a child on, each with the efforts it takes. When the owner names a model loosely, such as Fable or Sol, use the one here that matches; when none does, say so and name these.`,
+    `You run on ${own.provider}/${own.model}${own.effort === undefined ? "" : ` at effort ${own.effort}`}. Children inherit your model and effort unless a saved Subagent default applies or subagent_spawn overrides them. These are all the models you can start a child on, each with the efforts it takes. When the owner names a model loosely, such as Fable or Sol, use the one here that matches; when none does, say so and name these.`,
     "",
     ...signedIn.flatMap((entry) =>
       entry.models.map((model) => `- ${entry.provider}/${model.id}: ${model.efforts.join(", ")}`),

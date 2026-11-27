@@ -613,6 +613,7 @@ export class Session extends DurableObject<Env> {
     const subagents = createSubagentTools({
       isCaptain: () => this.#kind() === "captain",
       own: () => this.#own(),
+      subagentDefault: async () => (await env.Home.getByName(OWNER).preferences()).subagent,
       spawn: async (callId, tasks) => {
         const parentId = this.ctx.id.name ?? "";
 

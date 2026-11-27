@@ -1453,15 +1453,14 @@ export class Home extends DurableObject<Env> {
     return Response.json(row);
   }
 
-  #preferences() {
+  preferences() {
     const [stored] = this.ctx.storage.sql
       .exec("SELECT body FROM preferences WHERE slot = 0")
       .toArray();
 
-    return Option.getOrElse(preferencesOf(stored?.body), () => ({
-      captain: defaultModel,
-      thread: defaultModel,
-    }));
+    const fallback: typeof Preferences.Type = { captain: defaultModel, thread: defaultModel };
+
+    return Option.getOrElse(preferencesOf(stored?.body), () => fallback);
   }
 
   async #savePreferences(request: Request) {
@@ -1654,7 +1653,7 @@ export class Home extends DurableObject<Env> {
     }
 
     if (pathname === "/api/preferences" && request.method === "GET") {
-      return Response.json(this.#preferences());
+      return Response.json(this.preferences());
     }
 
     if (pathname === "/api/preferences" && request.method === "PUT") {
