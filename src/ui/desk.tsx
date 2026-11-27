@@ -2,8 +2,17 @@ import { Link, useNavigate } from "@tanstack/react-router";
 import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import type { Origin } from "../protocol/client.ts";
 import { answerAsk, deskView, dismissBrief, sendFeedback, submit } from "../protocol/client.ts";
-import { askKey, asksOf, audit, freshBriefs, queueOf, workingOf } from "../protocol/desk.ts";
-import type { Ask, Brief, DeskEvent, DeskView, Verdict } from "../protocol/desk.ts";
+import { askKey, asksOf, audit, freshBriefs, progressOf, queueOf } from "../protocol/desk.ts";
+import type {
+  Ask,
+  Brief,
+  DeskEvent,
+  DeskView,
+  Progress,
+  Shown,
+  Track,
+  Verdict,
+} from "../protocol/desk.ts";
 import type { Row } from "../protocol/home.ts";
 import { captainsOf, crewOf, displayName } from "../protocol/list.ts";
 import type { Rows } from "../protocol/list.ts";
@@ -11,6 +20,7 @@ import { Icon, Spinner } from "./icon.tsx";
 import { ago, markOf, SidebarButton, StatusMark, useNow } from "./layout.tsx";
 import { Markdown } from "./markdown.tsx";
 import { PAGE, useSessions } from "./sessions.tsx";
+import { Visual } from "./visual.tsx";
 import { Ui } from "../session/state.ts";
 
 const origin = () => PAGE satisfies Origin;
@@ -21,7 +31,7 @@ const PEEK = 2;
 
 const OPTION_KEYS: ReadonlyArray<string> = ["1", "2", "3", "4"];
 
-const EMPTY_VIEW: DeskView = { briefs: [], events: [] };
+const EMPTY_VIEW: DeskView = { briefs: [], tracks: [], events: [] };
 
 const readVisit = () => {
   try {
@@ -277,7 +287,7 @@ const DeskBoard = ({
 
   const briefs = freshBriefs(view.briefs);
 
-  const working = workingOf(rows);
+  const progress = progressOf(view.tracks, rows);
 
   return (
     <div className="desk-board">
@@ -325,25 +335,14 @@ const DeskBoard = ({
       <section className="desk-section" aria-label="Working on it">
         <div className="desk-section-head">
           <h2>Working on it</h2>
-          {working.length > 0 ? <span className="desk-hint">{working.length}</span> : null}
+          {progress.length > 0 ? <span className="desk-hint">{progress.length}</span> : null}
         </div>
-        {working.length === 0 ? (
+        {progress.length === 0 ? (
           <p className="desk-empty">Nobody is working right now.</p>
         ) : (
           <div className="desk-list">
-            {working.map((row) => (
-              <Link
-                key={row.id}
-                to="/s/$sessionId"
-                params={{ sessionId: row.id }}
-                className="desk-working pressable"
-              >
-                <StatusMark mark="working" />
-                <span className="desk-working-name">{displayName(row)}</span>
-                <span className="desk-tier">{tierOf(row)}</span>
-                <span className="desk-working-sub">{row.summary ?? ""}</span>
-                <span className="desk-ago">{ago(row.updated, now)}</span>
-              </Link>
+            {progress.map((each) => (
+              <ProgressRow key={progressKey(each)} progress={each} rows={rows} now={now} />
             ))}
           </div>
         )}
@@ -602,6 +601,26 @@ const AskCard = ({
       <Crumb ask={ask} now={now} position={position} total={total} />
       <p className="desk-question">{ask.question}</p>
       {ask.why === undefined ? null : <p className="desk-why">{ask.why}</p>}
+      {ask.visual === undefined ? null : (
+        <Visual
+          session={ask.row.id}
+          rev={ask.visual}
+          actions={ask.options.map((option) => (
+            <button
+              key={option.label}
+              type="button"
+              className="desk-option pressable"
+              disabled={busy}
+              onClick={() => void send(option.label)}
+            >
+              <span className="desk-option-text">
+                <span>{option.label}</span>
+                {option.detail === undefined ? null : <small>{option.detail}</small>}
+              </span>
+            </button>
+          ))}
+        />
+      )}
       {ask.options.length === 0 ? null : (
         <div className="desk-options">
           {ask.options.map((option, index) => (
@@ -821,6 +840,11 @@ const BriefRow = ({
           >
             {brief.title}
           </button>
+          {brief.visual === null ? null : (
+            <span className="desk-chart-chip" title="Has a chart">
+              <Icon name="chart" size={11} />
+            </span>
+          )}
           <span className="desk-tone">{brief.tone}</span>
           <span className="desk-spacer" />
           <span className="desk-ago">{ago(brief.at, now)}</span>
@@ -844,6 +868,9 @@ const BriefRow = ({
         <div className="desk-brief-body" data-open={open || undefined}>
           <Markdown text={brief.body} />
         </div>
+        {open && brief.visual !== null ? (
+          <Visual session={brief.session} rev={brief.visual} />
+        ) : null}
         {open ? (
           <Rate
             session={brief.session}
@@ -853,6 +880,126 @@ const BriefRow = ({
           />
         ) : null}
       </div>
+    </article>
+  );
+};
+
+const progressKey = (progress: Progress) =>
+  progress.kind === "track" ? progress.track.id : `row:${progress.row.id}`;
+
+const ProgressRow = ({ progress, rows, now }: { progress: Progress; rows: Rows; now: number }) => {
+  if (progress.kind === "row") {
+    const { row } = progress;
+
+    return (
+      <Link to="/s/$sessionId" params={{ sessionId: row.id }} className="desk-working pressable">
+        <StatusMark mark="working" />
+        <span className="desk-working-name">{displayName(row)}</span>
+        <span className="desk-tier">{tierOf(row)}</span>
+        <span className="desk-working-sub">{row.summary ?? ""}</span>
+        <span className="desk-ago">{ago(row.updated, now)}</span>
+      </Link>
+    );
+  }
+
+  return <TrackCard track={progress.track} shown={progress.shown} rows={rows} now={now} />;
+};
+
+const STEP_MARK = { done: "check", now: undefined, todo: undefined, skipped: "x" } as const;
+
+const TrackCard = ({
+  track,
+  shown,
+  rows,
+  now,
+}: {
+  track: Track;
+  shown: Shown;
+  rows: Rows;
+  now: number;
+}) => {
+  const finished = track.status !== "working";
+
+  const [open, setOpen] = useState(!finished);
+
+  const [gone, setGone] = useState(false);
+
+  if (gone) {
+    return null;
+  }
+
+  const done = track.steps.filter((step) => step.state === "done").length;
+
+  return (
+    <article className="desk-track" data-shown={shown.kind}>
+      <div className="desk-track-head">
+        <button
+          type="button"
+          className="desk-track-toggle pressable"
+          aria-expanded={open}
+          onClick={() => setOpen((was) => !was)}
+        >
+          <span className="desk-track-dot" aria-hidden="true" />
+          <span className="desk-track-title">{track.title}</span>
+          <Icon name={open ? "chevronUp" : "chevronDown"} size={12} />
+        </button>
+        <span className="desk-track-status">{shown.label}</span>
+        {track.steps.length === 0 ? null : (
+          <span className="desk-track-count">
+            {done}/{track.steps.length}
+          </span>
+        )}
+        <span className="desk-spacer" />
+        <span className="desk-ago">{ago(track.at, now)}</span>
+        {finished ? (
+          <button
+            type="button"
+            className="icon-button pressable"
+            aria-label="Dismiss"
+            title="Dismiss"
+            onClick={() => {
+              setGone(true);
+              void dismissBrief(origin(), track.id).catch(() => setGone(false));
+            }}
+          >
+            <Icon name="x" size={13} />
+          </button>
+        ) : null}
+      </div>
+      <Link to="/s/$sessionId" params={{ sessionId: track.session }} className="desk-brief-from">
+        {nameOf(rows, track.session)}
+        <Icon name="arrowRight" size={11} />
+      </Link>
+      {track.steps.length === 0 ? null : (
+        <span className="desk-track-bar" aria-hidden="true">
+          {track.steps.map((step, index) => (
+            <i key={`${index}:${step.label}`} data-state={step.state} />
+          ))}
+        </span>
+      )}
+      {open ? (
+        <div className="desk-track-body">
+          {track.steps.length === 0 ? null : (
+            <ol className="desk-steps">
+              {track.steps.map((step, index) => {
+                const mark = STEP_MARK[step.state];
+
+                return (
+                  <li key={`${index}:${step.label}`} data-state={step.state}>
+                    <span className="desk-step-mark" aria-hidden="true">
+                      {mark === undefined ? null : <Icon name={mark} size={10} />}
+                    </span>
+                    <span className="desk-step-label">{step.label}</span>
+                    {step.state === "now" ? <span className="desk-step-now">now</span> : null}
+                  </li>
+                );
+              })}
+            </ol>
+          )}
+          {track.note === null ? null : <p className="desk-track-note">{track.note}</p>}
+          {track.visual === null ? null : <Visual session={track.session} rev={track.visual} />}
+        </div>
+      ) : null}
     </article>
   );
 };
@@ -885,6 +1032,7 @@ const KIND = {
   stale: "late answer",
   withdrawn: "withdrawn",
   brief: "brief",
+  track: "progress card",
   dismissed: "dismissed",
   feedback: "feedback",
 } as const satisfies Record<DeskEvent["kind"], string>;

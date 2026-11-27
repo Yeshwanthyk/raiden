@@ -5,6 +5,7 @@ import type { Row } from "./home.ts";
 import { SessionId } from "./home.ts";
 import type { Rows } from "./list.ts";
 import { FileId, SubmitBody } from "./session.ts";
+import { VisualRev, VisualSource } from "./visual.ts";
 
 export const BRIEF_TITLE_CHARS = 80;
 
@@ -21,14 +22,86 @@ export const BriefTone = Schema.Literals(["progress", "review", "done", "risk"])
 
 export type BriefTone = typeof BriefTone.Type;
 
-export const BriefArgs = Schema.Struct({
+const Briefed = {
   title: said(BRIEF_TITLE_CHARS),
   body: said(BRIEF_CHARS),
   tone: Schema.optionalKey(BriefTone),
   files: Schema.optionalKey(Schema.Array(FileId).check(Schema.isMaxLength(MAX_FILES))),
-});
+};
+
+export const BriefArgs = Schema.Struct({ ...Briefed, visual: Schema.optionalKey(VisualSource) });
 
 export type BriefArgs = typeof BriefArgs.Type;
+
+export const Posted = Schema.Struct({ ...Briefed, visual: Schema.optionalKey(VisualRev) });
+
+export type Posted = typeof Posted.Type;
+
+export const TRACK_TITLE_CHARS = 80;
+
+export const STEP_CHARS = 120;
+
+export const MOST_STEPS = 8;
+
+export const OPEN_TRACKS = 6;
+
+export const TRACK_SHOWN_MS = 24 * 60 * 60 * 1000;
+
+export const TrackStatus = Schema.Literals(["working", "done", "failed"]);
+
+export type TrackStatus = typeof TrackStatus.Type;
+
+export const StepState = Schema.Literals(["done", "now", "todo", "skipped"]);
+
+export type StepState = typeof StepState.Type;
+
+export const Step = Schema.Struct({ label: said(STEP_CHARS), state: StepState });
+
+export type Step = typeof Step.Type;
+
+export const TrackKey = Schema.String.check(Schema.isPattern(/^[a-z0-9][a-z0-9-]{0,47}$/u));
+
+const TrackFields = {
+  key: TrackKey,
+  title: said(TRACK_TITLE_CHARS),
+  status: Schema.optionalKey(TrackStatus),
+  steps: Schema.optionalKey(Schema.Array(Step).check(Schema.isMaxLength(MOST_STEPS))),
+  note: Schema.optionalKey(said(NOTE_CHARS)),
+};
+
+export const TrackArgs = Schema.Struct({
+  ...TrackFields,
+  visual: Schema.optionalKey(VisualSource),
+});
+
+export type TrackArgs = typeof TrackArgs.Type;
+
+export const TrackPosted = Schema.Struct({
+  ...TrackFields,
+  visual: Schema.optionalKey(VisualRev),
+  rev: VisualRev,
+});
+
+export type TrackPosted = typeof TrackPosted.Type;
+
+export const Track = Schema.Struct({
+  id: Schema.String,
+  session: Schema.String,
+  key: Schema.String,
+  title: Schema.String,
+  status: TrackStatus,
+  steps: Schema.Array(Step),
+  note: Schema.NullOr(Schema.String),
+  visual: Schema.NullOr(Schema.Number),
+  at: Schema.Number,
+  dismissed: Schema.Boolean,
+});
+
+export type Track = typeof Track.Type;
+
+export const Tracked = Schema.Literals(["tracked", "older", "full", "gone", "failed"]);
+
+export type Tracked = typeof Tracked.Type;
 
 export const Brief = Schema.Struct({
   id: Schema.String,
@@ -37,6 +110,7 @@ export const Brief = Schema.Struct({
   body: Schema.String,
   tone: BriefTone,
   files: Schema.Array(Schema.String),
+  visual: Schema.NullOr(Schema.Number),
   at: Schema.Number,
   dismissed: Schema.Boolean,
 });
@@ -57,6 +131,7 @@ export const DeskEventKind = Schema.Literals([
   "stale",
   "withdrawn",
   "brief",
+  "track",
   "dismissed",
   "feedback",
 ]);
@@ -78,6 +153,7 @@ export type DeskEvent = typeof DeskEvent.Type;
 
 export const DeskView = Schema.Struct({
   briefs: Schema.Array(Brief),
+  tracks: Schema.Array(Track),
   events: Schema.Array(DeskEvent),
 });
 
@@ -124,6 +200,7 @@ export type Ask = {
   readonly question: string;
   readonly why: string | undefined;
   readonly options: ReadonlyArray<{ readonly label: string; readonly detail?: string }>;
+  readonly visual: number | undefined;
   readonly chain: ReadonlyArray<Row>;
 };
 
@@ -161,9 +238,9 @@ export const asksOf = (rows: Rows) =>
         return [];
       }
 
-      const { question, why, call, options = [] } = row.ui;
+      const { question, why, call, options = [], visual } = row.ui;
 
-      return [{ row, call, question, why, options, chain } satisfies Ask];
+      return [{ row, call, question, why, options, visual, chain } satisfies Ask];
     })
     .toSorted((a, b) => a.row.updated - b.row.updated);
 
@@ -197,6 +274,76 @@ export const workingOf = (rows: Rows) =>
         !Ui.guards.deleted(row.ui),
     )
     .toSorted((a, b) => b.updated - a.updated);
+
+export type Shown =
+  | { readonly kind: "working"; readonly label: "Working" }
+  | { readonly kind: "needs"; readonly label: "Needs you" }
+  | { readonly kind: "stopped"; readonly label: string }
+  | { readonly kind: "paused"; readonly label: "Paused" }
+  | { readonly kind: "done"; readonly label: "Done" }
+  | { readonly kind: "failed"; readonly label: "Didn't work" };
+
+const STOPPED = {
+  clone: "Stopped: clone failed",
+  sign_in: "Stopped: needs sign-in",
+  blocked: "Stopped: blocked",
+  run: "Stopped: run failed",
+  ship: "Stopped: ship failed",
+} as const;
+
+export const trackShown = (track: Track, row: Row | undefined) => {
+  const shown: Shown =
+    track.status === "done"
+      ? { kind: "done", label: "Done" }
+      : track.status === "failed"
+        ? { kind: "failed", label: "Didn't work" }
+        : row === undefined || Ui.guards.deleted(row.ui)
+          ? { kind: "stopped", label: "Stopped" }
+          : Ui.guards.waiting(row.ui)
+            ? { kind: "needs", label: "Needs you" }
+            : Ui.guards.error(row.ui)
+              ? { kind: "stopped", label: STOPPED[row.ui.cause] }
+              : Ui.isAnyOf(WORKING)(row.ui)
+                ? { kind: "working", label: "Working" }
+                : { kind: "paused", label: "Paused" };
+
+  return shown;
+};
+
+export type Progress =
+  | {
+      readonly kind: "track";
+      readonly track: Track;
+      readonly row: Row | undefined;
+      readonly shown: Shown;
+    }
+  | { readonly kind: "row"; readonly row: Row };
+
+export const progressOf = (tracks: ReadonlyArray<Track>, rows: Rows) => {
+  const shown = tracks.flatMap((track) => {
+    const row = rows.get(track.session);
+
+    return track.dismissed
+      ? []
+      : [{ kind: "track", track, row, shown: trackShown(track, row) } satisfies Progress];
+  });
+
+  const open = shown.filter((each) => each.track.status === "working");
+
+  const tracked = new Set(open.map((each) => each.track.session));
+
+  const plain = workingOf(rows)
+    .filter((row) => !tracked.has(row.id))
+    .map((row) => ({ kind: "row", row }) satisfies Progress);
+
+  const finished = shown.filter((each) => each.track.status !== "working");
+
+  return [
+    ...open.toSorted((a, b) => b.track.at - a.track.at),
+    ...plain,
+    ...finished.toSorted((a, b) => b.track.at - a.track.at),
+  ] satisfies ReadonlyArray<Progress>;
+};
 
 export const freshBriefs = (briefs: ReadonlyArray<Brief>) =>
   briefs.filter((brief) => !brief.dismissed).toSorted((a, b) => b.at - a.at);

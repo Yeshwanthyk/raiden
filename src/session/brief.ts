@@ -2,6 +2,7 @@ import type { PromptSection, ToolRegistration } from "@earendil-works/pi-durable
 import { Option, Schema } from "effect";
 import { MAX_FILES } from "../files/media.ts";
 import { BRIEF_CHARS, BRIEF_TITLE_CHARS, BriefArgs } from "../protocol/desk.ts";
+import { VISUAL_CHARS, VISUAL_GUIDE } from "../protocol/visual.ts";
 
 const briefOf = Schema.decodeUnknownOption(BriefArgs);
 
@@ -14,7 +15,7 @@ export type BriefHost = {
   readonly post: (callId: string, brief: BriefArgs) => Promise<boolean>;
 };
 
-const NEEDED = `Give a title of 1 to ${BRIEF_TITLE_CHARS} characters, a body of 1 to ${BRIEF_CHARS}, and at most ${MAX_FILES} file ids from this chat.`;
+const NEEDED = `Give a title of 1 to ${BRIEF_TITLE_CHARS} characters, a body of 1 to ${BRIEF_CHARS}, at most ${MAX_FILES} file ids from this chat, and a visual of at most ${VISUAL_CHARS} characters starting with an "== <kind>" line.`;
 
 export const runBrief = async (
   host: BriefHost,
@@ -63,6 +64,7 @@ export const createBriefTool = (host: BriefHost) => {
           items: { type: "string" },
           description: "Ids of files in this chat that show it, such as screenshots.",
         },
+        visual: { type: "string", maxLength: VISUAL_CHARS, description: VISUAL_GUIDE },
       },
       required: ["title", "body"],
       additionalProperties: false,

@@ -1,7 +1,16 @@
 import { describe, expect, it } from "vitest";
 import { Ui } from "../session/state.ts";
-import { askKey, asksOf, audit, guidanceText, queueOf, workingOf } from "./desk.ts";
-import type { DeskEvent } from "./desk.ts";
+import {
+  askKey,
+  asksOf,
+  audit,
+  guidanceText,
+  progressOf,
+  queueOf,
+  trackShown,
+  workingOf,
+} from "./desk.ts";
+import type { DeskEvent, Track } from "./desk.ts";
 import type { Row, SessionKind } from "./home.ts";
 import { merge } from "./list.ts";
 
@@ -97,6 +106,67 @@ describe("workingOf", () => {
     ]);
 
     expect(workingOf(rows).map((each) => each.id)).toEqual(["new", "old"]);
+  });
+});
+
+const track = (session: string, key: string, status: Track["status"], at: number) =>
+  ({
+    id: `${session}/${key}`,
+    session,
+    key,
+    title: key,
+    status,
+    steps: [],
+    note: null,
+    visual: null,
+    at,
+    dismissed: false,
+  }) satisfies Track;
+
+describe("trackShown", () => {
+  const open = track("s", "build", "working", NOW);
+
+  const on = (ui: Ui) => row("s", "session", null, ui, NOW);
+
+  it("reads an open card from its session's row instead of trusting the stored status", () => {
+    expect(trackShown(open, on(Ui.cases.running_turn.make({}))).label).toBe("Working");
+    expect(trackShown(open, on(waiting("Ship?", "c1"))).label).toBe("Needs you");
+    expect(trackShown(open, on(Ui.cases.ready.make({}))).label).toBe("Paused");
+    expect(trackShown(open, on(Ui.cases.error.make({ cause: "run", detail: "boom" }))).label).toBe(
+      "Stopped: run failed",
+    );
+    expect(trackShown(open, on(Ui.cases.deleted.make({}))).kind).toBe("stopped");
+    expect(trackShown(open, undefined).kind).toBe("stopped");
+  });
+
+  it("keeps a finished card finished whatever the row says", () => {
+    const running = on(Ui.cases.running_turn.make({}));
+
+    expect(trackShown(track("s", "a", "done", NOW), running).kind).toBe("done");
+    expect(trackShown(track("s", "a", "failed", NOW), running).label).toBe("Didn't work");
+  });
+});
+
+describe("progressOf", () => {
+  it("lists open cards, then running sessions with no card, then finished cards, each newest first", () => {
+    const rows = rowsOf([
+      row("a", "session", null, Ui.cases.running_turn.make({}), NOW),
+      row("b", "session", null, Ui.cases.running_turn.make({}), NOW),
+      row("c", "session", null, Ui.cases.running_turn.make({}), NOW - 1),
+    ]);
+
+    const tracks = [
+      track("a", "old", "working", NOW - 20),
+      track("a", "new", "working", NOW - 10),
+      track("b", "done", "done", NOW - 5),
+      { ...track("b", "gone", "working", NOW), dismissed: true },
+    ];
+
+    expect(
+      progressOf(tracks, rows).map((each) =>
+        each.kind === "track" ? `card ${each.track.id}` : `row ${each.row.id}`,
+      ),
+    ).toEqual(["card a/new", "card a/old", "row b", "row c", "card b/done"]);
   });
 });
 

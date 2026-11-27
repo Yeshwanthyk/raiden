@@ -1,8 +1,16 @@
 import type { ToolRegistration } from "@earendil-works/pi-durable";
 import { Option, Schema } from "effect";
-import { LABEL_CHARS, MOST_OPTIONS, Question, QUESTION_CHARS } from "./state.ts";
+import { VISUAL_CHARS, VISUAL_GUIDE, VisualSource } from "../protocol/visual.ts";
+import { Asked, LABEL_CHARS, MOST_OPTIONS, QUESTION_CHARS } from "./state.ts";
 
-const questionOf = Schema.decodeUnknownOption(Question);
+export const AskArgs = Schema.Struct({
+  ...Asked.fields,
+  visual: Schema.optionalKey(VisualSource),
+});
+
+export type AskArgs = typeof AskArgs.Type;
+
+const questionOf = Schema.decodeUnknownOption(AskArgs);
 
 const text = (said: string) => [{ type: "text" as const, text: said }];
 
@@ -14,7 +22,7 @@ const ended = (said: string) => ({
   control: { terminate: true },
 });
 
-const askedText = ({ question, why, options = [] }: Question) =>
+const askedText = ({ question, why, options = [] }: AskArgs) =>
   [
     `Asked: ${question}`,
     ...(why === undefined ? [] : [why]),
@@ -27,10 +35,10 @@ const askedText = ({ question, why, options = [] }: Question) =>
 export type Asking = "asked" | "overtaken" | "refused";
 
 export type AskHost = {
-  readonly ask: (callId: string, question: Question) => Promise<Asking>;
+  readonly ask: (callId: string, question: AskArgs) => Promise<Asking>;
 };
 
-const NEEDED = `Give a question of 1 to ${QUESTION_CHARS} characters and, if it has choices, 2 to ${MOST_OPTIONS} options with different labels, each label and detail at most ${LABEL_CHARS} characters.`;
+const NEEDED = `Give a question of 1 to ${QUESTION_CHARS} characters and, if it has choices, 2 to ${MOST_OPTIONS} options with different labels, each label and detail at most ${LABEL_CHARS} characters. A visual is viz grammar of at most ${VISUAL_CHARS} characters starting with an "== <kind>" line.`;
 
 export const runAsk = async (
   host: AskHost,
@@ -89,6 +97,7 @@ export const createAskTool = (host: AskHost) => {
             additionalProperties: false,
           },
         },
+        visual: { type: "string", maxLength: VISUAL_CHARS, description: VISUAL_GUIDE },
       },
       required: ["question"],
       additionalProperties: false,

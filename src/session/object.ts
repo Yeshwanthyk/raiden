@@ -84,11 +84,14 @@ import { decide, fold, held, owed, publish, reconcile, view } from "./fold.ts";
 import { importEntries, readEntries } from "./fork.ts";
 import { ROOT } from "./root.ts";
 import { createAskTool } from "./ask.ts";
+import { createTrackTool } from "./track.ts";
+import type { TrackHost } from "./track.ts";
+import { openDeskCalls } from "./visuals.ts";
 import { createBriefTool, createDeskSection } from "./brief.ts";
 import type { BriefHost } from "./brief.ts";
-import { AnswerBody } from "../protocol/desk.ts";
-import type { AnswerRefusal, AnsweredBy, BriefArgs } from "../protocol/desk.ts";
-import type { AskHost, Asking } from "./ask.ts";
+import { AnswerBody, Tracked } from "../protocol/desk.ts";
+import type { AnswerRefusal, AnsweredBy, BriefArgs, TrackArgs } from "../protocol/desk.ts";
+import type { AskArgs, AskHost, Asking } from "./ask.ts";
 import { checkoutBox } from "./box.ts";
 import { openCheckout } from "./checkout.ts";
 import type { Legacy } from "./checkout.ts";
@@ -323,6 +326,12 @@ const askWords = (patch: string, current: Current | undefined) =>
       : `The diff of this branch, as data${patch.length > DIFF_CHARS ? `, cut to its first ${DIFF_CHARS} characters` : ""}:\n\n${patch.slice(0, DIFF_CHARS)}`,
   ].join("\n\n");
 
+const trackedOf = Schema.decodeUnknownOption(Tracked);
+
+const NOT_TRACKED: Tracked = "failed";
+
+const VISUAL_ROUTE = /\/visuals\/(\d{1,12})$/u;
+
 const publishedOf = Schema.decodeUnknownOption(
   Schema.Struct({ rev: Schema.Number, ui: Schema.fromJsonString(Ui), acked: Schema.Number }),
 );
@@ -483,6 +492,8 @@ export class Session extends DurableObject<Env> {
   #reports = openReports(this.ctx.storage.sql);
 
   #events = openEvents(this.ctx.storage.sql);
+
+  #deskCalls = openDeskCalls(this.ctx.storage.sql);
 
   #sandbox = this.openSandbox();
 
@@ -710,6 +721,10 @@ export class Session extends DurableObject<Env> {
       post: async (callId, posted) => this.#brief(callId, posted),
     } satisfies BriefHost;
 
+    const tracking = {
+      track: async (callId, args) => this.#track(callId, args),
+    } satisfies TrackHost;
+
     const shipping = {
       read: async () => this.#readPr(),
       ship: async (call, words, signal) => this.#shipPr(call, words, signal),
@@ -763,7 +778,9 @@ export class Session extends DurableObject<Env> {
           createReadPrTool(shipping),
           ...(this.#kind() === "subagent" ? [] : createShipTools(shipping)),
           this.#parent() === null ? createAskTool(asking) : createReportTool(reporting),
-          ...(this.#kind() === "subagent" ? [] : [createBriefTool(briefing)]),
+          ...(this.#kind() === "subagent"
+            ? []
+            : [createBriefTool(briefing), createTrackTool(tracking)]),
         ],
       });
 
@@ -2445,10 +2462,31 @@ export class Session extends DurableObject<Env> {
     return undefined;
   }
 
-  async #brief(callId: string, posted: BriefArgs) {
+  async #brief(callId: string, { visual: source, ...said }: BriefArgs) {
+    const visual = this.#deskCalls.record(callId, source)?.visual;
+
     return this.env.Home.getByName(OWNER)
-      .brief(this.ctx.id.name ?? "", callId, posted)
+      .brief(this.ctx.id.name ?? "", callId, visual === undefined ? said : { ...said, visual })
       .catch(() => false);
+  }
+
+  async #track(callId: string, { visual: source, ...said }: TrackArgs) {
+    const called = this.#deskCalls.record(callId, source);
+
+    if (called === undefined) {
+      return NOT_TRACKED;
+    }
+
+    const posted = { ...said, rev: called.rev };
+
+    return this.env.Home.getByName(OWNER)
+      .track(
+        this.ctx.id.name ?? "",
+        callId,
+        called.visual === undefined ? posted : { ...posted, visual: called.visual },
+      )
+      .then((said) => Option.getOrElse(trackedOf(said), () => NOT_TRACKED))
+      .catch(() => NOT_TRACKED);
   }
 
   async #guidance() {
@@ -2463,7 +2501,7 @@ export class Session extends DurableObject<Env> {
       .catch(() => undefined);
   }
 
-  async #ask(call: string, asked: Question) {
+  async #ask(call: string, { visual: source, ...said }: AskArgs) {
     const conversation = await this.#harness.conversation(ROOT_SESSION);
 
     const overtaken = await conversation.commit(async (tx) => {
@@ -2483,6 +2521,10 @@ export class Session extends DurableObject<Env> {
     if (overtaken) {
       return "overtaken" satisfies Asking;
     }
+
+    const visual = this.#deskCalls.record(call, source)?.visual;
+
+    const asked = (visual === undefined ? said : { ...said, visual }) satisfies Question;
 
     const decision = this.#decide(Command.cases.ask.make({ call, asked }));
 
@@ -3965,6 +4007,20 @@ export class Session extends DurableObject<Env> {
     } satisfies SessionDebug);
   }
 
+  #visual(rev: number) {
+    const source = this.#deskCalls.source(rev);
+
+    return source === undefined
+      ? Response.json({ error: "No such visual." }, { status: 404 })
+      : new Response(source, {
+          headers: {
+            "content-type": "text/plain; charset=utf-8",
+            "cache-control": "private, max-age=31536000, immutable",
+            "x-content-type-options": "nosniff",
+          },
+        });
+  }
+
   override async fetch(request: Request) {
     const url = new URL(request.url);
 
@@ -3972,6 +4028,12 @@ export class Session extends DurableObject<Env> {
 
     if (Option.isSome(origin) && onPreview(origin.value, url.hostname)) {
       return this.#preview(request, url, origin.value);
+    }
+
+    const visual = VISUAL_ROUTE.exec(url.pathname);
+
+    if (visual !== null && request.method === "GET") {
+      return this.#visual(Number(visual[1]));
     }
 
     await this.#lifecycle.start();

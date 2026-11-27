@@ -56,7 +56,7 @@ import {
   DismissBody,
   FeedbackBody,
 } from "../protocol/desk.ts";
-import type { AnsweredBy, BriefArgs, DeskView } from "../protocol/desk.ts";
+import type { AnsweredBy, DeskView, Posted, Tracked, TrackPosted } from "../protocol/desk.ts";
 import { listRepos } from "../github/repos.ts";
 import { Instructions, SkillSource } from "../protocol/skills.ts";
 import { openSkills, syncSkills } from "./skills.ts";
@@ -381,7 +381,23 @@ export class Home extends DurableObject<Env> {
     this.#broadcastFrame(JSON.stringify(ListFrame.cases.desk.make({})));
   }
 
-  brief(session: string, call: string, posted: BriefArgs) {
+  track(session: string, call: string, posted: TrackPosted) {
+    const row = this.#row(session);
+
+    if (row === undefined || Ui.guards.deleted(row.ui)) {
+      return "gone" satisfies Tracked;
+    }
+
+    const tracking = this.#desk.track(session, call, posted, Date.now());
+
+    if (tracking === "tracked") {
+      this.#deskChanged();
+    }
+
+    return tracking;
+  }
+
+  brief(session: string, call: string, posted: Posted) {
     const row = this.#row(session);
 
     if (row === undefined || Ui.guards.deleted(row.ui)) {
@@ -422,7 +438,7 @@ export class Home extends DurableObject<Env> {
   }
 
   #deskView() {
-    return Response.json(this.#desk.view() satisfies DeskView);
+    return Response.json(this.#desk.view(Date.now()) satisfies DeskView);
   }
 
   async #deskFeedback(request: Request) {
