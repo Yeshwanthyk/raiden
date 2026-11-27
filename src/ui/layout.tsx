@@ -14,6 +14,7 @@ import {
   settledRoots,
 } from "../protocol/list.ts";
 import type { Boxes, Group, Rows } from "../protocol/list.ts";
+import { asksOf } from "../protocol/desk.ts";
 import { Ui } from "../session/state.ts";
 import { CaptainAvatar, CaptainIdentityMenu } from "./captain.tsx";
 import { CommandMenu } from "./command-menu.tsx";
@@ -39,6 +40,7 @@ const ROUTES = {
   "/b/new": "new",
   "/b/$boxId": "chat",
   "/settings": "settings",
+  "/desk": "settings",
 } as const;
 
 const usePage = () => useMatches({ select: (matches) => matches.at(-1)?.fullPath }) ?? "/";
@@ -776,6 +778,8 @@ export const Sidebar = ({
 
   const activeModels = signedIn(models.status);
 
+  const asking = asksOf(sessions.rows).length;
+
   return (
     <aside className="sidebar" aria-label="Sessions">
       <div className="sidebar-top">
@@ -880,6 +884,16 @@ export const Sidebar = ({
           <span>raiden</span>
         </Link>
         <div className="sidebar-foot-actions">
+          <Link
+            to="/desk"
+            className="round-button sidebar-desk pressable"
+            aria-label={asking > 0 ? `Desk, ${asking} waiting` : "Desk"}
+            title={asking > 0 ? `Desk · ${asking} waiting on you` : "Desk"}
+            activeProps={{ "aria-current": "page" }}
+          >
+            <Icon name="list" />
+            {asking > 0 ? <span className="sidebar-desk-count">{asking}</span> : null}
+          </Link>
           <Link
             to="/settings"
             className="round-button sidebar-settings pressable"

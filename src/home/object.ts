@@ -48,6 +48,15 @@ import {
 } from "../providers/contract.ts";
 import type { ModelChoice, ModelsStatus } from "../providers/contract.ts";
 import { checkToken, openVault } from "./vault.ts";
+import { openDesk } from "./desk.ts";
+import {
+  DESK_DISMISS_PATH,
+  DESK_FEEDBACK_PATH,
+  DESK_PATH,
+  DismissBody,
+  FeedbackBody,
+} from "../protocol/desk.ts";
+import type { AnsweredBy, BriefArgs, DeskView } from "../protocol/desk.ts";
 import { listRepos } from "../github/repos.ts";
 import { Instructions, SkillSource } from "../protocol/skills.ts";
 import { openSkills, syncSkills } from "./skills.ts";
@@ -96,6 +105,10 @@ const createOf = Schema.decodeUnknownOption(
 );
 
 const PROMPT_CHARS = 120;
+
+const feedbackOf = Schema.decodeUnknownOption(Schema.fromJsonString(FeedbackBody));
+
+const dismissOf = Schema.decodeUnknownOption(Schema.fromJsonString(DismissBody));
 
 type ChildKind = Exclude<SessionKind, "captain">;
 
@@ -246,6 +259,8 @@ export class Home extends DurableObject<Env> {
   #runners = openRunners(this.ctx);
 
   #mcp = openMcp(this.ctx.storage.sql);
+
+  #desk = openDesk(this.ctx.storage.sql);
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS projects (repo TEXT PRIMARY KEY)");
@@ -360,6 +375,88 @@ export class Home extends DurableObject<Env> {
 
   #broadcast(row: Row) {
     this.#broadcastFrame(JSON.stringify(ListFrame.cases.row.make({ row })));
+  }
+
+  #deskChanged() {
+    this.#broadcastFrame(JSON.stringify(ListFrame.cases.desk.make({})));
+  }
+
+  brief(session: string, call: string, posted: BriefArgs) {
+    const row = this.#row(session);
+
+    if (row === undefined || Ui.guards.deleted(row.ui)) {
+      return false;
+    }
+
+    if (this.#desk.brief(session, call, posted, Date.now())) {
+      this.#deskChanged();
+    }
+
+    return true;
+  }
+
+  deskAnswered(session: string, call: string, by: AnsweredBy) {
+    if (this.#desk.answered(session, call, by, Date.now())) {
+      this.#deskChanged();
+    }
+  }
+
+  deskStale(session: string, call: string) {
+    this.#desk.stale(session, call, Date.now());
+    this.#deskChanged();
+  }
+
+  deskGuidance(session: string) {
+    const repo = this.#row(session)?.repo;
+
+    if (repo === undefined) {
+      return "";
+    }
+
+    const peers = this.ctx.storage.sql
+      .exec("SELECT id FROM sessions WHERE repo = ? COLLATE NOCASE", repo)
+      .toArray()
+      .map((each) => String(each["id"]));
+
+    return this.#desk.guidance(peers);
+  }
+
+  #deskView() {
+    return Response.json(this.#desk.view() satisfies DeskView);
+  }
+
+  async #deskFeedback(request: Request) {
+    const body = feedbackOf(await request.text());
+
+    if (Option.isNone(body)) {
+      return Response.json(
+        { error: 'The body must be {"session", "call", "verdict": "useful" | "noise", "note"?}.' },
+        { status: 400 },
+      );
+    }
+
+    const { session, call, verdict, note = "" } = body.value;
+
+    this.#desk.feedback(session, call, verdict, note, Date.now());
+    this.#deskChanged();
+
+    return Response.json({ ok: true });
+  }
+
+  async #deskDismiss(request: Request) {
+    const body = dismissOf(await request.text());
+
+    if (Option.isNone(body)) {
+      return Response.json({ error: 'The body must be {"id"}.' }, { status: 400 });
+    }
+
+    const dismissed = this.#desk.dismiss(body.value.id, Date.now());
+
+    if (dismissed) {
+      this.#deskChanged();
+    }
+
+    return Response.json({ ok: dismissed });
   }
 
   #boxes() {
@@ -912,6 +1009,14 @@ export class Home extends DurableObject<Env> {
     }
 
     if (keep({ rev: stored.rev, ui: stored.ui }, incoming) === incoming) {
+      if (
+        Ui.guards.waiting(incoming.ui) &&
+        incoming.ui.call !== undefined &&
+        this.#desk.asked(id, incoming.ui.call, incoming.ui.question, Date.now())
+      ) {
+        this.#deskChanged();
+      }
+
       const active =
         Ui.guards.running_turn(incoming.ui) ||
         Ui.guards.running_command(incoming.ui) ||
@@ -1387,6 +1492,16 @@ export class Home extends DurableObject<Env> {
     this.#broadcast(row);
 
     if (settled) {
+      const at = Date.now();
+
+      const withdrawn = this.#crew(row.id)
+        .map((each) => this.#desk.withdraw(each, at, "settled"))
+        .some(Boolean);
+
+      if (withdrawn) {
+        this.#deskChanged();
+      }
+
       this.ctx.waitUntil(
         Promise.allSettled(
           this.#crew(row.id).map(async (each) => this.env.Session.getByName(each).rest()),
@@ -1479,6 +1594,18 @@ export class Home extends DurableObject<Env> {
 
     if (pathname === "/api/sessions" && request.method === "POST") {
       return this.#create(request);
+    }
+
+    if (pathname === DESK_PATH && request.method === "GET") {
+      return this.#deskView();
+    }
+
+    if (pathname === DESK_FEEDBACK_PATH && request.method === "POST") {
+      return this.#deskFeedback(request);
+    }
+
+    if (pathname === DESK_DISMISS_PATH && request.method === "POST") {
+      return this.#deskDismiss(request);
     }
 
     if (pathname === "/api/preferences" && request.method === "GET") {

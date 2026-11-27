@@ -51,6 +51,7 @@ export const fold = (rows: Rows, frame: ListFrame) =>
     removed: (removed) => new Map([...rows].filter(([id]) => id !== removed.id)),
     box: () => rows,
     boxRemoved: () => rows,
+    desk: () => rows,
   });
 
 export const mergeBox = (boxes: Boxes, box: BoxRow) => new Map(boxes).set(box.id, box);
@@ -61,6 +62,7 @@ export const foldBoxes = (boxes: Boxes, frame: ListFrame) =>
     removed: () => boxes,
     box: (changed) => mergeBox(boxes, changed.box),
     boxRemoved: (removed) => new Map([...boxes].filter(([id]) => id !== removed.id)),
+    desk: () => boxes,
   });
 
 export const boxesFor = (boxes: Boxes, repo: string) =>

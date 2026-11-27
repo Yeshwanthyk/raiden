@@ -81,6 +81,7 @@ export const ListFrame = Schema.TaggedUnion({
   removed: { id: Schema.String },
   box: { box: BoxRow },
   boxRemoved: { id: Schema.String },
+  desk: {},
 });
 
 export type ListFrame = typeof ListFrame.Type;

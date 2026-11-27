@@ -102,7 +102,7 @@ const ask = (call: string, question = "Which colour?") =>
 
 const posed = (call: string) => Event.cases.asked.make({ call, asked: colour });
 const answeredBy = (call: string) => Event.cases.answered.make({ call });
-const waiting = Ui.cases.waiting.make({ question: "Which colour?", options: choices });
+const waiting = Ui.cases.waiting.make({ ...colour, call: "q1" });
 const remove = (key: string) => Command.cases.delete.make({ key });
 
 const ended = (id: string, outcome: "pulled" | "lost") =>

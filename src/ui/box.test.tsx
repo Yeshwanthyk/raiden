@@ -74,6 +74,7 @@ const SESSIONS: Sessions = {
   rows: new Map([[THREAD.id, THREAD]]),
   boxes: new Map([[BOX.id, BOX]]),
   projects: ["acme/docs-site", "acme/api", "acme/cli"],
+  desk: 0,
   loaded: true,
   connection: "open",
 };

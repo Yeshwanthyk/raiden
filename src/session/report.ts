@@ -200,7 +200,10 @@ const diffLines = (stat: typeof diff.Type) =>
     ? []
     : [`Diff: ${stat.files} ${stat.files === 1 ? "file" : "files"}, rev ${stat.rev}`];
 
-const NEEDS = { parent: "blocked, needs you", owner: "blocked, needs the owner" } as const;
+const NEEDS = {
+  parent: "blocked, needs you",
+  owner: "blocked, asked the owner on their Desk; their answer goes straight to this child",
+} as const;
 
 const textLines = (text: string) => (text.trim() === "" ? [] : [spokenByChild(text)]);
 

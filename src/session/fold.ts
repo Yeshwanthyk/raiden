@@ -682,11 +682,7 @@ const readyView = (ready: Ready, asking: State["asking"], observed: Observed) =>
   }
 
   if (asking !== undefined) {
-    const { question, options } = asking.asked;
-
-    return Ui.cases.waiting.make(
-      options === undefined ? { question, ...offer } : { question, options, ...offer },
-    );
+    return Ui.cases.waiting.make({ ...asking.asked, call: asking.call, ...offer });
   }
 
   if (ready.pr !== undefined && !dirty(observed)) {

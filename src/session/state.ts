@@ -278,7 +278,9 @@ export const Ui = Schema.TaggedUnion({
   settled: { ...Shippable },
   waiting: {
     question: Question.fields.question,
+    why: Question.fields.why,
     options: Question.fields.options,
+    call: Schema.optionalKey(Key),
     ...Shippable,
   },
   shipping: { stage: Schema.optionalKey(ShipStage) },
