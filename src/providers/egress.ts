@@ -1,5 +1,6 @@
 import { DurableObject } from "cloudflare:workers";
 import type { FetchFunction } from "@earendil-works/pi-ai";
+import { waitForContainer } from "./readiness.ts";
 
 export const CHATGPT_RESPONSES = "https://chatgpt.com/backend-api/codex/responses";
 
@@ -71,28 +72,25 @@ const server = http.createServer(async (req, res) => {
 server.listen(${PORT}, "0.0.0.0");
 `;
 
-const waitReady = async (port: Fetcher, deadline: number) => {
-  while (Date.now() < deadline) {
-    try {
-      const answer = await port.fetch("http://egress/health");
-
-      if (answer.ok) {
-        return;
-      }
-    } catch {
-      await new Promise<void>((resolve) => {
-        setTimeout(resolve, 250);
-      });
-    }
-  }
-
-  throw new Error("Egress container did not become ready in time.");
+type EgressContainer = Pick<Container, "running" | "images" | "start" | "setInactivityTimeout"> & {
+  getTcpPort: (port: number) => Pick<Fetcher, "fetch">;
 };
 
 export class Egress extends DurableObject<Env> {
   #starting: Promise<void> | undefined;
 
-  async #ensure(container: Container) {
+  readonly #container: EgressContainer | undefined;
+
+  constructor(
+    ctx: DurableObjectState,
+    env: Env,
+    container: EgressContainer | undefined = ctx.container,
+  ) {
+    super(ctx, env);
+    this.#container = container;
+  }
+
+  async #ensure(container: EgressContainer) {
     if (this.#starting !== undefined) {
       await this.#starting;
 
@@ -115,7 +113,17 @@ export class Egress extends DurableObject<Env> {
       }
 
       await container.setInactivityTimeout(IDLE_MS);
-      await waitReady(container.getTcpPort(PORT), Date.now() + START_TIMEOUT_MS);
+
+      if (
+        !(await waitForContainer(
+          container.getTcpPort(PORT),
+          "http://egress/health",
+          START_TIMEOUT_MS,
+          { retryNonErrors: true },
+        ))
+      ) {
+        throw new Error("Egress container did not become ready in time.");
+      }
     })().finally(() => {
       this.#starting = undefined;
     });
@@ -125,7 +133,7 @@ export class Egress extends DurableObject<Env> {
   }
 
   async chatgpt(headers: Record<string, string>, body: ArrayBuffer) {
-    const container = this.ctx.container;
+    const container = this.#container;
 
     if (container === undefined) {
       throw new Error("This deploy has no egress container.");

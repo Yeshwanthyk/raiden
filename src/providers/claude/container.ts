@@ -1,34 +1,11 @@
 import { DurableObject } from "cloudflare:workers";
 import type { FetchFunction } from "@earendil-works/pi-ai";
+import { waitForContainer } from "../readiness.ts";
 import { CLAUDE_HEALTH, CLAUDE_PORT, CLAUDE_STREAM } from "./wire.ts";
 
 const IDLE_MS = 10 * 60_000;
 
 const START_TIMEOUT_MS = 30_000;
-
-const waitReady = async (port: Fetcher, deadline: number) => {
-  while (Date.now() < deadline) {
-    try {
-      const answer = await port.fetch(CLAUDE_HEALTH, {
-        signal: AbortSignal.timeout(deadline - Date.now()),
-      });
-
-      if (answer.ok) {
-        return;
-      }
-    } catch (error) {
-      if (!(error instanceof Error)) {
-        throw error;
-      }
-    }
-
-    await new Promise<void>((resolve) => {
-      setTimeout(resolve, 250);
-    });
-  }
-
-  throw new Error("Claude container did not become ready in time.");
-};
 
 export class Claude extends DurableObject<Env> {
   #starting: Promise<void> | undefined;
@@ -52,7 +29,16 @@ export class Claude extends DurableObject<Env> {
       }
 
       await container.setInactivityTimeout(IDLE_MS);
-      await waitReady(container.getTcpPort(CLAUDE_PORT), Date.now() + START_TIMEOUT_MS);
+
+      if (
+        !(await waitForContainer(
+          container.getTcpPort(CLAUDE_PORT),
+          CLAUDE_HEALTH,
+          START_TIMEOUT_MS,
+        ))
+      ) {
+        throw new Error("Claude container did not become ready in time.");
+      }
     })().finally(() => {
       this.#starting = undefined;
     });
