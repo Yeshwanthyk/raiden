@@ -21,8 +21,8 @@ const INTERRUPT_BUDGET = 1000;
 export default worker(new Access(), INTERRUPT_BUDGET);
 
 export class Session extends RaidenSession {
-  protected override openCodemodeSandbox() {
-    return createInlineCodemodeSandbox({ interruptBudget: INTERRUPT_BUDGET });
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, env, () => createInlineCodemodeSandbox({ interruptBudget: INTERRUPT_BUDGET }));
   }
 
   protected override openSandbox() {
