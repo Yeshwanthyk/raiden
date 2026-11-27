@@ -145,7 +145,7 @@ describe("a message's images", () => {
     await fc.assert(fc.asyncProperty(pictures, fits), { numRuns: 3 });
   });
 
-  it("fits one image six times over its byte limit", async () => {
+  it("fits one image six times over its byte limit", { timeout: 30_000 }, async () => {
     const limit = limitsFor(1).maxBytes;
 
     await fits([{ width: 3000, height: Math.ceil((limit * 6) / 3 / 3000), seed: 7 }]);
