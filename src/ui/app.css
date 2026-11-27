@@ -4781,24 +4781,45 @@ button.diff-line:active:not(:disabled) {
 .settings {
   flex: 1;
   min-height: 0;
-  padding: 24px 20px 48px;
+  padding: clamp(20px, 4%, 40px) 20px 64px;
+  container: settings / inline-size;
 }
 
 .settings-index {
   display: flex;
   flex-wrap: wrap;
-  gap: 8px;
-  max-width: var(--thread-width);
-  margin: 0 auto 28px;
-}
-
-.settings-index a {
-  color: var(--ink);
-  background: var(--surface);
+  gap: 4px;
+  max-inline-size: var(--thread-width);
+  margin: 0 auto 32px;
+  padding: 4px;
   border: 1px solid var(--line);
   border-radius: var(--radius-lg);
+  background: var(--sunken);
+}
+
+.settings-index :is(a, button) {
+  flex: 1 1 auto;
   padding: 8px 12px;
+  border-radius: var(--radius-md);
+  color: var(--muted);
   font-size: 0.875rem;
+  font-weight: 500;
+  line-height: 1.4;
+  text-align: center;
+  text-decoration: none;
+}
+
+@media (hover: hover) {
+  .settings-index :is(a, button):hover {
+    background: var(--hover);
+    color: var(--ink);
+  }
+}
+
+.settings-index :is([aria-current]:not([aria-current="false"]), [aria-selected="true"]) {
+  background: var(--surface);
+  color: var(--ink);
+  box-shadow: var(--float);
 }
 
 .settings > [id] {
@@ -4806,23 +4827,26 @@ button.diff-line:active:not(:disabled) {
 }
 
 .settings-section {
-  width: 100%;
-  max-width: var(--thread-width);
-  margin: 0 auto 28px;
+  inline-size: 100%;
+  max-inline-size: var(--thread-width);
+  margin: 0 auto 32px;
 }
 
 .settings-heading {
   margin: 0 0 12px;
   font-size: 1.125rem;
-  line-height: 1.4;
+  line-height: 1.25;
   font-weight: 600;
+  text-wrap: balance;
 }
 
 .settings-intro {
+  max-inline-size: 65ch;
   color: var(--muted);
-  margin: -6px 0 14px;
+  margin: -4px 0 16px;
   font-size: 0.875rem;
   line-height: 1.5;
+  text-wrap: pretty;
 }
 
 .settings-section .notice {
@@ -4869,14 +4893,36 @@ button.diff-line:active:not(:disabled) {
 }
 
 .settings-title {
-  font-size: 13px;
+  overflow-wrap: anywhere;
+  font-size: 0.875rem;
+  line-height: 1.4;
   font-weight: 500;
 }
 
 .settings-control {
-  flex: none;
+  max-inline-size: 100%;
+  min-inline-size: 0;
+  flex: 0 1 auto;
   display: flex;
   justify-content: flex-end;
+}
+
+@container settings (max-width: 34rem) {
+  .settings-row {
+    flex-wrap: wrap;
+  }
+
+  .settings-control:has(.key-form, .model-picker, .runner-confirm),
+  .settings-control.mcp-actions {
+    flex: 1 1 100%;
+    justify-content: flex-start;
+    flex-wrap: wrap;
+  }
+}
+
+.settings :is(.key-form input, .instructions textarea):focus-visible {
+  outline: 2px solid var(--signal);
+  outline-offset: 2px;
 }
 
 .settings-row:has(.key-form[data-refused]) .settings-text .quiet {
@@ -5134,23 +5180,19 @@ button.diff-line:active:not(:disabled) {
 }
 
 .skill-name {
-  flex: 0 0 11rem;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  flex: 0 1 11rem;
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
   font-family: var(--font-mono);
-  font-size: 12px;
+  font-size: 0.8125rem;
 }
 
 .skill-about {
   flex: 1;
-  min-width: 0;
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-  overflow: hidden;
-  font-size: 12.5px;
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+  font-size: 0.8125rem;
+  line-height: 1.5;
 }
 
 .instructions {
@@ -5186,7 +5228,7 @@ button.diff-line:active:not(:disabled) {
 
 .instructions-count {
   flex: none;
-  margin-left: auto;
+  margin-inline-start: auto;
   font-size: 12px;
   font-variant-numeric: tabular-nums;
 }
