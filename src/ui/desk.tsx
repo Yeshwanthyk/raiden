@@ -104,7 +104,7 @@ const nameOf = (rows: Rows, session: string) => {
 
 type Moved = { readonly key: string; readonly error: string; readonly text: string };
 
-const TABS = { desk: "Briefs", activity: "Activity", audit: "Audit" } as const;
+const TABS = { desk: "Briefs", activity: "Activity" } as const;
 
 type Tab = keyof typeof TABS;
 
@@ -141,7 +141,7 @@ export const Desk = () => {
           <h1>Desk</h1>
         </div>
         <div className="segmented desk-tabs" role="tablist" aria-label="Desk view">
-          {(["desk", "activity", "audit"] as const).map((each) => (
+          {(["desk", "activity"] as const).map((each) => (
             <button
               key={each}
               type="button"
@@ -162,19 +162,15 @@ export const Desk = () => {
             <span>{error}</span>
           </div>
         )}
-        {tab === "audit" ? (
-          <AuditBoard rows={sessions.rows} events={view.events} now={now} />
-        ) : (
-          <DeskBoard
-            activity={tab === "activity"}
-            loading={view === EMPTY_VIEW && error === undefined}
-            onReviewed={reviewed}
-            rows={sessions.rows}
-            view={view}
-            visit={visit}
-            now={now}
-          />
-        )}
+        <DeskBoard
+          activity={tab === "activity"}
+          loading={view === EMPTY_VIEW && error === undefined}
+          onReviewed={reviewed}
+          rows={sessions.rows}
+          view={view}
+          visit={visit}
+          now={now}
+        />
       </main>
       <footer className="desk-mobile-foot mobile-only">
         <ViewSwitch asking={asksOf(sessions.rows).length} />
@@ -339,6 +335,8 @@ const DeskBoard = ({
 }) => {
   const { asks, queue, defer, done } = useQueue(rows);
 
+  const [history, setHistory] = useState(false);
+
   const [reviewedOne, setReviewedOne] = useState(false);
 
   const { briefs } = view;
@@ -365,6 +363,16 @@ const DeskBoard = ({
           <p className="desk-empty">No work in progress.</p>
         )}
         <CaptainStrip rows={rows} asks={asks} now={now} />
+        <button
+          type="button"
+          className="button pressable"
+          style={{ alignSelf: "start" }}
+          aria-expanded={history}
+          onClick={() => setHistory((open) => !open)}
+        >
+          {history ? "Hide history" : "View history"}
+        </button>
+        {history && <AuditBoard rows={rows} events={view.events} now={now} />}
       </div>
     );
   }
@@ -1148,7 +1156,7 @@ const AuditBoard = ({
   return (
     <div className="desk-board">
       <p className="desk-away">
-        <span className="desk-away-label">Audit</span>
+        <span className="desk-away-label">Desk history</span>
         <span>
           How the Desk is doing, from its append-only log. Marking something as noise teaches crews
           in that repo.
