@@ -313,6 +313,8 @@ const TIERS = [
   { key: "captain", tier: "Captain" },
 ] as const;
 
+export const inheritSubagent = ({ captain, thread }: Defaults) => ({ captain, thread });
+
 const DefaultModels = ({ status }: { status: ModelsStatus | undefined }) => {
   const { defaults, error, saving, save } = useDefaults();
 
@@ -331,20 +333,37 @@ const DefaultModels = ({ status }: { status: ModelsStatus | undefined }) => {
             <span className="quiet">{error === undefined ? "Loading…" : "Not loaded."}</span>
           </div>
         ) : (
-          TIERS.map(({ key, tier }) => (
+          <>
+            {TIERS.map(({ key, tier }) => (
+              <Row
+                key={key}
+                title={`New ${tier}`}
+                detail={defaultDetail(tier, defaults[key], status)}
+              >
+                <ModelMenu
+                  value={defaults[key]}
+                  saving={saving}
+                  below
+                  onChoose={(choice) => save({ ...defaults, [key]: choice })}
+                />
+              </Row>
+            ))}
             <Row
-              key={key}
-              title={`New ${tier}`}
-              detail={defaultDetail(tier, defaults[key], status)}
+              title="New Subagent"
+              detail="Use the parent’s model and effort, or choose a default for delegated work."
             >
               <ModelMenu
-                value={defaults[key]}
+                value={defaults.subagent ?? FIRST_MODEL}
                 saving={saving}
                 below
-                onChoose={(choice) => save({ ...defaults, [key]: choice })}
+                inherit={{
+                  selected: defaults.subagent === undefined,
+                  choose: () => save(inheritSubagent(defaults)),
+                }}
+                onChoose={(choice) => save({ ...defaults, subagent: choice })}
               />
             </Row>
-          ))
+          </>
         )}
       </div>
     </section>
@@ -1226,82 +1245,95 @@ export const Settings = () => {
         </div>
       </header>
       <main className="settings" data-scroll>
-        <section className="settings-section" aria-label="Appearance">
-          <h2 className="settings-heading">Appearance</h2>
-          <div className="settings-card">
-            <Row title="Theme" detail="Follow your system or pin light or dark.">
-              <div className="segmented" role="radiogroup" aria-label="Theme">
-                {APPEARANCES.map((option) => (
-                  <button
-                    key={option.id}
-                    type="button"
-                    role="radio"
-                    aria-checked={appearance === option.id}
-                    className="segmented-option pressable"
-                    onClick={() => setAppearance(option.id)}
-                  >
-                    {option.label}
-                  </button>
-                ))}
+        <nav className="settings-index" aria-label="Settings sections">
+          <a href="#agent-defaults">Agent defaults</a>
+          <a href="#connections">Connections</a>
+          <a href="#customization">Customization</a>
+        </nav>
+        <div id="agent-defaults">
+          <DefaultModels status={status} />
+        </div>
+        <div id="connections">
+          <section className="settings-section" aria-label="Models">
+            <h2 className="settings-heading">Models</h2>
+            {error === undefined ? null : (
+              <div className="notice" data-tone="error">
+                <Icon name="alert" size={14} />
+                <span>{error}</span>
               </div>
-            </Row>
-          </div>
-        </section>
-        <section className="settings-section" aria-label="Models">
-          <h2 className="settings-heading">Models</h2>
-          {error === undefined ? null : (
-            <div className="notice" data-tone="error">
-              <Icon name="alert" size={14} />
-              <span>{error}</span>
-            </div>
-          )}
-          <div className="settings-card">
-            <Row title="Workers AI" provider="cloudflare" detail="Always on. No key needed." />
-            {status === undefined ? (
-              <div className="settings-row">
-                <span className="quiet">Loading…</span>
-              </div>
-            ) : (
-              <>
-                <Chatgpt login={status.chatgpt} run={run} />
-                <KeyRow
-                  vendor="opencode-go"
-                  name="OpenCode Go"
-                  active={status["opencode-go"] === "active"}
-                  run={run}
-                />
-                <KeyRow
-                  vendor="anthropic"
-                  name="Anthropic"
-                  active={status.anthropic === "active"}
-                  run={run}
-                />
-                <KeyRow
-                  vendor="claude"
-                  name="Claude"
-                  prompt={CLAUDE_PROMPT}
-                  active={status.claude === "active"}
-                  run={run}
-                />
-              </>
             )}
-          </div>
-        </section>
-        <DefaultModels status={status} />
-        <Runners />
-        {skills.error === undefined ? null : (
-          <section className="settings-section" aria-label="Skills and instructions">
-            <div className="notice" data-tone="error">
-              <Icon name="alert" size={14} />
-              <span>{skills.error}</span>
+            <div className="settings-card">
+              <Row title="Workers AI" provider="cloudflare" detail="Always on. No key needed." />
+              {status === undefined ? (
+                <div className="settings-row">
+                  <span className="quiet">Loading…</span>
+                </div>
+              ) : (
+                <>
+                  <Chatgpt login={status.chatgpt} run={run} />
+                  <KeyRow
+                    vendor="opencode-go"
+                    name="OpenCode Go"
+                    active={status["opencode-go"] === "active"}
+                    run={run}
+                  />
+                  <KeyRow
+                    vendor="anthropic"
+                    name="Anthropic"
+                    active={status.anthropic === "active"}
+                    run={run}
+                  />
+                  <KeyRow
+                    vendor="claude"
+                    name="Claude"
+                    prompt={CLAUDE_PROMPT}
+                    active={status.claude === "active"}
+                    run={run}
+                  />
+                </>
+              )}
             </div>
           </section>
-        )}
-        {skills.status === undefined ? null : <Skills status={skills.status} sync={skills.sync} />}
-        {skills.instructions === undefined ? null : (
-          <Instructions saved={skills.instructions} save={skills.save} />
-        )}
-        <Mcp />
+          <Runners />
+          <Mcp />
+        </div>
+        <div id="customization">
+          <section className="settings-section" aria-label="Appearance">
+            <h2 className="settings-heading">Appearance</h2>
+            <div className="settings-card">
+              <Row title="Theme" detail="Follow your system or pin light or dark.">
+                <div className="segmented" role="group" aria-label="Theme">
+                  {APPEARANCES.map((option) => (
+                    <button
+                      key={option.id}
+                      type="button"
+                      aria-pressed={appearance === option.id}
+                      className="segmented-option pressable"
+                      onClick={() => setAppearance(option.id)}
+                    >
+                      {option.label}
+                    </button>
+                  ))}
+                </div>
+              </Row>
+            </div>
+          </section>
+
+          {skills.error === undefined ? null : (
+            <section className="settings-section" aria-label="Skills and instructions">
+              <div className="notice" data-tone="error">
+                <Icon name="alert" size={14} />
+                <span>{skills.error}</span>
+              </div>
+            </section>
+          )}
+          {skills.status === undefined ? null : (
+            <Skills status={skills.status} sync={skills.sync} />
+          )}
+          {skills.instructions === undefined ? null : (
+            <Instructions saved={skills.instructions} save={skills.save} />
+          )}
+        </div>
       </main>
     </div>
   );

@@ -8,6 +8,7 @@ import {
   ago,
   defaultDetail,
   FIRST_DEFAULTS,
+  inheritSubagent,
   instructionsState,
   mcpDetail,
   mcpReady,
@@ -75,6 +76,12 @@ describe("default models", () => {
 
   it("starts Threads and Captains on the built-in model before any choice", () => {
     expect(FIRST_DEFAULTS).toStrictEqual({ captain: first, thread: first });
+  });
+
+  it("resets delegated work to inheritance without changing other defaults", () => {
+    const saved = { captain: sonnet, thread: astra, subagent: first };
+
+    expect(inheritSubagent(saved)).toStrictEqual({ captain: sonnet, thread: astra });
   });
 
   it("starts on the saved model while its provider is signed in", () => {

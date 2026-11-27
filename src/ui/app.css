@@ -4784,6 +4784,27 @@ button.diff-line:active:not(:disabled) {
   padding: 24px 20px 48px;
 }
 
+.settings-index {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  max-width: var(--thread-width);
+  margin: 0 auto 28px;
+}
+
+.settings-index a {
+  color: var(--ink);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  padding: 8px 12px;
+  font-size: 0.875rem;
+}
+
+.settings > [id] {
+  scroll-margin-block-start: 16px;
+}
+
 .settings-section {
   width: 100%;
   max-width: var(--thread-width);
@@ -4791,11 +4812,10 @@ button.diff-line:active:not(:disabled) {
 }
 
 .settings-heading {
-  margin: 0 0 10px;
-  font-size: 12px;
+  margin: 0 0 12px;
+  font-size: 1.125rem;
+  line-height: 1.4;
   font-weight: 600;
-  letter-spacing: 0.01em;
-  color: var(--muted);
 }
 
 .settings-section .notice {
@@ -4835,7 +4855,9 @@ button.diff-line:active:not(:disabled) {
 }
 
 .settings-text .quiet {
-  font-size: 12px;
+  max-inline-size: 60ch;
+  line-height: 1.5;
+  font-size: 0.8125rem;
   overflow-wrap: anywhere;
 }
 
@@ -4889,7 +4911,7 @@ button.diff-line:active:not(:disabled) {
   border-radius: 999px;
 }
 
-.segmented-option[aria-checked="true"] {
+.segmented-option:is([aria-checked="true"], [aria-pressed="true"]) {
   background: var(--segmented-on);
   color: var(--ink);
   box-shadow: 0 1px 2px rgb(0 0 0 / 0.08);
@@ -5765,6 +5787,11 @@ button.diff-line:active:not(:disabled) {
 
   .panel {
     border-left: 0;
+  }
+
+  .settings input,
+  .settings textarea {
+    font-size: 16px;
   }
 
   .settings {
