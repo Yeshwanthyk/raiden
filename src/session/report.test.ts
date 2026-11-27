@@ -59,7 +59,7 @@ describe("a report's text", () => {
       ),
     ).toBe(
       [
-        "[Report from thread \"The 'list' ' row\" · child-1 · blocked, needs the owner]",
+        "[Report from thread \"The 'list' ' row\" · child-1 · blocked, asked the owner on their Desk; their answer goes straight to this child]",
         "Half.",
         "Question: Which page?",
         "",
@@ -146,7 +146,9 @@ const STATES = {
 
 const stateOf = (report: Report) => {
   if (report.status === "blocked") {
-    return report.needs === "owner" ? "blocked, needs the owner" : "blocked, needs you";
+    return report.needs === "owner"
+      ? "blocked, asked the owner on their Desk; their answer goes straight to this child"
+      : "blocked, needs you";
   }
 
   return STATES[report.status];

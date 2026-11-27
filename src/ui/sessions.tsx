@@ -3,7 +3,7 @@ import { createContext, useContext, useEffect, useState } from "react";
 import type { ReactNode } from "react";
 import type { Origin } from "../protocol/client.ts";
 import { decodeListFrame, listSessions, listUrl } from "../protocol/client.ts";
-import type { ListFrame } from "../protocol/home.ts";
+import { ListFrame } from "../protocol/home.ts";
 import { fold, foldBoxes, merge, mergeBox } from "../protocol/list.ts";
 import type { Boxes, Rows } from "../protocol/list.ts";
 import { keepOpen } from "./live.ts";
@@ -20,6 +20,7 @@ export type Sessions = {
   readonly projects: ReadonlyArray<string>;
   readonly loaded: boolean;
   readonly connection: Connection;
+  readonly desk: number;
 };
 
 const EMPTY: Sessions = {
@@ -28,6 +29,7 @@ const EMPTY: Sessions = {
   projects: [],
   loaded: false,
   connection: "connecting",
+  desk: 0,
 };
 
 const openList = (update: (change: (sessions: Sessions) => Sessions) => void) =>
@@ -48,6 +50,7 @@ const openList = (update: (change: (sessions: Sessions) => Sessions) => void) =>
             ...sessions,
             rows: fold(sessions.rows, frame.value),
             boxes: foldBoxes(sessions.boxes, frame.value),
+            desk: ListFrame.guards.desk(frame.value) ? sessions.desk + 1 : sessions.desk,
           }));
         } else {
           pending.push(frame.value);
@@ -64,6 +67,7 @@ const openList = (update: (change: (sessions: Sessions) => Sessions) => void) =>
               ...sessions,
               projects: listing.projects,
               loaded: true,
+              desk: sessions.desk + 1,
               rows: buffered.reduce(fold, listing.sessions.reduce(merge, EMPTY.rows)),
               boxes: buffered.reduce(
                 foldBoxes,

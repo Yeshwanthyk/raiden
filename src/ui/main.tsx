@@ -10,6 +10,7 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { BoxPage, NEW_BOX_PROMPT } from "./box.tsx";
 import { Chat } from "./chat.tsx";
+import { Desk } from "./desk.tsx";
 import { Layout } from "./layout.tsx";
 import { pageTravel, watchHandoff } from "./motion.tsx";
 import { NewSession } from "./new-session.tsx";
@@ -107,10 +108,16 @@ const settings = createRoute({
   component: Settings,
 });
 
+const desk = createRoute({
+  getParentRoute: () => root,
+  path: "/desk",
+  component: Desk,
+});
+
 watchHandoff();
 
 const router = createRouter({
-  routeTree: root.addChildren([home, start, chat, newBox, boxRoute, settings]),
+  routeTree: root.addChildren([home, start, chat, newBox, boxRoute, settings, desk]),
   defaultViewTransition: { types: pageTravel },
 });
 

@@ -84,6 +84,10 @@ import { decide, fold, held, owed, publish, reconcile, view } from "./fold.ts";
 import { importEntries, readEntries } from "./fork.ts";
 import { ROOT } from "./root.ts";
 import { createAskTool } from "./ask.ts";
+import { createBriefTool, createDeskSection } from "./brief.ts";
+import type { BriefHost } from "./brief.ts";
+import { AnswerBody } from "../protocol/desk.ts";
+import type { AnswerRefusal, AnsweredBy, BriefArgs } from "../protocol/desk.ts";
 import type { AskHost, Asking } from "./ask.ts";
 import { checkoutBox } from "./box.ts";
 import { openCheckout } from "./checkout.ts";
@@ -103,6 +107,7 @@ import {
   Refusal,
   SandboxAction,
   Ship,
+  QUESTION_CHARS,
   Ui,
 } from "./state.ts";
 import type { ExecOutcome, Observed, Published, Question } from "./state.ts";
@@ -159,7 +164,16 @@ import {
   wordsOf,
 } from "./ship.ts";
 import type { Act, ShipHost, Told, Turn, Words } from "./ship.ts";
-import { BOX_EVENT, brief, DESCRIBE, ownersOwn, REPORT, SPAWN, spokenByOwner } from "./words.ts";
+import {
+  BOX_EVENT,
+  brief,
+  DESCRIBE,
+  ownersOwn,
+  REPORT,
+  SEND,
+  SPAWN,
+  spokenByOwner,
+} from "./words.ts";
 import type { Said } from "./words.ts";
 import { createWorkspaceTools, openWorkspace } from "./workspace.ts";
 import { runnerBox } from "./runner.ts";
@@ -189,16 +203,16 @@ const OWNERS_WIN =
   "A message from your parent can end with the owner's own messages, after a <raiden-owner/> line that only raiden writes: they win over the rest of it.";
 
 const THREAD =
-  "If you lack something, report blocked with one question. Do not guess, and do not ask for the brief again. A server that is starting is not broken. Wait for it with serve before you judge the page. End each piece of work with report. Use done only with proof. The Captain can read your diff, so describe changes instead of pasting them.";
+  "If you lack something, report blocked with one question: needs parent when the session that started you can answer it, needs owner when only the owner can, which also puts it on the owner's Desk and sends their answer straight back to you. Do not guess, and do not ask for the brief again. A server that is starting is not broken. Wait for it with serve before you judge the page. End each piece of work with report. Use done only with proof. The Captain can read your diff, so describe changes instead of pasting them.";
 
 const ALONE =
-  "A server that is starting is not broken; wait for it with serve. If you need a decision, call ask_owner.";
+  "A server that is starting is not broken; wait for it with serve. If you need a decision, call ask_owner. When something the owner would want to see changes, post_brief puts it on their Desk.";
 
 const CREW = {
   captain:
-    "You are this project's Captain. With subagent_spawn, start a Thread (kind thread) for each workstream, which can spawn its own subagents, or a Subagent (kind subagent) for a focused scout or worker task; each works on its own branch and reports back automatically when done. Brief each with the goal, scope, what to leave alone, code to copy from, and the proof you expect. raiden attaches the owner's own messages: add to them, never restate them, and never narrow the owner's scope. A child's changes are not in your checkout. Read them with subagent_diff, and what it did with subagent_read. Never ask a child to paste its diff. Once a child has a piece of work, do not make that change yourself, including after the owner answers a question: send it to the child. To take it over, stop the child first and tell the owner. A screenshot of a change comes from the child that made it. When a report needs you, answer from the owner's words or the repository. If you cannot, ask the owner. When a child's work has shipped or its answer is used, settle it with subagent_settle so the owner's list holds only open work; keep it open while it has a question, or changes the owner has not decided on. You can read, message, stop, settle and unsettle everything below you, including a Thread's Subagents; tell the Thread when you change what its Subagent is doing. If you need anything from the owner, call ask_owner. Never say nothing is needed while a question is open or finished work has not shipped.",
+    "You are this project's Captain. With subagent_spawn, start a Thread (kind thread) for each workstream, which can spawn its own subagents, or a Subagent (kind subagent) for a focused scout or worker task; each works on its own branch and reports back automatically when done. Brief each with the goal, scope, what to leave alone, code to copy from, and the proof you expect. raiden attaches the owner's own messages: add to them, never restate them, and never narrow the owner's scope. A child's changes are not in your checkout. Read them with subagent_diff, and what it did with subagent_read. Never ask a child to paste its diff. Once a child has a piece of work, do not make that change yourself, including after the owner answers a question: send it to the child. To take it over, stop the child first and tell the owner. A screenshot of a change comes from the child that made it. When a report needs you, answer from the owner's words or the repository. If you cannot, ask the owner. When a child's work has shipped or its answer is used, settle it with subagent_settle so the owner's list holds only open work; keep it open while it has a question, or changes the owner has not decided on. You can read, message, stop, settle and unsettle everything below you, including a Thread's Subagents; tell the Thread when you change what its Subagent is doing. If you need anything from the owner, call ask_owner. A child that reports blocked, needs owner, is already on the owner's Desk and gets their answer directly: do not ask it again. A message you send that child answers its question and takes it off the Desk, so send one only when the owner's words or the repository already settle it. Use post_brief for progress or work ready to review that the owner would want without opening a chat. Never say nothing is needed while a question is open or finished work has not shipped.",
   session: `You can also spawn parallel subagents on isolated branches with subagent_spawn when a task splits cleanly; they report back automatically when done. Settle one with subagent_settle once you have used its result. ${OWNERS_WIN}`,
-  subagent: `You are a Subagent with one task and no children. You know only this brief. If it lacks something, report blocked with one question. End with report: your complete answer or what you changed, and the checks you ran. The session that started you reads that report and can read your diff. ${OWNERS_WIN}`,
+  subagent: `You are a Subagent with one task and no children. You know only this brief. If it lacks something, report blocked with one question, needs owner only when the session that started you cannot answer it. End with report: your complete answer or what you changed, and the checks you ran. The session that started you reads that report and can read your diff. ${OWNERS_WIN}`,
 } as const satisfies Record<SessionKind, string>;
 
 const TITLE_PROMPT =
@@ -405,6 +419,19 @@ type Outgoing = Data.TaggedEnum<{
 const Frame = Data.taggedEnum<Outgoing>();
 
 const refuse = (message: string, status: number) => Response.json({ error: message }, { status });
+
+const DESK = "desk:";
+
+const answerOf = Schema.decodeUnknownOption(Schema.fromJsonString(AnswerBody));
+
+const MOVED = {
+  answered: "This question was already answered or withdrawn.",
+  newer: "This chat has asked something newer since.",
+  gone: "This chat can't take an answer now.",
+} as const satisfies Record<AnswerRefusal, string>;
+
+const movedOn = (error: string, moved: AnswerRefusal) =>
+  Response.json({ error, moved }, { status: 409 });
 
 const receipt = (key: string, decision: Decision) =>
   Decision.guards.refuse(decision)
@@ -678,6 +705,11 @@ export class Session extends DurableObject<Env> {
       ask: async (callId, question) => this.#ask(callId, question),
     } satisfies AskHost;
 
+    const briefing = {
+      missing: async (files) => missingFiles(env.FILES, ctx.id.name ?? "", files),
+      post: async (callId, posted) => this.#brief(callId, posted),
+    } satisfies BriefHost;
+
     const shipping = {
       read: async () => this.#readPr(),
       ship: async (call, words, signal) => this.#shipPr(call, words, signal),
@@ -703,6 +735,7 @@ export class Session extends DurableObject<Env> {
           createSetupSection({ sets: () => this.#sets(), last: () => this.#setup() }),
           createBoxesSection(boxesHost),
           ...(this.#kind() === "subagent" ? [] : [createModelsSection(choosing)]),
+          createDeskSection(async () => this.#guidance()),
         ],
         tools: [
           ...createWorkspaceTools(this.#files.fs, writable),
@@ -730,6 +763,7 @@ export class Session extends DurableObject<Env> {
           createReadPrTool(shipping),
           ...(this.#kind() === "subagent" ? [] : createShipTools(shipping)),
           this.#parent() === null ? createAskTool(asking) : createReportTool(reporting),
+          ...(this.#kind() === "subagent" ? [] : [createBriefTool(briefing)]),
         ],
       });
 
@@ -2109,6 +2143,8 @@ export class Session extends DurableObject<Env> {
 
     const input = found.length === 0 ? asked : await userInput(asked, found, this.#images);
 
+    const open = this.#log.state().asking;
+
     const decision = this.#decide(Command.cases.submit.make({ key }));
 
     if (Decision.guards.refuse(decision)) {
@@ -2130,6 +2166,10 @@ export class Session extends DurableObject<Env> {
         whenBusy: await this.#afterAsk(delivery === "steer" ? "steer" : "followUp"),
       })
       .finally(() => this.#follow(key));
+
+    if (submitted.accepted && open !== undefined) {
+      await this.#answeredBy(open.call, key, "captain");
+    }
 
     return {
       ok: true,
@@ -2386,10 +2426,41 @@ export class Session extends DurableObject<Env> {
 
     const id = `${this.ctx.id.name ?? ""}:${callId}`;
 
-    this.#reports.state(id, { ...stated, ...stat }, answered, at ?? 0);
+    const asking =
+      stated.status === "blocked" && stated.needs === "owner"
+        ? await this.#ask(callId, {
+            question: stated.question,
+            why: stated.summary.trim().slice(0, QUESTION_CHARS),
+          })
+        : undefined;
+
+    const told =
+      stated.status === "blocked" && asking !== undefined && asking !== "asked"
+        ? { ...stated, needs: "parent" as const }
+        : stated;
+
+    this.#reports.state(id, { ...told, ...stat }, answered, at ?? 0);
     await this.#hand();
 
     return undefined;
+  }
+
+  async #brief(callId: string, posted: BriefArgs) {
+    return this.env.Home.getByName(OWNER)
+      .brief(this.ctx.id.name ?? "", callId, posted)
+      .catch(() => false);
+  }
+
+  async #guidance() {
+    return this.env.Home.getByName(OWNER)
+      .deskGuidance(this.ctx.id.name ?? "")
+      .catch(() => "");
+  }
+
+  async #deskEvent(call: string, by: AnsweredBy) {
+    await this.env.Home.getByName(OWNER)
+      .deskAnswered(this.ctx.id.name ?? "", call, by)
+      .catch(() => undefined);
   }
 
   async #ask(call: string, asked: Question) {
@@ -3047,7 +3118,7 @@ export class Session extends DurableObject<Env> {
       .finally(() => this.#follow(key.value));
 
     if (submitted.accepted && open !== undefined) {
-      this.#answered(open.call, key.value);
+      await this.#answeredBy(open.call, key.value, "chat");
     }
 
     return Response.json(
@@ -3056,15 +3127,114 @@ export class Session extends DurableObject<Env> {
     );
   }
 
+  async #answer(request: Request) {
+    const body = answerOf(await request.text());
+
+    if (Option.isNone(body)) {
+      return refuse('The body must be {"call", "text", "files"?} with text.', 400);
+    }
+
+    const { call, text, files = [] } = body.value;
+
+    const key = `${this.#parent() === null ? "" : SEND}${DESK}${call}`;
+
+    const open = this.#log.state().asking;
+
+    if (open?.call !== call) {
+      if (this.#log.has(key)) {
+        return Response.json({ operationId: key, accepted: false }, { status: 202 });
+      }
+
+      const moved = open === undefined ? "answered" : "newer";
+
+      await this.env.Home.getByName(OWNER)
+        .deskStale(this.ctx.id.name ?? "", call)
+        .catch(() => undefined);
+
+      return movedOn(MOVED[moved], moved);
+    }
+
+    const decision = this.#decide(Command.cases.submit.make({ key }));
+
+    if (Decision.guards.refuse(decision)) {
+      return movedOn(decision.reason, "gone");
+    }
+
+    if (Decision.guards.append(decision)) {
+      this.#log.append(decision.events, "user", key);
+      this.#publish();
+    }
+
+    if (Decision.guards.go(decision) && (await this.#pending(key))) {
+      return Response.json({ operationId: key, accepted: false }, { status: 202 });
+    }
+
+    const input = await this.#owned(text, files).catch(
+      () =>
+        ({
+          ok: false,
+          status: 503,
+          reason: "raiden couldn't read the answer; send it again.",
+        }) as const,
+    );
+
+    if (!input.ok) {
+      if (Decision.guards.append(decision)) {
+        this.#endTurn(key);
+      }
+
+      return refuse(input.reason, input.status);
+    }
+
+    await this.#mcp();
+    await this.#held();
+
+    const now = this.#log.state().asking;
+
+    if (now?.call !== call) {
+      if (Decision.guards.append(decision)) {
+        this.#endTurn(key);
+      }
+
+      const moved = now === undefined ? "answered" : "newer";
+
+      return movedOn(MOVED[moved], moved);
+    }
+
+    const submitted = await this.#harness
+      .session()
+      .submit(input.input, { operationId: key, whenBusy: await this.#afterAsk("followUp") })
+      .finally(() => this.#follow(key));
+
+    if (submitted.accepted) {
+      await this.#answeredBy(call, key, "desk");
+    }
+
+    return Response.json(
+      { operationId: submitted.operationId, accepted: submitted.accepted },
+      { status: 202 },
+    );
+  }
+
+  async #answeredBy(call: string, operationId: string, by: AnsweredBy) {
+    if (this.#answered(call, operationId)) {
+      await this.#deskEvent(call, by);
+    }
+  }
+
   #answered(call: string, operationId: string) {
     const state = this.#log.state();
 
     const answered = Event.cases.answered.make({ call });
 
-    if (fold(state, answered) !== state) {
-      this.#log.append([answered], "user", operationId);
-      this.#publish();
+    if (fold(state, answered) === state) {
+      return false;
     }
+
+    this.#log.append([answered], "user", operationId);
+    this.#publish();
+
+    return true;
   }
 
   async #rerun(request: Request) {
@@ -3117,7 +3287,11 @@ export class Session extends DurableObject<Env> {
       } as const;
     }
 
-    const text = fromOwner(body.value.text);
+    return this.#owned(body.value.text, files);
+  }
+
+  async #owned(said: string, files: ReadonlyArray<string>) {
+    const text = fromOwner(said);
 
     if (files.length === 0) {
       return { ok: true, input: text } as const;
@@ -3834,6 +4008,10 @@ export class Session extends DurableObject<Env> {
 
     if (url.pathname.endsWith("/live")) {
       return this.#live(request);
+    }
+
+    if (url.pathname.endsWith("/answer") && post) {
+      return this.#answer(request);
     }
 
     if (url.pathname.endsWith("/messages") && post) {

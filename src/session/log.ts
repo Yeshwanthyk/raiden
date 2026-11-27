@@ -55,6 +55,8 @@ export const openLog = (sql: SqlStorage) => {
               ? [data.prompt.operationId]
               : [],
         ) satisfies ReadonlyArray<string>,
+    has: (op: string) =>
+      sql.exec("SELECT 1 FROM events WHERE op = ? LIMIT 1", op).toArray().length > 0,
     append: (events: ReadonlyArray<Event>, src: string, op?: string) => {
       const at = Date.now();
 

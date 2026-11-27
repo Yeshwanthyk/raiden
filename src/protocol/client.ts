@@ -31,6 +31,8 @@ import {
 } from "./box.ts";
 import type { BoxFetchBody, BoxServeBody, UpdateBoxBody } from "./box.ts";
 import type { SkillSource } from "./skills.ts";
+import { AnswerMoved, DESK_DISMISS_PATH, DESK_FEEDBACK_PATH, DESK_PATH, DeskView } from "./desk.ts";
+import type { FeedbackBody } from "./desk.ts";
 import {
   Changes,
   LiveFrame,
@@ -118,6 +120,10 @@ const preferencesOf = Schema.decodeUnknownOption(Schema.fromJsonString(Preferenc
 const okOf = Schema.decodeUnknownOption(
   Schema.fromJsonString(Schema.Struct({ ok: Schema.Boolean })),
 );
+
+const deskOf = Schema.decodeUnknownOption(Schema.fromJsonString(DeskView));
+
+const movedOf = Schema.decodeUnknownOption(Schema.fromJsonString(AnswerMoved));
 
 const stoppedOf = Schema.decodeUnknownOption(Schema.fromJsonString(Stopped));
 
@@ -679,4 +685,48 @@ export const stopPreview = async (endpoint: Endpoint, port: number) =>
     await call(endpoint, sessionUrl(endpoint, `preview-stop/${port}`), "POST", "{}"),
     sandboxOf,
     "Stop preview",
+  );
+
+export const deskView = async (origin: Origin) =>
+  answered(await call(origin, new URL(DESK_PATH, origin.base), "GET"), deskOf, "Desk");
+
+export const answerAsk = async (
+  endpoint: Endpoint,
+  ask: { readonly call: string; readonly text: string; readonly files?: ReadonlyArray<string> },
+  key: string,
+) => {
+  const url = sessionUrl(endpoint, "answer");
+
+  const response = await fetch(url, {
+    method: "POST",
+    headers: {
+      ...endpoint.headers,
+      accept: "application/json",
+      "content-type": "application/json",
+      "idempotency-key": key,
+    },
+    body: JSON.stringify(ask),
+    credentials: "same-origin",
+    cache: "no-store",
+  });
+
+  const moved = response.status === 409 ? movedOf(await response.clone().text()) : Option.none();
+
+  return Option.isSome(moved)
+    ? ({ sent: false, ...moved.value } as const)
+    : ({ sent: true, receipt: await answered(response, receiptOf, "Answer") } as const);
+};
+
+export const sendFeedback = async (origin: Origin, feedback: FeedbackBody) =>
+  answered(
+    await call(origin, new URL(DESK_FEEDBACK_PATH, origin.base), "POST", JSON.stringify(feedback)),
+    okOf,
+    "Feedback",
+  );
+
+export const dismissBrief = async (origin: Origin, id: string) =>
+  answered(
+    await call(origin, new URL(DESK_DISMISS_PATH, origin.base), "POST", JSON.stringify({ id })),
+    okOf,
+    "Dismiss",
   );

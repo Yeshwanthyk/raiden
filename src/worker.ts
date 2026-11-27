@@ -6,6 +6,7 @@ import { OWNER } from "./home/object.ts";
 import { RUNNER_PATH, RUNNERS_PATH } from "./home/runners.ts";
 import { ownerCall } from "./mcp/proxy.ts";
 import { mcp } from "./mcp/server.ts";
+import { DESK_DISMISS_PATH, DESK_FEEDBACK_PATH, DESK_PATH } from "./protocol/desk.ts";
 import { FORK_PATH, SECRETS_SCAN } from "./protocol/home.ts";
 import { MCP_SERVERS_PATH } from "./protocol/mcp.ts";
 import { Vendor } from "./providers/contract.ts";
@@ -29,7 +30,7 @@ export { Box } from "./box/object.ts";
 export { WorkspaceProxy, WorkspaceServiceProxy } from "@cloudflare/computer";
 
 const SESSION_PATH =
-  /^\/api\/sessions\/([A-Za-z0-9_-]{1,64})\/(?:ping|live|messages|changes|snapshot|ship|pr|retry|rerun|model|sandbox|interrupt|queue|preview-start|setup|preview-stop\/\d{1,5}|preview-link\/\d{1,5})$/u;
+  /^\/api\/sessions\/([A-Za-z0-9_-]{1,64})\/(?:ping|live|messages|answer|changes|snapshot|ship|pr|retry|rerun|model|sandbox|interrupt|queue|preview-start|setup|preview-stop\/\d{1,5}|preview-link\/\d{1,5})$/u;
 
 const HOME_BOX_PATH = /^\/api\/boxes\/(box_[A-Za-z0-9_-]{1,56})$/u;
 
@@ -44,6 +45,9 @@ const FILES_PATH = /^\/api\/sessions\/([A-Za-z0-9_-]{1,64})\/files(?:\/([0-9a-f]
 
 const HOME_PATHS = new Set([
   "/api/live",
+  DESK_PATH,
+  DESK_FEEDBACK_PATH,
+  DESK_DISMISS_PATH,
   "/api/sessions",
   "/api/preferences",
   "/api/boxes",
