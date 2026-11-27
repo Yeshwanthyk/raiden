@@ -7,6 +7,7 @@ import {
   PREVIEW_COOKIE,
   PREVIEW_LIFE,
   PREVIEW_PARAM,
+  exchange,
   labelOf,
   portOf,
   previewCookie,
@@ -62,6 +63,89 @@ const traded = async (session: string) => {
 const OFF = `{"error":"The sandbox is off; start the preview again."}`;
 
 describe("preview origin", () => {
+  it.each([
+    { present: true, spent: false, held: false },
+    { present: true, spent: false, held: true },
+    { present: true, spent: true, held: false },
+    { present: true, spent: true, held: true },
+    { present: false, spent: false, held: true },
+  ])(
+    "exchanges a link with present=$present spent=$spent held=$held",
+    async ({ present, spent, held }) => {
+      const now = 1_800_000_000_000;
+      const link = { nonce: "abcd", expires: now + LINK_LIFE };
+      const session = "pv-unit";
+      const target = 5173;
+      const url = new URL(`https://${await previewHost(ORIGIN, session, target)}/nested?a=1&a=2`);
+      const clean = url.href;
+      url.searchParams.append(PREVIEW_PARAM, "one");
+      url.searchParams.append(PREVIEW_PARAM, "two");
+      const spends: Array<[string, number]> = [];
+      const result = await exchange(
+        ORIGIN,
+        {
+          kind: "admitted",
+          session,
+          target,
+          held,
+          link: present ? Option.some(link) : Option.none(),
+        },
+        url,
+        now,
+        (nonce, expires) => {
+          spends.push([nonce, expires]);
+          return !spent;
+        },
+      );
+      expect(spends).toStrictEqual(present ? [[link.nonce, link.expires]] : []);
+      if (!(result instanceof Response)) {
+        expect({ spent, held }).toStrictEqual({ spent: true, held: false });
+        expect(result).toMatchObject({
+          status: 403,
+          message: "This preview link was already used; open the preview from raiden again.",
+        });
+        return;
+      }
+      expect(!spent || held).toBe(true);
+      expect(result.status).toBe(302);
+      expect(result.headers.get("Location")).toBe(clean);
+      expect(result.headers.get("Cache-Control")).toBe("no-store");
+      expect(result.headers.get("Referrer-Policy")).toBe("no-referrer");
+      expect(result.headers.get("Set-Cookie")).toBe(
+        present && !spent ? await previewCookie(ORIGIN, session, target, now) : null,
+      );
+    },
+  );
+
+  it.each([
+    "sessions/pv-parity/preview-link/5173",
+    "boxes/box_0123456789ab/preview-link/5173",
+    "boxes/box_0123456789ac/app-link",
+  ])("preserves the same redirect and replay policy at %s", async (route) => {
+    const mintResponse = await SELF.fetch(`${APP}/api/${route}`, { method: "POST" });
+    expect(mintResponse.status).toBe(200);
+    const decode = Schema.decodeUnknownSync(Schema.Struct({ url: Schema.String }));
+    const url = new URL(decode(await mintResponse.json()).url);
+    url.pathname = "/nested/path";
+    url.searchParams.append("page", "2");
+    const first = await SELF.fetch(url.href, { redirect: "manual" });
+    expect(first.status).toBe(302);
+    const cookie = pairOf(first.headers.get("Set-Cookie"));
+    expect(cookie).toMatch(/^__Host-raiden_preview=/u);
+    const location = `${url.origin}/nested/path?page=2`;
+    expect(first.headers.get("Location")).toBe(location);
+    expect(first.headers.get("Cache-Control")).toBe("no-store");
+    expect(first.headers.get("Referrer-Policy")).toBe("no-referrer");
+    expect(await visit(url.href)).toMatchObject({
+      status: 403,
+      cookie: null,
+      body: '{"error":"This preview link was already used; open the preview from raiden again."}',
+    });
+    expect(await visit(url.href, cookie)).toMatchObject({ status: 302, location, cookie: null });
+    url.searchParams.set(PREVIEW_PARAM, "invalid");
+    expect(await visit(url.href, cookie)).toMatchObject({ status: 302, location, cookie: null });
+  });
+
   it("allows ports 1024 to 65535 except the container's control port", () => {
     expect(
       ["80", "1023", "1024", "5173", "8080", "65535", "65536", "5173.5", ""].map((port) =>
