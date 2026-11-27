@@ -1029,7 +1029,14 @@ export const Chat = ({ session }: { session: string }) => {
 
   const prState = usePr(endpoint, moment);
 
-  const pr = prState.loaded.state === "loaded" ? prState.loaded.pr : undefined;
+  const { pr } = prState;
+
+  const prCrew = useMemo(
+    () => (isCaptain ? crewOf(sessions.rows, session) : NO_CREW),
+    [isCaptain, sessions.rows, session],
+  );
+
+  const hasPulls = prState.count > 0 || prCrew.length > 0 || prState.loaded.state === "failed";
 
   const media = useMemo(
     () =>
@@ -1464,7 +1471,7 @@ export const Chat = ({ session }: { session: string }) => {
                   <span>Boxes</span>
                 </button>
               )}
-              {prState.loaded.state === "none" ? null : (
+              {!hasPulls ? null : (
                 <button
                   type="button"
                   role="tab"
@@ -1473,7 +1480,13 @@ export const Chat = ({ session }: { session: string }) => {
                   onClick={() => setPanel("pr")}
                 >
                   <Icon name="branch" size={12} />
-                  <span>{pr === undefined ? "PR" : `PR #${pr.number}`}</span>
+                  <span>
+                    {prCrew.length > 0 || prState.count > 1
+                      ? "Pull requests"
+                      : pr === undefined
+                        ? "PR"
+                        : `PR #${pr.number}`}
+                  </span>
                   {pr === undefined ? null : <ChecksDot rollup={pr.checksRollup} />}
                 </button>
               )}
@@ -1521,7 +1534,7 @@ export const Chat = ({ session }: { session: string }) => {
                   media={media}
                   now={now}
                   onRefresh={prState.refresh}
-                  onAnswer={prState.accept}
+                  crew={prCrew}
                   onSend={sendFeedback}
                 />
               ) : null}
@@ -1551,6 +1564,7 @@ export const Chat = ({ session }: { session: string }) => {
         previewNotes={previewNotes.length}
         serving={serving}
         pr={pr}
+        hasPulls={hasPulls}
         shipping={row !== undefined && Ui.guards.shipping(row.ui)}
         actions={{
           settle:

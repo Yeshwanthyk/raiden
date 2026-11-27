@@ -203,6 +203,7 @@ export const Rail = ({
   previewNotes = 0,
   serving,
   pr,
+  hasPulls,
   shipping,
   actions,
   connection,
@@ -219,6 +220,7 @@ export const Rail = ({
   previewNotes?: number | undefined;
   serving: boolean;
   pr: PrStatus | undefined;
+  hasPulls: boolean;
   shipping: boolean;
   actions: RailActions;
   connection: Connection;
@@ -286,9 +288,9 @@ export const Rail = ({
           type="button"
           className="rail-button pressable"
           aria-label="PR"
-          title={pr === undefined ? "No pull request yet" : `Pull request #${pr.number}`}
+          title={hasPulls ? "Pull requests" : "No pull request yet"}
           aria-pressed={panel === "pr"}
-          disabled={pr === undefined}
+          disabled={!hasPulls}
           onClick={() => onPanel("pr")}
         >
           {shipping ? <Spinner size={16} /> : <Icon name="branch" size={18} />}

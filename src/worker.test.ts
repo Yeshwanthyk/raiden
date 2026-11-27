@@ -118,6 +118,11 @@ describe("Access", () => {
       { method: "POST", path: "/api/sessions/a/ship", headers: { "Sec-Fetch-Site": "same-site" } },
       {
         method: "GET",
+        path: "/api/sessions/a/pr?all=1",
+        headers: { "Sec-Fetch-Site": "same-site" },
+      },
+      {
+        method: "GET",
         path: "/api/sessions/a/changes",
         headers: { "Sec-Fetch-Site": "same-site" },
       },

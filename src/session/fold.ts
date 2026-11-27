@@ -42,20 +42,29 @@ const quiet = (ready: Ready) =>
 
 const pulling = (ready: Ready) => Lock.guards.commit(ready.lock) || Ship.guards.pushing(ready.ship);
 
-const linked = (ready: Ready, pr: NonNullable<Ready["pr"]>) =>
-  ready.pr?.number === pr.number && (ready.pr.merged === true || pr.merged !== true);
+const linkInto = (prs: Ready["prs"], pr: (typeof prs)[number]) => {
+  const existing = prs.find(({ number }) => number === pr.number);
+
+  if (existing === undefined) {
+    return [...prs, pr];
+  }
+
+  return pr.merged === true && existing.merged !== true
+    ? prs.map((entry) => (entry === existing ? pr : entry))
+    : prs;
+};
 
 const working = (ready: Ready, observed: Observed) =>
   observed.busy || ready.prompt !== undefined || ready.turns.length > 0;
 
-const opened = (bound: Bound, base: string, pr: Ready["pr"], prompt?: Ready["prompt"]) =>
+const opened = (bound: Bound, base: string, prs: Ready["prs"], prompt?: Ready["prompt"]) =>
   Phase.cases.ready.make({
     repo: bound.repo,
     branch: bound.branch,
     defaultBranch: bound.defaultBranch,
     base,
     turns: [],
-    pr,
+    prs,
     prompt,
     lock: free,
     ship: idle,
@@ -98,7 +107,7 @@ export const fold: (state: State, event: Event) => State = (state, event) => {
             opened(
               { ...phase, defaultBranch: cloned.defaultBranch },
               cloned.head,
-              undefined,
+              [],
               phase.prompt,
             ),
           )
@@ -193,11 +202,13 @@ export const fold: (state: State, event: Event) => State = (state, event) => {
           : undefined,
       ),
     ship_opened: (shipped) =>
-      inReady(state, (ready) =>
-        pulling(ready) || linked(ready, shipped.pr)
+      inReady(state, (ready) => {
+        const prs = linkInto(ready.prs, shipped.pr);
+
+        return pulling(ready) || prs === ready.prs
           ? undefined
-          : { ...ready, pr: shipped.pr, base: shipped.pr.head },
-      ),
+          : { ...ready, prs, base: shipped.pr.head };
+      }),
     ship_failed: (failed) =>
       inReady(state, (ready) => {
         const ship = Ship.cases.failed.make({ ship: failed.key, reason: failed.reason });
@@ -213,10 +224,13 @@ export const fold: (state: State, event: Event) => State = (state, event) => {
     pr_linked: ({ key, pr }) =>
       inReady(
         state,
-        (ready) =>
-          pulling(ready) || linked(ready, pr) || state.keys.includes(key)
+        (ready) => {
+          const prs = linkInto(ready.prs, pr);
+
+          return pulling(ready) || prs === ready.prs || state.keys.includes(key)
             ? undefined
-            : { ...ready, pr },
+            : { ...ready, prs };
+        },
         key,
       ),
     pulled: (pulled) =>
@@ -231,7 +245,7 @@ export const fold: (state: State, event: Event) => State = (state, event) => {
               branch: ready.branch,
               defaultBranch: ready.defaultBranch,
               base: pulled.head,
-              pr: ready.pr,
+              prs: ready.prs,
               pull: pulled.key,
               machine: ready.ship.machine,
             })
@@ -239,7 +253,7 @@ export const fold: (state: State, event: Event) => State = (state, event) => {
       ),
     reclaimed: (reclaimed) =>
       Phase.guards.pulled(phase) && phase.importing === undefined
-        ? to(state, opened(phase, phase.base, phase.pr), reclaimed.key)
+        ? to(state, opened(phase, phase.base, phase.prs), reclaimed.key)
         : state,
     push_started: (started) =>
       Phase.guards.pulled(phase) && phase.pull === started.pull && phase.importing === undefined
@@ -247,7 +261,7 @@ export const fold: (state: State, event: Event) => State = (state, event) => {
         : state,
     pushed: (pushed) =>
       Phase.guards.pulled(phase) && phase.importing?.key === pushed.key
-        ? to(state, opened(phase, pushed.head, phase.pr))
+        ? to(state, opened(phase, pushed.head, phase.prs))
         : state,
     fork_started: (started) =>
       inReady(state, (ready) =>
@@ -262,9 +276,7 @@ export const fold: (state: State, event: Event) => State = (state, event) => {
           : undefined,
       ),
     forked: (forked) =>
-      Phase.guards.new(phase)
-        ? to(state, opened(forked, forked.base, undefined), forked.key)
-        : state,
+      Phase.guards.new(phase) ? to(state, opened(forked, forked.base, []), forked.key) : state,
     woke: (woke) =>
       Phase.guards.cloning(phase)
         ? to(
@@ -426,7 +438,7 @@ export const decide: (state: State, observed: Observed, command: Command) => Dec
         return refuse("locked");
       }
 
-      return linked(phase, link.pr)
+      return linkInto(phase.prs, link.pr) === phase.prs
         ? duplicate
         : append(Event.cases.pr_linked.make({ key: link.key, pr: link.pr }));
     },
@@ -439,7 +451,7 @@ export const decide: (state: State, observed: Observed, command: Command) => Dec
         return refuse("locked");
       }
 
-      return phase.pr === undefined ? refuse("no_pr") : go;
+      return phase.prs.length === 0 ? refuse("no_pr") : go;
     },
     pull: (pull) => {
       if (seen(pull.key)) {
@@ -551,8 +563,10 @@ const readyView = (ready: Ready, asking: State["asking"], observed: Observed) =>
     return Ui.cases.waiting.make({ ...asking.asked, call: asking.call });
   }
 
-  if (ready.pr !== undefined) {
-    const { number, merged } = ready.pr;
+  const pr = ready.prs.at(-1);
+
+  if (pr !== undefined) {
+    const { number, merged } = pr;
 
     return Ui.cases.pr_open.make(merged === true ? { number, merged } : { number });
   }
