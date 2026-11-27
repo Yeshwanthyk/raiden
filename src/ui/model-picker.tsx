@@ -209,7 +209,7 @@ export const ModelMenu = ({
               ...event.currentTarget.querySelectorAll<HTMLElement>("button:enabled, a[href]"),
             ];
 
-            const index = event.target instanceof HTMLElement ? items.indexOf(event.target) : -1;
+            const index = items.findIndex((item) => item.matches(":focus"));
 
             const next = new Map([
               ["Home", 0],

@@ -5119,19 +5119,28 @@ button.diff-line:active:not(:disabled) {
 }
 
 .skills-form {
+  align-items: end;
   width: 100%;
   min-width: 0;
 }
 
-.skills-form input {
+.settings-field {
+  display: grid;
+  gap: 4px;
   flex: 1 1 0;
-  width: auto;
+  min-inline-size: 0;
+  font-size: 0.8125rem;
+  font-weight: 500;
+}
+
+.skills-form .settings-field input {
+  width: 100%;
   min-width: 0;
   font-family: var(--font-mono);
   font-size: 12px;
 }
 
-.skills-form .skills-repo {
+.skills-form .settings-field:has(.skills-repo) {
   flex-grow: 2.6;
 }
 
@@ -5869,8 +5878,16 @@ button.diff-line:active:not(:disabled) {
     flex-wrap: wrap;
   }
 
-  .skills-form .skills-repo {
-    flex: 1 1 100%;
+  .skills-form .settings-field {
+    flex: 1 1 7rem;
+  }
+
+  .skills-form .settings-field:has(.skills-repo) {
+    flex-basis: 100%;
+  }
+
+  .settings .settings-field input {
+    font-size: 16px;
   }
 
   .skills-list li {
