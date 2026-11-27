@@ -372,7 +372,7 @@ const DeskBoard = ({
       <section className="desk-section" aria-label="Briefs">
         <div className="desk-section-head">
           <h2>Briefs</h2>
-          <span className="desk-hint">nothing waits on these</span>
+          <span className="desk-hint">No action needed</span>
         </div>
         {briefs.length === 0 ? (
           <p className="desk-empty">No briefs yet. Captains and Threads post them as work moves.</p>
@@ -887,29 +887,30 @@ const BriefRow = ({
 
   return (
     <article className="desk-brief" data-tone={brief.tone} data-fresh={fresh || undefined}>
-      <span className="desk-brief-dot" aria-hidden="true" />
       <div className="desk-brief-main">
         <div className="desk-brief-head">
-          <button
-            type="button"
-            className="desk-brief-title pressable"
-            onClick={() => setOpen((was) => !was)}
-            aria-expanded={open}
+          <span className="desk-brief-tone">
+            {fresh ? <span className="sr-only">New: </span> : null}
+            {brief.tone}
+          </span>
+          <Link
+            to="/s/$sessionId"
+            params={{ sessionId: brief.session }}
+            className="desk-brief-from"
           >
-            {brief.title}
-          </button>
+            {nameOf(rows, brief.session)}
+          </Link>
           {brief.visual === null ? null : (
             <span className="desk-chart-chip" title="Has a chart">
               <Icon name="chart" size={11} />
             </span>
           )}
-          <span className="desk-tone">{brief.tone}</span>
           <span className="desk-spacer" />
           <span className="desk-ago">{ago(brief.at, now)}</span>
           <button
             type="button"
             className="icon-button pressable"
-            aria-label="Dismiss"
+            aria-label={`Dismiss ${brief.title}`}
             title="Dismiss"
             onClick={() => {
               setGone(true);
@@ -919,11 +920,18 @@ const BriefRow = ({
             <Icon name="x" size={13} />
           </button>
         </div>
-        <Link to="/s/$sessionId" params={{ sessionId: brief.session }} className="desk-brief-from">
-          {nameOf(rows, brief.session)}
-          <Icon name="arrowRight" size={11} />
-        </Link>
-        <div className="desk-brief-body" data-open={open || undefined}>
+        <h3 className="desk-brief-heading">
+          <button
+            type="button"
+            className="desk-brief-title pressable"
+            onClick={() => setOpen((was) => !was)}
+            aria-expanded={open}
+          >
+            <span>{brief.title}</span>
+            <Icon name={open ? "chevronUp" : "chevronDown"} size={14} />
+          </button>
+        </h3>
+        <div inert={!open} className="desk-brief-body" data-open={open || undefined}>
           <Markdown text={brief.body} />
         </div>
         {open && brief.visual !== null ? (
