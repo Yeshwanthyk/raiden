@@ -1,3 +1,4 @@
+import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { DEFAULT_SOURCE, INSTRUCTIONS_BYTES } from "../protocol/skills.ts";
 import type { SkillsStatus } from "../protocol/skills.ts";
@@ -12,6 +13,8 @@ import {
   instructionsState,
   mcpDetail,
   mcpReady,
+  McpAdd,
+  Skills,
   skillsState,
   startingModel,
 } from "./settings.tsx";
@@ -162,5 +165,25 @@ describe("MCP servers section", () => {
     expect(mcpReady("docs", "http://docs.example/mcp")).toBe(false);
     expect(mcpReady("docs", "https://user:pass@docs.example/mcp")).toBe(false);
     expect(mcpReady("", "https://docs.example/mcp")).toBe(false);
+  });
+});
+
+describe("settings connection forms", () => {
+  it("keeps the source fields labeled after a sync fills them", () => {
+    const html = renderToStaticMarkup(<Skills status={EMPTY} sync={async () => {}} />);
+
+    for (const label of ["Skills repo", "Branch", "Folder"]) {
+      expect(html).toContain(`>${label}<input`);
+    }
+  });
+
+  it("labels each MCP field and identifies the optional secret", () => {
+    const html = renderToStaticMarkup(<McpAdd run={async () => {}} />);
+
+    for (const label of ["Server name", "Server URL", "Token (optional)"]) {
+      expect(html).toContain(`>${label}<input`);
+    }
+
+    expect(html).toContain('type="password"');
   });
 });

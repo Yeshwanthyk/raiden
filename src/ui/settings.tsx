@@ -211,7 +211,9 @@ const Row = ({
   detail,
   provider,
   children,
+  detailId,
 }: {
+  detailId?: string;
   title: string;
   detail: string;
   provider?: string;
@@ -220,7 +222,11 @@ const Row = ({
   <div className="settings-row" data-provider={provider}>
     <div className="settings-text">
       <span className="settings-title">{title}</span>
-      {detail && <span className="quiet">{detail}</span>}
+      {detail && (
+        <span id={detailId} className="quiet">
+          {detail}
+        </span>
+      )}
     </div>
     <div className="settings-control">{children}</div>
   </div>
@@ -417,11 +423,18 @@ const KeyRow = ({
   };
 
   return (
-    <Row title={name} provider={vendor} detail={refused ?? (active ? prompt.saved : prompt.ask)}>
+    <Row
+      title={name}
+      provider={vendor}
+      detailId={`${vendor}-detail`}
+      detail={refused ?? (active ? prompt.saved : prompt.ask)}
+    >
       {active ? (
         <button
           type="button"
           className="state-button pressable"
+          data-tone="danger"
+          aria-label={`Remove ${name} ${prompt.credential}`}
           onClick={() => void run(dropKey(origin(), vendor))}
         >
           Remove
@@ -438,6 +451,8 @@ const KeyRow = ({
           <input
             type="password"
             aria-label={`${name} ${prompt.credential}`}
+            aria-invalid={refused !== undefined}
+            aria-describedby={`${vendor}-detail`}
             placeholder={prompt.credential}
             autoComplete="off"
             value={key}
@@ -545,7 +560,7 @@ const SkillList = ({ status }: { status: SkillsStatus }) =>
     </details>
   );
 
-const Skills = ({
+export const Skills = ({
   status,
   sync,
 }: {
@@ -566,7 +581,7 @@ const Skills = ({
     <section className="settings-section" aria-label="Skills" data-state={state}>
       <h2 className="settings-heading">Skills</h2>
       {status.error === null ? null : (
-        <div className="notice" data-tone="error" data-skills-error>
+        <div className="notice" data-tone="error" data-skills-error role="alert">
           <Icon name="alert" size={14} />
           <span>
             {status.error.message}{" "}
@@ -592,31 +607,40 @@ const Skills = ({
               }).finally(() => setRunning(false));
             }}
           >
-            <input
-              className="skills-repo"
-              aria-label="Skills repo"
-              placeholder="owner/repo"
-              spellCheck={false}
-              autoCapitalize="off"
-              value={source.repo}
-              onChange={(event) => setSource({ ...source, repo: event.target.value })}
-            />
-            <input
-              aria-label="Branch"
-              placeholder="main"
-              spellCheck={false}
-              autoCapitalize="off"
-              value={source.branch}
-              onChange={(event) => setSource({ ...source, branch: event.target.value })}
-            />
-            <input
-              aria-label="Folder"
-              placeholder="skills/"
-              spellCheck={false}
-              autoCapitalize="off"
-              value={source.folder}
-              onChange={(event) => setSource({ ...source, folder: event.target.value })}
-            />
+            <label className="settings-field">
+              Skills repo
+              <input
+                className="skills-repo"
+                name="skills-repo"
+                placeholder="owner/repo"
+                spellCheck={false}
+                autoCapitalize="off"
+                value={source.repo}
+                onChange={(event) => setSource({ ...source, repo: event.target.value })}
+              />
+            </label>
+            <label className="settings-field">
+              Branch
+              <input
+                name="branch"
+                placeholder="main"
+                spellCheck={false}
+                autoCapitalize="off"
+                value={source.branch}
+                onChange={(event) => setSource({ ...source, branch: event.target.value })}
+              />
+            </label>
+            <label className="settings-field">
+              Folder
+              <input
+                name="folder"
+                placeholder="skills/"
+                spellCheck={false}
+                autoCapitalize="off"
+                value={source.folder}
+                onChange={(event) => setSource({ ...source, folder: event.target.value })}
+              />
+            </label>
             <button
               type="submit"
               className="state-button pressable"
@@ -691,6 +715,12 @@ const Instructions = ({
       >
         <textarea
           aria-label="Global AGENTS.md"
+          aria-invalid={state === "over"}
+          aria-describedby={
+            bytes >= INSTRUCTIONS_BYTES * 0.8
+              ? "instructions-hint instructions-count"
+              : "instructions-hint"
+          }
           rows={14}
           spellCheck={false}
           placeholder="# AGENTS.md"
@@ -698,14 +728,16 @@ const Instructions = ({
           onChange={(event) => setText(event.target.value)}
         />
         <div className="instructions-foot">
-          <span className="quiet instructions-hint">
+          <span id="instructions-hint" className="quiet instructions-hint">
             Goes into every chat&apos;s system prompt, before the repo&apos;s own AGENTS.md.
           </span>
           {bytes >= INSTRUCTIONS_BYTES * 0.8 ? (
             <span
+              id="instructions-count"
               className="quiet instructions-count"
               data-over={bytes > INSTRUCTIONS_BYTES ? true : undefined}
             >
+              {bytes > INSTRUCTIONS_BYTES ? "Too long. Shorten to save. " : ""}
               {kib(bytes)} / {INSTRUCTIONS_BYTES / 1024} KiB
             </span>
           ) : null}
@@ -1003,8 +1035,10 @@ const Runners = () => {
         )}
         {runners === undefined ? (
           <div className="settings-row">
-            <span className="quiet">Loading…</span>
+            <span className="quiet">{error === undefined ? "Loading…" : "Not loaded."}</span>
           </div>
+        ) : runners.length === 0 ? (
+          <div className="settings-row quiet">No runners paired yet.</div>
         ) : (
           runners.map((runner) => (
             <RunnerRow key={runner.name} runner={runner} now={now} revoke={revoke} />
@@ -1103,6 +1137,7 @@ const McpRow = ({
           type="button"
           className="state-button pressable"
           disabled={busy}
+          aria-label={`Refresh ${server.name}`}
           onClick={() => act(async () => syncMcpServer(origin(), server.name))}
         >
           {busy ? <Spinner size={12} /> : null}
@@ -1112,6 +1147,8 @@ const McpRow = ({
           type="button"
           className="state-button pressable"
           disabled={busy}
+          aria-label={`Remove ${server.name}`}
+          data-tone="danger"
           onClick={() => act(async () => removeMcpServer(origin(), server.name))}
         >
           Remove
@@ -1121,7 +1158,7 @@ const McpRow = ({
   );
 };
 
-const McpAdd = ({ run }: { run: (request: Promise<McpServers>) => Promise<void> }) => {
+export const McpAdd = ({ run }: { run: (request: Promise<McpServers>) => Promise<void> }) => {
   const [name, setName] = useState("");
 
   const [url, setUrl] = useState("");
@@ -1160,31 +1197,41 @@ const McpAdd = ({ run }: { run: (request: Promise<McpServers>) => Promise<void> 
             .finally(() => setAdding(false));
         }}
       >
-        <input
-          aria-label="MCP server name"
-          placeholder="name"
-          spellCheck={false}
-          autoCapitalize="off"
-          value={name}
-          onChange={(event) => setName(event.target.value)}
-        />
-        <input
-          className="skills-repo"
-          aria-label="MCP server URL"
-          placeholder="https://example.com/mcp"
-          spellCheck={false}
-          autoCapitalize="off"
-          value={url}
-          onChange={(event) => setUrl(event.target.value)}
-        />
-        <input
-          type="password"
-          aria-label="MCP server token"
-          placeholder="Token (optional)"
-          autoComplete="off"
-          value={token}
-          onChange={(event) => setToken(event.target.value)}
-        />
+        <label className="settings-field">
+          Server name
+          <input
+            name="mcp-server-name"
+            placeholder="name"
+            spellCheck={false}
+            autoCapitalize="off"
+            value={name}
+            onChange={(event) => setName(event.target.value)}
+          />
+        </label>
+        <label className="settings-field">
+          Server URL
+          <input
+            className="skills-repo"
+            name="mcp-server-url"
+            type="url"
+            placeholder="https://example.com/mcp"
+            spellCheck={false}
+            autoCapitalize="off"
+            value={url}
+            onChange={(event) => setUrl(event.target.value)}
+          />
+        </label>
+        <label className="settings-field">
+          Token (optional)
+          <input
+            type="password"
+            name="mcp-server-token"
+            placeholder="Token (optional)"
+            autoComplete="off"
+            value={token}
+            onChange={(event) => setToken(event.target.value)}
+          />
+        </label>
         <button
           type="submit"
           className="state-button pressable"
@@ -1206,7 +1253,7 @@ const Mcp = () => {
     <section className="settings-section" aria-label="MCP servers">
       <h2 className="settings-heading">MCP servers</h2>
       {error === undefined ? null : (
-        <div className="notice" data-tone="error" data-mcp-refused>
+        <div className="notice" data-tone="error" data-mcp-refused role="alert">
           <Icon name="alert" size={14} />
           <span>{error}</span>
         </div>
@@ -1214,8 +1261,10 @@ const Mcp = () => {
       <div className="settings-card">
         {status === undefined ? (
           <div className="settings-row">
-            <span className="quiet">Loading…</span>
+            <span className="quiet">{error === undefined ? "Loading…" : "Not loaded."}</span>
           </div>
+        ) : status.servers.length === 0 ? (
+          <div className="settings-row quiet">No MCP servers connected.</div>
         ) : (
           status.servers.map((server) => <McpRow key={server.name} server={server} run={run} />)
         )}
@@ -1271,7 +1320,7 @@ export const Settings = () => {
               <Row title="Workers AI" provider="cloudflare" detail="Always on. No key needed." />
               {status === undefined ? (
                 <div className="settings-row">
-                  <span className="quiet">Loading…</span>
+                  <span className="quiet">{error === undefined ? "Loading…" : "Not loaded."}</span>
                 </div>
               ) : (
                 <>
