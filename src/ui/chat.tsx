@@ -1156,9 +1156,6 @@ export const Chat = ({ session }: { session: string }) => {
                 </button>
               ) : null}
             </div>
-            <Reveal open={row !== undefined && stated(row.ui)}>
-              {row === undefined ? null : <State row={row} act={act} />}
-            </Reveal>
             <Reveal open={trouble !== undefined}>
               <div className="composer-note" data-tone="error" role="alert">
                 <Icon name="alert" size={13} />
@@ -1174,81 +1171,86 @@ export const Chat = ({ session }: { session: string }) => {
                 onError={setNote}
               />
             </Reveal>
-            <form
-              className="composer"
-              data-open="true"
-              onDragOver={(event) => {
-                if (event.dataTransfer.types.includes("Files")) {
-                  event.preventDefault();
-                }
-              }}
-              onDrop={(event) => {
-                const dropped = Array.from(event.dataTransfer.files);
+            <div className="composer-tray">
+              <Reveal open={row !== undefined && stated(row.ui)}>
+                {row === undefined ? null : <State row={row} act={act} />}
+              </Reveal>
+              <form
+                className="composer"
+                data-open="true"
+                onDragOver={(event) => {
+                  if (event.dataTransfer.types.includes("Files")) {
+                    event.preventDefault();
+                  }
+                }}
+                onDrop={(event) => {
+                  const dropped = Array.from(event.dataTransfer.files);
 
-                if (dropped.length > 0) {
+                  if (dropped.length > 0) {
+                    event.preventDefault();
+                    attach(dropped.map((file) => ({ blob: file, name: file.name })));
+                  }
+                }}
+                onSubmit={(event) => {
                   event.preventDefault();
-                  attach(dropped.map((file) => ({ blob: file, name: file.name })));
-                }
-              }}
-              onSubmit={(event) => {
-                event.preventDefault();
-                void send();
-              }}
-            >
-              <Strip held={attachments.held} onRemove={attachments.remove} />
-              <textarea
-                ref={composer}
-                aria-label="Message"
-                placeholder={
-                  Option.exists(model, (value) => value.lines.length > 0)
-                    ? "Reply"
-                    : "Ask anything…"
-                }
-                rows={1}
-                value={draft}
-                onChange={(event) => setDraft(event.target.value)}
-                onKeyDown={onKeyDown}
-                onPaste={onPaste}
-              />
-              <div className="composer-bar">
-                <label
-                  className="composer-tool icon-button pressable"
-                  aria-label="Attach"
-                  title="Attach image or video"
-                >
-                  <Icon name="plus" size={16} />
-                  <input
-                    type="file"
-                    accept="image/*,video/*"
-                    multiple
-                    hidden
-                    onChange={(event) => {
-                      attach(
-                        Array.from(event.target.files ?? [], (file) => ({
-                          blob: file,
-                          name: file.name,
-                        })),
-                      );
-                      event.target.value = "";
-                    }}
-                  />
-                </label>
-                <div className="composer-spacer" />
-                <ModelPicker endpoint={endpoint} view={view} onError={setNote} />
-                {stoppable ? (
-                  <StopButton busy={stopping} onStop={() => void stop()} />
-                ) : (
-                  <button
-                    className="send-button pressable"
-                    type="submit"
-                    disabled={!sendable}
-                    aria-label="Send"
+                  void send();
+                }}
+              >
+                <Strip held={attachments.held} onRemove={attachments.remove} />
+                <textarea
+                  ref={composer}
+                  aria-label="Message"
+                  placeholder={
+                    Option.exists(model, (value) => value.lines.length > 0)
+                      ? "Reply"
+                      : "Ask anything…"
+                  }
+                  rows={1}
+                  value={draft}
+                  onChange={(event) => setDraft(event.target.value)}
+                  onKeyDown={onKeyDown}
+                  onPaste={onPaste}
+                />
+                <div className="composer-bar">
+                  <label
+                    className="composer-tool icon-button pressable"
+                    aria-label="Attach"
+                    title="Attach image or video"
                   >
-                    <Icon name="arrowUp" size={16} />
-                  </button>
-                )}
-              </div>
-            </form>
+                    <Icon name="paperclip" size={18} />
+                    <input
+                      type="file"
+                      accept="image/*,video/*"
+                      multiple
+                      hidden
+                      onChange={(event) => {
+                        attach(
+                          Array.from(event.target.files ?? [], (file) => ({
+                            blob: file,
+                            name: file.name,
+                          })),
+                        );
+                        event.target.value = "";
+                      }}
+                    />
+                  </label>
+                  <div className="composer-spacer" />
+                  <ModelPicker endpoint={endpoint} view={view} onError={setNote} />
+                  {stoppable ? (
+                    <StopButton busy={stopping} onStop={() => void stop()} />
+                  ) : (
+                    <button
+                      className="send-button pressable"
+                      type="submit"
+                      disabled={!sendable}
+                      aria-label="Send"
+                    >
+                      <Icon name="arrowUp" size={16} />
+                    </button>
+                  )}
+                </div>
+              </form>
+            </div>
           </div>
         </div>
         {panel === undefined ? null : (
