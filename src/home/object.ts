@@ -22,7 +22,7 @@ import { keep } from "../session/fold.ts";
 import { Ui } from "../session/state.ts";
 import { notInCrew, unfinished } from "../session/subagents.ts";
 import type { Published } from "../session/state.ts";
-import { answer, BadBody, Conflict, NoKey, Unforkable } from "./contract.ts";
+import { answer, BadBody, Busy, Conflict, NoKey, Unforkable } from "./contract.ts";
 import { testCall } from "../providers/catalog.ts";
 import { bridgesOf } from "../providers/bridges.ts";
 import {
@@ -990,11 +990,7 @@ export class Home extends DurableObject<Env> {
       return { ok: true, detail: `Unsettled ${memberId}.` };
     }
 
-    const open = [member, ...this.crew(memberId)].flatMap((row) => {
-      const reason = unfinished(row);
-
-      return reason === undefined ? [] : [`${row.id} ${reason}`];
-    });
+    const open = this.#open(member).map(({ row, reason }) => `${row.id} ${reason}`);
 
     if (open.length > 0) {
       return { ok: false, detail: `Not settled: ${open.join("; ")}.` };
@@ -1491,11 +1487,36 @@ export class Home extends DurableObject<Env> {
     return written > 0;
   }
 
+  #open(member: Row) {
+    return [member, ...this.crew(member.id)].flatMap((row) => {
+      const reason = unfinished(row);
+
+      return reason === undefined ? [] : [{ row, reason }];
+    });
+  }
+
   #settle(id: string, settled: boolean) {
     const stored = this.#row(id);
 
     if (stored === undefined) {
       return Response.json({ error: "Session not found." }, { status: 404 });
+    }
+
+    const open = settled ? this.#open(stored) : [];
+
+    if (open.length > 0) {
+      return answer(
+        new Busy({
+          id,
+          open: open
+            .map(({ row }) =>
+              Ui.guards.waiting(row.ui)
+                ? `${row.title ?? row.id} is waiting for your answer`
+                : `${row.title ?? row.id} is still working`,
+            )
+            .join("; "),
+        }),
+      );
     }
 
     return Response.json(this.#putAway(stored, settled));

@@ -150,13 +150,11 @@ type Call = {
   readonly body: ArrayBuffer;
 };
 
-const passed = async ({ url, method, headers, body }: Call) =>
-  fetch(url, {
-    method,
-    headers: Array.from(headers, ([name, value]) => [name, value] as const),
-    body: body.byteLength === 0 ? null : body,
-    redirect: "manual",
-  });
+const unscripted = ({ url, method }: Call) =>
+  Response.json(
+    { error: `No real network in tests: ${method} ${url} has no scripted answer.` },
+    { status: 421 },
+  );
 
 export const scripted = async (call: Call) => {
   const url = new URL(call.url);
@@ -166,7 +164,7 @@ export const scripted = async (call: Call) => {
   }
 
   if (url.host !== MODEL_HOST) {
-    return mcpServer(url, call.method, call.body) ?? (await github(call)) ?? passed(call);
+    return mcpServer(url, call.method, call.body) ?? (await github(call)) ?? unscripted(call);
   }
 
   const asked = Option.getOrThrow(askedOf(new TextDecoder().decode(call.body)));

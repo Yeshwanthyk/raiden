@@ -3,6 +3,7 @@ import { Clock, Effect, FileSystem, Option, Queue, Ref, Schedule } from "effect"
 import { capture, child, failure, served } from "../cli/client.ts";
 import { say } from "../cli/common.ts";
 import {
+  answerAsk,
   changes,
   createSession,
   interrupt,
@@ -12,15 +13,17 @@ import {
   upload,
 } from "../src/protocol/client.ts";
 import type { Origin } from "../src/protocol/client.ts";
+import { Ui } from "../src/session/state.ts";
 import type { Row } from "../src/protocol/home.ts";
 import type { SessionEvent } from "../src/protocol/session.ts";
 import type { ModelChoice } from "../src/providers/contract.ts";
 import { answerTo } from "./answers.ts";
+import type { Answer } from "./answers.ts";
 import { nextMove } from "./owner.ts";
 import type { Move, Scene } from "./owner.ts";
-import { entriesOf, modelsOf, OPENS, see, timed, UNSEEN, usageOf } from "./recording.ts";
+import { entriesOf, keptOf, modelsOf, OPENS, see, timed, UNSEEN, usageOf } from "./recording.ts";
 import type { OwnerMessage, Recording, Seen, Session } from "./recording.ts";
-import { REPO, SCREENSHOT } from "./tasks.ts";
+import { REPO, SCREENSHOT, taskNamed } from "./tasks.ts";
 import type { Task } from "./tasks.ts";
 import { checkouts } from "./tree.ts";
 import { Signal, watchList, watchSession } from "./watch.ts";
@@ -123,6 +126,11 @@ const sceneOf = (held: Held, captain: string, still: boolean) => {
   return {
     quiet: still && !working,
     waiting: own?.states.at(-1)?.ui === "waiting",
+    asks: all.flatMap(({ row }) =>
+      Ui.guards.waiting(row.ui) && row.ui.call !== undefined
+        ? [{ id: row.id, call: row.ui.call }]
+        : [],
+    ),
     captain,
     said: lines.findLast((entry) => entry.role === "assistant")?.text ?? "",
     children: all.flatMap(({ row, seen }) =>
@@ -140,8 +148,12 @@ const act = Effect.fn("eval.act")(function* (origin: Origin, move: Move) {
 
   const key = randomUUID();
 
-  yield* move.step === "interrupt"
-    ? asked(async () => interrupt(endpoint))
+  if (move.step === "interrupt") {
+    return yield* asked(async () => interrupt(endpoint));
+  }
+
+  return yield* "call" in move
+    ? asked(async () => answerAsk(endpoint, { call: move.call, text: move.say }, key))
     : asked(async () => submit(endpoint, move.say, key));
 });
 
@@ -460,30 +472,124 @@ export const runTask = Effect.fn("eval.run")(function* (
 
   yield* keep;
 
-  const held = yield* Ref.get(state);
+  return yield* recorded(origin, yield* Ref.get(state), log, {
+    task,
+    side,
+    captain,
+    commit,
+    dir,
+    answer,
+    model: `${model.provider}/${model.model}`,
+    minutes: Math.round((stopped - began) / 6000) / 10,
+    ended,
+  });
+});
 
+type Run = {
+  readonly task: Task;
+  readonly side: Recording["side"];
+  readonly captain: string;
+  readonly commit: string;
+  readonly dir: string;
+  readonly answer: Answer;
+  readonly model: string | null;
+  readonly minutes: number;
+  readonly ended: Recording["ended"];
+};
+
+const recorded = Effect.fn("eval.recorded")(function* (
+  origin: Origin,
+  held: Held,
+  log: Log,
+  run: Run,
+) {
   const known = [...held.known.values()];
 
   const sessions = yield* Effect.forEach(known, (one) =>
-    sessionOf(origin, held, one, captain, log),
+    sessionOf(origin, held, one, run.captain, log),
   );
 
   const spent = known.map(({ seen }) => usageOf(seen));
 
   return {
-    task: task.id,
-    side,
-    captain,
-    commit,
-    model: `${model.provider}/${model.model}`,
+    task: run.task.id,
+    side: run.side,
+    captain: run.captain,
+    commit: run.commit,
+    model: run.model,
     owner: held.owner,
     sessions,
-    checkouts: yield* checkouts(dir, captain, answer, sessions),
+    checkouts: yield* checkouts(run.dir, run.captain, run.answer, sessions),
     usage: {
       tokens: spent.reduce((sum, { tokens }) => sum + tokens, 0),
       dollars: spent.reduce((sum, { dollars }) => sum + dollars, 0),
     },
-    minutes: Math.round((stopped - began) / 6000) / 10,
-    ended,
+    minutes: run.minutes,
+    ended: run.ended,
   } satisfies Recording;
+});
+
+export const rebuilt = Effect.fn("eval.rebuilt")(function* (
+  origin: Origin,
+  text: string,
+  side: Recording["side"],
+) {
+  const kept = keptOf(text);
+
+  if (Option.isNone(kept)) {
+    return yield* failure("eval_raw", "Not a raw recording", "Pass a work/eval/*.raw.json", 2);
+  }
+
+  const { captain, owner, known } = kept.value;
+
+  const task = taskNamed(captain.replace(/^eval-/u, "").replace(/-[0-9a-f]{6}$/u, ""));
+
+  const answer = task === undefined ? undefined : answerTo(task.id);
+
+  if (task === undefined || answer === undefined) {
+    return yield* failure("eval_raw", `No task for ${captain}`, "Check the file name", 2);
+  }
+
+  const { dir, commit } = yield* fixture();
+
+  const held = {
+    owner,
+    done: owner.length - 1,
+    known: new Map(
+      known.map(({ row, states, busy, failure: failed, aborted, entries }) => [
+        row.id,
+        {
+          row,
+          states,
+          seen: {
+            entries: new Map(entries.map((entry) => [entry.raw.id, entry] as const)),
+            busy,
+            failure: failed,
+            aborted,
+          },
+        },
+      ]),
+    ),
+  } satisfies Held;
+
+  const times = known.flatMap(({ states, entries }) => [
+    ...states.map(({ at }) => at),
+    ...entries.map(({ at }) => at),
+  ]);
+
+  const began = owner[0]?.at ?? 0;
+
+  const lead = held.known.get(captain);
+
+  return yield* recorded(origin, held, new Map(), {
+    task,
+    side,
+    captain,
+    commit,
+    dir,
+    answer,
+    model: lead === undefined ? null : (modelsOf(lead.seen)[0] ?? null),
+    minutes: Math.round((Math.max(began, ...times) - began) / 6000) / 10,
+    ended: "saved",
+  });
 });

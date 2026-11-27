@@ -5,7 +5,7 @@ import type { CliFailure } from "../cli/client.ts";
 import { connect, output, say } from "../cli/common.ts";
 import { parseModel } from "../cli/sessions.ts";
 import { Recording, recordingOf } from "./recording.ts";
-import { runTask } from "./run.ts";
+import { rebuilt, runTask } from "./run.ts";
 import { MEASURES, score, totals } from "./score.ts";
 import { taskNamed, tasks } from "./tasks.ts";
 
@@ -64,6 +64,16 @@ const flag = (args: ReadonlyArray<string>, name: string) => {
   return at === -1 ? undefined : args[at + 1];
 };
 
+const evalOrigin = Effect.gen(function* () {
+  const { url, origin } = yield* connect;
+
+  if (!new URL(url).hostname.startsWith("raiden-eval.")) {
+    return yield* usage("Runs go to raiden-eval only; set RAIDEN_CONFIG to its config");
+  }
+
+  return origin;
+});
+
 const run = Effect.fn("eval.main.run")(function* (args: ReadonlyArray<string>) {
   const task = taskNamed(args[0] ?? "");
 
@@ -81,19 +91,40 @@ const run = Effect.fn("eval.main.run")(function* (args: ReadonlyArray<string>) {
     return yield* usage(`This starts a paid Captain for ${task.id}. Add --go to start it`);
   }
 
-  const { url, origin } = yield* connect;
+  const origin = yield* evalOrigin;
 
   const dir = new URL("../work/eval/", import.meta.url).pathname;
-
-  if (!new URL(url).hostname.startsWith("raiden-dev.")) {
-    return yield* usage("Runs go to raiden-dev only");
-  }
 
   const fs = yield* FileSystem.FileSystem;
 
   const recording = yield* runTask(origin, task, side, model, dir).pipe(Effect.scoped);
 
   const file = `${dir}${recording.captain}.json`;
+
+  yield* fs.writeFileString(file, yield* textOf(recording));
+  yield* say(file);
+
+  return yield* scored(recording);
+});
+
+const rebuild = Effect.fn("eval.main.rebuild")(function* (args: ReadonlyArray<string>) {
+  const side = flag(args, "--side");
+
+  if (args[0] === undefined || (side !== "before" && side !== "after")) {
+    return yield* usage("A rebuild needs a raw file and a side");
+  }
+
+  const origin = yield* evalOrigin;
+
+  const fs = yield* FileSystem.FileSystem;
+
+  const text = yield* fs
+    .readFileString(args[0])
+    .pipe(Effect.mapError(() => usage(`Could not read ${args[0]}`)));
+
+  const recording = yield* rebuilt(origin, text, side).pipe(Effect.scoped);
+
+  const file = args[0].replace(/\.raw\.json$/u, ".json");
 
   yield* fs.writeFileString(file, yield* textOf(recording));
   yield* say(file);
@@ -113,7 +144,9 @@ const chosen =
       ? scoreFile(rest[0])
       : command === "run"
         ? run(rest)
-        : Effect.fail(usage("Unknown command"));
+        : command === "rebuild"
+          ? rebuild(rest)
+          : Effect.fail(usage("Unknown command"));
 
 const report = (error: CliFailure) =>
   say(`${error.message}\n  ${error.hint}`).pipe(

@@ -32,6 +32,11 @@ A personal coding-agent app on Cloudflare: one Session Durable Object per chat, 
 
 - `vendor/` is read-only. `work/` is scratch, never committed; spikes go in `work/spikes/`, and their result goes into `docs/decisions.md` before the spike is deleted.
 
+## Deployments
+
+- `raiden-dev` is the owner's working deployment, holding their real sessions. Evals, experiments and throwaway sessions run on `raiden-eval` (`raiden-eval.yeshyendamuri.dev`), with `RAIDEN_CONFIG=work/eval/config.json` so the owner's `~/.config/raiden/config.json` keeps pointing at dev. `eval/main.ts` refuses any other host.
+- A checkout without `work/eval/config.json` makes it with `RAIDEN_CONFIG=work/eval/config.json pnpm raiden init --name raiden-eval --zone yeshyendamuri.dev --account 9953c9d9989f69068510072b215beab9`, which needs a `CLOUDFLARE_API_TOKEN` with Containers Write.
+
 ## Checks
 
 ```sh

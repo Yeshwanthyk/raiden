@@ -378,6 +378,10 @@ export const github = async ({ url: from, method, body }: Call) => {
     return undefined;
   }
 
+  if (url.pathname === "/user/repos") {
+    return refused(401, "Bad credentials");
+  }
+
   return url.pathname === "/graphql"
     ? status(text)
     : name === ""
