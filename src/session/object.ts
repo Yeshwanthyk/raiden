@@ -2760,7 +2760,13 @@ export class Session extends DurableObject<Env> {
     } else if (job === "push" && Phase.guards.ready(phase) && Ship.guards.pushing(phase.ship)) {
       const { ship: key, head, words, was } = phase.ship;
 
-      const pushed = await push(this.#checkout, phase.repo, phase.branch, head);
+      const pushed = await push(
+        this.#checkout,
+        phase.repo,
+        phase.branch,
+        head,
+        phase.pr?.merged === true ? "replace" : "fast-forward",
+      );
 
       const pull = pushed.ok
         ? await this.ctx.exports.GithubProxy({ props: { session: id } }).openPull({

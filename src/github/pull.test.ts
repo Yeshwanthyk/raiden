@@ -537,7 +537,7 @@ describe("markReady", () => {
 });
 
 describe("mergePull", () => {
-  it("squash-merges at the confirmed head and answers the refreshed status", async () => {
+  it("merges with a merge commit at the confirmed head and answers the refreshed status", async () => {
     const { calls, target } = github((call, seen) =>
       isStatus(call)
         ? status({ ...PULL, merged: seen.length > 1 })
@@ -552,7 +552,7 @@ describe("mergePull", () => {
       "PUT /repos/acme/widget/pulls/7/merge",
       "POST /graphql",
     ]);
-    expect(decodeMerge(calls[1]?.body ?? "")).toStrictEqual({ merge_method: "squash", sha: HEAD });
+    expect(decodeMerge(calls[1]?.body ?? "")).toStrictEqual({ merge_method: "merge", sha: HEAD });
     safe(calls, result);
   });
 
