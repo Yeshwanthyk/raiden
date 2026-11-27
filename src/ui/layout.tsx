@@ -1,13 +1,11 @@
 import { Link, Outlet, useMatches, useParams } from "@tanstack/react-router";
 import { createContext, useCallback, useContext, useEffect, useState } from "react";
-import type { Row, Spend } from "../protocol/home.ts";
+import type { Row } from "../protocol/home.ts";
 import {
   captainSubtitle,
   captainsOf,
   childrenOf,
   crewOf,
-  crewSpend,
-  spentLabel,
   openCrewOf,
   displayName,
   groups,
@@ -267,30 +265,14 @@ const sidebarMark = (
 const useFlash = (mark: Mark) =>
   (useRevisions(mark === "failed") > 0 && mark === "failed") || undefined;
 
-const SpendLabel = ({ spend, scope }: { spend: Spend | null; scope: string }) =>
-  spend === null ? null : (
-    <span
-      className="session-spend tabular"
-      title={[
-        `$${spend.dollars.toFixed(4)}${scope}`,
-        `${spend.tokens.toLocaleString()} tokens`,
-        ...(spend.estimated ? ["Estimated from list prices"] : []),
-      ].join(" · ")}
-    >
-      {spentLabel(spend)}
-    </span>
-  );
-
 const SessionRow = ({
   row,
   crew,
-  spend,
   current,
   now,
   nested,
 }: {
   row: Row;
-  spend: Spend | null;
   crew: ReadonlyArray<Row>;
   current: string | undefined;
   now: number;
@@ -333,13 +315,10 @@ const SessionRow = ({
         {branched(row) ? <Icon name="fork" size={11} label="Fork" className="fork-icon" /> : null}
         {displayName(row)}
       </span>
-      <span className="session-meta">
-        <SpendLabel spend={spend} scope={crew.length > 0 ? " across thread + subagents" : ""} />
-        <span className="slot" data-tone={tone} data-pr={merged ? "merged" : known?.state}>
-          {pr ? <Icon name={merged ? "check" : "branch"} size={11} /> : null}
-          {slotOf(row, now)}
-          {known === undefined || merged ? null : <ChecksDot rollup={known.checksRollup} />}
-        </span>
+      <span className="slot" data-tone={tone} data-pr={merged ? "merged" : known?.state}>
+        {pr ? <Icon name={merged ? "check" : "branch"} size={11} /> : null}
+        {slotOf(row, now)}
+        {known === undefined || merged ? null : <ChecksDot rollup={known.checksRollup} />}
       </span>
     </Link>
   );
@@ -401,14 +380,12 @@ const CaptainSignal = ({
 const CaptainRow = ({
   row,
   crew,
-  spend,
   current,
   now,
   travels,
   onPick,
 }: {
   row: Row;
-  spend: Spend | null;
   crew: ReadonlyArray<Row>;
   current: string | undefined;
   now: number;
@@ -446,10 +423,7 @@ const CaptainRow = ({
         </span>
       </span>
       <span className="captain-side">
-        <span className="session-meta">
-          <SpendLabel spend={spend} scope=" across the crew" />
-          <span className="captain-age tabular">{ago(row.updated, now)}</span>
-        </span>
+        <span className="captain-age tabular">{ago(row.updated, now)}</span>
         <span className="captain-signals">
           <CaptainSignal
             asking={active.filter((each) => needsOwner(each, crew, current, now)).length}
@@ -491,14 +465,7 @@ const Children = ({
     <div className="session-children">
       {(open ? kids : kids.slice(0, SHOWN)).map((kid) => (
         <div key={kid.id} className="session-branch" data-tier={kid.kind}>
-          <SessionRow
-            row={kid}
-            crew={crewOf(rows, kid.id)}
-            spend={crewSpend(rows, kid.id)}
-            current={current}
-            now={now}
-            nested
-          />
+          <SessionRow row={kid} crew={crewOf(rows, kid.id)} current={current} now={now} nested />
           <Children rows={rows} parent={kid.id} current={current} now={now} />
         </div>
       ))}
@@ -519,7 +486,6 @@ const Children = ({
               <SessionRow
                 row={kid}
                 crew={crewOf(rows, kid.id)}
-                spend={crewSpend(rows, kid.id)}
                 current={current}
                 now={now}
                 nested
@@ -611,13 +577,7 @@ const Fold = ({
       <div className="fold-rows">
         {shown.map((row) => (
           <div key={row.id} className="session-branch">
-            <SessionRow
-              row={row}
-              crew={crewOf(rows, row.id)}
-              spend={crewSpend(rows, row.id)}
-              current={current}
-              now={now}
-            />
+            <SessionRow row={row} crew={crewOf(rows, row.id)} current={current} now={now} />
             <Children rows={rows} parent={row.id} current={current} now={now} />
           </div>
         ))}
@@ -897,7 +857,6 @@ export const Sidebar = ({
                   <CaptainRow
                     row={captain}
                     crew={crewOf(sessions.rows, captain.id)}
-                    spend={crewSpend(sessions.rows, captain.id)}
                     current={current}
                     now={now}
                     travels={captain.id === traveler}
@@ -945,7 +904,6 @@ export const Sidebar = ({
                   <SessionRow
                     row={row}
                     crew={crewOf(sessions.rows, row.id)}
-                    spend={crewSpend(sessions.rows, row.id)}
                     current={current}
                     now={now}
                   />

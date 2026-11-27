@@ -7,7 +7,7 @@ import { forkSession, interrupt, rerun, retryClone, settle, submit } from "../pr
 import type { Line, Transcript } from "../protocol/conversation.ts";
 import { transcript } from "../protocol/conversation.ts";
 import type { Row } from "../protocol/home.ts";
-import { displayName, threadsOf } from "../protocol/list.ts";
+import { crewOf, crewSpend, displayName, threadsOf } from "../protocol/list.ts";
 import type { Rows } from "../protocol/list.ts";
 import { SETUP } from "../protocol/session.ts";
 import type { HandedBack } from "../protocol/session.ts";
@@ -723,6 +723,14 @@ export const Chat = ({ session }: { session: string }) => {
 
   const isCaptain = row?.kind === "captain";
 
+  const totalSpend = useMemo(() => crewSpend(sessions.rows, session), [sessions.rows, session]);
+
+  const spendLabel = isCaptain
+    ? "Crew spend"
+    : row?.kind !== "subagent" && crewOf(sessions.rows, session).length > 0
+      ? "Thread spend"
+      : "Spend";
+
   const children = useMemo(
     () => (isCaptain ? threadsOf(sessions.rows, session) : NO_CREW),
     [isCaptain, sessions.rows, session],
@@ -1391,6 +1399,7 @@ export const Chat = ({ session }: { session: string }) => {
                   run: () => void fork(),
                   disabled: busyFork || !forkable(managed),
                 },
+          spend: totalSpend === null ? undefined : { label: spendLabel, spend: totalSpend },
         }}
         connection={connection}
         sandbox={sandboxState}

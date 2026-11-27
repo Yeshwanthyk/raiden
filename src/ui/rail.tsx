@@ -1,6 +1,7 @@
 import { Link } from "@tanstack/react-router";
 import type { ReactNode } from "react";
-import type { Row } from "../protocol/home.ts";
+import type { Row, Spend } from "../protocol/home.ts";
+import { spentLabel } from "../protocol/list.ts";
 import type { PrStatus } from "../protocol/session.ts";
 import type { Connection } from "./live.ts";
 import { Icon, Spinner } from "./icon.tsx";
@@ -16,12 +17,18 @@ export type Panel = "changes" | "preview" | "pr" | "boxes";
 
 type Action = { readonly label: string; readonly run: () => void; readonly disabled: boolean };
 
+export type RailSpend = {
+  readonly label: string;
+  readonly spend: Spend;
+};
+
 export type RailActions = {
   readonly settle: (Action & { readonly settled: boolean }) | undefined;
   readonly fork: Action | undefined;
+  readonly spend: RailSpend | undefined;
 };
 
-const Actions = ({ settle, fork }: RailActions) => {
+const Actions = ({ settle, fork, spend }: RailActions) => {
   const { open, setOpen, rootRef, mounted, menu } = usePopover();
 
   const { resolved, toggleTheme } = useTheme();
@@ -91,6 +98,28 @@ const Actions = ({ settle, fork }: RailActions) => {
             <Icon name="settings" size={15} />
             <span>Settings</span>
           </Link>
+          {spend === undefined ? null : (
+            <>
+              <div className="popover-sep" role="separator" />
+              <div
+                className="popover-spend"
+                title={[
+                  `$${spend.spend.dollars.toFixed(4)}`,
+                  `${spend.spend.tokens.toLocaleString()} tokens`,
+                  ...(spend.spend.estimated ? ["Estimated from list prices"] : []),
+                ].join(" · ")}
+              >
+                <div className="popover-spend-row">
+                  <span className="popover-spend-label">{spend.label}</span>
+                  <span className="popover-spend-amount tabular">{spentLabel(spend.spend)}</span>
+                </div>
+                <div className="popover-spend-detail tabular">
+                  {spend.spend.tokens.toLocaleString()} tokens
+                  {spend.spend.estimated ? " · estimated" : ""}
+                </div>
+              </div>
+            </>
+          )}
         </div>
       ) : null}
     </div>
@@ -203,7 +232,7 @@ export const Rail = ({
         <Link to="/" className="back round-button pressable mobile-only" aria-label="Sessions">
           <Icon name="chevronLeft" />
         </Link>
-        <Actions settle={actions.settle} fork={actions.fork} />
+        <Actions settle={actions.settle} fork={actions.fork} spend={actions.spend} />
         <Link
           to="/new"
           search={{ repo: row?.repo }}
