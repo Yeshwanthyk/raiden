@@ -248,14 +248,6 @@ export const mcp = async (request: Request, inner: Inner, owner: Owner) => {
       true,
       async ({ id }) => passThrough("GET", `/api/sessions/${id}/changes`, undefined, undefined),
     ),
-    tool(
-      "ship_pr",
-      "Push the session's branch and open, or update, its GitHub pull request.",
-      Schema.Struct({ id: SessionId, key: Key }),
-      false,
-      async ({ id, key }) =>
-        passThrough("POST", `/api/sessions/${id}/ship`, {}, key ?? crypto.randomUUID()),
-    ),
   ];
 
   const coding = async () => {

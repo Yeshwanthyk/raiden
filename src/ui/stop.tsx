@@ -1,8 +1,7 @@
 import { Ui } from "../session/state.ts";
 import { Icon } from "./icon.tsx";
 
-export const runs = (ui: Ui, busy: boolean) =>
-  busy || Ui.guards.running_turn(ui) || (Ui.guards.shipping(ui) && ui.stage === "writing");
+export const runs = (ui: Ui, busy: boolean) => busy || Ui.guards.running_turn(ui);
 
 export const StopButton = ({ busy, onStop }: { busy: boolean; onStop: () => void }) => (
   <button

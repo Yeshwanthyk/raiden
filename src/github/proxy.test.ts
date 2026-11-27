@@ -2,10 +2,9 @@ import { evictDurableObject, runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
 import { OWNER } from "../home/object.ts";
-import { GIT_HOST } from "../session/root.ts";
+import { GH_PLACEHOLDER, GIT_HOST } from "../session/root.ts";
 import { Event, Ui } from "../session/state.ts";
-import { branchOf, forwarded, onlyRef, openPull, wordsDigest } from "./proxy.ts";
-import type { Fetch } from "../providers/chatgpt.ts";
+import { apiHeaders, branchOf, forwarded, guardApi, pushedRefs } from "./proxy.ts";
 
 const CANARY = "canary-token-the-proxy-must-not-send";
 
@@ -14,8 +13,6 @@ const ZERO = "0".repeat(40);
 const ONE = "1".repeat(40);
 
 const TWO = "2".repeat(40);
-
-const ZERO64 = "0".repeat(64);
 
 const ONE64 = "1".repeat(64);
 
@@ -53,14 +50,12 @@ const seed = async (session: string, token: string | null) =>
     }
   });
 
-const shipping = async (session: string) => {
+const cloned = async (session: string) => {
   const stub = env.Session.getByName(session);
 
   const events = [
     Event.cases.created.make({ repo: "acme/widget", branch: branchOf(session), key: "seed" }),
     Event.cases.cloned.make({ head: ONE, defaultBranch: "main" }),
-    Event.cases.ship_started.make({ key: "ship-1" }),
-    Event.cases.ship_committed.make({ key: "ship-1", head: TWO }),
   ];
 
   await runInDurableObject(stub, (_, state) => {
@@ -105,29 +100,8 @@ const receive = (
     body,
   });
 
-describe("onlyRef", () => {
-  it("accepts one update to the session's branch and nothing else", () => {
-    const ref = own("s1");
-
-    expect(onlyRef(pushBody([[ONE, TWO, ref]]), ref)).toBe(true);
-    expect(onlyRef(pushBody([[ZERO, TWO, ref]]), ref)).toBe(true);
-    expect(onlyRef(pushBody([[ONE, ZERO, ref]]), ref)).toBe(false);
-    expect(onlyRef(pushBody([[ONE, TWO, "refs/heads/main"]]), ref)).toBe(false);
-    expect(onlyRef(pushBody([[ONE, TWO, `${ref}-x`]]), ref)).toBe(false);
-    expect(
-      onlyRef(
-        pushBody([
-          [ONE, TWO, ref],
-          [ONE, TWO, "refs/heads/main"],
-        ]),
-        ref,
-      ),
-    ).toBe(false);
-    expect(onlyRef(new TextEncoder().encode("zzzz"), ref)).toBe(false);
-    expect(onlyRef(new TextEncoder().encode(pkt(`${ONE} ${TWO} ${ref}\n`)), ref)).toBe(false);
-  });
-
-  it("takes exactly one command with hex oids of one length, 40 or 64", () => {
+describe("pushedRefs", () => {
+  it("names every ref a push updates or deletes, in order", () => {
     const ref = own("s1");
 
     const shallow = (oid: string) =>
@@ -136,28 +110,81 @@ describe("onlyRef", () => {
       );
 
     expect([
-      onlyRef(pushBody([[ONE64, TWO64, ref]]), ref),
-      onlyRef(pushBody([[ZERO64, TWO64, ref]]), ref),
-      onlyRef(shallow(ONE), ref),
-    ]).toStrictEqual([true, true, true]);
-    expect([
-      onlyRef(pushBody([[ONE64, ZERO64, ref]]), ref),
-      onlyRef(pushBody([[ONE, TWO64, ref]]), ref),
-      onlyRef(pushBody([[ONE64, TWO, ref]]), ref),
-      onlyRef(pushBody([["g".repeat(40), TWO, ref]]), ref),
-      onlyRef(pushBody([[ONE, "G".repeat(40), ref]]), ref),
-      onlyRef(pushBody([[ONE, `${TWO}0`, ref]]), ref),
-      onlyRef(pushBody([[`${ONE} `, TWO, ref]]), ref),
-      onlyRef(
+      pushedRefs(pushBody([[ONE, TWO, ref]])),
+      pushedRefs(pushBody([[ONE, ZERO, ref]])),
+      pushedRefs(pushBody([[ONE64, TWO64, ref]])),
+      pushedRefs(
         pushBody([
           [ONE, TWO, ref],
-          [TWO, ONE, ref],
+          [ONE, ZERO, "refs/heads/main"],
         ]),
-        ref,
       ),
-      onlyRef(new TextEncoder().encode("0000PACK"), ref),
-      onlyRef(shallow("x".repeat(40)), ref),
-    ]).toStrictEqual([false, false, false, false, false, false, false, false, false, false]);
+      pushedRefs(shallow(ONE)),
+    ]).toStrictEqual([[ref], [ref], [ref], [ref, "refs/heads/main"], [ref]]);
+  });
+
+  it("refuses a push it cannot read: bad framing, mixed oid lengths, or no command", () => {
+    const ref = own("s1");
+
+    expect(
+      [
+        pushedRefs(new TextEncoder().encode("zzzz")),
+        pushedRefs(new TextEncoder().encode(pkt(`${ONE} ${TWO} ${ref}\n`))),
+        pushedRefs(pushBody([[ONE, TWO64, ref]])),
+        pushedRefs(pushBody([["g".repeat(40), TWO, ref]])),
+        pushedRefs(pushBody([[ONE, `${TWO}0`, ref]])),
+        pushedRefs(pushBody([[`${ONE} `, TWO, ref]])),
+        pushedRefs(new TextEncoder().encode("0000PACK")),
+        pushedRefs(
+          new TextEncoder().encode(
+            `${pkt(`shallow ${"x".repeat(40)}\n`)}${pkt(`${ONE} ${TWO} ${ref}\n`)}0000PACK`,
+          ),
+        ),
+      ].every((refs) => refs === undefined),
+    ).toBe(true);
+  });
+});
+
+describe("guardApi", () => {
+  it("passes reads and other repos' writes, refuses repo deletes and moving the default branch", () => {
+    expect([
+      guardApi("GET", "/repos/acme/widget/git/refs/heads/main", "acme/widget", "main"),
+      guardApi("POST", "/graphql", "acme/widget", "main"),
+      guardApi("POST", "/repos/acme/widget/pulls", "acme/widget", "main"),
+      guardApi("PUT", "/repos/acme/widget/pulls/7/merge", "acme/widget", "main"),
+      guardApi("PATCH", "/repos/acme/widget/git/refs/heads/feature", "acme/widget", "main"),
+      guardApi("PATCH", "/repos/acme/other/git/refs/heads/main", "acme/widget", "main"),
+    ]).toStrictEqual([undefined, undefined, undefined, undefined, undefined, undefined]);
+    expect(
+      [
+        guardApi("DELETE", "/repos/acme/other", "acme/widget", "main"),
+        guardApi("PATCH", "/repos/acme/widget/git/refs/heads/main", "acme/widget", "main"),
+        guardApi("DELETE", "/repos/ACME/widget/git/refs/heads/main/", "acme/widget", "main"),
+        guardApi("POST", "/repos/acme/widget/branches/main/rename", "acme/widget", "main"),
+        guardApi("POST", "/repos/acme/widget/pulls", "acme/widget", undefined),
+      ].filter((refused) => refused === undefined),
+    ).toStrictEqual([]);
+  });
+});
+
+describe("apiHeaders", () => {
+  it("swaps the placeholder for the vault token and drops cookies and host", () => {
+    const headers = apiHeaders(
+      new Headers({
+        authorization: `token ${GH_PLACEHOLDER}`,
+        accept: "application/vnd.github+json",
+        cookie: "session=1",
+        host: "api.github.com",
+        "x-github-api-version": "2022-11-28",
+      }),
+      "tok",
+    );
+
+    expect([...headers.entries()]).toStrictEqual([
+      ["accept", "application/vnd.github+json"],
+      ["authorization", "Bearer tok"],
+      ["x-github-api-version", "2022-11-28"],
+    ]);
   });
 });
 
@@ -188,15 +215,15 @@ describe("forwarded", () => {
 });
 
 describe("GithubProxy", () => {
-  it("refuses every push but the session's own branch before it reads the token", async () => {
+  it("refuses the default branch, other repos and unreadable pushes before it reads the token", async () => {
     const session = "proxy-refuse";
 
     await seed(session, CANARY);
+    await cloned(session);
 
     const refused = [
       await receive(session, "acme/widget", pushBody([[ONE, TWO, "refs/heads/main"]])),
-      await receive(session, "acme/widget", pushBody([[ONE, TWO, `${own(session)}-evil`]])),
-      await receive(session, "acme/widget", pushBody([[ONE, ZERO, own(session)]])),
+      await receive(session, "acme/widget", pushBody([[ONE, ZERO, "refs/heads/main"]])),
       await receive(
         session,
         "acme/widget",
@@ -208,6 +235,7 @@ describe("GithubProxy", () => {
       await receive(session, "acme/widget", pushBody([[ONE, TWO, own(session)]]), {
         "content-encoding": "gzip",
       }),
+      await receive(session, "acme/widget", new TextEncoder().encode("zzzz")),
       await receive(session, "acme/other", pushBody([[ONE, TWO, own(session)]])),
       await through(
         session,
@@ -219,6 +247,11 @@ describe("GithubProxy", () => {
       await through(session, "https://github.com/acme/widget.git/info/refs?service=git-foo", {
         method: "GET",
       }),
+      await through(session, "https://api.github.com/repos/acme/widget", { method: "DELETE" }),
+      await through(session, "https://api.github.com/repos/acme/widget/git/refs/heads/main", {
+        method: "PATCH",
+        body: JSON.stringify({ sha: TWO, force: true }),
+      }),
     ];
 
     expect(refused.map((answer) => answer.status)).toStrictEqual(refused.map(() => 403));
@@ -226,31 +259,31 @@ describe("GithubProxy", () => {
     expect(await vault()).toStrictEqual(["active"]);
   });
 
-  it("refuses a host or path that is not a git route", async () => {
+  it("refuses a host or path that is not a git or API route", async () => {
     const session = "proxy-route";
 
     await seed(session, CANARY);
 
-    const elsewhere = await through(session, "https://api.github.com/user", { method: "GET" });
+    const elsewhere = await through(session, "https://uploads.github.com/x", { method: "GET" });
 
     expect(elsewhere.status).toBe(404);
   });
 
-  it("lets the session's own push through to the token step only while it ships", async () => {
+  it("lets any branch push and any gh call through to the token step once the repo is cloned", async () => {
     const session = "proxy-own";
 
     await seed(session, null);
 
-    const push = async (host = "github.com") =>
+    const push = async (ref: string, host = "github.com") =>
       through(session, `https://${host}/acme/widget.git/git-receive-pack`, {
         method: "POST",
         headers: { "content-type": "application/x-git-receive-pack-request" },
-        body: pushBody([[ONE, TWO, own(session)]]),
+        body: pushBody([[ONE, TWO, ref]]),
       });
 
-    const early = await push();
+    const early = await push(own(session));
 
-    await shipping(session);
+    await cloned(session);
 
     const listed = await through(
       session,
@@ -258,13 +291,22 @@ describe("GithubProxy", () => {
       { method: "GET" },
     );
 
-    expect(early).toStrictEqual({
-      status: 403,
-      text: "raiden pushes when the session ships; use the ship tool\n",
+    const api = await through(session, "https://api.github.com/graphql", {
+      method: "POST",
+      headers: { authorization: `token ${GH_PLACEHOLDER}` },
+      body: "{}",
     });
-    expect((await push()).status).toBe(401);
-    expect((await push(GIT_HOST)).status).toBe(401);
-    expect(listed.status).toBe(401);
+
+    expect(early.status).toBe(403);
+    expect(
+      [
+        await push(own(session)),
+        await push("refs/heads/feature/x", GIT_HOST),
+        await push("refs/tags/v1"),
+        listed,
+        api,
+      ].map((answer) => answer.status),
+    ).toStrictEqual([401, 401, 401, 401, 401]);
   });
 
   it("marks the vault refused only for the token GitHub refused", async () => {
@@ -288,8 +330,7 @@ describe("GithubProxy", () => {
 
           return [
             await proxy.pullStatus(7),
-            await proxy.markReady(7),
-            await proxy.mergePull(7, ONE),
+            await proxy.pullDiff(7),
             await proxy.attach(7, { files: ["f1"] }),
           ];
         }),
@@ -297,7 +338,7 @@ describe("GithubProxy", () => {
     );
 
     expect(answers.flat()).toStrictEqual(
-      Array.from({ length: 8 }, () => ({
+      Array.from({ length: 6 }, () => ({
         ok: false,
         status: 401,
         message: "No GitHub token is set",
@@ -314,94 +355,5 @@ describe("GithubProxy", () => {
 
     expect(answer.status).toBe(403);
     expect(await vault()).toStrictEqual(["active"]);
-  });
-});
-
-type Sent = { readonly method: string; readonly path: string; readonly body: string };
-
-const recorded = (open: ReadonlyArray<unknown>, patched = 200) => {
-  const sent: Array<Sent> = [];
-
-  const send: Fetch = async (input, init) => {
-    const method = init.method ?? "GET";
-
-    const body = await new Response(init.body ?? null).text();
-
-    sent.push({ method, path: new URL(input).pathname, body });
-
-    if (method === "PATCH") {
-      return new Response("{}", { status: patched });
-    }
-
-    return method === "GET"
-      ? Response.json(open)
-      : Response.json({ number: 8, html_url: "https://github.com/a/w/pull/8", head: { sha: ONE } });
-  };
-
-  return { send, sent };
-};
-
-describe("openPull", () => {
-  const login = { repo: "acme/widget", token: CANARY };
-
-  const words = { title: "Fix login", body: "It logs in.", base: "main" };
-
-  const existing = (body: string | null) => ({
-    number: 7,
-    html_url: "https://github.com/a/w/pull/7",
-    head: { sha: ONE },
-    title: "Old title",
-    body,
-  });
-
-  const found = { ok: true, number: 7, url: "https://github.com/a/w/pull/7", head: ONE };
-
-  it("opens the pull request with the words it was given", async () => {
-    const { send, sent } = recorded([]);
-
-    expect(await openPull(send, "s", login, { ...words, was: "x" })).toStrictEqual({
-      ...found,
-      number: 8,
-      url: "https://github.com/a/w/pull/8",
-    });
-    expect(sent.map((call) => call.method)).toStrictEqual(["GET", "POST"]);
-    expect(sent[1]?.body).toBe(
-      JSON.stringify({
-        title: words.title,
-        body: words.body,
-        head: branchOf("s"),
-        base: words.base,
-      }),
-    );
-  });
-
-  it("rewrites an open pull request only when its text is still what the agent read", async () => {
-    const was = await wordsDigest("Old title", "line one\r\nline two\n");
-
-    const same = recorded([existing("line one\nline two")]);
-
-    const edited = recorded([existing("The owner's own words")]);
-
-    const unread = recorded([existing("line one\nline two")]);
-
-    expect(await openPull(same.send, "s", login, { ...words, was })).toStrictEqual(found);
-    expect(await openPull(edited.send, "s", login, { ...words, was })).toStrictEqual(found);
-    expect(await openPull(unread.send, "s", login, words)).toStrictEqual(found);
-    expect(same.sent.map((call) => `${call.method} ${call.path}`)).toStrictEqual([
-      "GET /repos/acme/widget/pulls",
-      "PATCH /repos/acme/widget/pulls/7",
-    ]);
-    expect(same.sent[1]?.body).toBe(JSON.stringify({ title: words.title, body: words.body }));
-    expect(edited.sent.map((call) => call.method)).toStrictEqual(["GET"]);
-    expect(unread.sent.map((call) => call.method)).toStrictEqual(["GET"]);
-  });
-
-  it("treats a missing description as empty, and a refused rewrite never fails the ship", async () => {
-    const refused = recorded([existing(null)], 403);
-
-    const was = await wordsDigest("Old title", "");
-
-    expect(await openPull(refused.send, "s", login, { ...words, was })).toStrictEqual(found);
-    expect(refused.sent.map((call) => call.method)).toStrictEqual(["GET", "PATCH"]);
   });
 });

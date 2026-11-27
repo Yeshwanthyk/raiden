@@ -3,15 +3,7 @@ import { Option, Predicate } from "effect";
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ClipboardEvent, KeyboardEvent, ReactNode } from "react";
 import type { Endpoint } from "../protocol/client.ts";
-import {
-  forkSession,
-  interrupt,
-  rerun,
-  retryClone,
-  settle,
-  ship,
-  submit,
-} from "../protocol/client.ts";
+import { forkSession, interrupt, rerun, retryClone, settle, submit } from "../protocol/client.ts";
 import type { Line, Transcript } from "../protocol/conversation.ts";
 import { transcript } from "../protocol/conversation.ts";
 import type { Row } from "../protocol/home.ts";
@@ -20,7 +12,6 @@ import type { Rows } from "../protocol/list.ts";
 import { SETUP } from "../protocol/session.ts";
 import type { HandedBack } from "../protocol/session.ts";
 import { Ui } from "../session/state.ts";
-import type { ShipAction, ShipStage } from "../session/state.ts";
 import { CaptainAvatar, CaptainIdentityMenu, TierBadge } from "./captain.tsx";
 import { CaptainChanges, Changes, useChanges, useCrewChanges } from "./changes.tsx";
 import { BoxEvents, CrewBar, CrewEvent, childReports, reportOf } from "./crew.tsx";
@@ -410,18 +401,11 @@ const cleanFailure = (detail: string) => {
   return detail;
 };
 
-const SHIP_LABEL = { ship: "Ship", update: "Push update" } satisfies Record<
-  typeof ShipAction.Type,
-  string
->;
-
-const offered = (ui: Ui) => ("ship" in ui ? ui.ship : undefined);
-
 export const forkable = (row: Row) =>
   row.kind !== "subagent" &&
   (Ui.guards.ready(row.ui) || Ui.guards.settled(row.ui) || Ui.guards.waiting(row.ui));
 
-type Act = (action: string, run: (key: string) => ReturnType<typeof ship>) => void;
+type Act = (action: string, run: (key: string) => ReturnType<typeof rerun>) => void;
 
 const StatusPill = ({ row }: { row: Row }) =>
   Ui.match(row.ui, {
@@ -459,7 +443,7 @@ const StatusPill = ({ row }: { row: Row }) =>
     shipping: () => (
       <span className="pill" data-status="working">
         <DotGrid size={11} tone="working" />
-        <span>Shipping</span>
+        <span>Handing off</span>
       </span>
     ),
     pr_open: (open) => (
@@ -510,9 +494,9 @@ const Failure = ({
 }) => {
   if (cause === "ship") {
     return (
-      <div className="session-state" data-state="ship_failed" data-tone="error">
+      <div className="session-state" data-state="handoff_failed" data-tone="error">
         <Icon name="alert" size={14} />
-        <span>Ship failed: {detail}</span>
+        <span>Hand-off failed: {detail}</span>
       </div>
     );
   }
@@ -584,11 +568,6 @@ const stated = (ui: Ui) =>
     error: (error) => error.cause === "ship" || error.cause === "clone",
   });
 
-const SHIPPING = {
-  writing: "The agent is writing the pull request…",
-  sending: "Committing, pushing and opening the pull request…",
-} as const satisfies Record<typeof ShipStage.Type, string>;
-
 const State = ({ row, act }: { row: Row; act: Act }) =>
   Ui.match(row.ui, {
     waiting: (asked) => <Asked row={row} asked={asked} act={act} />,
@@ -603,10 +582,10 @@ const State = ({ row, act }: { row: Row; act: Act }) =>
     running_turn: () => null,
     running_command: () => null,
     settled: () => null,
-    shipping: ({ stage }) => (
+    shipping: () => (
       <div className="session-state" data-state="shipping">
         <DotGrid size={13} tone="working" />
-        <span>{stage === undefined ? "Shipping…" : SHIPPING[stage]}</span>
+        <span>Committing and pushing for the hand-off…</span>
       </div>
     ),
     pr_open: (open) => (
@@ -714,8 +693,6 @@ export const Chat = ({ session }: { session: string }) => {
   };
 
   const seen = row?.rev;
-
-  const action = row === undefined ? undefined : offered(row.ui);
 
   useEffect(() => {
     if (seen !== undefined) {
@@ -1051,8 +1028,6 @@ export const Chat = ({ session }: { session: string }) => {
 
   const togglePanel = (next: Panel) => openPanel(panel === next ? undefined : next);
 
-  const runShip = () => act("ship", async (key) => ship(endpoint, key));
-
   const managed = row === undefined || row.kind === "subagent" ? undefined : row;
 
   return (
@@ -1103,17 +1078,6 @@ export const Chat = ({ session }: { session: string }) => {
                   Reconnecting…
                 </span>
               ) : null}
-              {action === undefined ? null : (
-                <button
-                  type="button"
-                  className="header-button button pressable"
-                  data-primary="true"
-                  data-ship={action}
-                  onClick={runShip}
-                >
-                  <span>{SHIP_LABEL[action]}</span>
-                </button>
-              )}
             </div>
           </header>
           <div
@@ -1418,10 +1382,6 @@ export const Chat = ({ session }: { session: string }) => {
                   run: () => void fork(),
                   disabled: busyFork || !forkable(managed),
                 },
-          ship:
-            action === undefined
-              ? undefined
-              : { label: SHIP_LABEL[action], run: runShip, disabled: false },
         }}
         connection={connection}
         sandbox={sandboxState}

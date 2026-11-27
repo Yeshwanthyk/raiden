@@ -104,7 +104,7 @@ describe("preview origin", () => {
     expect(Option.getOrThrow(statusOf(await status.text())).setup).toBeNull();
     expect({ status: run.status, body: await run.text() }).toStrictEqual({
       status: 409,
-      body: '{"error":"Another command or a ship holds the workspace; try again when it ends."}',
+      body: '{"error":"Another command or a pull holds the workspace; try again when it ends."}',
     });
   });
 

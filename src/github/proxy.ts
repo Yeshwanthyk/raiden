@@ -1,20 +1,13 @@
 import { WorkerEntrypoint } from "cloudflare:workers";
-import { Option, Schema } from "effect";
 import { OWNER } from "../home/object.ts";
 import { checkToken } from "../home/vault.ts";
 import { sameRepo } from "../protocol/repo.ts";
 import type { AttachRequest } from "../protocol/session.ts";
-import { GIT_HOST } from "../session/root.ts";
-import type { ShipFailure } from "../session/state.ts";
-import { attach, markReady, mergePull, pullDiff, pullStatus } from "./pull.ts";
-import type { Fetch } from "../providers/chatgpt.ts";
+import { API_HOST, GIT_HOST } from "../session/root.ts";
+import { attach, pullDiff, pullStatus } from "./pull.ts";
 import type { Failed, Target } from "./pull.ts";
 
 export type Login = { readonly repo: string | null; readonly token: string | null };
-
-export type Opened =
-  | { readonly ok: true; readonly number: number; readonly url: string; readonly head: string }
-  | { readonly ok: false; readonly reason: typeof ShipFailure.Type };
 
 const PATH =
   /^\/([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+?)(?:\.git)?\/(info\/refs|git-upload-pack|git-receive-pack)$/u;
@@ -29,34 +22,34 @@ const OID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u;
 
 const COMMAND = /^([0-9a-f]{40}|[0-9a-f]{64}) ([0-9a-f]{40}|[0-9a-f]{64}) (\S+)\n?$/u;
 
-const DELETED = /^0+$/u;
+const DROPPED = ["authorization", "cookie", "host", "content-length"];
 
-const API = "https://api.github.com";
+const REPO_ROUTE = /^\/repos\/([^/]+\/[^/]+)(\/.*)?$/u;
 
 export const branchOf = (session: string) => `raiden/${session}`;
 
 const refuse = (status: number, text: string) => new Response(`${text}\n`, { status });
 
-export const onlyRef = (body: Uint8Array, ref: string) => {
+export const pushedRefs = (body: Uint8Array) => {
   const text = new TextDecoder("latin1");
+  const refs: Array<string> = [];
   let offset = 0;
-  let commands = 0;
 
   while (offset + 4 <= body.length) {
     const size = text.decode(body.subarray(offset, offset + 4));
 
     if (!/^[0-9a-f]{4}$/u.test(size)) {
-      return false;
+      return undefined;
     }
 
     const length = Number.parseInt(size, 16);
 
     if (length === 0) {
-      return commands === 1;
+      return refs.length > 0 ? refs : undefined;
     }
 
     if (length < 4 || offset + length > body.length) {
-      return false;
+      return undefined;
     }
 
     const line = text.decode(body.subarray(offset + 4, offset + length)).split("\0")[0] ?? "";
@@ -65,7 +58,7 @@ export const onlyRef = (body: Uint8Array, ref: string) => {
 
     if (line.startsWith("shallow ")) {
       if (!OID.test(line.slice("shallow ".length).replace(/\n$/u, ""))) {
-        return false;
+        return undefined;
       }
 
       continue;
@@ -73,14 +66,14 @@ export const onlyRef = (body: Uint8Array, ref: string) => {
 
     const [, old = "", next = "", name] = COMMAND.exec(line) ?? [];
 
-    commands += 1;
-
-    if (name !== ref || old.length !== next.length || DELETED.test(next)) {
-      return false;
+    if (name === undefined || old.length !== next.length) {
+      return undefined;
     }
+
+    refs.push(name);
   }
 
-  return false;
+  return undefined;
 };
 
 export const forwarded = (incoming: Headers, token: string) => {
@@ -104,9 +97,8 @@ const rateLimited = (headers: Headers) =>
 
 export const proxyGit = async (
   request: Request,
-  session: string,
   login: Login,
-  pushing: () => Promise<boolean>,
+  defaultBranch: () => Promise<string | undefined>,
 ) => {
   const url = new URL(request.url);
 
@@ -139,12 +131,19 @@ export const proxyGit = async (
 
     const bytes = new Uint8Array(await request.arrayBuffer());
 
-    if (!onlyRef(bytes, `refs/heads/${branchOf(session)}`)) {
-      return refuse(403, `This session pushes only to ${branchOf(session)}`);
+    const refs = pushedRefs(bytes);
+
+    if (refs === undefined) {
+      return refuse(403, "This push can't be read");
     }
 
-    if (!(await pushing())) {
-      return refuse(403, "raiden pushes when the session ships; use the ship tool");
+    const main = await defaultBranch();
+
+    if (main === undefined || refs.includes(`refs/heads/${main}`)) {
+      return refuse(
+        403,
+        `Push to a branch and merge a pull request; ${main ?? "the default branch"} is not pushed to directly`,
+      );
     }
 
     body = bytes;
@@ -172,122 +171,74 @@ export const proxyGit = async (
   return answer;
 };
 
-const Pull = Schema.Struct({
-  number: Schema.Number,
-  html_url: Schema.String,
-  head: Schema.Struct({ sha: Schema.String }),
-  title: Schema.optionalKey(Schema.String),
-  body: Schema.optionalKey(Schema.NullOr(Schema.String)),
-});
-
-const pullsOf = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Array(Pull)));
-
-const pullOf = Schema.decodeUnknownOption(Schema.fromJsonString(Pull));
-
-const failure = (answer: Response) => {
-  if (answer.status === 429 || (answer.status === 403 && rateLimited(answer.headers))) {
-    return { ok: false, reason: "rate_limited" } satisfies Opened;
-  }
-
-  if (answer.status === 401 || answer.status === 403 || answer.status === 404) {
-    return { ok: false, reason: "refused" } satisfies Opened;
-  }
-
-  return { ok: false, reason: answer.status === 422 ? "rejected" : "error" } satisfies Opened;
-};
-
-const opened = (pull: typeof Pull.Type) =>
-  ({ ok: true, number: pull.number, url: pull.html_url, head: pull.head.sha }) satisfies Opened;
-
-export type PullRequest = {
-  readonly title: string;
-  readonly body: string;
-  readonly base: string;
-  readonly was?: string | undefined;
-  readonly reword?: boolean;
-};
-
-export const wordsDigest = async (title: string, body: string) => {
-  const bytes = await crypto.subtle.digest(
-    "SHA-256",
-    new TextEncoder().encode(JSON.stringify([title.trim(), body.replaceAll("\r\n", "\n").trim()])),
-  );
-
-  return [...new Uint8Array(bytes)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
-};
-
-export const openPull = async (
-  send: Fetch,
-  session: string,
-  login: Login,
-  request: PullRequest,
+export const guardApi = (
+  method: string,
+  path: string,
+  repo: string | null,
+  main: string | undefined,
 ) => {
-  if (login.repo === null || login.token === null) {
-    return { ok: false, reason: "refused" } satisfies Opened;
+  const [, named, rest = ""] = REPO_ROUTE.exec(path) ?? [];
+
+  if (named === undefined || method === "GET" || method === "HEAD") {
+    return undefined;
   }
 
-  const { repo } = login;
-
-  const headers = {
-    authorization: `Bearer ${login.token}`,
-    accept: "application/vnd.github+json",
-    "user-agent": "raiden",
-    "x-github-api-version": "2022-11-28",
-  };
-
-  const owner = repo.split("/")[0] ?? "";
-
-  const listed = await send(
-    `${API}/repos/${repo}/pulls?state=open&head=${encodeURIComponent(`${owner}:${branchOf(session)}`)}`,
-    { headers },
-  );
-
-  if (!listed.ok) {
-    return failure(listed);
+  if (method === "DELETE" && (rest === "" || rest === "/")) {
+    return `raiden does not delete repositories (${named})`;
   }
 
-  const [open] = Option.getOrElse(pullsOf(await listed.text()), () => []);
+  const own = repo !== null && sameRepo(repo, named);
 
-  if (open !== undefined) {
-    if (
-      request.was !== undefined &&
-      open.title !== undefined &&
-      (await wordsDigest(open.title, open.body ?? "")) === request.was
-    ) {
-      const reworded = await send(`${API}/repos/${repo}/pulls/${open.number}`, {
-        method: "PATCH",
-        headers,
-        body: JSON.stringify({ title: request.title, body: request.body }),
-      }).catch(() => undefined);
+  const ref = rest.replace(/\/$/u, "");
 
-      await reworded?.body?.cancel();
-    }
-
-    return opened(open);
+  if (
+    own &&
+    (main === undefined || ref === `/git/refs/heads/${main}` || ref === `/branches/${main}/rename`)
+  ) {
+    return `Merge a pull request instead; raiden does not move or rename ${main ?? "the default branch"}`;
   }
 
-  if (request.reword === true) {
-    return { ok: false, reason: "rejected" } satisfies Opened;
+  return undefined;
+};
+
+export const apiHeaders = (incoming: Headers, token: string) => {
+  const headers = new Headers(incoming);
+
+  for (const name of DROPPED) {
+    headers.delete(name);
   }
 
-  const created = await send(`${API}/repos/${repo}/pulls`, {
-    method: "POST",
-    headers,
-    body: JSON.stringify({
-      title: request.title,
-      body: request.body,
-      head: branchOf(session),
-      base: request.base,
-    }),
-  });
+  headers.set("authorization", `Bearer ${token}`);
 
-  if (!created.ok) {
-    return failure(created);
+  return headers;
+};
+
+export const proxyApi = async (
+  request: Request,
+  login: Login,
+  defaultBranch: () => Promise<string | undefined>,
+) => {
+  const url = new URL(request.url);
+
+  if (url.hostname !== API_HOST) {
+    return refuse(404, "Not a GitHub API route");
   }
 
-  return Option.match(pullOf(await created.text()), {
-    onNone: () => ({ ok: false, reason: "error" }) satisfies Opened,
-    onSome: opened,
+  const refused = guardApi(request.method, url.pathname, login.repo, await defaultBranch());
+
+  if (refused !== undefined) {
+    return refuse(403, refused);
+  }
+
+  if (login.token === null) {
+    return refuse(401, "No GitHub token is set");
+  }
+
+  return fetch(`https://${API_HOST}${url.pathname}${url.search}`, {
+    method: request.method,
+    headers: apiHeaders(request.headers, login.token),
+    body: request.method === "GET" || request.method === "HEAD" ? null : request.body,
+    redirect: "manual",
   });
 };
 
@@ -307,30 +258,19 @@ export class GithubProxy extends WorkerEntrypoint<Env, Partial<{ session: string
 
     const login = await this.#login(session);
 
-    const answer = await proxyGit(request, session, login, async () =>
-      this.env.Session.getByName(session).pushing(),
-    );
+    const defaultBranch = async () =>
+      (await this.env.Session.getByName(session).defaultBranch()) ?? undefined;
+
+    const answer =
+      new URL(request.url).hostname === API_HOST
+        ? await proxyApi(request, login, defaultBranch)
+        : await proxyGit(request, login, defaultBranch);
 
     if (answer.status === 401 && login.token !== null && (await checkToken(login.token)) === 401) {
       await this.env.Home.getByName(OWNER).refused(login.token);
     }
 
     return answer;
-  }
-
-  async openPull(request: PullRequest) {
-    const { session } = this.ctx.props;
-
-    if (session === undefined) {
-      return { ok: false, reason: "refused" } satisfies Opened;
-    }
-
-    return openPull(
-      async (input, init) => fetch(input, init),
-      session,
-      await this.#login(session),
-      request,
-    );
   }
 
   async #target() {
@@ -343,7 +283,6 @@ export class GithubProxy extends WorkerEntrypoint<Env, Partial<{ session: string
     const target = {
       fetch: async (input, init) => fetch(input, init),
       login: await this.#login(session),
-      branch: branchOf(session),
     } satisfies Target;
 
     return { session, target };
@@ -359,18 +298,6 @@ export class GithubProxy extends WorkerEntrypoint<Env, Partial<{ session: string
     const bound = await this.#target();
 
     return bound === undefined ? unbound : pullDiff(bound.target, number);
-  }
-
-  async markReady(number: number) {
-    const bound = await this.#target();
-
-    return bound === undefined ? unbound : markReady(bound.target, number);
-  }
-
-  async mergePull(number: number, head: string) {
-    const bound = await this.#target();
-
-    return bound === undefined ? unbound : mergePull(bound.target, number, head);
   }
 
   async attach(number: number, request: AttachRequest) {

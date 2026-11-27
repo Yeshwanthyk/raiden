@@ -14,7 +14,7 @@ raiden runs `.agents/setup` from `/workspace` before the first container or serv
 5. Prove it: run any command with the container tool and read its setup output, run `./.agents/setup` again and see it finish quickly, run the repository's own check, then start the preview with serve.
 6. Run `git status` and confirm that only the files you meant to add are there.
 7. When it fails, read its output, look into it with `setup: "skip"`, fix the cause and run it again. Never loosen a strict install to get past an error.
-8. Report what ran, what you did not prove, and any missing secret. Offer to ship the files in a pull request.
+8. Report what ran, what you did not prove, and any missing secret. Offer to open a pull request with the files.
 
 The pinned Node from `.nvmrc`, checked against Node's published checksums:
 

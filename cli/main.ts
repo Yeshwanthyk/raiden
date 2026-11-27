@@ -21,7 +21,6 @@ import {
   sandbox,
   send,
   settle,
-  ship,
   unsettle,
   watch,
 } from "./sessions.ts";
@@ -51,7 +50,6 @@ ${bold("Sessions")}
   models                    List offered models and whether each provider is unlocked
   model <id> <model>        Switch a session's model (e.g. gpt-6.1-sol or chatgpt/gpt-6.1-sol)
   diff <id>                 Show the session's current git diff
-  ship <id>                 Commit, push raiden/<id>, and open/update PR (--key, -w/--watch)
   retry <id>                Retry a failed clone
   sandbox <id> [stop|restart]  Inspect, sleep (stop), or restart the session's container
   preview <id> <port>       Mint a one-time preview URL for a container port
@@ -169,11 +167,6 @@ Switches a session's model and effort. Example: raiden model 3f2a claude/claude-
 Prints the session's current git diff against its base commit.`,
   ],
   [
-    "ship",
-    `Usage: raiden ship <id> [--key <key>] [-w|--watch]
-Commits workspace changes, pushes raiden/<id>, and opens or updates a GitHub pull request.`,
-  ],
-  [
     "retry",
     `Usage: raiden retry <id> [--key <key>]
 Retries cloning a session whose initial clone failed.`,
@@ -229,7 +222,6 @@ const root = Command.make("raiden").pipe(
     models,
     model,
     diff,
-    ship,
     retry,
     sandbox,
     preview,

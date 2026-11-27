@@ -1,6 +1,6 @@
 import { Schema } from "effect";
 import { IDLE_MS } from "../box/idle.ts";
-import { GIT_HOST } from "./root.ts";
+import { API_HOST, GH_PLACEHOLDER, GIT_HOST } from "./root.ts";
 import CLONE from "./sandbox/clone.sh?raw";
 import COMMIT from "./sandbox/commit.sh?raw";
 import FILES from "./sandbox/files.mjs?raw";
@@ -21,6 +21,10 @@ const ENV = {
   HOME: "/root",
   GIT_TERMINAL_PROMPT: "0",
   GIT_LFS_SKIP_SMUDGE: "1",
+  SSL_CERT_DIR: "/etc/ssl/certs:/etc/cloudflare/certs",
+  GH_TOKEN: GH_PLACEHOLDER,
+  GH_PROMPT_DISABLED: "1",
+  GH_NO_UPDATE_NOTIFIER: "1",
 } as const;
 
 export const SCRIPTS = {
@@ -112,6 +116,7 @@ export const containerSandbox = (container: Container, git: () => Fetcher) => {
       await container.setInactivityTimeout(IDLE_MS);
       await answering(container, Date.now() + START_TIMEOUT_MS);
       await container.interceptOutboundHttp(GIT_HOST, git());
+      await container.interceptOutboundHttps(API_HOST, git());
       attached = true;
     }
   };

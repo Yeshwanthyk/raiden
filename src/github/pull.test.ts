@@ -8,9 +8,7 @@ import {
   attach,
   escapeAlt,
   markdownOf,
-  markReady,
   MAX_IMAGE_UPLOAD,
-  mergePull,
   pullDiff,
   pullStatus,
 } from "./pull.ts";
@@ -94,7 +92,7 @@ const github = (answer: Answer) => {
 
   return {
     calls,
-    target: { fetch, login: { repo: "acme/widget", token: CANARY }, branch: BRANCH },
+    target: { fetch, login: { repo: "acme/widget", token: CANARY } },
   };
 };
 
@@ -103,8 +101,7 @@ type Seen = Partial<Omit<Repository, "pullRequest">>;
 const status = (pull: PullNode | null, repository: Seen = {}) =>
   Response.json({ data: { repository: { ...REPOSITORY, ...repository, pullRequest: pull } } });
 
-const isStatus = (call: Call) =>
-  call.url.pathname === "/graphql" && !call.body.includes("markPullRequestReadyForReview");
+const isStatus = (call: Call) => call.url.pathname === "/graphql";
 
 const always = (pull: PullNode | null, repository: Seen = {}) => {
   const answer: Answer = (call) =>
@@ -131,10 +128,6 @@ const uploading = (pull: PullNode = PULL, repository: Seen = {}) => {
 
 const decodeBody = Schema.decodeUnknownSync(
   Schema.fromJsonString(Schema.Struct({ body: Schema.String })),
-);
-
-const decodeMerge = Schema.decodeUnknownSync(
-  Schema.fromJsonString(Schema.Struct({ merge_method: Schema.String, sha: Schema.String })),
 );
 
 const decodeVariables = Schema.decodeUnknownSync(
@@ -180,8 +173,11 @@ describe("pullDiff", () => {
     safe(calls, result);
   });
 
-  it("asks GitHub for nothing more when the PR is another branch's", async () => {
-    const { calls, target } = diffing(new Response("diff"), { ...PULL, headRefName: "feature/x" });
+  it("asks GitHub for nothing more when the PR's head is on a fork", async () => {
+    const { calls, target } = diffing(new Response("diff"), {
+      ...PULL,
+      headRepository: { nameWithOwner: "mallory/widget" },
+    });
 
     expect(await pullDiff(target, 7)).toMatchObject({ ok: false, status: 403 });
     expect(calls).toHaveLength(1);
@@ -417,13 +413,19 @@ describe("pullStatus", () => {
     });
   });
 
+  it("reads a PR from any branch of the session's repo, into any base", async () => {
+    const result = await pullStatus(
+      github(always({ ...PULL, headRefName: "feature/x", baseRefName: "release" })).target,
+      7,
+    );
+
+    expect(result.ok && result.answer.pr).toMatchObject({ head: "feature/x", base: "release" });
+  });
+
   it.each([
-    ["another branch", { ...PULL, headRefName: "feature/x" }, {}],
     ["a fork", { ...PULL, headRepository: { nameWithOwner: "mallory/widget" } }, {}],
     ["a deleted head repo", { ...PULL, headRepository: null }, {}],
-    ["another base", { ...PULL, baseRefName: "release" }, {}],
     ["another repo", PULL, { nameWithOwner: "acme/other" }],
-    ["no default branch", PULL, { defaultBranchRef: null }],
   ])("refuses a PR from %s before any other call", async (_, pull, repository) => {
     const { calls, target } = github(always(pull, repository));
 
@@ -484,108 +486,6 @@ describe("pullStatus", () => {
     expect(refused).toMatchObject({ ok: false, status: 401 });
     expect(limited).toMatchObject({ ok: false, status: 429 });
     expect(down).toMatchObject({ ok: false, status: 502 });
-  });
-});
-
-describe("markReady", () => {
-  it("marks a draft ready with the PR node id and answers the refreshed status", async () => {
-    const { calls, target } = github((call, seen) =>
-      isStatus(call)
-        ? status({ ...PULL, isDraft: seen.length === 1 })
-        : Response.json({
-            data: { markPullRequestReadyForReview: { pullRequest: { id: PULL.id } } },
-          }),
-    );
-
-    const result = await markReady(target, 7);
-
-    expect(result).toMatchObject({
-      ok: true,
-      answer: { pr: { state: "open" }, note: "Marked ready for review" },
-    });
-    expect(calls).toHaveLength(3);
-    expect(decodeVariables(calls[1]?.body ?? "")).toMatchObject({ variables: { id: PULL.id } });
-    safe(calls, result);
-  });
-
-  it("does nothing to a PR that is already open and refuses a merged one", async () => {
-    const open = github(always(PULL));
-    const merged = github(always({ ...PULL, merged: true }));
-
-    expect(await markReady(open.target, 7)).toMatchObject({
-      ok: true,
-      answer: { note: "Already ready" },
-    });
-    expect(open.calls).toHaveLength(1);
-    expect(await markReady(merged.target, 7)).toMatchObject({ ok: false, status: 409 });
-    expect(merged.calls).toHaveLength(1);
-  });
-
-  it("answers 409 when the mutation reports errors", async () => {
-    const { target } = github((call) =>
-      isStatus(call)
-        ? status({ ...PULL, isDraft: true })
-        : Response.json({ data: {}, errors: [{ message: "Not allowed" }] }),
-    );
-
-    expect(await markReady(target, 7)).toStrictEqual({
-      ok: false,
-      status: 409,
-      message: "Not allowed",
-    });
-  });
-});
-
-describe("mergePull", () => {
-  it("merges with a merge commit at the confirmed head and answers the refreshed status", async () => {
-    const { calls, target } = github((call, seen) =>
-      isStatus(call)
-        ? status({ ...PULL, merged: seen.length > 1 })
-        : Response.json({ merged: true, sha: "b".repeat(40) }),
-    );
-
-    const result = await mergePull(target, 7, HEAD);
-
-    expect(result).toMatchObject({ ok: true, answer: { pr: { state: "merged" }, note: "Merged" } });
-    expect(calls.map((call) => `${call.method} ${call.url.pathname}`)).toStrictEqual([
-      "POST /graphql",
-      "PUT /repos/acme/widget/pulls/7/merge",
-      "POST /graphql",
-    ]);
-    expect(decodeMerge(calls[1]?.body ?? "")).toStrictEqual({ merge_method: "merge", sha: HEAD });
-    safe(calls, result);
-  });
-
-  it.each([
-    ["a moved head", PULL, "c".repeat(40), "The PR head moved; refresh and confirm again"],
-    ["a draft", { ...PULL, isDraft: true }, HEAD, "Mark the PR ready before merging"],
-    ["a closed PR", { ...PULL, state: "CLOSED" }, HEAD, "This PR is closed"],
-  ])("never sends the merge for %s", async (_, pull, head, message) => {
-    const { calls, target } = github(always(pull));
-
-    expect(await mergePull(target, 7, head)).toStrictEqual({ ok: false, status: 409, message });
-    expect(calls).toHaveLength(1);
-  });
-
-  it("never sends the merge for a PR the guard refuses", async () => {
-    const { calls, target } = github(always({ ...PULL, headRefName: "main" }));
-
-    expect(await mergePull(target, 7, HEAD)).toMatchObject({ ok: false, status: 403 });
-    expect(calls).toHaveLength(1);
-  });
-
-  it("answers 409 when GitHub refuses the merge", async () => {
-    const { target } = github((call) =>
-      isStatus(call)
-        ? status(PULL)
-        : Response.json({ message: "Head branch was modified" }, { status: 409 }),
-    );
-
-    expect(await mergePull(target, 7, HEAD)).toStrictEqual({
-      ok: false,
-      status: 409,
-      message: "Head branch was modified",
-    });
   });
 });
 

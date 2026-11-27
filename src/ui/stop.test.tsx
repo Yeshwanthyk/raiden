@@ -8,11 +8,10 @@ describe("the Stop button", () => {
     expect([
       runs(Ui.cases.running_turn.make({}), false),
       runs(Ui.cases.running_command.make({ command: "pnpm test" }), true),
-      runs(Ui.cases.shipping.make({ stage: "writing" }), false),
-    ]).toStrictEqual([true, true, true]);
+    ]).toStrictEqual([true, true]);
     expect([
       runs(Ui.cases.running_command.make({ command: "pnpm test" }), false),
-      runs(Ui.cases.shipping.make({ stage: "sending" }), false),
+      runs(Ui.cases.shipping.make({}), false),
       runs(Ui.cases.ready.make({}), false),
       runs(Ui.cases.settled.make({}), false),
     ]).toStrictEqual([false, false, false, false]);

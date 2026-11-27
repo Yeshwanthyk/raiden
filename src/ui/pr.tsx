@@ -3,9 +3,9 @@ import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { MouseEvent } from "react";
 import type { Tile } from "../files/media.ts";
 import type { Endpoint } from "../protocol/client.ts";
-import { attachToPr, fileUrl, prAction, prStatus } from "../protocol/client.ts";
-import type { PrAction, PrAnswer, PrStatus } from "../protocol/session.ts";
-import { Icon, Spinner } from "./icon.tsx";
+import { attachToPr, fileUrl, prStatus } from "../protocol/client.ts";
+import type { PrAnswer, PrStatus } from "../protocol/session.ts";
+import { Icon } from "./icon.tsx";
 import {
   Checks,
   ChecksDot,
@@ -320,8 +320,6 @@ export const PrPanel = ({
 
   const [note, setNote] = useState<{ tone: "error" | "info"; text: string }>();
 
-  const [confirming, setConfirming] = useState(false);
-
   const [tab, setTab] = useState<PrTab>("summary");
 
   const keys = useRef(new Map<string, string>());
@@ -377,14 +375,16 @@ export const PrPanel = ({
   }
 
   if (loaded.state === "none") {
-    return <div className="changes-empty quiet">No pull request yet. Ship to open one.</div>;
+    return (
+      <div className="changes-empty quiet">
+        No pull request yet. The agent links one when it opens it.
+      </div>
+    );
   }
 
   const { pr } = loaded;
 
   const blocked = blockOf(pr);
-
-  const act = (action: PrAction) => (key: string) => prAction(endpoint, action, key);
 
   return (
     <section className="pr-panel" aria-label="Pull request" data-pr={pr.state}>
@@ -455,60 +455,6 @@ export const PrPanel = ({
           </div>
         ) : null}
       </div>
-      {pr.state === "open" || pr.state === "draft" ? (
-        <footer className="pr-footer">
-          {busy === undefined ? null : <Spinner size={12} />}
-          {pr.state === "draft" ? (
-            <button
-              type="button"
-              className="button pressable"
-              disabled={busy !== undefined}
-              onClick={() => run("ready", act({ action: "ready" }))}
-            >
-              <Icon name="check" size={12} />
-              <span>Mark ready</span>
-            </button>
-          ) : null}
-          {confirming ? (
-            <div className="pr-confirm" role="group" aria-label="Confirm merge">
-              <span>
-                Squash-merge #{pr.number} at <code>{pr.headSha.slice(0, 7)}</code>?
-              </span>
-              <button
-                type="button"
-                className="button pressable"
-                data-danger="true"
-                disabled={busy !== undefined}
-                onClick={() => {
-                  setConfirming(false);
-                  run("merge", act({ action: "merge", confirm: true, head: pr.headSha }));
-                }}
-              >
-                Confirm merge
-              </button>
-              <button
-                type="button"
-                className="button pressable"
-                onClick={() => setConfirming(false)}
-              >
-                Cancel
-              </button>
-            </div>
-          ) : (
-            <button
-              type="button"
-              className="button pressable"
-              data-primary="true"
-              disabled={busy !== undefined || pr.state !== "open" || pr.mergeable === "conflicting"}
-              title={pr.state === "draft" ? "Mark the PR ready before merging" : undefined}
-              onClick={() => setConfirming(true)}
-            >
-              <Icon name="branch" size={12} />
-              <span>Merge</span>
-            </button>
-          )}
-        </footer>
-      ) : null}
     </section>
   );
 };

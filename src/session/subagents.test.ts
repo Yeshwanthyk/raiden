@@ -213,7 +213,7 @@ describe("subagent tools", () => {
   it("shows the whole crew as a tree in plain words, open rows first", async () => {
     const { host } = makeHost("captain", "", [
       member("th_old", "cap", "session", Ui.cases.pr_open.make({ number: 7, merged: true }), true),
-      member("th_new", "cap", "session", Ui.cases.settled.make({ ship: "ship" })),
+      member("th_new", "cap", "session", Ui.cases.settled.make({})),
       member(
         "sub_ask",
         "th_new",
@@ -225,7 +225,7 @@ describe("subagent tools", () => {
 
     expect(said(await runStatus(host, {}))).toBe(
       [
-        "- th_new · Do th_new · thread · idle, changes to ship",
+        "- th_new · Do th_new · thread · idle",
         "  - sub_ask · Do sub_ask · subagent · running pnpm test",
         "- sub_one · Do sub_one · subagent · idle",
         "- th_old · Do th_old · thread · pull request #7 merged · settled",

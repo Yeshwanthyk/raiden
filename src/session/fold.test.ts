@@ -21,7 +21,6 @@ const busy = { ...idle, busy: true } satisfies Observed;
 const answered = { ...idle, answered: true } satisfies Observed;
 const changed = { ...answered, changes: true } satisfies Observed;
 const edited = { ...idle, changes: true } satisfies Observed;
-const unshipped = { ...answered, ahead: true } satisfies Observed;
 const unconfigured = { ...idle, failure: "Provider is not configured: chatgpt" } satisfies Observed;
 
 const blocked = {
@@ -108,8 +107,7 @@ const remove = (key: string) => Command.cases.delete.make({ key });
 const ended = (id: string, outcome: "pulled" | "lost") =>
   Event.cases.exec_ended.make({ exec: id, outcome });
 
-const ship = (key: string) => Command.cases.ship.make({ key });
-const shipWith = (key: string) => Command.cases.ship_with.make({ key, ...words, was: "a" });
+const legacyShip = (key: string) => Event.cases.ship_started.make({ key });
 const asked = (key: string, was: string) => Event.cases.ship_asked.make({ key, was });
 const words = { title: "Fix login", body: "It logs in." };
 const worded = (key: string) => Event.cases.ship_worded.make({ key, ...words });
@@ -134,7 +132,6 @@ const mergedPr = (key: string) =>
   Event.cases.pr_linked.make({ key, pr: { ...linkedPr(34), merged: true } });
 
 const prAction = Command.cases.pr.make({});
-const merge = Command.cases.merge.make({});
 const pull = (key: string) => Command.cases.pull.make({ key, machine: "mbp" });
 const pulledAt = (key: string) => Event.cases.pulled.make({ key, head: "h2" });
 
@@ -241,20 +238,6 @@ const rows: ReadonlyArray<Row> = [
     path: ["running_turn", "running_turn", "running_turn", "waiting", "settled", "waiting"],
   },
   {
-    name: "a question stays open through a ship, and none is asked while its words are written",
-    protects: "a question can't end the turn that writes the pull request",
-    steps: [
-      on(posed("q1"), changed),
-      cmd(ship("s1"), "append", changed),
-      cmd(ask("q1"), "duplicate", changed),
-      cmd(ask("q2"), "refuse:locked", changed),
-      on(described("s1"), changed),
-      on(committed("s1"), answered),
-      on(opened("s1"), answered),
-    ],
-    path: ["waiting", "shipping", "shipping", "shipping", "shipping", "shipping", "waiting"],
-  },
-  {
     name: "a question stays open through a pull",
     protects: "leaving for a machine answers nothing",
     steps: [
@@ -359,12 +342,12 @@ const rows: ReadonlyArray<Row> = [
   },
   {
     name: "DO write during a container command",
-    protects: "I2: writes, a second exec and ship wait or refuse",
+    protects: "I2: writes, a second exec and pull wait or refuse",
     steps: [
       cmd(exec("x"), "append", busy),
       cmd(write, "wait", busy),
       cmd(exec("y"), "wait", busy),
-      cmd(ship("s1"), "refuse:locked"),
+      cmd(pull("p1"), "refuse:locked"),
       on(ended("x", "pulled"), busy),
     ],
     path: [
@@ -437,156 +420,28 @@ const rows: ReadonlyArray<Row> = [
     path: ["running_turn", "error", "running_turn", "running_turn", "settled"],
   },
   {
-    name: "ship opens a PR",
-    protects: "I5: commit holds the lock, push goes to raiden/<session>",
-    steps: [
-      cmd(ship("s1"), "append", edited),
-      cmd(write, "wait", changed),
-      on(committed("s1"), changed),
-      on(opened("s1")),
-      cmd(ship("s1"), "duplicate"),
-      see(changed),
-      see(unshipped),
-    ],
-    path: ["shipping", "shipping", "shipping", "pr_open", "pr_open", "settled", "settled"],
-  },
-  {
-    name: "the agent writes the pull request before the commit",
-    protects:
-      "nothing writes, runs or ships while it writes; a message waits; the words reach the PR",
-    steps: [
-      cmd(ship("s1"), "append", changed),
-      see(busy),
-      cmd(write, "refuse:locked", busy),
-      cmd(exec("e1"), "refuse:locked", busy),
-      cmd(serve, "go", busy),
-      cmd(rerun("m1"), "refuse:locked", unconfigured),
-      cmd(ship("s2"), "refuse:locked", changed),
-      cmd(pull("p1"), "refuse:locked", changed),
-      cmd(Command.cases.pr.make({}), "refuse:locked", changed),
-      cmd(submit("m1"), "append", busy),
-      on(Event.cases.exec_started.make({ exec: "e1", command: "npm test" }), busy),
-      on(worded("s1"), busy),
-      on(described("s1"), busy),
-      cmd(write, "wait", busy),
-      on(committed("s1"), busy),
-      on(opened("s1"), busy),
-      on(turnEnded("m1")),
-      cmd(ship("s1"), "duplicate"),
-    ],
-    path: [
-      ...Array.from({ length: 12 }, () => "shipping"),
-      ...Array.from({ length: 4 }, () => "running_turn"),
-      "pr_open",
-      "pr_open",
-    ],
-  },
-  {
-    name: "stop while the agent writes the pull request",
-    protects: "nothing was committed or pushed, and a new ship may start",
-    steps: [
-      cmd(ship("s1"), "append", changed),
-      on(Event.cases.ship_failed.make({ key: "s1", reason: "interrupted" }), changed),
-      on(worded("s1"), changed),
-      on(described("s1"), changed),
-      cmd(ship("s2"), "append", changed),
-    ],
-    path: ["shipping", "error", "error", "error", "shipping"],
-  },
-  {
-    name: "redeploy while the agent writes the pull request",
-    protects: "the turn resumes, and the pull request is written once",
-    steps: [
-      cmd(ship("s1"), "append", changed),
-      on(Event.cases.woke.make({ busy: true }), busy),
-      on(Event.cases.recovered.make({}), busy),
-      on(described("s1"), changed),
-    ],
-    path: ["shipping", "resuming", "shipping", "shipping"],
-  },
-  {
-    name: "push rejected by the proxy",
-    protects: "I5: failure is recorded, a new ship may start",
-    steps: [
-      cmd(ship("s1"), "append", edited),
-      on(committed("s1"), changed),
-      on(Event.cases.ship_failed.make({ key: "s1", reason: "refused" }), changed),
-      cmd(ship("s2"), "append", edited),
-    ],
-    path: ["shipping", "shipping", "error", "shipping"],
-  },
-  {
-    name: "ship while a turn runs",
-    protects: "ship commits a settled tree",
-    steps: [cmd(ship("s1"), "refuse:busy", busy)],
-    path: ["running_turn"],
-  },
-  {
-    name: "ship right after a submit, before pi reports the turn",
-    protects: "the logged turn, not the mirrored transcript, makes ship wait",
+    name: "pull right after a submit, before pi reports the turn",
+    protects: "the logged turn, not the mirrored transcript, makes pull wait",
     steps: [
       cmd(submit("m1"), "append", changed),
-      cmd(ship("s1"), "refuse:busy", changed),
       cmd(pull("p1"), "refuse:busy", changed),
       on(turnEnded("m1"), changed),
-      cmd(ship("s1"), "append", edited),
+      cmd(pull("p1"), "append", edited),
     ],
-    path: ["running_turn", "running_turn", "running_turn", "settled", "shipping"],
+    path: ["running_turn", "running_turn", "settled", "shipping"],
   },
   {
-    name: "ship right after the first prompt drains",
+    name: "pull right after the first prompt drains",
     protects: "the drained prompt stays a running turn until pi ends it",
     steps: [
       cmd(createWithPrompt, "append"),
       on(cloned),
       on(drained("m0"), changed),
-      cmd(ship("s1"), "refuse:busy", changed),
+      cmd(pull("p1"), "refuse:busy", changed),
       on(turnEnded("m0"), changed),
-      cmd(ship("s1"), "append", edited),
+      cmd(pull("p1"), "append", edited),
     ],
     path: ["cloning", "running_turn", "running_turn", "running_turn", "settled", "shipping"],
-  },
-  {
-    name: "ship with nothing to ship",
-    protects: "ship refuses a clean tree; pull still hands the branch over",
-    steps: [
-      cmd(ship("s1"), "refuse:no_changes"),
-      cmd(ship("s1"), "refuse:no_changes", answered),
-      cmd(ship("s1"), "append", { ...idle, ahead: true }),
-      on(committed("s1"), unshipped),
-      on(opened("s1"), answered),
-      cmd(ship("s2"), "refuse:no_changes", answered),
-      cmd(ship("s2"), "append", edited),
-      on(committed("s2"), answered),
-      on(opened("s2"), answered),
-      cmd(pull("p1"), "append", answered),
-    ],
-    path: [
-      "ready",
-      "settled",
-      "shipping",
-      "shipping",
-      "pr_open",
-      "pr_open",
-      "shipping",
-      "shipping",
-      "pr_open",
-      "shipping",
-    ],
-  },
-  {
-    name: "submit while ship pushes",
-    protects: "a message sent while shipping is taken; its turn writes only after the commit",
-    steps: [
-      cmd(ship("s1"), "append", edited),
-      cmd(submit("m2"), "append", changed),
-      cmd(write, "wait", busy),
-      on(committed("s1"), busy),
-      cmd(write, "go", busy),
-      cmd(submit("m3"), "append", busy),
-      on(opened("s1"), busy),
-    ],
-    path: ["shipping", ...Array.from({ length: 6 }, () => "running_turn")],
   },
   {
     name: "submit while a pull pushes",
@@ -688,45 +543,59 @@ const rows: ReadonlyArray<Row> = [
     ],
   },
   {
+    name: "a ship logged before ship was removed",
+    protects: "old ship events replay without locking, and an opened PR still links",
+    steps: [
+      on(legacyShip("s1"), answered),
+      on(asked("s1", "a"), answered),
+      on(worded("s1"), answered),
+      on(described("s1"), answered),
+      on(committed("s1"), answered),
+      cmd(write, "go", answered),
+      on(opened("s1"), answered),
+    ],
+    path: ["settled", "settled", "settled", "settled", "settled", "settled", "pr_open"],
+  },
+  {
     name: "second tab reconnects",
     protects: "the snapshot is a function of state, no transition",
     steps: [see(busy), see(busy)],
     path: ["running_turn", "running_turn"],
   },
   {
-    name: "exec while ship commits",
+    name: "exec while a pull commits",
     protects: "I2: the commit is an exclusive holder",
     steps: [
-      cmd(ship("s1"), "append", edited),
+      cmd(pull("p1"), "append", edited),
       cmd(exec("x"), "wait", changed),
-      on(committed("s1"), changed),
+      on(committed("p1"), changed),
       cmd(exec("x"), "append", busy),
     ],
     path: ["shipping", "shipping", "shipping", "running_command"],
   },
   {
-    name: "redeploy during the ship commit",
-    protects: "I2: the commit job reruns on wake, before reconcile, and the ship goes on",
+    name: "redeploy during the pull commit",
+    protects: "I2: the commit job reruns on wake, before reconcile, and the pull goes on",
     steps: [
-      cmd(ship("s1"), "append", edited),
+      cmd(pull("p1"), "append", edited),
       on(woke(false), changed),
-      on(committed("s1"), changed),
+      on(committed("p1"), changed),
       on(recovered, changed),
-      on(opened("s1")),
+      on(pulledAt("p1")),
     ],
-    path: ["shipping", "resuming", "resuming", "shipping", "pr_open"],
+    path: ["shipping", "resuming", "resuming", "shipping", "pulled"],
   },
   {
-    name: "redeploy while ship pushes",
+    name: "redeploy while a pull pushes",
     protects: "a lock-free push is still owed after a restart",
     steps: [
-      cmd(ship("s1"), "append", edited),
-      on(committed("s1"), changed),
+      cmd(pull("p1"), "append", edited),
+      on(committed("p1"), changed),
       on(woke(false)),
       on(recovered),
-      on(opened("s1")),
+      on(pulledAt("p1")),
     ],
-    path: ["shipping", "shipping", "resuming", "shipping", "pr_open"],
+    path: ["shipping", "shipping", "resuming", "shipping", "pulled"],
   },
   {
     name: "redeploy during the clone",
@@ -741,12 +610,12 @@ const rows: ReadonlyArray<Row> = [
     path: ["cloning", "cloning", "cloning", "error", "cloning"],
   },
   {
-    name: "pull while ship pushes",
-    protects: "I6: the cloud finishes its ship first",
+    name: "a second pull while one pushes",
+    protects: "I6: the cloud finishes the first pull",
     steps: [
-      cmd(ship("s1"), "append", edited),
-      on(committed("s1")),
-      cmd(pull("p1"), "refuse:locked"),
+      cmd(pull("p1"), "append", edited),
+      on(committed("p1")),
+      cmd(pull("p2"), "refuse:locked"),
     ],
     path: ["shipping", "shipping", "shipping"],
   },
@@ -788,7 +657,7 @@ const fresh = new Set([
   "phone and laptop submit together",
   "submit while cloning",
   "redeploy during the clone",
-  "ship right after the first prompt drains",
+  "pull right after the first prompt drains",
 ]);
 
 describe("session scenarios", () => {
@@ -808,26 +677,6 @@ describe("session scenarios", () => {
     expect(Phase.guards.ready(state.phase) && state.phase.base).toBe("h9");
   });
 
-  it("a ship carries the words it was given to the commit and the push", () => {
-    const written = [asked("s1", "digest"), worded("s1"), described("s1")].reduce(
-      fold,
-      play(ready, [cmd(ship("s1"), "append", changed)]).state,
-    );
-
-    const draft = { words, was: "digest" };
-
-    expect(Phase.guards.ready(written.phase) && written.phase.lock).toEqual(
-      Lock.cases.commit.make({ ship: "s1", ...draft }),
-    );
-    expect(owed(written)).toEqual(["commit"]);
-
-    const { phase } = fold(written, committed("s1"));
-
-    expect(Phase.guards.ready(phase) && phase.ship).toEqual(
-      Ship.cases.pushing.make({ ship: "s1", head: "h2", ...draft }),
-    );
-  });
-
   it("a pull moves the base to the pushed head and names the machine", () => {
     const { state, uis } = play(ready, pullDown("p1", changed));
 
@@ -839,17 +688,15 @@ describe("session scenarios", () => {
     const { uis } = play(ready, [
       cmd(exec("x"), "append", busy),
       on(ended("x", "pulled")),
-      cmd(ship("s1"), "append", edited),
-      on(committed("s1")),
-      on(opened("s1")),
+      on(linked("l1")),
       see(unconfigured),
       see(blocked),
     ]);
 
     expect(uis[0]).toEqual(Ui.cases.running_command.make({ command: "npm test" }));
-    expect(uis[4]).toEqual(Ui.cases.pr_open.make({ number: 12 }));
-    expect(uis[5]).toEqual(Ui.cases.error.make({ cause: "sign_in", detail: unconfigured.failure }));
-    expect(uis[6]).toEqual(
+    expect(uis[2]).toEqual(Ui.cases.pr_open.make({ number: 34 }));
+    expect(uis[3]).toEqual(Ui.cases.error.make({ cause: "sign_in", detail: unconfigured.failure }));
+    expect(uis[4]).toEqual(
       Ui.cases.error.make({ cause: "blocked", detail: "ChatGPT blocked this request" }),
     );
   });
@@ -877,14 +724,11 @@ describe("session scenarios", () => {
     expect(uis[0]).toEqual(Ui.cases.error.make({ cause: "blocked", detail }));
   });
 
-  it("offers Ship on a dirty tree, Push update once a PR is open, and nothing when clean", () => {
+  it("shows the linked PR whatever the tree holds, and a failure over it", () => {
     const { uis } = play(ready, [
       see(answered),
       see(changed),
-      see(unshipped),
-      cmd(ship("s1"), "append", edited),
-      on(committed("s1"), changed),
-      on(opened("s1"), answered),
+      on(linked("l1"), answered),
       see(changed),
       see({ ...changed, failure: "boom" }),
       on(Event.cases.woke.make({ busy: false }), changed),
@@ -895,29 +739,26 @@ describe("session scenarios", () => {
       on(Event.cases.clone_failed.make({ reason: "x", retryable: true }), changed),
     ]).uis;
 
-    const failedShip = play(ready, [
-      cmd(ship("s1"), "append", edited),
-      on(Event.cases.ship_failed.make({ key: "s1", reason: "refused" }), changed),
+    const failedPull = play(ready, [
+      cmd(pull("p1"), "append", edited),
+      on(Event.cases.ship_failed.make({ key: "p1", reason: "refused" }), changed),
     ]).uis;
 
-    expect(uis.slice(0, 3)).toStrictEqual([
+    expect(uis).toStrictEqual([
       Ui.cases.settled.make({}),
-      Ui.cases.settled.make({ ship: "ship" }),
-      Ui.cases.settled.make({ ship: "ship" }),
+      Ui.cases.settled.make({}),
+      Ui.cases.pr_open.make({ number: 34 }),
+      Ui.cases.pr_open.make({ number: 34 }),
+      Ui.cases.error.make({ cause: "run", detail: "boom" }),
+      Ui.cases.pr_open.make({ number: 34 }),
     ]);
-    expect(uis[5]).toStrictEqual(Ui.cases.pr_open.make({ number: 12 }));
-    expect(uis[6]).toStrictEqual(Ui.cases.settled.make({ ship: "update" }));
-    expect(uis[7]).toStrictEqual(
-      Ui.cases.error.make({ cause: "run", detail: "boom", ship: "update" }),
-    );
-    expect(uis[8]).toStrictEqual(Ui.cases.settled.make({ ship: "update" }));
     expect(failedClone.at(-1)).toStrictEqual(Ui.cases.error.make({ cause: "clone", detail: "x" }));
-    expect(failedShip.at(-1)).toStrictEqual(
-      Ui.cases.error.make({ cause: "ship", detail: "refused", ship: "ship" }),
+    expect(failedPull.at(-1)).toStrictEqual(
+      Ui.cases.error.make({ cause: "ship", detail: "refused" }),
     );
   });
 
-  it("shows an open question under a failure and over an open PR, and still offers Ship", () => {
+  it("shows an open question under a failure and over an open PR", () => {
     const { uis } = play(fold(ready, posed("q1")), [
       see(answered),
       see(changed),
@@ -929,74 +770,50 @@ describe("session scenarios", () => {
 
     expect(uis).toStrictEqual([
       waiting,
-      Ui.cases.waiting.make({ ...waiting, ship: "ship" }),
+      waiting,
       Ui.cases.error.make({ cause: "run", detail: "boom" }),
       Ui.cases.running_turn.make({}),
       waiting,
-      Ui.cases.waiting.make({ ...waiting, ship: "update" }),
+      waiting,
     ]);
   });
 
-  it("links a PR once, never while a ship holds the lock, and gates PR actions on it", () => {
+  it("links a PR once, never while a pull holds the lock, and gates PR actions on it", () => {
     const { state, uis } = play(ready, [
       cmd(prAction, "refuse:no_pr", answered),
       cmd(link("l1"), "append", answered),
       cmd(link("l1"), "duplicate", answered),
       cmd(link("l2"), "duplicate", answered),
       cmd(prAction, "go", answered),
-      cmd(ship("s1"), "append", edited),
+      cmd(pull("p1"), "append", edited),
       cmd(link("l3", 35), "refuse:locked", changed),
       cmd(prAction, "refuse:locked", changed),
     ]);
 
     expect(uis[1]).toStrictEqual(Ui.cases.pr_open.make({ number: 34 }));
     expect(Phase.guards.ready(state.phase) && state.phase.pr?.number).toBe(34);
-    expect(decide(initial, idle, link("l4"))).toStrictEqual(
-      decide(initial, idle, Command.cases.ship.make({ key: "l4" })),
-    );
+    expect(decide(initial, idle, link("l4"))).toStrictEqual(decide(initial, idle, pull("l4")));
   });
 
-  it("a ship that brings its own words asks the agent for none and shows what it is doing", () => {
-    const { state, uis } = play(ready, [
-      cmd(shipWith("s1"), "refuse:no_changes", answered),
-      cmd(shipWith("s1"), "append", changed),
-      cmd(shipWith("s1"), "duplicate", changed),
-      cmd(shipWith("s2"), "refuse:locked", changed),
-      cmd(merge, "refuse:locked", changed),
-    ]);
-
-    expect(Phase.guards.ready(state.phase) && state.phase.lock).toEqual(
-      Lock.cases.commit.make({ ship: "s1", words, was: "a" }),
-    );
-    expect(uis[1]).toStrictEqual(Ui.cases.shipping.make({ stage: "sending" }));
-    expect(play(ready, [cmd(ship("s1"), "append", changed)]).uis[0]).toStrictEqual(
-      Ui.cases.shipping.make({ stage: "writing" }),
-    );
-    expect(owed(state)[0]).toBe("commit");
-  });
-
-  it("shows a merged PR as merged once, then ships the next change as a new one", () => {
+  it("shows a merged PR as merged, then the next PR the agent links", () => {
     const { uis } = play(ready, [
-      cmd(merge, "refuse:no_pr", answered),
       on(linked("l1"), answered),
-      cmd(merge, "go", answered),
       on(mergedPr("m1"), answered),
-      on(linked("l2"), answered),
       see(changed),
+      on(linked("l2", 35), answered),
     ]);
 
-    expect(uis.slice(1)).toStrictEqual([
-      Ui.cases.pr_open.make({ number: 34 }),
+    expect(uis).toStrictEqual([
       Ui.cases.pr_open.make({ number: 34 }),
       Ui.cases.pr_open.make({ number: 34, merged: true }),
       Ui.cases.pr_open.make({ number: 34, merged: true }),
-      Ui.cases.settled.make({ ship: "ship" }),
+      Ui.cases.pr_open.make({ number: 35 }),
     ]);
   });
 
   it("reruns a commit found locked on wake before it reconciles", () => {
-    const woken = play(ready, [cmd(ship("s1"), "append", edited), on(woke(false), changed)]).state;
-    const recommitted = fold(woken, committed("s1"));
+    const woken = play(ready, [cmd(pull("p1"), "append", edited), on(woke(false), changed)]).state;
+    const recommitted = fold(woken, committed("p1"));
 
     expect(owed(woken)[0]).toBe("commit");
     expect(owed(recommitted)).toEqual(["push", "reconcile"]);
@@ -1011,7 +828,7 @@ describe("session scenarios", () => {
     );
     expect(label(decide(forking, answered, write))).toBe("wait");
     expect(label(decide(forking, answered, exec("z")))).toBe("wait");
-    expect(label(decide(forking, changed, ship("s1")))).toBe("refuse:locked");
+    expect(label(decide(forking, changed, pull("p1")))).toBe("refuse:locked");
     expect(label(decide(forking, answered, fork("f2")))).toBe("refuse:locked");
     expect(owed(forking)).toEqual([]);
     expect(fold(forking, forkEnded("f2"))).toEqual(forking);
@@ -1087,12 +904,9 @@ describe("session scenarios", () => {
 
 describe("out-of-phase events change nothing", () => {
   const locked = fold(ready, Event.cases.exec_started.make({ exec: "x", command: "npm test" }));
-  const committing = play(ready, [cmd(ship("s1"), "append", edited)]).state;
-  const writing = play(ready, [cmd(ship("s1"), "append", changed)]).state;
   const pulling = play(ready, [cmd(pull("p1"), "append")]).state;
   const pulled = play(ready, pullDown("p1")).state;
   const importing = play(pulled, [cmd(push("u1", "p1", "a"), "append")]).state;
-  const pushing = fold(committing, committed("s1"));
   const pullPushing = fold(pulling, committed("p1"));
   const deleted = fold(ready, Event.cases.deleted.make({ key: "d1" }));
   const prompted = play(initial, [cmd(createWithPrompt, "append"), on(cloned)]).state;
@@ -1127,37 +941,28 @@ describe("out-of-phase events change nothing", () => {
     ["exec_ended with no lock", ready, ended("x", "pulled")],
     ["exec_settling for another exec", locked, Event.cases.exec_settling.make({ exec: "y" })],
     ["exec_settling with no lock", ready, Event.cases.exec_settling.make({ exec: "x" })],
-    ["ship_started while locked", locked, Event.cases.ship_started.make({ key: "s" })],
-    ["ship_started while writing", writing, Event.cases.ship_started.make({ key: "s3" })],
     ["submitted while pulling", pulling, Event.cases.submitted.make({ operationId: "m1" })],
     [
       "submitted while a pull pushes",
       pullPushing,
       Event.cases.submitted.make({ operationId: "m1" }),
     ],
-    [
-      "exec_started while writing",
-      writing,
-      Event.cases.exec_started.make({ exec: "x", command: "ls" }),
-    ],
-    ["fork_started while writing", writing, Event.cases.fork_started.make({ fork: "f1" })],
-    ["ship_committed while writing", writing, committed("s1")],
-    ["ship_worded for another ship", writing, worded("s2")],
-    ["ship_described for another ship", writing, described("s2")],
-    ["ship_worded after the writing ended", committing, worded("s1")],
-    ["ship_described after the writing ended", committing, described("s1")],
-    ["ship_asked twice", fold(writing, asked("s1", "a")), asked("s1", "b")],
-    ["ship_committed for another ship", committing, committed("s2")],
-    ["ship_opened before commit", committing, opened("s1")],
     ["ship_opened for a pull", pullPushing, opened("p1")],
+    ["ship_started without a machine", ready, legacyShip("s1")],
+    ["ship_started without a machine while pulling", pulling, legacyShip("s1")],
+    ["ship_asked", ready, asked("s1", "a")],
+    ["ship_worded", ready, worded("s1")],
+    ["ship_described", ready, described("s1")],
+    ["ship_committed for another pull", pulling, committed("p2")],
+    ["ship_opened while pulling", pulling, opened("p1")],
     [
-      "ship_failed for another ship",
-      committing,
-      Event.cases.ship_failed.make({ key: "s2", reason: "error" }),
+      "ship_failed for another pull",
+      pulling,
+      Event.cases.ship_failed.make({ key: "p2", reason: "error" }),
     ],
     ["pulled while locked", locked, pulledAt("p")],
-    ["pr_linked while committing", committing, linked("l9")],
-    ["pr_linked while pushing", pushing, linked("l9")],
+    ["pr_linked while committing", pulling, linked("l9")],
+    ["pr_linked while pushing", pullPushing, linked("l9")],
     ["pr_linked before clone", initial, linked("l9")],
     ["pr_linked for the linked PR", fold(ready, linked("l1")), linked("l2")],
     [
@@ -1166,10 +971,8 @@ describe("out-of-phase events change nothing", () => {
       linked("l1"),
     ],
     ["pulled while committing the pull", pulling, pulledAt("p1")],
-    ["pulled for a PR ship", pushing, pulledAt("s1")],
     ["pulled for another pull", pullPushing, pulledAt("p2")],
     ["pulled while recovering", fold(pullPushing, woke(false)), pulledAt("p1")],
-    ["ship_started while pushing", pushing, Event.cases.ship_started.make({ key: "s3" })],
     ["reclaimed while ready", ready, Event.cases.reclaimed.make({ key: "t" })],
     ["reclaimed while importing", importing, Event.cases.reclaimed.make({ key: "t" })],
     [
@@ -1256,26 +1059,15 @@ const host: ReadonlyArray<Step> = [
   cmd(restart, ""),
   on(ended("x", "pulled")),
   on(ended("y", "lost")),
-  cmd(ship("s1"), "", changed),
-  cmd(ship("s1"), "", edited),
-  cmd(ship("s2"), "", changed),
-  cmd(ship("s2"), "", unshipped),
+  on(legacyShip("s1")),
   on(asked("s1", "a")),
   on(worded("s1")),
-  on(worded("s2")),
   on(described("s1")),
-  on(described("s2")),
-  on(committed("s1")),
-  on(committed("s2")),
   on(opened("s1")),
-  on(opened("s2")),
-  on(Event.cases.ship_failed.make({ key: "s1", reason: "refused" })),
-  on(Event.cases.ship_failed.make({ key: "s2", reason: "interrupted" })),
+  on(opened("p1")),
   cmd(link("l1"), ""),
   on(linked("l7", 36)),
   on(mergedPr("l8")),
-  cmd(shipWith("s3"), "", changed),
-  cmd(merge, "", answered),
   cmd(prAction, ""),
   cmd(pull("p1"), ""),
   cmd(pull("p2"), ""),
@@ -1332,12 +1124,6 @@ const phasesOf = (state: State) =>
       ...(phase.prompt === undefined ? [] : ["ready/prompt"]),
       ...(phase.turns.length === 0 ? [] : ["ready/turn"]),
       ...(phase.turns.length > 1 ? ["ready/turns"] : []),
-      ...(Lock.guards.commit(phase.lock) && phase.lock.machine !== undefined
-        ? ["ready/commit/pull"]
-        : []),
-      ...(Ship.guards.pushing(phase.ship) && phase.ship.machine !== undefined
-        ? ["ready/pushing/pull"]
-        : []),
     ],
   });
 
@@ -1353,7 +1139,6 @@ const settled = (state: State) =>
       !phase.recovering &&
       !Lock.guards.exec(phase.lock) &&
       !Lock.guards.commit(phase.lock) &&
-      !Ship.guards.writing(phase.ship) &&
       !Ship.guards.pushing(phase.ship),
   });
 
@@ -1369,9 +1154,6 @@ const everyCommand: ReadonlyArray<Command> = [
   serve,
   preview,
   restart,
-  ship("s9"),
-  shipWith("s8"),
-  merge,
   pull("p9"),
   reclaim("t9"),
   push("u9", "p9", "z"),
@@ -1428,23 +1210,10 @@ const check = (state: State, observed: Observed) => {
 
   if (
     Phase.guards.ready(state.phase) &&
-    (Lock.guards.commit(state.phase.lock) ||
-      Ship.guards.writing(state.phase.ship) ||
-      Ship.guards.pushing(state.phase.ship))
+    (Lock.guards.commit(state.phase.lock) || Ship.guards.pushing(state.phase.ship))
   ) {
-    expect(label(decide(state, observed, submit("m9")))).toBe(
-      (Lock.guards.commit(state.phase.lock) && state.phase.lock.machine !== undefined) ||
-        (Ship.guards.pushing(state.phase.ship) && state.phase.ship.machine !== undefined)
-        ? "refuse:locked"
-        : "append",
-    );
+    expect(label(decide(state, observed, submit("m9")))).toBe("refuse:locked");
     expect(label(decide(state, idle, pull("p9")))).toBe(blockedPull(state.phase));
-  }
-
-  if (Phase.guards.ready(state.phase) && Ship.guards.writing(state.phase.ship)) {
-    expect(label(decide(state, observed, write))).toBe("refuse:locked");
-    expect(label(decide(state, observed, exec("z")))).toBe("refuse:locked");
-    expect(label(decide(state, idle, fork("f9")))).toBe(blockedPull(state.phase));
   }
 
   if (Phase.guards.ready(state.phase) && state.phase.prompt !== undefined) {
@@ -1452,7 +1221,6 @@ const check = (state: State, observed: Observed) => {
   }
 
   if (Phase.guards.ready(state.phase) && state.phase.turns.length > 0) {
-    expect(label(decide(state, { ...idle, changes: true }, ship("s9")))).toBe("refuse:busy");
     expect(label(decide(state, idle, pull("p9")))).toMatch(/^refuse:(busy|locked)$/u);
   }
 
@@ -1462,14 +1230,6 @@ const check = (state: State, observed: Observed) => {
     expect(offered._tag).not.toBe("waiting");
   } else {
     expect(["ready", "settled", "pr_open"]).not.toContain(offered._tag);
-  }
-
-  expect("ship" in offered && offered.ship !== undefined).toBe(
-    label(decide(state, observed, ship("s9"))) === "append",
-  );
-
-  if (!observed.changes && !observed.ahead) {
-    expect(label(decide(state, observed, ship("s9")))).not.toBe("append");
   }
 
   if (Phase.guards.pulled(state.phase)) {
@@ -1544,15 +1304,11 @@ it("the generated sequences reach every phase, lock, ship and pull placement", (
     "ready/fork/idle/live",
     "ready/fork/idle/recovering",
     "ready/commit/idle/live",
-    "ready/free/writing/live",
-    "ready/free/writing/recovering",
     "ready/free/pushing/live",
     "ready/free/failed/live",
     "ready/exec/idle/recovering",
     "ready/commit/idle/recovering",
     "ready/free/pushing/recovering",
-    "ready/commit/pull",
-    "ready/pushing/pull",
     "ready/asked",
     "pulled/asked",
   ]) {

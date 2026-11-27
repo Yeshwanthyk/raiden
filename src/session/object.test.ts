@@ -94,12 +94,6 @@ const ready = async (
 const post = (session: string, headers: Record<string, string>, body: string) =>
   SELF.fetch(`${ORIGIN}/api/sessions/${session}/messages`, { method: "POST", headers, body });
 
-const ship = (session: string, key: string) =>
-  SELF.fetch(`${ORIGIN}/api/sessions/${session}/ship`, {
-    method: "POST",
-    headers: { "idempotency-key": key },
-  });
-
 const said = async (response: Response) => ({
   status: response.status,
   body: await response.json(),
@@ -208,73 +202,6 @@ describe("Session", () => {
     expect(await again.json()).toStrictEqual({ operationId: "once-1", accepted: false });
   });
 
-  it("refuses a Ship sent right behind a submit as busy", async () => {
-    await ready("lambda", "edited");
-
-    const submitted = post(
-      "lambda",
-      { "content-type": "application/json", "idempotency-key": "race-1" },
-      JSON.stringify({ text: "hello" }),
-    );
-
-    const shipped = ship("lambda", "race-ship-1");
-
-    const [turn, answer] = await Promise.all([submitted, shipped]);
-
-    expect(await said(turn)).toStrictEqual({
-      status: 202,
-      body: { operationId: "race-1", accepted: true },
-    });
-    expect(await said(answer)).toStrictEqual({ status: 409, body: { error: "busy" } });
-  });
-
-  it("ships an edited tree and refuses a clean one as no_changes", async () => {
-    await ready("mu", "edited");
-    await ready("nu", "clean");
-
-    expect(await said(await ship("mu", "mu-1"))).toStrictEqual({
-      status: 202,
-      body: { operationId: "mu-1", accepted: true },
-    });
-    expect(await said(await ship("nu", "nu-1"))).toStrictEqual({
-      status: 409,
-      body: { error: "no_changes" },
-    });
-  });
-
-  it("ships with the agent's words when its turn ends, whether or not the turn worked", async () => {
-    const stub = env.Session.getByName("worded");
-
-    await ready("worded", "edited", [
-      Event.cases.ship_started.make({ key: "worded-1", describe: true }),
-      Event.cases.ship_worded.make({
-        key: "worded-1",
-        title: "Say what the readme is for",
-        body: "It said nothing.",
-      }),
-    ]);
-    await ping("worded");
-
-    await expect
-      .poll(
-        () =>
-          runInDurableObject(stub, (_, state) =>
-            state.storage.sql
-              .exec("SELECT kind FROM events WHERE src = 'describe' OR src = 'commit' ORDER BY seq")
-              .toArray()
-              .map((row) => row.kind),
-          ),
-        { timeout: 20_000 },
-      )
-      .toStrictEqual(["ship_described", "ship_committed"]);
-
-    const message = await inCheckout("worded", async ({ run }) =>
-      run(`git -C ${ROOT} log -1 --format=%B`),
-    );
-
-    expect(message).toBe("Say what the readme is for");
-  });
-
   it("frees a session stuck on a command that filled its tree with a package store", async () => {
     const stub = env.Session.getByName("stuck-store");
 
@@ -312,11 +239,6 @@ describe("Session", () => {
         ),
       )
       .toStrictEqual(["recovered", "exec_ended"]);
-
-    expect(await said(await ship("stuck-store", "stuck-store-1"))).toStrictEqual({
-      status: 409,
-      body: { error: "no_changes" },
-    });
   });
 
   it("refuses a submit before the repository is cloned", async () => {
@@ -338,7 +260,6 @@ describe("Session", () => {
     expect((await post("epsilon", { "idempotency-key": "  " }, body)).status).toBe(400);
     expect((await post("epsilon", { "idempotency-key": "k1" }, "{}")).status).toBe(400);
     expect((await post("epsilon", { "idempotency-key": "k1" }, "nope")).status).toBe(400);
-    expect((await ship("epsilon", "epsilon-ship")).status).toBe(202);
   });
 
   it("refuses a submit naming a file this session doesn't hold", async () => {
@@ -675,14 +596,7 @@ describe("Session PR routes", () => {
   it("refuses an action without a key or with a malformed body", async () => {
     await ready("pr-malformed");
 
-    const keyless = await act("pr-malformed", { action: "ready" });
-    const unconfirmed = await act("pr-malformed", { action: "merge", head: "a".repeat(40) }, "m1");
-
-    const shortHead = await act(
-      "pr-malformed",
-      { action: "merge", confirm: true, head: "abc" },
-      "m2",
-    );
+    const keyless = await act("pr-malformed", { action: "link", number: 7 });
 
     const tooMany = await act(
       "pr-malformed",
@@ -693,23 +607,15 @@ describe("Session PR routes", () => {
       "a1",
     );
 
-    expect([keyless, unconfirmed, shortHead, tooMany].map((answer) => answer.status)).toStrictEqual(
-      [400, 400, 400, 400],
-    );
+    expect([keyless, tooMany].map((answer) => answer.status)).toStrictEqual([400, 400]);
   });
 
-  it("refuses ready, merge and attach until a PR is linked", async () => {
+  it("refuses attach until a PR is linked", async () => {
     await ready("pr-unlinked");
 
-    const answers = [
-      await act("pr-unlinked", { action: "ready" }, "r1"),
-      await act("pr-unlinked", { action: "merge", confirm: true, head: "a".repeat(40) }, "m1"),
-      await act("pr-unlinked", { action: "attach", files: ["0".repeat(32)] }, "a1"),
-    ];
+    const answer = await act("pr-unlinked", { action: "attach", files: ["0".repeat(32)] }, "a1");
 
-    for (const answer of answers) {
-      expect(await said(answer)).toStrictEqual({ status: 409, body: { error: "no_pr" } });
-    }
+    expect(await said(answer)).toStrictEqual({ status: 409, body: { error: "no_pr" } });
   });
 
   it("links nothing when GitHub can't be reached with a token", async () => {
