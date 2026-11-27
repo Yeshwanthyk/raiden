@@ -250,3 +250,39 @@ export const admit = async (origin: Origin, request: Request, now: number) => {
 
   return admission;
 };
+
+export const exchangePreviewLink = async (
+  origin: Origin,
+  url: URL,
+  admission: Extract<Admission, { kind: "admitted" }>,
+  now: number,
+  spend: (nonce: string, expires: number) => boolean,
+) => {
+  const fresh =
+    Option.isSome(admission.link) &&
+    spend(admission.link.value.nonce, admission.link.value.expires);
+
+  if (!fresh && !admission.held) {
+    return Response.json(
+      { error: "This preview link was already used; open the preview from raiden again." },
+      { status: 403 },
+    );
+  }
+
+  url.searchParams.delete(PREVIEW_PARAM);
+
+  const headers = new Headers({
+    Location: url.href,
+    "Cache-Control": "no-store",
+    "Referrer-Policy": "no-referrer",
+  });
+
+  if (fresh) {
+    headers.set(
+      "Set-Cookie",
+      await previewCookie(origin, admission.session, admission.target, now),
+    );
+  }
+
+  return new Response(null, { status: 302, headers });
+};
