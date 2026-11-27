@@ -1,5 +1,6 @@
 import { Option, Predicate, Schema } from "effect";
 import { readFiles } from "../src/files/media.ts";
+import { Row } from "../src/protocol/home.ts";
 
 const When = Schema.NullOr(Schema.Number);
 
@@ -134,6 +135,23 @@ export const Raw = Schema.Struct({
 });
 
 export type Raw = typeof Raw.Type;
+
+export const Kept = Schema.Struct({
+  captain: Schema.String,
+  owner: Schema.Array(OwnerMessage),
+  known: Schema.Array(
+    Schema.Struct({
+      row: Row,
+      states: Schema.Array(Schema.Struct({ at: Schema.Number, ui: Schema.String })),
+      busy: Schema.Boolean,
+      failure: Schema.NullOr(Schema.String),
+      aborted: Schema.NullOr(Schema.Number),
+      entries: Schema.Array(Schema.Struct({ raw: Raw, at: Schema.Number })),
+    }),
+  ),
+});
+
+export const keptOf = Schema.decodeUnknownOption(Schema.fromJsonString(Kept));
 
 const viewOf = Schema.decodeUnknownOption(
   Schema.Struct({

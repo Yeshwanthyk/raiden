@@ -112,7 +112,7 @@ export const Created = Schema.Struct({ id: Schema.String, accepted: Schema.Boole
 
 export const Refused = Schema.Struct({
   error: Schema.Struct({
-    _tag: Schema.Literals(["NoKey", "BadBody", "Conflict", "Unforkable"]),
+    _tag: Schema.Literals(["NoKey", "BadBody", "Conflict", "Unforkable", "Busy"]),
     message: Schema.String,
   }),
 });

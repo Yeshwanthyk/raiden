@@ -17,25 +17,25 @@ export const RAIDEN_CLASSES = ["Home", "Session"] as const;
 const CONTAINERS = [
   {
     what: "sandbox",
-    className: "Session",
+    classes: ["Session", "Box", "Egress"],
     off: "off",
     without: 'no sessions: the token lacks "Containers: Edit", or the account has no Containers',
   },
   {
     what: "claude",
-    className: "Claude",
+    classes: ["Claude"],
     off: "off",
     without: "no container: Claude subscription models need one",
   },
 ] as const;
 
 export const imagesIn = (config: string) => {
-  const found = CONTAINERS.flatMap(({ what, className }) => {
+  const found = CONTAINERS.flatMap(({ what, classes }) => {
     const pin = new RegExp(`registry\\.cloudflare\\.com/raiden/${what}@sha256:[0-9a-f]{64}`, "u");
 
     const image = pin.exec(config)?.[0];
 
-    return image === undefined ? [] : [{ what, className, image }];
+    return image === undefined ? [] : [{ what, classes, image }];
   });
 
   return found.length === CONTAINERS.length ? found : null;
@@ -220,18 +220,20 @@ const previewSteps = (target: Target, seen: Seen) => {
 };
 
 const containerSteps = (target: Target, seen: Seen) =>
-  CONTAINERS.map(({ what, className, off, without }) => {
+  CONTAINERS.map(({ what, classes, off, without }) => {
     const image = target.images?.find((each) => each.what === what)?.image;
 
     if (image === undefined) {
       return { what, name: off, action: "skip", detail: without } satisfies Step;
     }
 
-    const running = seen.containers.length > 0 && seen.script?.classes.includes(className) === true;
+    const running =
+      seen.containers.length > 0 &&
+      classes.some((each) => seen.script?.classes.includes(each) === true);
 
     return {
       what,
-      name: className,
+      name: classes.join(", "),
       action: running ? "update" : "create",
       detail: `container image ${image.slice(-71, -57)}…`,
     } satisfies Step;
@@ -317,11 +319,13 @@ export const deployConfig = (
   vars: varsOf(built, preview),
   r2_buckets: [{ binding: "FILES", bucket_name: names(name).bucket }],
   containers:
-    images?.map(({ className, image }) => ({
-      class_name: className,
-      scheduling_policy: "durable_object",
-      images: { app: { image } },
-    })) ?? [],
+    images?.flatMap(({ classes, image }) =>
+      classes.map((class_name) => ({
+        class_name,
+        scheduling_policy: "durable_object",
+        images: { app: { image } },
+      })),
+    ) ?? [],
 });
 
 const Built = Schema.Struct({

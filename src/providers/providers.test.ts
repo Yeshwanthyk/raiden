@@ -86,6 +86,21 @@ const noImage = async () => {
 };
 
 describe("models", () => {
+  it("never reaches a real model or API host from a test", async () => {
+    const hosts = [
+      "https://chatgpt.com/backend-api/codex/responses",
+      "https://api.openai.com/v1/responses",
+      "https://opencode.ai/zen/go/v1/chat/completions",
+      "https://api.github.com/user",
+    ];
+
+    const statuses = await Promise.all(
+      hosts.map(async (url) => (await fetch(url, { method: "POST", body: "{}" })).status),
+    );
+
+    expect(statuses).toStrictEqual(hosts.map(() => 421));
+  });
+
   it("reads the vendor's message out of a refusal body", () => {
     expect(
       reasonOf(

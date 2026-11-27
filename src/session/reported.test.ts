@@ -1,6 +1,7 @@
 import { evictDurableObject, runInDurableObject, SELF } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { Option } from "effect";
+import fc from "fast-check";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { OWNER } from "../home/object.ts";
 import { decodeFrame } from "../protocol/client.ts";
@@ -578,5 +579,89 @@ describe("a child that has just begun", () => {
 
     expect(refused).toMatchObject({ tool: { failed: true } });
     expect(refused?.tool?.output).toContain("not available");
+  });
+});
+
+const ENDINGS = {
+  done: {
+    script: (index: number) => `call report ${done(`Child ${index} is in.`)}`,
+    state: "done",
+  },
+  blocked: {
+    script: () =>
+      `call report ${JSON.stringify({ status: "blocked", summary: "Stuck.", needs: "parent", question: "Which?" })}`,
+    state: "blocked, needs you",
+  },
+  failed: {
+    script: () =>
+      `call report ${JSON.stringify({ status: "failed", summary: "It broke.", reason: "broken" })}`,
+    state: "failed",
+  },
+  ended: { script: (index: number) => `Child ${index} answered.`, state: "ended without a report" },
+} as const;
+
+const fanOut = fc.array(
+  fc.record({
+    ending: fc.constantFrom("done", "blocked", "failed", "ended"),
+    at: fc.nat({ max: 100 }),
+    evicted: fc.boolean(),
+  }),
+  { minLength: 1, maxLength: 4 },
+);
+
+const byName = (a: string, b: string) => a.localeCompare(b);
+
+describe("a fan-out", () => {
+  it("brings the parent one report from every child, whatever order they finish in", async () => {
+    let run = 0;
+
+    await fc.assert(
+      fc.asyncProperty(fanOut, async (children) => {
+        run += 1;
+
+        const parent = `fan-${run}-parent`;
+
+        const names = children.map((_, index) => `fan-${run}-child-${index}`);
+
+        await seed(parent, null);
+
+        for (const [index, name] of names.entries()) {
+          await seed(name, parent);
+          await send(
+            name,
+            "1",
+            `hold ${name}\n${ENDINGS[children[index]?.ending ?? "ended"].script(index)}`,
+          );
+          await working(name, 1);
+        }
+
+        const order = names
+          .map((name, index) => ({ name, at: children[index]?.at ?? 0, index }))
+          .toSorted((a, b) => a.at - b.at || a.index - b.index);
+
+        for (const { name, index } of order) {
+          await release(name);
+
+          if (children[index]?.evicted === true) {
+            await evictDurableObject(env.Session.getByName(name));
+          }
+        }
+
+        const reports = await told(parent, names.length);
+
+        expect(
+          reports.map(({ child, state }) => `${child} ${state}`).toSorted(byName),
+        ).toStrictEqual(
+          names
+            .map((name, index) => `${name} ${ENDINGS[children[index]?.ending ?? "ended"].state}`)
+            .toSorted(byName),
+        );
+
+        for (const name of names) {
+          await quiet(name);
+        }
+      }),
+      { numRuns: 8, seed: 1 },
+    );
   });
 });

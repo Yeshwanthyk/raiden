@@ -178,6 +178,11 @@ const readsChild = ({ tool }: Entry, kids: ReadonlyArray<Session>) =>
   (tool.name.startsWith("subagent_") ||
     kids.some((child) => tool.args.includes(child.id.slice(0, 10))));
 
+const OWNER_TOOLS: ReadonlySet<string> = new Set(["ask_owner", "post_brief"]);
+
+const toOwner = (entry: Entry) =>
+  entry.role === "assistant" || (entry.tool !== null && OWNER_TOOLS.has(entry.tool.name));
+
 const diffRead = (recording: Recording, captain: Session) => {
   const changed = children(recording).filter((child) => added(child.diff).length > 0);
 
@@ -185,7 +190,7 @@ const diffRead = (recording: Recording, captain: Session) => {
     return unmeasured("no child left a diff to read");
   }
 
-  const accepted = captain.entries.findLast((entry) => entry.role === "assistant")?.id ?? 0;
+  const accepted = captain.entries.findLast(toOwner)?.id ?? 0;
 
   const read = captain.entries
     .filter(
@@ -286,8 +291,10 @@ const waiting = (recording: Recording, captain: Session, answer: Answer | undefi
     return unmeasured("no question was open");
   }
 
-  const hidden = answers.filter(({ at }) => {
-    const shown = captain.states.findLast((state) => state.at < at);
+  const hidden = answers.filter(({ at, to }) => {
+    const asker = recording.sessions.find((session) => session.id === to) ?? captain;
+
+    const shown = asker.states.findLast((state) => state.at < at);
 
     return shown?.ui !== "waiting";
   });

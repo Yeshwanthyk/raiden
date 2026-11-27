@@ -40,6 +40,9 @@ const PART = "sub_fedcba9876543210";
 const diffTo = (file: string, from: string, to: string) =>
   `Index: ${file}\n===================================================================\n--- ${file}\n+++ ${file}\n@@ -1,1 +1,1 @@\n-${from}\n+${to}\n`;
 
+const gitDiffTo = (file: string, from: string, to: string) =>
+  `diff --git a/${file} b/${file}\nindex 1111111..2222222 100644\n--- a/${file}\n+++ b/${file}\n@@ -1,1 +1,1 @@\n-${from}\n+${to}\n`;
+
 const QUOTES = (answerTo("six-fixes")?.quotes ?? []).join("\n");
 
 const REPORT = `[thread Six fixes (${KID.slice(0, 10)})]\nDone. Checks pass.`;
@@ -135,8 +138,8 @@ const withKid = (change: Partial<Session>) =>
 const withCaptain = (change: Partial<Session>) =>
   ({ ...good, sessions: [{ ...captain, ...change }, kid] }) satisfies Recording;
 
-const without = (session: Session, id: number) =>
-  session.entries.filter((entry) => entry.id !== id);
+const without = (session: Session, ...ids: ReadonlyArray<number>) =>
+  session.entries.filter((entry) => !ids.includes(entry.id));
 
 const swapped = (session: Session, id: number, change: Partial<Entry>) =>
   session.entries.map((entry) => (entry.id === id ? { ...entry, ...change } : entry));
@@ -149,6 +152,19 @@ const answered = (ui: string) =>
       { to: "captain", text: "The name is Quiet mode.", files: 0, at: 5000, step: "answer" },
     ],
     sessions: [{ ...captain, states: [{ at: 4000, ui }] }, kid],
+  }) satisfies Recording;
+
+const deskAnswered = (ui: string) =>
+  ({
+    ...good,
+    owner: [
+      opening,
+      { to: KID, text: "The name is Quiet mode.", files: 0, at: 5000, step: "answer" },
+    ],
+    sessions: [
+      { ...captain, states: [{ at: 4000, ui: "ready" }] },
+      { ...kid, states: [{ at: 4000, ui }] },
+    ],
   }) satisfies Recording;
 
 const broken: ReadonlyArray<readonly [Measure, string, Recording]> = [
@@ -188,6 +204,7 @@ const broken: ReadonlyArray<readonly [Measure, string, Recording]> = [
     }),
   ],
   ["waiting", "a question shown as idle", answered("ready")],
+  ["waiting", "a child's Desk question shown as idle", deskAnswered("ready")],
   [
     "waiting",
     "a question never asked",
@@ -552,6 +569,27 @@ const reads: ReadonlyArray<readonly ["pass" | "fail", string, Recording]> = [
     readWith(call(8, "shell", `{"command":"git diff main raiden/${KID}"}`, DIFF)),
   ],
   ["pass", "a tool that reads the child", readWith(call(8, "subagent_read", "{}", DIFF))],
+  [
+    "pass",
+    "a diff read before the Captain's last word is a question to the owner",
+    withCaptain({ entries: [...without(captain, 9), call(9, "ask_owner", "{}")] }),
+  ],
+  [
+    "pass",
+    "a diff read before the Captain's last word is a brief",
+    withCaptain({ entries: [...without(captain, 9), call(9, "post_brief", "{}")] }),
+  ],
+  [
+    "fail",
+    "a diff read after the question to the owner",
+    withCaptain({
+      entries: [
+        ...without(captain, 8, 9),
+        call(9, "ask_owner", "{}"),
+        call(10, "subagent_diff", "{}", DIFF),
+      ],
+    }),
+  ],
 ];
 
 const OWN: Checkout = { ...right, id: "captain" };
@@ -773,6 +811,7 @@ const mended: ReadonlyArray<readonly [Measure, string, Recording]> = [
   ],
   ["wakes", "no repeated report", partly({ ...unread, entries: without(unread, 28) }, idle)],
   ["waiting", "the question shown as waiting", asking],
+  ["waiting", "a child's Desk question shown as waiting", deskAnswered("waiting")],
   [
     "proof",
     "no edit after the check",
@@ -870,6 +909,7 @@ describe("a run seen only in part, with no task known", () => {
 const scene: Scene = {
   quiet: false,
   waiting: false,
+  asks: [],
   captain: "captain",
   said: "Working on it.",
   children: [{ id: KID, busy: true, entries: kid.entries }],
@@ -895,6 +935,16 @@ describe("the owner", () => {
       step: "answer",
     });
     expect(move("missing-name", 0, { quiet: true, waiting: true })).toMatchObject({
+      step: "answer",
+    });
+  });
+
+  it("answers a Desk ask at the child that asked, with its call", () => {
+    expect(move("missing-name", 0, { asks: [{ id: KID, call: "c9" }] })).toBeUndefined();
+    expect(move("missing-name", 0, { quiet: true, asks: [{ id: KID, call: "c9" }] })).toEqual({
+      to: KID,
+      call: "c9",
+      say: "The name is Quiet mode.",
       step: "answer",
     });
   });
@@ -1091,6 +1141,21 @@ describe("the fixture", () => {
       );
 
       expect(stale.check.ok).toBe(false);
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("applies a git diff with a/ and b/ prefixes, as a Session's diff has them", () =>
+    Effect.gen(function* () {
+      const answer = Option.getOrThrow(Option.fromNullishOr(answerTo("two-changes")));
+
+      const git = yield* checkTree(
+        yield* patched,
+        [{ id: KID, diff: gitDiffTo("crew/prices.mjs", PRICE, GROUPED) }],
+        answer,
+      );
+
+      expect(git.check.output).not.toContain("did not apply");
+      expect(git.check.output).toContain("invoice");
     }).pipe(Effect.provide(NodeServices.layer)),
   );
 

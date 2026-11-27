@@ -1,6 +1,7 @@
 import { evictDurableObject, runInDurableObject, SELF } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { Option, Schema } from "effect";
+import fc from "fast-check";
 import { describe, expect, it, vi } from "vitest";
 import { decodeListFrame } from "../protocol/client.ts";
 import { BoxRow } from "../protocol/box.ts";
@@ -72,6 +73,12 @@ const seed = (id: string, stub = home()) =>
       JSON.stringify(Ui.cases.new.make({})),
     );
   });
+
+const finished = async (...ids: ReadonlyArray<string>) => {
+  for (const id of ids) {
+    await home().publish(id, { rev: 800, ui: Ui.cases.ready.make({}) });
+  }
+};
 
 const listen = async () => {
   const response = await SELF.fetch(`${ORIGIN}/api/live`, { headers: { Upgrade: "websocket" } });
@@ -710,6 +717,7 @@ describe("Home", () => {
 
   it("settles and unsettles a session, broadcasts it, and auto-unsettles on active publish", async () => {
     await seed("settle-1");
+    await home().publish("settle-1", { rev: 1, ui: Ui.cases.ready.make({}) });
 
     const list = await listen();
 
@@ -723,8 +731,16 @@ describe("Home", () => {
       true,
     );
 
-    await home().publish("settle-1", { rev: 1, ui: Ui.cases.running_turn.make({}) });
+    await home().publish("settle-1", { rev: 2, ui: Ui.cases.running_turn.make({}) });
     expect((await rowIn("settle-1"))?.settled).toBe(false);
+
+    const busy = await SELF.fetch(`${ORIGIN}/api/sessions/settle-1/settle`, { method: "POST" });
+
+    expect(busy.status).toBe(409);
+    expect(await refusal(busy)).toBe("Busy");
+    expect((await rowIn("settle-1"))?.settled).toBe(false);
+
+    await home().publish("settle-1", { rev: 3, ui: Ui.cases.ready.make({}) });
 
     const resettled = await SELF.fetch(`${ORIGIN}/api/sessions/settle-1/settle`, {
       method: "POST",
@@ -761,6 +777,7 @@ describe("resting a settled crew", () => {
     await place("cap-rest", { kind: "captain" });
     await spawn("cap-rest", "rest-thread", "session");
     await spawn("rest-thread", "rest-worker", "subagent");
+    await finished("cap-rest", "rest-thread", "rest-worker");
 
     const resting = async () =>
       Promise.all(["cap-rest", "rest-thread", "rest-worker"].map(async (id) => home().resting(id)));
@@ -779,6 +796,7 @@ describe("resting a settled crew", () => {
     await place("cap-wake", { kind: "captain" });
     await spawn("cap-wake", "wake-thread", "session");
     await spawn("cap-wake", "wake-other", "session");
+    await finished("cap-wake", "wake-thread", "wake-other");
 
     await SELF.fetch(`${ORIGIN}/api/sessions/wake-thread/settle`, { method: "POST" });
     await SELF.fetch(`${ORIGIN}/api/sessions/wake-other/settle`, { method: "POST" });
@@ -845,6 +863,7 @@ describe("resting a settled crew", () => {
   it("answers a turn that ends in a settled crew with rest, and a turn that starts with none", async () => {
     await place("cap-late", { kind: "captain" });
     await spawn("cap-late", "late-thread", "session");
+    await finished("cap-late", "late-thread");
     await SELF.fetch(`${ORIGIN}/api/sessions/cap-late/settle`, { method: "POST" });
 
     expect(
@@ -1333,5 +1352,199 @@ describe("shared Boxes", () => {
 
     expect(body.projects).toStrictEqual(["Acme/Old", "acme/else"]);
     expect(await stub.boxesForRepo("acme/old")).toStrictEqual(found);
+  });
+});
+
+const STATES = [
+  Ui.cases.new.make({}),
+  Ui.cases.cloning.make({}),
+  Ui.cases.ready.make({}),
+  Ui.cases.running_turn.make({}),
+  Ui.cases.running_command.make({ command: "npm test" }),
+  Ui.cases.settled.make({}),
+  Ui.cases.waiting.make({ question: "Which?", options: [{ label: "A" }, { label: "B" }] }),
+  Ui.cases.shipping.make({}),
+  Ui.cases.pr_open.make({ number: 7 }),
+  Ui.cases.pulled.make({ machine: "laptop" }),
+  Ui.cases.resuming.make({}),
+  Ui.cases.error.make({ cause: "run", detail: "boom" }),
+  Ui.cases.deleted.make({}),
+] as const;
+
+const BUSY = new Set(["new", "cloning", "running_turn", "running_command", "shipping", "resuming"]);
+
+const node = (index: number) => `crew-node-${index}`;
+
+const tree = fc.integer({ min: 2, max: 8 }).chain((size) =>
+  fc.record({
+    parents: fc.tuple(
+      ...Array.from({ length: size - 1 }, (_, index) => fc.integer({ min: 0, max: index })),
+    ),
+    states: fc.array(fc.integer({ min: 0, max: STATES.length - 1 }), {
+      minLength: size,
+      maxLength: size,
+    }),
+    caller: fc.integer({ min: 0, max: size - 1 }),
+    member: fc.integer({ min: 0, max: size - 1 }),
+  }),
+);
+
+type Tree = typeof tree extends fc.Arbitrary<infer T> ? T : never;
+
+const parentOf = ({ parents }: Tree, index: number) =>
+  index === 0 ? undefined : parents[index - 1];
+
+const ancestorsOf = (generated: Tree) => {
+  const found: Array<ReadonlyArray<number>> = [];
+
+  for (const index of generated.states.keys()) {
+    const parent = parentOf(generated, index);
+
+    found.push(parent === undefined ? [] : [parent, ...(found[parent] ?? [])]);
+  }
+
+  return found;
+};
+
+const below = (generated: Tree, top: number) =>
+  ancestorsOf(generated).flatMap((ancestors, index) => (ancestors.includes(top) ? [index] : []));
+
+const tagOf = (generated: Tree, index: number) =>
+  STATES[generated.states[index] ?? 0]?._tag ?? "new";
+
+const openOf = (generated: Tree, member: number) =>
+  [member, ...below(generated, member)].filter((index) => {
+    const tag = tagOf(generated, index);
+
+    return tag === "waiting" || BUSY.has(tag);
+  });
+
+const plant = (sql: SqlStorage, generated: Tree) => {
+  sql.exec("DELETE FROM sessions");
+
+  for (const [index, pick] of generated.states.entries()) {
+    const parent = parentOf(generated, index);
+
+    sql.exec(
+      "INSERT INTO sessions (id, repo, prompt, title, rev, ui, updated, parent, kind, settled) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0)",
+      node(index),
+      "acme/raiden",
+      `Do ${node(index)}`,
+      null,
+      0,
+      JSON.stringify(STATES[pick]),
+      index,
+      parent === undefined ? null : node(parent),
+      index === 0 ? "captain" : "session",
+    );
+  }
+};
+
+const settledIn = (sql: SqlStorage) =>
+  sql
+    .exec("SELECT id FROM sessions WHERE settled = 1 ORDER BY id")
+    .toArray()
+    .map((row) => String(row["id"]));
+
+const expectedOf = (generated: Tree) => {
+  const { caller, member } = generated;
+
+  if (!below(generated, caller).includes(member) || tagOf(generated, member) === "deleted") {
+    return { kind: "outside" } as const;
+  }
+
+  const open = openOf(generated, member);
+
+  return open.length > 0 ? ({ kind: "refused", open } as const) : ({ kind: "settled" } as const);
+};
+
+describe("settling a crew member", () => {
+  it("refuses exactly when the member or anyone below it is working or waiting", async () => {
+    await runInDurableObject(env.Home.getByName("crew-settle-property"), (home, state) => {
+      const { sql } = state.storage;
+
+      fc.assert(
+        fc.property(tree, (generated) => {
+          plant(sql, generated);
+
+          const expected = expectedOf(generated);
+
+          const result = home.settleCrew(node(generated.caller), node(generated.member), true);
+
+          if (expected.kind === "settled") {
+            expect(result.ok).toBe(true);
+            expect(settledIn(sql)).toStrictEqual([node(generated.member)]);
+
+            return;
+          }
+
+          expect(result.ok).toBe(false);
+          expect(settledIn(sql)).toStrictEqual([]);
+
+          if (expected.kind === "refused") {
+            const named = generated.states
+              .map((_, index) => index)
+              .filter((index) => result.detail.includes(`${node(index)} `));
+
+            expect(named).toStrictEqual(expected.open);
+          }
+        }),
+        { numRuns: 400, seed: 1 },
+      );
+    });
+  });
+
+  it("refuses the owner's settle too while anything in it is working or waiting", async () => {
+    await runInDurableObject(env.Home.getByName("owner-settle-property"), async (home, state) => {
+      const { sql } = state.storage;
+
+      await fc.assert(
+        fc.asyncProperty(tree, async (generated) => {
+          plant(sql, generated);
+
+          const open = openOf(generated, generated.member);
+
+          const response = await home.fetch(
+            new Request(`${ORIGIN}/api/sessions/${node(generated.member)}/settle`, {
+              method: "POST",
+            }),
+          );
+
+          if (open.length === 0) {
+            expect(response.status).toBe(200);
+            await response.text();
+            expect(settledIn(sql)).toStrictEqual([node(generated.member)]);
+
+            return;
+          }
+
+          expect(response.status).toBe(409);
+
+          const body: Refused = await response.json();
+
+          const { _tag, message } = body.error;
+
+          expect(_tag).toBe("Busy");
+
+          expect(
+            generated.states
+              .map((_, index) => index)
+              .filter((index) => message.includes(`${node(index)} is`)),
+          ).toStrictEqual(open);
+          expect(settledIn(sql)).toStrictEqual([]);
+        }),
+        { numRuns: 200, seed: 1 },
+      );
+    });
+  });
+
+  it("generates trees that reach every outcome", () => {
+    const outcomes = fc
+      .sample(tree, { numRuns: 400, seed: 1 })
+      .map((generated) => expectedOf(generated).kind);
+
+    expect(new Set(outcomes)).toStrictEqual(new Set(["outside", "refused", "settled"]));
+    expect(outcomes.filter((kind) => kind === "settled").length).toBeGreaterThan(20);
+    expect(outcomes.filter((kind) => kind === "refused").length).toBeGreaterThan(20);
   });
 });

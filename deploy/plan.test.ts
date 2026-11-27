@@ -76,7 +76,7 @@ describe("init plan", () => {
       "set",
     ]);
     expect(plan({ ...target, images }, nothing).slice(2, 4)).toMatchObject([
-      { what: "sandbox", name: "Session", action: "create" },
+      { what: "sandbox", name: "Session, Box, Egress", action: "create" },
       {
         what: "claude",
         name: "Claude",
@@ -111,13 +111,13 @@ describe("init plan", () => {
     });
   });
 
-  it("gives Session the sandbox container and Claude its own, only when there are images", () => {
+  it("gives Session, Box and Egress the sandbox container and Claude its own, only when there are images", () => {
     expect(deployConfig({ name: "raiden" }, "raiden-try", images, null).containers).toStrictEqual([
-      {
-        class_name: "Session",
+      ...["Session", "Box", "Egress"].map((class_name) => ({
+        class_name,
         scheduling_policy: "durable_object",
         images: { app: { image: sandbox } },
-      },
+      })),
       {
         class_name: "Claude",
         scheduling_policy: "durable_object",
@@ -128,8 +128,8 @@ describe("init plan", () => {
 
   it("reads both pinned images out of a config, or none", () => {
     expect(images).toStrictEqual([
-      { what: "sandbox", className: "Session", image: sandbox },
-      { what: "claude", className: "Claude", image: claude },
+      { what: "sandbox", classes: ["Session", "Box", "Egress"], image: sandbox },
+      { what: "claude", classes: ["Claude"], image: claude },
     ]);
     expect(imagesIn(sandbox)).toBeNull();
   });

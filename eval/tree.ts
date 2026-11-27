@@ -23,6 +23,8 @@ const walled = (dir: string, args: ReadonlyArray<string>) =>
     ),
   );
 
+const strip = (diff: string) => (/^\+\+\+ b\//mu.test(diff) ? "-p1" : "-p0");
+
 export const checkTree = Effect.fn("eval.checkTree")(
   function* (dir: string, patches: ReadonlyArray<Patch>, answer: Answer) {
     const fs = yield* FileSystem.FileSystem;
@@ -36,7 +38,7 @@ export const checkTree = Effect.fn("eval.checkTree")(
         yield* fs.writeFileString(file, diff);
 
         const applied = yield* capture(
-          child("patch", ["-p0", "--batch", "--silent", "-i", file], { cwd: dir }),
+          child("patch", [strip(diff), "--batch", "--silent", "-i", file], { cwd: dir }),
         );
 
         return applied.ok ? [] : [`the diff of ${id} did not apply: ${applied.stdout}`];

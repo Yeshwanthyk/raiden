@@ -48,7 +48,19 @@ export class Unforkable
   }
 }
 
-export const answer = (error: NoKey | BadBody | Conflict | Unforkable) =>
+export class Busy
+  extends Schema.TaggedError<Busy>()("Busy", { id: Schema.String, open: Schema.String })
+  implements Refusable
+{
+  get refusal() {
+    return {
+      status: 409,
+      message: `Not settled while work is running: ${this.open}.`,
+    } as const;
+  }
+}
+
+export const answer = (error: NoKey | BadBody | Conflict | Unforkable | Busy) =>
   Response.json({ error: { _tag: error._tag, message: error.refusal.message } } satisfies Refused, {
     status: error.refusal.status,
   });
