@@ -200,7 +200,13 @@ describe("the project tree", () => {
       await git(opened, "add -A");
       await git(opened, "commit -qm later");
 
-      const pushed = await push(opened.checkout, "scripted/tree-push", "raiden/tree-push", head);
+      const pushed = await push(
+        opened.checkout,
+        "scripted/tree-push",
+        "raiden/tree-push",
+        head,
+        "fast-forward",
+      );
 
       const there = await git(opened, "ls-remote origin refs/heads/raiden/tree-push");
 
@@ -208,6 +214,53 @@ describe("the project tree", () => {
     });
 
     expect(seen).toStrictEqual({ pushed: { ok: true }, same: true });
+  });
+
+  it("refuses to rewrite the branch until its pull request has merged, then replaces it", async () => {
+    const seen = await inTree("tree-replace", [], async (opened, base) => {
+      const branch = "raiden/tree-replace";
+
+      const shipped = async (path: string) => {
+        await write(opened, [path]);
+
+        const made = await commit(opened.checkout, base, "ship");
+
+        return made.ok ? made.head : "";
+      };
+
+      const first = await shipped("first");
+
+      await push(opened.checkout, "scripted/tree-replace", branch, first, "fast-forward");
+      await git(opened, `reset -q --hard ${base}`);
+
+      const second = await shipped("second");
+
+      const kept = await push(
+        opened.checkout,
+        "scripted/tree-replace",
+        branch,
+        second,
+        "fast-forward",
+      );
+
+      const replaced = await push(
+        opened.checkout,
+        "scripted/tree-replace",
+        branch,
+        second,
+        "replace",
+      );
+
+      const there = await git(opened, `ls-remote origin refs/heads/${branch}`);
+
+      return { kept, replaced, moved: there.startsWith(second) && second !== first };
+    });
+
+    expect(seen).toStrictEqual({
+      kept: { ok: false, reason: "rejected" },
+      replaced: { ok: true },
+      moved: true,
+    });
   });
 });
 

@@ -152,10 +152,21 @@ export const commit = async (checkout: Checkout, base: string, message: string) 
   }
 };
 
-export const push = async (checkout: Checkout, repo: string, branch: string, head: string) => {
+export type PushMode = "fast-forward" | "replace";
+
+export const push = async (
+  checkout: Checkout,
+  repo: string,
+  branch: string,
+  head: string,
+  mode: PushMode,
+) => {
   try {
     await checkout.wake();
-    await persist(async () => said(checkout.sandbox, "push", [ROOT, repo, branch, head]), lasting);
+    await persist(
+      async () => said(checkout.sandbox, "push", [ROOT, repo, branch, head, mode]),
+      lasting,
+    );
 
     return { ok: true } as const;
   } catch (error) {

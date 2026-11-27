@@ -667,7 +667,7 @@ export const mergePull = async (target: Target, number: number, head: string) =>
   const answer = await target.fetch(`${API}/repos/${inspected.repo}/pulls/${number}/merge`, {
     method: "PUT",
     headers: { ...headers(inspected.token), "content-type": "application/json" },
-    body: JSON.stringify({ merge_method: "squash", sha: head }),
+    body: JSON.stringify({ merge_method: "merge", sha: head }),
   });
 
   if (!answer.ok) {
