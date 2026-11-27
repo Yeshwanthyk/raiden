@@ -225,6 +225,12 @@ that reference. `node --experimental-strip-types deploy/image.ts --digest`
 prints it without pushing. Container stdout (computerd's startup errors) is in Workers
 Observability under the container's application id, not under `raiden-dev`.
 
-## Not here yet
+## GitHub Actions
 
-- Prod and CI.
+Pull requests run `pnpm check` and `pnpm verify:smoke`. The smoke test starts a local Worker and checks HTTP and WebSocket session behavior.
+
+On a push to `main`, the same checks gate deployment to `raiden-dev`. The workflow publishes the pinned container images and tags the Worker with the commit SHA. It verifies that the tagged version receives all traffic and that an anonymous request reaches the Access login. The job summary links to the Desk.
+
+Configure the GitHub environment `raiden-dev` to allow only the `main` branch. Set its variable `CLOUDFLARE_ACCOUNT_ID` and environment secret `CLOUDFLARE_API_TOKEN`. Use a dedicated deploy token for the existing Worker, container registry and zone routes. Initial Access setup still runs locally through `raiden init`.
+
+Authenticated cloud fixture runs and production deployment are manual.

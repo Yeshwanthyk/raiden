@@ -61,7 +61,7 @@ const member = (deb: Uint8Array, path: string) => {
 
     if (head.slice(0, 16).trim().replace(/\/$/u, "") === name) {
       return new Uint8Array(
-        execFileSync("tar", ["-xOf", "-", path], { input: deb.subarray(at + 60, at + 60 + size) }),
+        execFileSync("tar", ["-xOJf", "-", path], { input: deb.subarray(at + 60, at + 60 + size) }),
       );
     }
 
