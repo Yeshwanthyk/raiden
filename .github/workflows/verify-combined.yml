@@ -2,7 +2,7 @@ name: Verify preview and container health
 
 on:
   push:
-    branches: [raiden/verify-combined-6795eee]
+    branches: [raiden/verify-combined-codemode-private]
 
 permissions:
   contents: read
