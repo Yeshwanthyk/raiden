@@ -807,6 +807,7 @@ export const Chat = ({ session }: { session: string }) => {
 
   const sessions = useSessions();
   const readingHost = useRef<HTMLElement>(null);
+  const readingActive = useRef(false);
 
   const row = sessions.rows.get(session);
 
@@ -1073,6 +1074,7 @@ export const Chat = ({ session }: { session: string }) => {
     const element = thread.current;
 
     if (element !== null) {
+      readingActive.current = false;
       pinned.current = true;
       gliding.current = !still();
       element.scrollTo({ top: element.scrollHeight, behavior: still() ? "auto" : "smooth" });
@@ -1127,7 +1129,7 @@ export const Chat = ({ session }: { session: string }) => {
       return;
     }
 
-    pinned.current = below < 120;
+    pinned.current = !readingActive.current && below < 120;
     setAway(below > 160);
   };
 
@@ -1231,7 +1233,11 @@ export const Chat = ({ session }: { session: string }) => {
           void navigate({ to: "/s/$sessionId", params: { sessionId: id } });
         }}
         onAdd={(text) => setDraft((current) => mergeDraft(current, text))}
+        onInsert={() => {
+          readingActive.current = false;
+        }}
         onRead={() => {
+          readingActive.current = true;
           pinned.current = false;
           gliding.current = false;
         }}

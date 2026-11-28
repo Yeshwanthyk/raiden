@@ -1342,7 +1342,7 @@ export const Settings = () => {
             <h2 className="settings-heading">Reading</h2>
             <Row
               title="Vim motions"
-              detail="j/k passages, Escape to reading, i compose, c annotate, l Crew, H/J/K/L Captains. Applies in this browser."
+              detail="j/k passages, Escape to reading, i compose, c annotate, l Crew, J/K Captains. Applies in this browser."
             >
               <button
                 type="button"

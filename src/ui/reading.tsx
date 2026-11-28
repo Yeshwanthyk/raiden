@@ -66,7 +66,7 @@ export const quoteReading = (quote: string, note: string) =>
     .join("\n")}\n\n${note.trim()}`;
 
 const STOPS =
-  ".answer p, .answer h1, .answer h2, .answer h3, .answer h4, .answer li, .answer pre, .answer table, .answer figure, .user-message";
+  ".answer p, .answer h1, .answer h2, .answer h3, .answer h4, .answer li, .answer pre, .answer table, .answer figure, .user-message, .worklog > .tool > .tool-row";
 
 export const Reading = ({
   host,
@@ -77,6 +77,7 @@ export const Reading = ({
   onCaptain,
   onAdd,
   onRead,
+  onInsert,
 }: {
   host: RefObject<HTMLElement | null>;
   composer: RefObject<HTMLTextAreaElement | null>;
@@ -86,6 +87,7 @@ export const Reading = ({
   onCaptain: (id: string) => void;
   onAdd: (text: string) => void;
   onRead: () => void;
+  onInsert: () => void;
 }) => {
   const { on } = useReading();
   const selected = useRef<HTMLElement | null>(null);
@@ -257,6 +259,7 @@ export const Reading = ({
         );
       } else if (event.key === "i") {
         event.preventDefault();
+        onInsert();
         composer.current?.focus();
       } else if (event.key === "c" && selected.current?.isConnected === true) {
         event.preventDefault();
@@ -274,18 +277,11 @@ export const Reading = ({
         requestAnimationFrame(() =>
           root.querySelector<HTMLAnchorElement>(".crew-menu a[href]")?.focus(),
         );
-      } else if (!event.repeat && ["H", "J", "K", "L"].includes(event.key)) {
+      } else if (!event.repeat && ["J", "K"].includes(event.key)) {
         event.preventDefault();
         const ids = order.current;
 
-        const id =
-          ids[
-            readingIndex(
-              ids.indexOf(captain),
-              event.key === "J" || event.key === "L" ? 1 : -1,
-              ids.length,
-            )
-          ];
+        const id = ids[readingIndex(ids.indexOf(captain), event.key === "J" ? 1 : -1, ids.length)];
 
         if (id !== undefined && id !== captain) {
           onCaptain(id);
@@ -299,12 +295,12 @@ export const Reading = ({
       observer.disconnect();
       document.removeEventListener("keydown", keydown);
     };
-  }, [on, host, composer, quote, captain, onCaptain, onRead, session]);
+  }, [on, host, composer, quote, captain, onCaptain, onRead, onInsert, session]);
 
   return on ? (
     <>
       <span className="reading-help">
-        Reading: j/k move · i compose · c annotate · l Crew · H/J/K/L Captains
+        Reading: j/k move · i compose · c annotate · l Crew · J/K Captains
       </span>
       {quote === undefined ? null : (
         <form
