@@ -57,8 +57,6 @@ const EARLIER_STEP = 10;
 
 const NO_CREW: ReadonlyArray<Row> = [];
 
-type Pending = { readonly text: string; readonly files: string; readonly key: string };
-
 type Block =
   | { readonly kind: "line"; readonly line: Line; readonly index: number }
   | { readonly kind: "work"; readonly lines: ReadonlyArray<Line>; readonly index: number };
@@ -309,6 +307,8 @@ const Thread = ({
   gaps,
   loadHistory,
   onReadHistory,
+  initialReached,
+  rememberHistory,
   summary,
   onOpen,
   onChanges,
@@ -323,6 +323,8 @@ const Thread = ({
   gaps: ReadonlyArray<HistoryGap>;
   loadHistory: (gap?: HistoryGap) => Promise<void>;
   onReadHistory: () => void;
+  initialReached: number | undefined;
+  rememberHistory: (line: number) => void;
   summary: PatchSummary | undefined;
   onOpen: (src: string) => void;
   onChanges: () => void;
@@ -332,7 +334,7 @@ const Thread = ({
 
   const [first] = useState(() => model.lines.at(-1)?.id ?? 0);
 
-  const [reached, setReached] = useState<number>();
+  const [reached, setReached] = useState(initialReached);
 
   const [loading, setLoading] = useState<number>();
 
@@ -409,6 +411,7 @@ const Thread = ({
 
       if (gap === undefined) {
         setReached(0);
+        rememberHistory(0);
       }
     } catch {
       setFailed(page);
@@ -456,6 +459,7 @@ const Thread = ({
           onClick={() => {
             holdPosition();
             setReached(next);
+            rememberHistory(next);
           }}
         >
           <Icon name="chevronDown" size={14} />
@@ -798,7 +802,16 @@ export const Chat = ({ session }: { session: string }) => {
     [session],
   );
 
-  const { view, history, loadHistory, connection } = useLive(endpoint);
+  const {
+    view,
+    history,
+    loadHistory,
+    connection,
+    reading,
+    rememberReading,
+    reached,
+    rememberHistory,
+  } = useLive(endpoint);
 
   const sessions = useSessions();
 
@@ -853,7 +866,9 @@ export const Chat = ({ session }: { session: string }) => {
     }
   }, [session, seen]);
 
-  const [draft, setDraft] = useState("");
+  const attachments = useAttachments(endpoint);
+
+  const { text: draft, setText: setDraft } = attachments;
 
   const [stopping, setStopping] = useState(false);
 
@@ -863,11 +878,13 @@ export const Chat = ({ session }: { session: string }) => {
 
   const [expanded, setExpanded] = useState(false);
 
-  const [away, setAway] = useState(false);
+  const [initialReading] = useState(reading);
+
+  const [away, setAway] = useState(reading?.pinned === false);
 
   const jump = usePresence(away);
 
-  const pinned = useRef(true);
+  const pinned = useRef(reading?.pinned ?? true);
 
   const gliding = useRef(false);
 
@@ -979,11 +996,7 @@ export const Chat = ({ session }: { session: string }) => {
     }
   };
 
-  const failed = useRef<Pending>(undefined);
-
   const [opened, setOpened] = useState<string>();
-
-  const attachments = useAttachments(endpoint);
 
   const attach = (picked: ReadonlyArray<Picked>) => {
     setNote(attachments.add(picked));
@@ -1074,6 +1087,20 @@ export const Chat = ({ session }: { session: string }) => {
     }
   }, []);
 
+  useLayoutEffect(() => {
+    const element = thread.current;
+
+    if (element !== null && initialReading !== undefined) {
+      element.scrollTop = initialReading.top;
+    }
+
+    return () => {
+      if (element !== null) {
+        rememberReading({ top: element.scrollTop, pinned: pinned.current });
+      }
+    };
+  }, [initialReading, rememberReading]);
+
   useEffect(() => {
     const element = thread.current;
 
@@ -1101,10 +1128,10 @@ export const Chat = ({ session }: { session: string }) => {
   }, []);
 
   useEffect(() => {
-    if (unseen >= 0) {
+    if (unseen >= 0 && reading === undefined) {
       thread.current?.querySelector(".new-divider")?.scrollIntoView({ block: "nearest" });
     }
-  }, [unseen]);
+  }, [unseen, reading]);
 
   const onScroll = () => {
     const element = thread.current;
@@ -1122,6 +1149,7 @@ export const Chat = ({ session }: { session: string }) => {
     }
 
     pinned.current = below < 120;
+    rememberReading({ top: element.scrollTop, pinned: pinned.current });
     setAway(below > 160);
   };
 
@@ -1130,37 +1158,19 @@ export const Chat = ({ session }: { session: string }) => {
   };
 
   const send = async () => {
-    const text = draft.trim();
+    const submission = attachments.begin();
 
-    const files = attachments.files;
-
-    if (!sendable) {
+    if (submission === undefined) {
       return;
     }
 
-    const joined = files.join(",");
-
-    const key =
-      failed.current?.text === text && failed.current.files === joined
-        ? failed.current.key
-        : crypto.randomUUID();
-
-    setDraft("");
     setNote(undefined);
 
     try {
-      const receipt = await submit(endpoint, text, key, files);
-
-      failed.current = undefined;
-      attachments.clear();
-
-      if (!receipt.accepted) {
-        setNote("Already sent.");
-      }
+      await submit(endpoint, submission.text, submission.key, submission.files);
+      submission.finish();
     } catch (error) {
-      failed.current = { text, files: joined, key };
-      setDraft(text);
-      setNote(String(error));
+      submission.finish(String(error));
     }
   };
 
@@ -1190,7 +1200,7 @@ export const Chat = ({ session }: { session: string }) => {
 
   const title = row === undefined ? session : displayName(row);
 
-  const trouble = note ?? attachments.failure;
+  const trouble = note ?? attachments.note ?? attachments.failure;
 
   const openPanel = (next: Panel | undefined) => {
     const update = () => {
@@ -1307,6 +1317,8 @@ export const Chat = ({ session }: { session: string }) => {
                   hasEarlier={history?.items[0]?.kind === "earlier"}
                   gaps={history?.items.filter((item) => item.kind === "gap") ?? []}
                   loadHistory={loadHistory}
+                  initialReached={reached}
+                  rememberHistory={rememberHistory}
                   onReadHistory={() => {
                     pinned.current = false;
                     gliding.current = false;

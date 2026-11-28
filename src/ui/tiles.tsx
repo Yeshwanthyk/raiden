@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from "react";
+import { Predicate } from "effect";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { Tile } from "../files/media.ts";
 import { baseType, kindOf, MAX_FILES, MAX_IMAGES } from "../files/media.ts";
 import type { Endpoint } from "../protocol/client.ts";
@@ -84,37 +85,64 @@ const refusalOf = (picked: ReadonlyArray<Picked>, held: ReadonlyArray<Attached>)
       : undefined;
 };
 
-export const useAttachments = (endpoint: Endpoint) => {
-  const [held, setHeld] = useState<ReadonlyArray<Attached>>([]);
+type ComposerState = {
+  text: string;
+  held: ReadonlyArray<Attached>;
+  sending: boolean;
+  note: string | undefined;
+};
+
+const release = (held: ReadonlyArray<Attached>) => {
+  for (const each of held) {
+    if (each.blob !== undefined) {
+      URL.revokeObjectURL(each.preview);
+    }
+  }
+};
+
+export const createComposer = (endpoint: Endpoint) => {
+  let state: ComposerState = { text: "", held: [], sending: false, note: undefined };
+  let failed: { text: string; files: string; key: string } | undefined;
+  const listeners = new Set<() => void>();
+
+  const update = (change: Partial<typeof state>) => {
+    state = { ...state, ...change };
+
+    for (const listener of listeners) {
+      listener();
+    }
+  };
+
+  const setHeld = (change: (held: ReadonlyArray<Attached>) => ReadonlyArray<Attached>) =>
+    update({ held: change(state.held) });
 
   const settle = (id: string, change: Partial<Attached>) =>
     setHeld((now) => now.map((each) => (each.id === id ? { ...each, ...change } : each)));
 
   const add = (picked: ReadonlyArray<Picked>) => {
-    const refused = refusalOf(picked, held);
+    const refused = refusalOf(picked, state.held);
 
     if (refused !== undefined) {
       return refused;
     }
 
-    const added = picked.map(({ blob, name }) => {
-      const each: Attached = {
-        id: crypto.randomUUID(),
-        name,
-        kind: kindOf(blob.type) ?? "image",
-        preview: URL.createObjectURL(blob),
-        blob,
-      };
+    const added = picked.map(
+      ({ blob, name }) =>
+        ({
+          id: crypto.randomUUID(),
+          name,
+          kind: kindOf(blob.type) ?? "image",
+          preview: URL.createObjectURL(blob),
+          blob,
+        }) satisfies Attached,
+    );
 
-      return { each, blob };
-    });
+    setHeld((now) => [...now, ...added]);
 
-    setHeld((now) => [...now, ...added.map(({ each }) => each)]);
-
-    for (const { each, blob } of added) {
+    for (const each of added) {
       void (async () => {
         try {
-          settle(each.id, { file: (await upload(endpoint, blob, each.name)).file });
+          settle(each.id, { file: (await upload(endpoint, each.blob, each.name)).file });
         } catch (error) {
           settle(each.id, { failed: error instanceof Error ? error.message : String(error) });
         }
@@ -123,6 +151,9 @@ export const useAttachments = (endpoint: Endpoint) => {
 
     return undefined;
   };
+
+  const setText = (change: string | ((text: string) => string)) =>
+    update({ text: Predicate.isString(change) ? change : change(state.text) });
 
   const restore = (tiles: ReadonlyArray<Tile>) =>
     setHeld((now) => [
@@ -142,9 +173,102 @@ export const useAttachments = (endpoint: Endpoint) => {
       ),
     ]);
 
-  const remove = (id: string) => setHeld((now) => now.filter((each) => each.id !== id));
+  const remove = (id: string) => {
+    release(state.held.filter((each) => each.id === id));
+    setHeld((now) => now.filter((each) => each.id !== id));
+  };
 
-  const files = held.flatMap((each) => (each.file === undefined ? [] : [each.file]));
+  const clear = () => {
+    release(state.held);
+    setHeld(() => []);
+  };
+
+  const begin = () => {
+    const text = state.text.trim();
+    const held = state.held;
+
+    if (
+      state.sending ||
+      held.length > MAX_FILES ||
+      held.some((each) => each.file === undefined) ||
+      (text === "" && held.length === 0)
+    ) {
+      return undefined;
+    }
+
+    const files = held.flatMap((each) => (each.file === undefined ? [] : [each.file]));
+    const joined = files.join(",");
+    const key = failed?.text === text && failed.files === joined ? failed.key : crypto.randomUUID();
+    update({ text: "", held: [], sending: true, note: undefined });
+
+    let finished = false;
+
+    return {
+      text,
+      files,
+      key,
+      finish: (error?: string) => {
+        if (finished) {
+          return;
+        }
+
+        finished = true;
+
+        if (error === undefined) {
+          failed = undefined;
+          release(held);
+          update({ sending: false });
+        } else {
+          failed = { text, files: joined, key };
+          update({
+            text: [text, state.text].filter((part) => part !== "").join("\n\n"),
+            held: [...held, ...state.held],
+            sending: false,
+            note: error,
+          });
+        }
+      },
+    };
+  };
+
+  return {
+    snapshot: () => state,
+    subscribe: (listener: () => void) => {
+      listeners.add(listener);
+
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    setText,
+    add,
+    restore,
+    remove,
+    clear,
+    begin,
+  };
+};
+
+const composers = new Map<string, ReturnType<typeof createComposer>>();
+
+export const composerFor = (endpoint: Endpoint) => {
+  const key = `${endpoint.base}/${endpoint.session}`;
+  const previous = composers.get(key);
+
+  if (previous !== undefined) {
+    return previous;
+  }
+
+  const made = createComposer(endpoint);
+  composers.set(key, made);
+
+  return made;
+};
+
+export const useAttachments = (endpoint: Endpoint) => {
+  const store = composerFor(endpoint);
+  const state = useSyncExternalStore(store.subscribe, store.snapshot, store.snapshot);
+  const { held } = state;
 
   const over =
     held.length > MAX_FILES
@@ -152,14 +276,11 @@ export const useAttachments = (endpoint: Endpoint) => {
       : undefined;
 
   return {
-    held,
-    add,
-    restore,
-    remove,
-    clear: () => setHeld([]),
-    files,
+    ...store,
+    ...state,
+    files: held.flatMap((each) => (each.file === undefined ? [] : [each.file])),
     failure: held.find((each) => each.failed !== undefined)?.failed ?? over,
-    ready: over === undefined && held.every((each) => each.file !== undefined),
+    ready: !state.sending && over === undefined && held.every((each) => each.file !== undefined),
   };
 };
 
