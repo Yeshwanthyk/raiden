@@ -93,4 +93,23 @@ describe("desk tracks", () => {
       expect(desk.view(NOW + TRACK_SHOWN_MS + 1).tracks.map((each) => each.key)).toEqual(["open"]);
     });
   });
+
+  it("removes briefs, tracks, and events for a deleted session only", async () => {
+    await withDesk("desk-remove", (desk) => {
+      desk.brief("gone", "b1", { title: "Gone", body: "bye" }, NOW);
+      desk.track("gone", "t1", posted("work", 1), NOW);
+      desk.asked("gone", "a1", "question?", NOW);
+      desk.brief("keep", "b2", { title: "Keep", body: "stay" }, NOW);
+      desk.track("keep", "t2", posted("stay", 1), NOW);
+
+      expect(desk.remove("gone")).toBe(true);
+      expect(desk.remove("gone")).toBe(false);
+
+      const view = desk.view(NOW + 1);
+
+      expect(view.briefs.map((each) => each.session)).toEqual(["keep"]);
+      expect(view.tracks.map((each) => each.session)).toEqual(["keep"]);
+      expect(view.events.every((each) => each.session === "keep")).toBe(true);
+    });
+  });
 });

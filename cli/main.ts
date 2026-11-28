@@ -17,6 +17,7 @@ import {
   open,
   preview,
   read,
+  remove,
   retry,
   sandbox,
   send,
@@ -55,6 +56,7 @@ ${bold("Sessions")}
   preview <id> <port>       Mint a one-time preview URL for a container port
   interrupt <id>            Abort the current running turn
   settle <id…> / unsettle <id…>  Archive sessions from default ls, or bring them back
+  delete <id…>              Permanently delete sessions and their crew
   open [id]                 Open raiden, or a session, in the browser
 
 ${bold("Diagnostics")}
@@ -198,6 +200,11 @@ Marks one or more sessions settled so they stay out of default \`raiden ls\` out
 Marks one or more settled sessions active again.`,
   ],
   [
+    "delete",
+    `Usage: raiden delete <id…>
+Permanently deletes one or more sessions (and any crew below them), purges their containers and files.`,
+  ],
+  [
     "open",
     `Usage: raiden open [id]
 Opens raiden, or one session, in your default browser.`,
@@ -228,6 +235,7 @@ const root = Command.make("raiden").pipe(
     interrupt,
     settle,
     unsettle,
+    remove,
     open,
   ]),
 );

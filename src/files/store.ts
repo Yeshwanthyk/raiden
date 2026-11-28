@@ -366,3 +366,32 @@ export const copyFiles = async (bucket: R2Bucket, from: string, to: string) => {
 
   return copied;
 };
+
+export const deleteFiles = async (bucket: R2Bucket, session: string) => {
+  const prefix = keyOf(session, "");
+
+  let cursor: string | undefined;
+
+  let deleted = 0;
+
+  do {
+    const options: R2ListOptions = { prefix };
+
+    if (cursor !== undefined) {
+      options.cursor = cursor;
+    }
+
+    const listed = await bucket.list(options);
+
+    const keys = listed.objects.map((object) => object.key);
+
+    if (keys.length > 0) {
+      await bucket.delete(keys);
+      deleted += keys.length;
+    }
+
+    cursor = listed.truncated ? listed.cursor : undefined;
+  } while (cursor !== undefined);
+
+  return deleted;
+};

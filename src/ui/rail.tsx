@@ -1,4 +1,5 @@
 import { Link } from "@tanstack/react-router";
+import { useState } from "react";
 import type { ReactNode } from "react";
 import type { Row, Spend } from "../protocol/home.ts";
 import { spentLabel, tokensLabel } from "../protocol/list.ts";
@@ -25,15 +26,19 @@ export type RailSpend = {
 export type RailActions = {
   readonly settle: (Action & { readonly settled: boolean }) | undefined;
   readonly fork: Action | undefined;
+  readonly remove: Action | undefined;
   readonly spend: RailSpend | undefined;
 };
 
-const Actions = ({ settle, fork, spend }: RailActions) => {
+const Actions = ({ settle, fork, remove, spend }: RailActions) => {
   const { open, setOpen, rootRef, mounted, menu } = usePopover();
+
+  const [confirming, setConfirming] = useState(false);
 
   const { resolved, toggleTheme } = useTheme();
 
   const pick = (run: () => void) => () => {
+    setConfirming(false);
     setOpen(false);
     run();
   };
@@ -47,7 +52,10 @@ const Actions = ({ settle, fork, spend }: RailActions) => {
         title="Actions"
         aria-haspopup="menu"
         aria-expanded={open}
-        onClick={() => setOpen((value) => !value)}
+        onClick={() => {
+          setConfirming(false);
+          setOpen((value) => !value);
+        }}
       >
         <Icon name="more" />
       </button>
@@ -77,6 +85,29 @@ const Actions = ({ settle, fork, spend }: RailActions) => {
             >
               <Icon name="fork" size={15} />
               <span>{fork.label}</span>
+            </button>
+          )}
+          {remove === undefined ? null : (
+            <button
+              type="button"
+              role="menuitem"
+              className="popover-item"
+              data-danger
+              disabled={remove.disabled}
+              onClick={() => {
+                if (!confirming) {
+                  setConfirming(true);
+
+                  return;
+                }
+
+                setConfirming(false);
+                setOpen(false);
+                remove.run();
+              }}
+            >
+              <Icon name="trash" size={15} />
+              <span>{confirming ? "Confirm delete?" : remove.label}</span>
             </button>
           )}
           <div className="popover-sep" role="separator" />
@@ -238,7 +269,12 @@ export const Rail = ({
         <Link to="/" className="back round-button pressable mobile-only" aria-label="Sessions">
           <Icon name="chevronLeft" />
         </Link>
-        <Actions settle={actions.settle} fork={actions.fork} spend={actions.spend} />
+        <Actions
+          settle={actions.settle}
+          fork={actions.fork}
+          remove={actions.remove}
+          spend={actions.spend}
+        />
         <Link
           to="/new"
           search={{ repo: row?.repo }}
