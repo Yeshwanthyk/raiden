@@ -1340,18 +1340,26 @@ export const Settings = () => {
         <div id="customization">
           <section className="settings-section" aria-label="Reading">
             <h2 className="settings-heading">Reading</h2>
-            <Row
-              title="Vim motions"
-              detail="j/k passages, Escape to reading, i compose, c annotate, l Crew, J/K Captains. Applies in this browser."
-            >
-              <button
-                type="button"
-                aria-pressed={reading.on}
-                onClick={() => reading.set(!reading.on)}
+            <div className="settings-card">
+              <Row
+                title="Vim motions"
+                detail="Navigate and annotate chat with the keyboard. Press ? in chat for shortcuts. Saved in this browser."
               >
-                {reading.on ? "On" : "Off"}
-              </button>
-            </Row>
+                <div className="segmented" role="group" aria-label="Vim motions">
+                  {[false, true].map((enabled) => (
+                    <button
+                      key={String(enabled)}
+                      type="button"
+                      className="segmented-option pressable"
+                      aria-pressed={reading.on === enabled}
+                      onClick={() => reading.set(enabled)}
+                    >
+                      {enabled ? "On" : "Off"}
+                    </button>
+                  ))}
+                </div>
+              </Row>
+            </div>
           </section>
           <section className="settings-section" aria-label="Appearance">
             <h2 className="settings-heading">Appearance</h2>

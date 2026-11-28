@@ -98,6 +98,17 @@ export const Reading = ({
   }, [captains]);
   const [quote, setQuote] = useState<string>();
   const [note, setNote] = useState("");
+  const [hint, setHint] = useState(0);
+
+  useEffect(() => {
+    if (hint === 0) {
+      return;
+    }
+
+    const timer = setTimeout(() => setHint(0), 4000);
+
+    return () => clearTimeout(timer);
+  }, [hint]);
   const returnToStop = () => selected.current?.focus({ preventScroll: true });
 
   useEffect(() => {
@@ -166,7 +177,15 @@ export const Reading = ({
         return;
       }
 
-      const dialog = target.closest('[role="dialog"], [role="menu"], dialog');
+      const dialog =
+        target.closest('[role="dialog"], [role="menu"], dialog') ??
+        (event.target === target
+          ? null
+          : [...root.querySelectorAll<HTMLElement>('[role="dialog"], [role="menu"], dialog')].find(
+              (element) => event.composedPath().includes(element),
+            )) ??
+        null;
+
       const crew = dialog?.matches(".crew-menu") === true;
 
       if (dialog !== null && !crew) {
@@ -206,6 +225,34 @@ export const Reading = ({
           root.querySelector<HTMLButtonElement>('button[aria-label="Crew"]')?.click();
           returnToStop();
         }
+
+        return;
+      }
+
+      if (event.key === "?") {
+        event.preventDefault();
+        setHint((value) => value + 1);
+
+        return;
+      }
+
+      if (event.key === "Escape" && target !== composer.current) {
+        const previous = selected.current;
+
+        if (previous === null) {
+          return;
+        }
+
+        event.preventDefault();
+        previous.removeAttribute("data-reading");
+        selected.current = null;
+
+        if (previous === document.activeElement) {
+          previous.blur();
+        }
+
+        onInsert();
+        setHint(0);
 
         return;
       }
@@ -299,9 +346,11 @@ export const Reading = ({
 
   return on ? (
     <>
-      <span className="reading-help">
-        Reading: j/k move · i compose · c annotate · l Crew · J/K Captains
-      </span>
+      {hint === 0 ? null : (
+        <div className="reading-help" role="status" aria-label="Reading shortcuts">
+          j/k move · Esc stop · i compose · c annotate · l Crew · J/K Captains
+        </div>
+      )}
       {quote === undefined ? null : (
         <form
           className="reading-note"
