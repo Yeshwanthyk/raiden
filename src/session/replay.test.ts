@@ -34,8 +34,6 @@ type Args = ArgsOf<(typeof ARGS)[keyof typeof ARGS]>;
 
 const start = fc.tuple(fc.option(text()), fc.option(text()));
 
-let runs = 0;
-
 const workspaceOf = (state: DurableObjectState) => openWorkspace(state.storage, fetch);
 
 const snapshot = async (state: DurableObjectState) => {
@@ -63,13 +61,12 @@ const call = async (state: DurableObjectState, name: string, args: Args) => {
 };
 
 const replays = async (name: string, files: ReadonlyArray<string | null>, args: Args) => {
-  runs += 1;
-
-  const stub = env.Session.getByName(`replay-${name}-${runs}`);
+  const stub = env.Session.getByName(`replay-${name}`);
 
   const once = await runInDurableObject(stub, async (_, state) => {
     const workspace = workspaceOf(state);
 
+    await workspace.fs.rm(ROOT, { recursive: true, force: true });
     await workspace.fs.mkdir(ROOT, { recursive: true });
 
     for (const [index, content] of files.entries()) {
@@ -85,12 +82,16 @@ const replays = async (name: string, files: ReadonlyArray<string | null>, args: 
 
   const twice = await runInDurableObject(stub, async (_, state) => call(state, name, args));
 
-  return JSON.stringify(once) === JSON.stringify(twice);
+  return { once, twice };
 };
 
 const idempotent = async (name: keyof typeof ARGS) => {
   const checked = await fc.check(
-    fc.asyncProperty(start, ARGS[name], async (files, args) => replays(name, files, args)),
+    fc.asyncProperty(start, ARGS[name], async (files, args) => {
+      const { once, twice } = await replays(name, files, args);
+
+      return JSON.stringify(once) === JSON.stringify(twice);
+    }),
     { numRuns: name === "edit" ? 200 : 20, seed: 1 },
   );
 
@@ -167,6 +168,14 @@ const Step = fc.oneof(
 );
 
 describe("I1 stand-in: replay-safe marks match idempotence, with no mid-call crash", () => {
+  it("resets both present and absent files before reusing a replay fixture", async () => {
+    await replays("write", ["old-a", "old-b"], { path: `${ROOT}/b.txt`, content: "leftover" });
+
+    const next = await replays("write", [null, null], { path: `${ROOT}/a.txt`, content: "new-a" });
+
+    expect(next).toStrictEqual({ once: ["new-a", null], twice: ["new-a", null] });
+  });
+
   it("marks safe exactly the tools where running twice across an eviction equals running once", async () => {
     const marked = await runInDurableObject(env.Session.getByName("replay-registry"), (_, state) =>
       Object.fromEntries(
