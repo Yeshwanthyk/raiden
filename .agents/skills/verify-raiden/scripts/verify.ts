@@ -710,6 +710,50 @@ const chatSteps = async (
         },
       };
     });
+    if (new URL(base).hostname === "raiden-eval.yeshyendamuri.dev") {
+      await check("chat-viz-fences", async () => {
+        const prompt = [
+          "Reply with the following Markdown verbatim. Keep both fenced blocks, including the invalid one.",
+          "```viz",
+          "== graph Request path",
+          "view: flow",
+          "api: API",
+          "db: Database",
+          "api -> db: query",
+          "```",
+          "```viz",
+          "Not a chart",
+          "```",
+        ].join("\n");
+        await page.goto(`${base}/`);
+        const session = await startSession(page, fixture, prompt);
+        await settledIn(page, 1);
+        const reply = answers(page).last();
+        const chart = reply.frameLocator("iframe");
+        const db = chart.locator(".vz-box").filter({ hasText: "Database" });
+        const fallback = reply.getByText("Not a chart", { exact: true });
+        await db.waitFor();
+        await fallback.waitFor();
+        await page.screenshot({ path: join(evidence, "viz-desktop.png") });
+        await page.setViewportSize({ width: 375, height: 812 });
+        await page.reload();
+        await fallback.waitFor();
+        await db.click();
+        const inspector = chart.locator(".vz-insp");
+        await inspector.getByText("Database", { exact: true }).first().waitFor();
+        const width = await page.locator("html").evaluate((html) => html.scrollWidth);
+        await page.screenshot({ path: join(evidence, "viz-phone.png") });
+        return {
+          ok: width <= 375 && (await reply.locator("iframe").count()) === 1,
+          detail: {
+            session,
+            width,
+            inspector: await inspector.innerText(),
+            fallback: await fallback.innerText(),
+          },
+        };
+      });
+    }
   } finally {
     await browser.close();
   }

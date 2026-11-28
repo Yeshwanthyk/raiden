@@ -58,3 +58,17 @@ Scratch breaks seen red: with `operationId` dropped from the submit in `src/sess
 - Workers AI is remote even under `pnpm dev` (`"remote": true` in `wrangler.jsonc`), so the run
   needs a `wrangler login` session and network. A refused AI call shows up as a
   `runFailure.detail` in the UI and a failed step, never as a stubbed answer.
+
+## Fenced viz on eval
+
+With the candidate deployed on eval and a `cloudflared access login` for that origin, run:
+
+```sh
+RAIDEN_URL=https://raiden-eval.yeshyendamuri.dev pnpm verify:dev --only chat --no-redeploy --no-tail
+```
+
+`chat-viz-fences` asks for a graph and an invalid block in the same answer. It captures
+`viz-desktop.png`, reloads at 375px, selects Database inside the frame, and captures
+`viz-phone.png`. The step checks that the inspector names Database, the invalid source
+remains readable, only one frame was mounted, and the page does not overflow. If the model
+rewrites the requested blocks, inspect the transcript before attributing failure to the renderer.
