@@ -757,6 +757,7 @@ export const ViewSwitch = ({ asking }: { asking: number }) => {
       <Link
         to="/"
         className="segmented-option pressable"
+        title="Home (gh)"
         activeOptions={{ exact: true }}
         activeProps={{ "aria-current": "page" }}
       >
@@ -766,7 +767,7 @@ export const ViewSwitch = ({ asking }: { asking: number }) => {
         to="/desk"
         className="segmented-option pressable"
         aria-label={asking > 0 ? `Desk, ${asking} waiting` : "Desk"}
-        title={asking > 0 ? `${asking} waiting on you` : undefined}
+        title={asking > 0 ? `${asking} waiting on you (gd)` : "Desk (gd)"}
         activeProps={{ "aria-current": "page" }}
       >
         <Icon name="list" size={16} /> Desk
@@ -971,8 +972,15 @@ export const Sidebar = ({
   );
 };
 
+const CHORD_MS = 700;
+
+const editingNow = () =>
+  document.activeElement?.matches("input, textarea, select, [contenteditable='true']") === true;
+
 const Shell = () => {
   const { sessionId } = useParams({ strict: false });
+
+  const navigate = useNavigate();
 
   const page = usePage();
 
@@ -995,26 +1003,83 @@ const Shell = () => {
   }, [sidebar]);
 
   useEffect(() => {
+    let chordTimer: ReturnType<typeof setTimeout> | undefined;
+
+    let waitingForSecond = false;
+
+    const clearChord = () => {
+      waitingForSecond = false;
+      clearTimeout(chordTimer);
+      chordTimer = undefined;
+    };
+
     const onKey = (event: KeyboardEvent) => {
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
+        clearChord();
         event.preventDefault();
         setMenu((open) => !open);
+
+        return;
       }
 
       if (event.key === "Escape") {
+        clearChord();
         setMenu(false);
+
+        return;
       }
 
       if ((event.metaKey || event.ctrlKey) && event.key === "\\") {
+        clearChord();
         event.preventDefault();
         setSidebar((open) => !open);
+
+        return;
+      }
+
+      if (
+        menu ||
+        event.metaKey ||
+        event.ctrlKey ||
+        event.altKey ||
+        event.repeat ||
+        editingNow() ||
+        document.querySelector("dialog[open]") !== null
+      ) {
+        clearChord();
+
+        return;
+      }
+
+      if (waitingForSecond) {
+        clearChord();
+
+        if (event.key === "d") {
+          event.preventDefault();
+          event.stopImmediatePropagation();
+          void navigate({ to: "/desk" });
+        } else if (event.key === "h") {
+          event.preventDefault();
+          event.stopImmediatePropagation();
+          void navigate({ to: "/" });
+        }
+
+        return;
+      }
+
+      if (event.key === "g") {
+        waitingForSecond = true;
+        chordTimer = setTimeout(clearChord, CHORD_MS);
       }
     };
 
-    window.addEventListener("keydown", onKey);
+    window.addEventListener("keydown", onKey, true);
 
-    return () => window.removeEventListener("keydown", onKey);
-  }, []);
+    return () => {
+      clearChord();
+      window.removeEventListener("keydown", onKey, true);
+    };
+  }, [menu, navigate]);
 
   const closeMenu = useCallback(() => setMenu(false), []);
 

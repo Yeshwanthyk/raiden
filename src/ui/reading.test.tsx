@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import fc from "fast-check";
 import { mergeDraft } from "./annotate.ts";
-import { quoteReading, readingIndex, stableCaptains } from "./reading.tsx";
+import { quoteReading, readingIndex, stableCaptains, wrapIndex } from "./reading.tsx";
 
 describe("reading motions", () => {
   it("clamps every generated motion to a mounted stop", () => {
@@ -43,5 +43,13 @@ describe("reading motions", () => {
 
   it("retains surviving Captains and appends new ones without reordering", () => {
     expect(stableCaptains(["b", "a", "c"], ["z", "a", "b", "d"])).toEqual(["b", "a", "d", "z"]);
+  });
+
+  it("wraps Captain navigation circularly at both ends", () => {
+    expect(wrapIndex(2, 1, 3)).toBe(0);
+    expect(wrapIndex(0, -1, 3)).toBe(2);
+    expect(wrapIndex(-1, 1, 3)).toBe(0);
+    expect(wrapIndex(-1, -1, 3)).toBe(2);
+    expect(wrapIndex(0, 1, 0)).toBe(-1);
   });
 });
