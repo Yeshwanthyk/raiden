@@ -1,5 +1,5 @@
 import { Option, Schema } from "effect";
-import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { visualSource } from "../protocol/client.ts";
 import { visualDoc, VisualMessage, visualTitle } from "../protocol/visual.ts";
@@ -43,7 +43,7 @@ type Loaded =
   | { readonly kind: "ready"; readonly source: string; readonly script: string }
   | { readonly kind: "failed"; readonly error: string };
 
-const useLoaded = (session: string, rev: number) => {
+const useLoaded = (load: () => Promise<string>) => {
   const [loaded, setLoaded] = useState<Loaded>({ kind: "loading" });
 
   useEffect(() => {
@@ -51,7 +51,7 @@ const useLoaded = (session: string, rev: number) => {
 
     void (async () => {
       try {
-        const [source, script] = await Promise.all([sourceOf(session, rev), rendererOf()]);
+        const [source, script] = await Promise.all([load(), rendererOf()]);
 
         if (current) {
           setLoaded({ kind: "ready", source, script });
@@ -66,7 +66,7 @@ const useLoaded = (session: string, rev: number) => {
     return () => {
       current = false;
     };
-  }, [session, rev]);
+  }, [load]);
 
   return loaded;
 };
@@ -234,7 +234,27 @@ export const Visual = ({
   actions?: ReactNode;
   compact?: boolean;
 }) => {
-  const loaded = useLoaded(session, rev);
+  const load = useCallback(() => sourceOf(session, rev), [session, rev]);
+
+  return <Chart key={`${session}/${rev}`} load={load} actions={actions} compact={compact} />;
+};
+
+export const InlineVisual = ({ source }: { source: string }) => {
+  const load = useCallback(() => Promise.resolve(source), [source]);
+
+  return <Chart key={source} load={load} compact={false} />;
+};
+
+const Chart = ({
+  load,
+  actions,
+  compact,
+}: {
+  load: () => Promise<string>;
+  actions?: ReactNode;
+  compact: boolean;
+}) => {
+  const loaded = useLoaded(load);
 
   const box = useRef<HTMLDivElement>(null);
 
