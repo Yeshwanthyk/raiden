@@ -148,6 +148,9 @@ import { callText, during, filesIn, narrow, newest, page } from "./read.ts";
 import { ChildDiff, createSubagentTools, kindOf, notInCrew, nounOf } from "./subagents.ts";
 import { createModelsSection } from "./models.ts";
 import type { ModelsHost } from "./models.ts";
+import { createMemoryExtension, indexMemoryStep, MEMORY_PREAMBLE } from "./memory/extension.ts";
+import { openMemoryStore } from "./memory/store.ts";
+import type { MemoryStore } from "./memory/store.ts";
 import { createMcpExtension } from "./mcp.ts";
 import type { ChildRead, Delivery, ReadAt, Spawned, SubagentSummary } from "./subagents.ts";
 import {
@@ -224,6 +227,10 @@ const REPORTS = "reports";
 const EVENTS = "events";
 
 const REST = "rest";
+
+const MEMORY = "memory";
+
+const MEMORY_MAX_RETRIES = 5;
 
 const REST_PATIENCE = 2 * 60_000;
 
@@ -552,6 +559,8 @@ export class Session extends DurableObject<Env> {
 
   readonly #createCodemodeSandbox: typeof createInlineCodemodeSandbox;
 
+  readonly #memory: MemoryStore;
+
   constructor(
     ctx: DurableObjectState,
     env: Env,
@@ -559,6 +568,7 @@ export class Session extends DurableObject<Env> {
   ) {
     super(ctx, env);
     this.#createCodemodeSandbox = createCodemodeSandbox;
+    this.#memory = openMemoryStore(ctx.storage.sql);
 
     const container = ctx.container;
 
@@ -732,6 +742,11 @@ export class Session extends DurableObject<Env> {
       status: async () => env.Home.getByName(OWNER).models(),
     } satisfies ModelsHost;
 
+    const memory = createMemoryExtension({
+      store: this.#memory,
+      conversation: async () => this.#harness.conversation(ROOT_SESSION),
+    });
+
     const install = () =>
       this.#registry.install({
         name: "raiden",
@@ -739,7 +754,7 @@ export class Session extends DurableObject<Env> {
           {
             key: "preamble",
             render: () =>
-              `${PREAMBLE} ${this.#kind() === "subagent" ? SUBAGENT_GITHUB : GITHUB} ${this.#crew()}`,
+              `${PREAMBLE} ${MEMORY_PREAMBLE} ${this.#kind() === "subagent" ? SUBAGENT_GITHUB : GITHUB} ${this.#crew()}`,
             tag: false,
           },
           ...createSkillSections(skills),
@@ -748,8 +763,10 @@ export class Session extends DurableObject<Env> {
           ...(this.#kind() === "subagent" ? [] : [createModelsSection(choosing)]),
           createDeskSection(async () => this.#guidance()),
         ],
+        hooks: memory.hooks,
         tools: [
           ...createWorkspaceTools(this.#files.fs, writable),
+          ...memory.tools,
           createSkillTool(skills),
           ...createBoxTools(boxesHost),
           ...(this.#kind() === "subagent" ? [] : subagents),
@@ -851,6 +868,7 @@ export class Session extends DurableObject<Env> {
     await this.#kick();
     await this.#hand();
     await this.#heed();
+    await this.#indexMemory();
   }
 
   async #adopt() {
@@ -1320,6 +1338,8 @@ export class Session extends DurableObject<Env> {
       async (tx) => importEntries(tx, conversation.id, entries),
       BACKGROUND_CONTEXT,
     );
+    this.#memory.resetForFork();
+    await this.#indexMemory();
 
     const forked = Event.cases.forked.make({
       ...forking,
@@ -2195,7 +2215,17 @@ export class Session extends DurableObject<Env> {
     }
 
     void this.#hand().catch(() => undefined);
+    void this.#indexMemory().catch(() => undefined);
     this.#publish();
+  }
+
+  async #indexMemory() {
+    await this.#lifecycle.jobs.push({
+      id: MEMORY,
+      fn: MEMORY,
+      time: Date.now(),
+      singleflight: true,
+    });
   }
 
   #inspect() {
@@ -2413,6 +2443,32 @@ export class Session extends DurableObject<Env> {
       const rested = await this.#rest(id, unsaved).catch(() => false);
 
       return rested ? undefined : { rescheduleAt: retryAt(job, now) };
+    }
+
+    if (job.id === MEMORY) {
+      if (this.#memory.state().retries >= MEMORY_MAX_RETRIES) {
+        return undefined;
+      }
+
+      const stepped = await this.#harness
+        .conversation(ROOT_SESSION)
+        .then(async (conversation) => indexMemoryStep(this.#memory, conversation))
+        .then(
+          (result) => Option.some(result),
+          () => {
+            this.#memory.recordFailure("index_failed");
+
+            return Option.none();
+          },
+        );
+
+      if (Option.isNone(stepped)) {
+        return this.#memory.state().retries >= MEMORY_MAX_RETRIES
+          ? undefined
+          : { rescheduleAt: retryAt(job, Date.now()) };
+      }
+
+      return stepped.value.hasMore ? "yield" : undefined;
     }
 
     if (job.id !== PUBLISH) {

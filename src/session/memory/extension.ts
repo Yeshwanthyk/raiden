@@ -1,0 +1,193 @@
+import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import { CompactionTask, hook } from "@earendil-works/pi-durable";
+import type { Conversation, EntryId, EntryRecord } from "@earendil-works/pi-durable";
+import { Predicate, Schema } from "effect";
+import {
+  buildDeterministicCheckpoint,
+  checkpointBudget,
+  validateCheckpoint,
+} from "./checkpoint.ts";
+import { projectBatch } from "./project.ts";
+import type { MemoryStore } from "./store.ts";
+import { createMemoryTools } from "./tools.ts";
+
+export const MEMORY_PREAMBLE =
+  "Use any compaction checkpoint and memory_recall hits as leads only—never guess or fabricate from a summary. For owner intent, constraints, approvals, and corrections, rely on the owner's verbatim words in this chat; if compacted out, search with memory_recall and open the exact passage with memory_zoom (checking surrounding entries for later corrections—the latest applicable owner correction governs). For current code and git state, read the actual files in /workspace (and for a child's work, inspect its report and subagent_diff/subagent_read, attributing child claims to the child). For historical commands and outcomes, open the original call and result with memory_zoom; never claim a check passes now without verifying the current revision. Separate requested, attempted, observed, verified, and still open; quote identifiers, paths, decisions, errors, and approvals only from an opened source, and if evidence is missing, conflicting, or truncated, state what you established and what remains unknown.";
+
+export const INDEX_BATCH_LIMIT = 100;
+
+const DEFAULT_CONTEXT_WINDOW = 200_000;
+
+const DEFAULT_RESERVE_TOKENS = 16_384;
+
+const DEFAULT_KEEP_RECENT_TOKENS = 20_000;
+
+const EntryNumber = Schema.declare(
+  (value: unknown): value is EntryId =>
+    Predicate.isNumber(value) && Number.isSafeInteger(value) && value > 0,
+);
+
+const entryIdOf = Schema.decodeUnknownSync(EntryNumber);
+
+export const indexMemoryStep = async (
+  store: MemoryStore,
+  conversation: Conversation,
+  batchLimit = INDEX_BATCH_LIMIT,
+) => {
+  const current = store.state();
+
+  const query =
+    current.cursorEntryId > 0
+      ? ({
+          order: "ascending",
+          minEntryId: entryIdOf(current.cursorEntryId + 1),
+        } as const)
+      : ({ order: "ascending" } as const);
+
+  const page = await conversation.entries(query, batchLimit, undefined, BACKGROUND_CONTEXT);
+
+  if (page.items.length === 0) {
+    return { indexed: 0, hasMore: false };
+  }
+
+  const delta = projectBatch(
+    page.items,
+    current.scopeStartId,
+    current.cursorEntryId,
+    (id) => store.entryMeta(id)?.kind,
+    (id) => store.entryMeta(id)?.scope_start_id,
+    (id) => store.entryMeta(id)?.revision ?? 0,
+  );
+
+  store.applyDelta(delta);
+
+  return {
+    indexed: page.items.length,
+    hasMore: page.next !== undefined,
+  };
+};
+
+export type MemoryExtensionHost = {
+  readonly store: MemoryStore;
+  readonly conversation: () => Promise<Conversation>;
+  readonly now?: () => number;
+};
+
+const readWindow = async (conversation: Conversation, entryId: number, radius: number) => {
+  const minId = Math.max(1, entryId - radius);
+
+  const maxId = entryId + radius;
+
+  const page = await conversation.entries(
+    {
+      order: "ascending",
+      minEntryId: entryIdOf(minId),
+      maxEntryId: entryIdOf(maxId),
+    },
+    radius * 2 + 5,
+    undefined,
+    BACKGROUND_CONTEXT,
+  );
+
+  const omitted = new Set<number>();
+
+  for (const entry of page.items) {
+    for (const edit of entry.edits ?? []) {
+      if (edit.action === "omit") {
+        omitted.add(edit.target);
+      }
+    }
+  }
+
+  const entries: ReadonlyArray<EntryRecord> = page.items;
+
+  return { entries, omitted };
+};
+
+export const runBeforeCompact = (
+  store: MemoryStore,
+  firstKeptId: number,
+  now: () => number = Date.now,
+) => {
+  const current = store.state();
+
+  if (current.cursorEntryId < firstKeptId - 1) {
+    return undefined;
+  }
+
+  const scopeStartId = current.scopeStartId;
+
+  const maxTokens = checkpointBudget({
+    contextWindow: DEFAULT_CONTEXT_WINDOW,
+    reserveTokens: DEFAULT_RESERVE_TOKENS,
+    keepRecentTokens: DEFAULT_KEEP_RECENT_TOKENS,
+  });
+
+  const visibleIds = store.visibleIdsInRange(scopeStartId, firstKeptId);
+
+  const cached = store.getCheckpoint(scopeStartId, firstKeptId);
+
+  if (cached !== undefined) {
+    const checked = validateCheckpoint({
+      body: cached.body,
+      scopeStartId,
+      firstKeptId,
+      visibleIds,
+      maxTokens,
+    });
+
+    if (checked.ok) {
+      return { summary: cached.body };
+    }
+  }
+
+  const items = store.itemsInRange(scopeStartId, firstKeptId);
+
+  const built = buildDeterministicCheckpoint({
+    items,
+    scopeStartId,
+    firstKeptId,
+    maxTokens,
+  });
+
+  if (built === undefined) {
+    return undefined;
+  }
+
+  store.putCheckpoint(scopeStartId, firstKeptId, built.body, built.tokens, now());
+
+  return { summary: built.body };
+};
+
+export const createMemoryExtension = (host: MemoryExtensionHost) => {
+  const tools = createMemoryTools({
+    recall: async (query) => {
+      const conversation = await host.conversation();
+
+      await indexMemoryStep(host.store, conversation, INDEX_BATCH_LIMIT).catch(() => undefined);
+
+      return host.store.recall(query);
+    },
+    readEntries: async (entryId, radius) => {
+      const conversation = await host.conversation();
+
+      await indexMemoryStep(host.store, conversation, INDEX_BATCH_LIMIT).catch(() => undefined);
+
+      const scopeStartId = host.store.state().scopeStartId;
+
+      const loaded = await readWindow(conversation, entryId, radius);
+
+      return { scopeStartId, entries: loaded.entries, omitted: loaded.omitted };
+    },
+  });
+
+  const compactHook = hook(CompactionTask, {
+    beforeCompact: async (compaction) =>
+      runBeforeCompact(host.store, Number(compaction.firstKept), host.now),
+  });
+
+  return {
+    tools,
+    hooks: [compactHook],
+  };
+};

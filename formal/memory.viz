@@ -1,0 +1,25 @@
+title Session memory indexing, compaction, and fork isolation
+sub Indexing never busts prompt cache, edits and resets invalidate stale cuts, and forks stay local
+
+== graph A phase
+view: states
+tone free: Safe steady state
+tone held: Active transition
+tone calm: Terminal
+[*] -> idle
+idle: Session idle; static memory tools registered {free}
+indexing: Background memory job indexing entries {held}
+compacting: Compaction select reading bounded cache {held}
+ready: Compaction placed; recall and zoom active {calm}
+forked: Forked session reset to local entries {calm}
+idle -> indexing: memory job starts
+indexing -> idle: batch indexed without pi.system patch
+idle -> compacting: compaction select starts
+compacting -> ready: valid checkpoint or native fallback placed
+compacting -> idle: background compaction settled stale
+idle -> forked: session forked with memory reset
+ready -> forked: compacted session forked with memory reset
+warm: idle > indexing > idle > compacting => ready | warm index compaction | Background indexing finishes without touching pi.system, then compaction places a validated checkpoint.
+cold: idle > compacting => ready | cold index fallback | Compaction starts before indexing finishes and falls back to native compaction cleanly.
+stale: idle > indexing > idle > compacting > idle > compacting => ready | stale background write | A background compaction settles stale, then a later compaction succeeds with no stale refs.
+fork: idle > indexing > idle => forked | forked session | Forking resets memory tables so parent EntryIds never leak into the child.
