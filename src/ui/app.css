@@ -8838,6 +8838,158 @@ button.diff-line:active:not(:disabled) {
     opacity 200ms var(--ease-out),
     border-color var(--fast) var(--ease-out);
 }
+.brief-sheet[data-tuck-out="true"] {
+  pointer-events: none;
+  transition:
+    transform 165ms cubic-bezier(0.22, 1, 0.36, 1),
+    border-color var(--fast) var(--ease-out);
+}
+.brief-sheet[data-tucking="true"] {
+  z-index: 0;
+  opacity: 0.65;
+  pointer-events: none;
+  background: var(--sunken);
+  transition:
+    transform 195ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 195ms var(--ease-out),
+    background 195ms var(--ease-out);
+}
+.brief-sheet[data-promoted="true"] {
+  z-index: 2;
+  background: var(--surface);
+}
+.brief-sheet[data-returned="true"] {
+  animation: brief-return 280ms cubic-bezier(0.22, 1.18, 0.36, 1);
+}
+@keyframes brief-return {
+  from {
+    transform: translate3d(40%, 10px, 0) rotate(6deg) scale(0.97);
+    opacity: 0;
+  }
+}
+.brief-undo {
+  position: relative;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 14px 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  box-shadow: var(--float);
+  font-size: 13px;
+  animation: brief-undo-in 220ms cubic-bezier(0.22, 1.15, 0.36, 1);
+}
+@keyframes brief-undo-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.98);
+  }
+}
+.brief-undo-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted);
+}
+.brief-undo-action {
+  flex: none;
+  padding: 4px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--raised);
+  border: 1px solid var(--line-strong);
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink);
+}
+.brief-undo-bar {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 2px;
+  background: var(--done);
+  transform-origin: left center;
+  animation: brief-undo-drain 4500ms linear forwards;
+}
+@keyframes brief-undo-drain {
+  from {
+    transform: scaleX(1);
+  }
+  to {
+    transform: scaleX(0);
+  }
+}
+.brief-caught-up {
+  display: grid;
+  justify-items: center;
+  align-content: center;
+  gap: 6px;
+  padding: 36px 24px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-xl);
+  background: var(--surface);
+  text-align: center;
+}
+.brief-caught-up[data-reserved="true"] {
+  min-block-size: clamp(16rem, 34svh, 22rem);
+}
+.brief-caught-mark {
+  margin-bottom: 4px;
+  color: var(--done);
+}
+.brief-caught-ring {
+  fill: color-mix(in srgb, var(--done) 10%, transparent);
+  stroke: color-mix(in srgb, var(--done) 40%, transparent);
+  stroke-width: 1.5;
+  transform-origin: center;
+  animation: brief-ring-in 320ms cubic-bezier(0.22, 1.25, 0.36, 1);
+}
+.brief-caught-check {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2.25;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-dasharray: 24;
+  stroke-dashoffset: 24;
+  animation: brief-check-draw 360ms 110ms var(--ease-out) forwards;
+}
+@keyframes brief-ring-in {
+  from {
+    transform: scale(0.75);
+    opacity: 0;
+  }
+}
+@keyframes brief-check-draw {
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+.brief-caught-title {
+  margin: 0;
+  font-size: 17px;
+  font-weight: 620;
+  letter-spacing: -0.015em;
+  color: var(--ink);
+}
+.brief-caught-sub {
+  margin: 0;
+  font-size: 13.5px;
+  color: var(--muted);
+}
+@media (prefers-reduced-motion: reduce) {
+  .brief-sheet[data-returned="true"],
+  .brief-undo,
+  .brief-caught-ring,
+  .brief-caught-check {
+    animation: none;
+    stroke-dashoffset: 0;
+  }
+}
 .brief-sheet[data-swipe="done"] {
   border-color: color-mix(in srgb, var(--done) 55%, var(--line-strong));
 }

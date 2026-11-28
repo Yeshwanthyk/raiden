@@ -320,6 +320,25 @@ const useQueue = (rows: Rows) => {
   return { asks, queue, defer, done };
 };
 
+const UNDO_MS = 4500;
+
+const CaughtUp = ({ reserved }: { reserved: boolean }) => (
+  <div className="brief-caught-up" data-reserved={reserved || undefined} role="status">
+    <svg
+      className="brief-caught-mark"
+      viewBox="0 0 36 36"
+      width="36"
+      height="36"
+      aria-hidden="true"
+    >
+      <circle className="brief-caught-ring" cx="18" cy="18" r="15" />
+      <path className="brief-caught-check" d="M11.5 18.5l4.25 4.25L24.5 13.75" />
+    </svg>
+    <p className="brief-caught-title">All caught up</p>
+    <p className="brief-caught-sub">No briefs waiting on you.</p>
+  </div>
+);
+
 const DeskBoard = ({
   history,
   loading,
@@ -343,16 +362,102 @@ const DeskBoard = ({
 
   const [laterBriefs, setLaterBriefs] = useState<ReadonlyArray<string>>([]);
 
+  const [pendingDismiss, setPendingDismiss] = useState<Brief>();
+
+  const [returnedId, setReturnedId] = useState<string>();
+
+  const [dismissError, setDismissError] = useState<string>();
+
+  const pendingRef = useRef<{
+    readonly brief: Brief;
+    readonly timer: ReturnType<typeof setTimeout>;
+  }>(undefined);
+
+  const commitDismiss = useCallback(
+    (item: Brief) => {
+      void dismissBrief(origin(), item.id).then(
+        () => {
+          onReviewed(item.id);
+        },
+        () => {
+          setDismissError("Couldn’t dismiss brief. Try again.");
+          setPendingDismiss((current) => (current?.id === item.id ? undefined : current));
+        },
+      );
+    },
+    [onReviewed],
+  );
+
+  const flushPending = useCallback(() => {
+    const active = pendingRef.current;
+
+    if (active === undefined) {
+      return;
+    }
+
+    clearTimeout(active.timer);
+    pendingRef.current = undefined;
+    setPendingDismiss(undefined);
+    commitDismiss(active.brief);
+  }, [commitDismiss]);
+
+  useEffect(() => {
+    window.addEventListener("pagehide", flushPending);
+
+    return () => {
+      window.removeEventListener("pagehide", flushPending);
+      flushPending();
+    };
+  }, [flushPending]);
+
+  const queueDismiss = useCallback(
+    (item: Brief) => {
+      flushPending();
+      setReviewedOne(true);
+      setDismissError(undefined);
+      setReturnedId(undefined);
+      setLaterBriefs((ids) => ids.filter((each) => each !== item.id));
+      setPendingDismiss(item);
+
+      const timer = setTimeout(() => {
+        if (pendingRef.current?.brief.id === item.id) {
+          pendingRef.current = undefined;
+          setPendingDismiss(undefined);
+          commitDismiss(item);
+        }
+      }, UNDO_MS);
+
+      pendingRef.current = { brief: item, timer };
+    },
+    [commitDismiss, flushPending],
+  );
+
+  const undoDismiss = useCallback(() => {
+    const active = pendingRef.current;
+
+    if (active === undefined) {
+      return;
+    }
+
+    clearTimeout(active.timer);
+    pendingRef.current = undefined;
+    setPendingDismiss(undefined);
+    setReturnedId(active.brief.id);
+  }, []);
+
   const deferredBriefs = new Set(laterBriefs);
 
+  const visibleBriefs = view.briefs.filter((item) => item.id !== pendingDismiss?.id);
+
   const briefs = [
-    ...view.briefs.filter((item) => !deferredBriefs.has(item.id)),
-    ...laterBriefs.flatMap((id) => view.briefs.filter((item) => item.id === id)),
+    ...visibleBriefs.filter((item) => !deferredBriefs.has(item.id)),
+    ...laterBriefs.flatMap((id) => visibleBriefs.filter((item) => item.id === id)),
   ];
 
   const [brief] = briefs;
 
   const deferBrief = useCallback((id: string) => {
+    setReturnedId(undefined);
     setLaterBriefs((ids) => [...ids.filter((each) => each !== id), id]);
   }, []);
 
@@ -388,14 +493,20 @@ const DeskBoard = ({
               </span>
             </div>
           )}
+          {dismissError === undefined ? null : (
+            <div className="notice" data-tone="error">
+              <Icon name="alert" size={14} />
+              <span>{dismissError}</span>
+            </div>
+          )}
           {brief === undefined ? (
-            <p
-              className="desk-empty"
-              data-reserved={reviewedOne || loading || undefined}
-              role="status"
-            >
-              {loading ? "Loading briefs…" : "No briefs to review."}
-            </p>
+            loading ? (
+              <p className="desk-empty" data-reserved="true" role="status">
+                Loading briefs…
+              </p>
+            ) : (
+              <CaughtUp reserved={reviewedOne} />
+            )
           ) : (
             <BriefDeck
               key={brief.id}
@@ -403,13 +514,19 @@ const DeskBoard = ({
               rows={rows}
               visit={visit}
               now={now}
+              returned={brief.id === returnedId}
               onLater={deferBrief}
-              onReviewed={(id) => {
-                setReviewedOne(true);
-                setLaterBriefs((ids) => ids.filter((each) => each !== id));
-                onReviewed(id);
-              }}
+              onReviewed={queueDismiss}
             />
+          )}
+          {pendingDismiss === undefined ? null : (
+            <div className="brief-undo" role="status" key={pendingDismiss.id}>
+              <span className="brief-undo-text">Dismissed “{pendingDismiss.title}”</span>
+              <button type="button" className="brief-undo-action pressable" onClick={undoDismiss}>
+                Undo
+              </button>
+              <span className="brief-undo-bar" aria-hidden="true" />
+            </div>
           )}
         </section>
       )}
@@ -934,11 +1051,16 @@ const INTERACTIVE = "a, button, input, textarea, select, summary, details, ifram
 
 const tiltFor = (offset: number) => 0.034 * (1 - Math.max(-1, Math.min(1, offset)) * 1.25);
 
+const TUCK_OUT_MS = 165;
+
+const TUCK_IN_MS = 195;
+
 const BriefDeck = ({
   briefs,
   rows,
   visit,
   now,
+  returned,
   onLater,
   onReviewed,
 }: {
@@ -946,8 +1068,9 @@ const BriefDeck = ({
   rows: Rows;
   visit: number;
   now: number;
+  returned: boolean;
   onLater: (id: string) => void;
-  onReviewed: (id: string) => void;
+  onReviewed: (brief: Brief) => void;
 }) => {
   const [top] = briefs;
 
@@ -957,9 +1080,7 @@ const BriefDeck = ({
 
   const [exit, setExit] = useState<Exit>();
 
-  const [saving, setSaving] = useState(false);
-
-  const [failed, setFailed] = useState(false);
+  const [tucking, setTucking] = useState(false);
 
   const gesture = useRef<{
     id: number;
@@ -973,15 +1094,24 @@ const BriefDeck = ({
 
   const leaveTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
 
+  const tuckTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
+
   useEffect(
     () => () => {
       clearTimeout(leaveTimer.current);
+      clearTimeout(tuckTimer.current);
     },
     [],
   );
 
-  const finish = async (thrown?: Omit<Exit, "kind">) => {
-    if (top === undefined || saving || exit !== undefined) {
+  const finish = (thrown?: Omit<Exit, "kind">) => {
+    if (top === undefined || exit !== undefined) {
+      return;
+    }
+
+    if (still()) {
+      onReviewed(top);
+
       return;
     }
 
@@ -993,44 +1123,18 @@ const BriefDeck = ({
       ms: thrown?.ms ?? SWIPE_FLY_MS,
     };
 
-    setSaving(true);
-    setFailed(false);
     setDrag(SWIPE_REST);
     setExit(next);
 
-    const delay = still() ? 0 : next.ms;
-
-    const settled = new Promise<void>((resolve) => {
-      leaveTimer.current = setTimeout(resolve, delay);
-    });
-
-    try {
-      await Promise.all([dismissBrief(origin(), top.id), settled]);
-      onReviewed(top.id);
-    } catch {
-      clearTimeout(leaveTimer.current);
-      setExit(undefined);
-      setFailed(true);
-    } finally {
-      setSaving(false);
-    }
+    leaveTimer.current = setTimeout(() => {
+      onReviewed(top);
+    }, next.ms);
   };
 
   const skip = (thrown?: Omit<Exit, "kind">) => {
-    if (top === undefined || !canSkip || saving || exit !== undefined) {
+    if (top === undefined || !canSkip || exit !== undefined) {
       return;
     }
-
-    const next: Exit = {
-      kind: "later",
-      x: thrown?.x ?? -520,
-      y: thrown?.y ?? 22,
-      rot: thrown?.rot ?? -12,
-      ms: thrown?.ms ?? SWIPE_FLY_MS,
-    };
-
-    setDrag(SWIPE_REST);
-    setExit(next);
 
     if (still()) {
       onLater(top.id);
@@ -1038,9 +1142,24 @@ const BriefDeck = ({
       return;
     }
 
+    const next: Exit = {
+      kind: "later",
+      x: thrown?.x ?? -320,
+      y: thrown?.y ?? 14,
+      rot: thrown?.rot ?? -8,
+      ms: TUCK_OUT_MS,
+    };
+
+    setDrag(SWIPE_REST);
+    setExit(next);
+
+    tuckTimer.current = setTimeout(() => {
+      setTucking(true);
+    }, TUCK_OUT_MS);
+
     leaveTimer.current = setTimeout(() => {
       onLater(top.id);
-    }, next.ms);
+    }, TUCK_OUT_MS + TUCK_IN_MS);
   };
 
   const onKey = useEffectEvent((event: KeyboardEvent) => {
@@ -1050,7 +1169,7 @@ const BriefDeck = ({
 
     if (event.key === "ArrowRight") {
       event.preventDefault();
-      void finish();
+      finish();
     }
 
     if (event.key === "ArrowLeft" && canSkip) {
@@ -1066,7 +1185,7 @@ const BriefDeck = ({
   }, []);
 
   const onPointerDown = (event: PointerEvent<HTMLDivElement>) => {
-    if (event.button !== 0 || saving || exit !== undefined) {
+    if (event.button !== 0 || exit !== undefined) {
       return;
     }
 
@@ -1168,7 +1287,7 @@ const BriefDeck = ({
     const throwY = dy * 0.14 + Math.max(-110, Math.min(130, vy * 160));
 
     if (dx >= SWIPE_THRESHOLD || (vx > 0.45 && dx > 42)) {
-      void finish({
+      finish({
         x: Math.max(width * 1.15, dx + Math.max(260, vx * 220)),
         y: throwY,
         rot: dx * active.tilt + 8,
@@ -1180,10 +1299,10 @@ const BriefDeck = ({
 
     if (canSkip && (dx <= -SWIPE_THRESHOLD || (vx < -0.45 && dx < -42))) {
       skip({
-        x: Math.min(-width * 1.15, dx + Math.min(-260, vx * 220)),
-        y: throwY,
-        rot: dx * active.tilt - 8,
-        ms,
+        x: Math.min(-width * 0.72, dx - 90),
+        y: Math.max(-40, Math.min(40, throwY * 0.4)),
+        rot: Math.max(-12, dx * active.tilt - 4),
+        ms: TUCK_OUT_MS,
       });
 
       return;
@@ -1201,15 +1320,18 @@ const BriefDeck = ({
   const laterAlpha = !canSkip
     ? 0
     : leaving === "later"
-      ? 1
+      ? tucking
+        ? 0
+        : 1
       : Math.min(1, Math.max(0, (-drag.x - 24) / 76));
 
   const armedDone = leaving === "done" || drag.x >= SWIPE_THRESHOLD;
 
   const armedLater = canSkip && (leaving === "later" || drag.x <= -SWIPE_THRESHOLD);
 
-  const topTransform =
-    exit !== undefined
+  const topTransform = tucking
+    ? "translate3d(0, 18px, 0) scaleX(0.95) rotate(0deg)"
+    : exit !== undefined
       ? `translate3d(${exit.x}px, ${exit.y}px, 0) rotate(${exit.rot}deg)`
       : drag.active || drag.x !== 0
         ? `translate3d(${drag.x}px, ${drag.y}px, 0) rotate(${drag.rot}deg)`
@@ -1229,7 +1351,11 @@ const BriefDeck = ({
             key={item.id}
             data-depth={depth}
             data-dragging={depth === 0 && drag.active ? "true" : undefined}
-            data-leaving={depth === 0 ? leaving : undefined}
+            data-leaving={depth === 0 && leaving === "done" ? "done" : undefined}
+            data-tuck-out={depth === 0 && leaving === "later" && !tucking ? "true" : undefined}
+            data-tucking={depth === 0 && tucking ? "true" : undefined}
+            data-promoted={depth === 1 && tucking ? "true" : undefined}
+            data-returned={depth === 0 && returned ? "true" : undefined}
             data-swipe={
               depth === 0 && doneAlpha > 0.25
                 ? "done"
@@ -1244,7 +1370,11 @@ const BriefDeck = ({
                   ? undefined
                   : {
                       transform: topTransform,
-                      transitionDuration: exit === undefined ? undefined : `${exit.ms}ms`,
+                      transitionDuration: tucking
+                        ? `${TUCK_IN_MS}ms`
+                        : exit === undefined
+                          ? undefined
+                          : `${exit.ms}ms`,
                     }
                 : behindTransform === undefined
                   ? undefined
@@ -1285,10 +1415,10 @@ const BriefDeck = ({
                   fresh={item.at > visit}
                   now={now}
                   canSkip={canSkip}
-                  saving={saving}
-                  failed={failed}
+                  saving={exit !== undefined}
+                  failed={false}
                   onLater={() => skip()}
-                  onDone={() => void finish()}
+                  onDone={() => finish()}
                 />
               </>
             ) : null}
