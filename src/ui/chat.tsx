@@ -299,7 +299,7 @@ export const Said = ({
     <div className="assistant-turn">
       <div className="answer" data-role="assistant" data-reading-line={line.id}>
         {tiles}
-        <Markdown text={line.text} />
+        <Markdown text={line.text} assistant />
       </div>
       {line.text.trim() === "" ? null : (
         <div className="answer-actions" data-arrived={arrived || undefined}>
@@ -524,7 +524,7 @@ const Thread = ({
       {gapsAt.get(-1)?.map(pageButton)}
       {model.busy && model.streaming !== "" ? (
         <div className="answer" data-streaming="true">
-          <Markdown text={model.streaming} streaming />
+          <Markdown text={model.streaming} assistant streaming />
         </div>
       ) : null}
       {showChanges || showWorking ? (
