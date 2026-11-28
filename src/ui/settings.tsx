@@ -34,6 +34,7 @@ import type { ModelChoice, ModelsStatus, Vendor } from "../providers/contract.ts
 import { Icon, Spinner } from "./icon.tsx";
 import { SidebarButton } from "./layout.tsx";
 import { ModelMenu } from "./model-picker.tsx";
+import { useReading } from "./reading.tsx";
 import { useTheme } from "./theme.ts";
 import type { Appearance } from "./theme.ts";
 
@@ -1270,6 +1271,7 @@ export const Settings = () => {
   const skills = useSkills();
 
   const { appearance, setAppearance } = useTheme();
+  const reading = useReading();
 
   return (
     <div className="page">
@@ -1336,6 +1338,21 @@ export const Settings = () => {
           <Mcp />
         </div>
         <div id="customization">
+          <section className="settings-section" aria-label="Reading">
+            <h2 className="settings-heading">Reading</h2>
+            <Row
+              title="Vim motions"
+              detail="j/k passages, Escape to reading, i compose, c annotate, l Crew, H/J/K/L Captains. Applies in this browser."
+            >
+              <button
+                type="button"
+                aria-pressed={reading.on}
+                onClick={() => reading.set(!reading.on)}
+              >
+                {reading.on ? "On" : "Off"}
+              </button>
+            </Row>
+          </section>
           <section className="settings-section" aria-label="Appearance">
             <h2 className="settings-heading">Appearance</h2>
             <div className="settings-card">

@@ -15,7 +15,7 @@ import { forkSession, interrupt, rerun, retryClone, settle, submit } from "../pr
 import type { Line, Transcript } from "../protocol/conversation.ts";
 import { historyTranscript } from "../protocol/conversation.ts";
 import type { Row } from "../protocol/home.ts";
-import { crewOf, crewSpend, displayName, threadsOf } from "../protocol/list.ts";
+import { captainsOf, crewOf, crewSpend, displayName, threadsOf } from "../protocol/list.ts";
 import type { Rows } from "../protocol/list.ts";
 import { SETUP } from "../protocol/session.ts";
 import type { HandedBack } from "../protocol/session.ts";
@@ -27,6 +27,7 @@ import { DotGrid, Icon } from "./icon.tsx";
 import { markOf, SidebarButton, StatusMark, useNow } from "./layout.tsx";
 import { useLive } from "./live.ts";
 import type { HistoryGap } from "./live.ts";
+import { Reading } from "./reading.tsx";
 import { Markdown } from "./markdown.tsx";
 import { LostLogin, ModelPicker } from "./model-picker.tsx";
 import { glide, Reveal, still, usePresence } from "./motion.tsx";
@@ -282,11 +283,15 @@ export const Said = ({
   return line.role === "user" ? (
     <div className="user-turn" data-arrived={arrived || undefined}>
       {tiles}
-      {line.text === "" ? null : <div className="user-message">{line.text}</div>}
+      {line.text === "" ? null : (
+        <div className="user-message" data-reading-line={line.id}>
+          {line.text}
+        </div>
+      )}
     </div>
   ) : (
     <div className="assistant-turn">
-      <div className="answer" data-role="assistant">
+      <div className="answer" data-role="assistant" data-reading-line={line.id}>
         {tiles}
         <Markdown text={line.text} />
       </div>
@@ -801,6 +806,7 @@ export const Chat = ({ session }: { session: string }) => {
   const { view, history, loadHistory, connection } = useLive(endpoint);
 
   const sessions = useSessions();
+  const readingHost = useRef<HTMLElement>(null);
 
   const row = sessions.rows.get(session);
 
@@ -1213,7 +1219,23 @@ export const Chat = ({ session }: { session: string }) => {
   const managed = row === undefined || row.kind === "subagent" ? undefined : row;
 
   return (
-    <main className="chat" data-ui={row?.ui._tag} data-panel={panel}>
+    <main ref={readingHost} className="chat" data-ui={row?.ui._tag} data-panel={panel}>
+      <Reading
+        key={session}
+        host={readingHost}
+        composer={composer}
+        session={session}
+        captains={captainsOf(sessions.rows).map((each) => each.id)}
+        captain={captain?.id ?? session}
+        onCaptain={(id) => {
+          void navigate({ to: "/s/$sessionId", params: { sessionId: id } });
+        }}
+        onAdd={(text) => setDraft((current) => mergeDraft(current, text))}
+        onRead={() => {
+          pinned.current = false;
+          gliding.current = false;
+        }}
+      />
       <div className="chat-body workspace" data-panel={panel} data-expanded={expanded || undefined}>
         <div className="chat-column">
           <header className="header chat-header">
