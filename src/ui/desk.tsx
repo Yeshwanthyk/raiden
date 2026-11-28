@@ -30,6 +30,7 @@ import { Markdown } from "./markdown.tsx";
 import { Reveal, still, Tick } from "./motion.tsx";
 import { PAGE, useSessions } from "./sessions.tsx";
 import { Lightbox } from "./tiles.tsx";
+import type { OriginRect } from "./tiles.tsx";
 import { Visual } from "./visual.tsx";
 import { Ui } from "../session/state.ts";
 
@@ -1465,7 +1466,7 @@ const BriefCard = ({
   onLater: () => void;
   onDone: () => void;
 }) => {
-  const [opened, setOpened] = useState<string>();
+  const [opened, setOpened] = useState<{ readonly src: string; readonly from: OriginRect }>();
 
   const endpoint = { ...origin(), session: brief.session };
 
@@ -1504,7 +1505,19 @@ const BriefCard = ({
                   type="button"
                   className="brief-file pressable"
                   aria-label={`Open attachment ${index + 1}`}
-                  onClick={() => setOpened(src)}
+                  onClick={(event) => {
+                    const rect = event.currentTarget.getBoundingClientRect();
+
+                    setOpened({
+                      src,
+                      from: {
+                        left: rect.left,
+                        top: rect.top,
+                        width: rect.width,
+                        height: rect.height,
+                      },
+                    });
+                  }}
                 >
                   <img src={src} alt="" loading="lazy" />
                 </button>
@@ -1555,7 +1568,9 @@ const BriefCard = ({
           </span>
         ) : null}
       </div>
-      {opened === undefined ? null : <Lightbox src={opened} onClose={() => setOpened(undefined)} />}
+      {opened === undefined ? null : (
+        <Lightbox src={opened.src} from={opened.from} onClose={() => setOpened(undefined)} />
+      )}
     </article>
   );
 };

@@ -1,5 +1,13 @@
 import { Link, Outlet, useMatches, useNavigate, useParams } from "@tanstack/react-router";
-import { createContext, useCallback, useContext, useEffect, useState } from "react";
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import { deleteSession, settle } from "../protocol/client.ts";
 import type { Row } from "../protocol/home.ts";
 import {
@@ -702,28 +710,71 @@ const useArriving = (loaded: boolean) => {
   return arriving;
 };
 
-export const ViewSwitch = ({ asking }: { asking: number }) => (
-  <nav className="segmented sidebar-tabs" aria-label="Views">
-    <Link
-      to="/"
-      className="segmented-option pressable"
-      activeOptions={{ exact: true }}
-      activeProps={{ "aria-current": "page" }}
-    >
-      <Icon name="helm" size={15} /> Home
-    </Link>
-    <Link
-      to="/desk"
-      className="segmented-option pressable"
-      aria-label={asking > 0 ? `Desk, ${asking} waiting` : "Desk"}
-      title={asking > 0 ? `${asking} waiting on you` : undefined}
-      activeProps={{ "aria-current": "page" }}
-    >
-      <Icon name="list" size={16} /> Desk
-      {asking > 0 ? <span className="sidebar-tab-count">{asking}</span> : null}
-    </Link>
-  </nav>
-);
+export const ViewSwitch = ({ asking }: { asking: number }) => {
+  const route = useMatches().at(-1)?.pathname ?? "/";
+
+  const navRef = useRef<HTMLElement>(null);
+
+  const thumbRef = useRef<HTMLSpanElement>(null);
+
+  const placed = useRef(false);
+
+  useLayoutEffect(() => {
+    const nav = navRef.current;
+    const thumb = thumbRef.current;
+
+    if (nav === null || thumb === null) {
+      return;
+    }
+
+    const active = nav.querySelector<HTMLElement>('[aria-current="page"]');
+
+    if (active === null) {
+      thumb.style.opacity = "0";
+      placed.current = false;
+
+      return;
+    }
+
+    if (!placed.current) {
+      thumb.style.transition = "none";
+    }
+
+    thumb.style.opacity = "1";
+    thumb.style.width = `${active.offsetWidth}px`;
+    thumb.style.transform = `translateX(${active.offsetLeft - 2}px)`;
+
+    if (!placed.current) {
+      void thumb.offsetWidth;
+      thumb.style.transition = "";
+      placed.current = true;
+    }
+  }, [route, asking]);
+
+  return (
+    <nav ref={navRef} className="segmented sidebar-tabs" aria-label="Views">
+      <span ref={thumbRef} className="segmented-thumb" aria-hidden="true" />
+      <Link
+        to="/"
+        className="segmented-option pressable"
+        activeOptions={{ exact: true }}
+        activeProps={{ "aria-current": "page" }}
+      >
+        <Icon name="helm" size={15} /> Home
+      </Link>
+      <Link
+        to="/desk"
+        className="segmented-option pressable"
+        aria-label={asking > 0 ? `Desk, ${asking} waiting` : "Desk"}
+        title={asking > 0 ? `${asking} waiting on you` : undefined}
+        activeProps={{ "aria-current": "page" }}
+      >
+        <Icon name="list" size={16} /> Desk
+        {asking > 0 ? <span className="sidebar-tab-count">{asking}</span> : null}
+      </Link>
+    </nav>
+  );
+};
 
 export const Sidebar = ({
   current,

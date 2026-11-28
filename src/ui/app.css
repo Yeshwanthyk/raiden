@@ -8223,9 +8223,28 @@ button.diff-line:active:not(:disabled) {
 
 .sidebar-tabs {
   --segmented-h: 26px;
+  position: relative;
+}
+
+.sidebar-tabs .segmented-thumb {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  height: var(--segmented-h);
+  border-radius: calc(var(--radius-sm) - 2px);
+  background: var(--segmented-on);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.08);
+  opacity: 0;
+  pointer-events: none;
+  transition:
+    transform 280ms cubic-bezier(0.22, 1.18, 0.36, 1),
+    width 280ms cubic-bezier(0.22, 1.18, 0.36, 1),
+    opacity 140ms var(--ease-out);
 }
 
 .sidebar-tabs .segmented-option {
+  position: relative;
+  z-index: 1;
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -8233,9 +8252,15 @@ button.diff-line:active:not(:disabled) {
 }
 
 .sidebar-tabs .segmented-option[aria-current="page"] {
-  background: var(--segmented-on);
+  background: transparent;
   color: var(--ink);
-  box-shadow: 0 1px 2px rgb(0 0 0 / 0.08);
+  box-shadow: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sidebar-tabs .segmented-thumb {
+    transition: none;
+  }
 }
 
 .sidebar-tab-count {
