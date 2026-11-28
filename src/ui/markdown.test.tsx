@@ -42,6 +42,16 @@ describe("Markdown", () => {
     );
   });
 
+  it("shortens bare GitHub PR, issue, and commit URLs while keeping custom labels", () => {
+    expect(html("See https://github.com/org/repo/pull/49#issuecomment-123")).toContain(
+      '<a href="https://github.com/org/repo/pull/49#issuecomment-123" title="https://github.com/org/repo/pull/49#issuecomment-123" target="_blank" rel="noreferrer">PR #49 (comment)</a>',
+    );
+    expect(html("See https://github.com/org/repo/pull/49")).toContain(">PR #49</a>");
+    expect(html("See https://github.com/org/repo/issues/12")).toContain(">Issue #12</a>");
+    expect(html("See https://github.com/org/repo/commit/abcdef1234567")).toContain(">abcdef1</a>");
+    expect(html("[custom](https://github.com/org/repo/pull/49)")).toContain(">custom</a>");
+  });
+
   it("drops javascript links", () => {
     expect(html("[x](javascript:alert(1))")).not.toContain("javascript:");
   });
