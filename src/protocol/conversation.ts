@@ -10,6 +10,7 @@ import type {
 } from "@earendil-works/pi-durable";
 import { readFiles } from "../files/media.ts";
 import type { Tile } from "../files/media.ts";
+import { HtmlRenderArgs } from "./html.ts";
 import type { View } from "./session.ts";
 
 const Part = Schema.Struct({
@@ -206,6 +207,7 @@ export type Tool = {
   readonly exit: number | undefined;
   readonly backend: string | undefined;
   readonly patch?: string | undefined;
+  readonly html?: HtmlRenderArgs | undefined;
 };
 
 export type Line = {
@@ -355,6 +357,8 @@ export const patchOf = (tool: Edited) => {
   );
 };
 
+const htmlOf = Schema.decodeUnknownOption(HtmlRenderArgs);
+
 const toolLine = (
   id: number,
   part: typeof Part.Type,
@@ -366,6 +370,15 @@ const toolLine = (
 
   const slot = slots.get(call);
 
+  const failed = result?.isError === true;
+
+  const running = result === undefined && slot !== undefined && slot.status !== "done";
+
+  const html =
+    part.name === "html_render" && !failed && !running
+      ? Option.getOrUndefined(htmlOf(part.arguments))
+      : undefined;
+
   const tool: Tool = {
     call,
     name: part.name ?? "tool",
@@ -373,11 +386,12 @@ const toolLine = (
       result === undefined
         ? (slot?.output ?? "")
         : readFiles(textOf(result.content)).text.replace(/\n?\[exit -?\d+\]$/u, ""),
-    running: result === undefined && slot !== undefined && slot.status !== "done",
-    failed: result?.isError === true,
+    running,
+    failed,
     exit: result?.details?.exit,
     backend: result?.details?.backend,
     patch: sized(result?.details?.patch),
+    html,
   };
 
   return {

@@ -18,6 +18,7 @@ const TENSES = new Map<string, readonly [string, string]>([
   ["serve", ["Starting", "Started"]],
   ["browse", ["Browsing", "Browsed"]],
   ["screenshot", ["Capturing", "Captured"]],
+  ["html_render", ["Rendering", "Rendered"]],
   ["skill", ["Loading", "Loaded"]],
   ["subagent_spawn", ["Spawning", "Spawned"]],
   ["subagent_send", ["Messaging", "Messaged"]],
