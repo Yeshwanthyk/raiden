@@ -132,6 +132,30 @@ describe("warm session retention", () => {
     expect(JSON.stringify(a.snapshot().history)).not.toContain("only B");
   });
 
+  it("switches and trims using cached accounting without revisiting retained payloads", () => {
+    const cache = createWarmViews();
+    const a = cache.get(endpoint("account-a"));
+
+    const shared = {
+      payload: Array.from({ length: 1000 }, (_, index) => ({ text: `${index}:payload` })),
+    };
+
+    a.merge({ shared });
+    cache.get(endpoint("account-b")).merge({ shared });
+
+    const before = cache.accounting();
+
+    for (let index = 0; index < 20; index += 1) {
+      cache.get(endpoint(index % 2 === 0 ? "account-a" : "account-b"));
+      cache.trim();
+    }
+
+    expect(cache.accounting()).toEqual(before);
+    a.merge({ shared, streaming: { text: "next frame" } });
+    expect(cache.accounting().measuredObjects - before.measuredObjects).toBe(2);
+    expect(cache.accounting().bytes).toBeGreaterThan(before.bytes);
+  });
+
   it("releases an oversized warm view instead of retaining it outside the byte budget", () => {
     const cache = createWarmViews(6, 1000);
     const a = cache.get(endpoint("huge"));

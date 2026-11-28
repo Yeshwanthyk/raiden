@@ -1,7 +1,7 @@
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { ConversationTranscript } from "@earendil-works/pi-durable";
 import type { TranscriptItem, TranscriptView } from "@earendil-works/pi-durable";
-import { Option } from "effect";
+import { Option, Predicate } from "effect";
 import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import type { Endpoint } from "../protocol/client.ts";
 import { decodeFrame, historyLoader, liveUrl } from "../protocol/client.ts";
@@ -127,29 +127,106 @@ const openLive = (
   };
 };
 
+type RetainedValue =
+  | null
+  | undefined
+  | boolean
+  | number
+  | string
+  | ReadonlyArray<RetainedValue>
+  | { readonly [key: string]: RetainedValue };
+
+const createRetainedSize = () => {
+  const measured = new WeakMap<object, number>();
+  let objects = 0;
+
+  const size: (value: RetainedValue) => number = (value) => {
+    if (Predicate.isString(value)) {
+      return 2 + value.length * 6;
+    }
+
+    if (!Predicate.isObject(value)) {
+      return 32;
+    }
+
+    const previous = measured.get(value);
+
+    if (previous !== undefined) {
+      return previous;
+    }
+
+    objects += 1;
+
+    const bytes =
+      2 +
+      Object.entries<RetainedValue>(value).reduce(
+        (sum, [key, each]) => sum + 2 + size(key) + size(each),
+        0,
+      );
+
+    measured.set(value, bytes);
+
+    return bytes;
+  };
+
+  const history = (view: TranscriptView | undefined) => {
+    if (view === undefined) {
+      return 0;
+    }
+
+    let items = measured.get(view.items);
+
+    if (items === undefined) {
+      objects += 1;
+      items = view.items.reduce(
+        (total, item) =>
+          total +
+          (item.kind === "entry" ? 256 + size(item.entry.kind) + size(item.entry.data) : 128),
+        2,
+      );
+      measured.set(view.items, items);
+    }
+
+    return 128 + items + size(view.docs);
+  };
+
+  return { size, history, objects: () => objects };
+};
+
 export const createWarmViews = (limit = 6, byteLimit = 8_000_000) => {
   const entries = new Map<string, ReturnType<typeof createWarmView>>();
+  const weights = new Map<string, number>();
+  const retained = createRetainedSize();
+  let bytes = 0;
 
   const trim = () => {
-    let bytes = [...entries.values()].reduce(
-      (total, each) => total + new TextEncoder().encode(JSON.stringify(each.snapshot())).byteLength,
-      0,
-    );
-
-    for (const [name, each] of entries) {
+    for (const [name] of entries) {
       if (entries.size <= limit && bytes <= byteLimit) {
         break;
       }
 
-      bytes -= new TextEncoder().encode(JSON.stringify(each.snapshot())).byteLength;
+      bytes -= weights.get(name) ?? 0;
       entries.delete(name);
+      weights.delete(name);
     }
   };
 
   return {
     get: (endpoint: Endpoint) => {
       const key = `${endpoint.base}/${endpoint.session}`;
-      const entry = entries.get(key) ?? createWarmView(endpoint);
+
+      const entry =
+        entries.get(key) ??
+        createWarmView(endpoint, (snapshot) => {
+          if (entries.get(key) !== entry) {
+            return;
+          }
+
+          const weight = retained.size(snapshot.view) + retained.history(snapshot.history);
+          bytes += weight - (weights.get(key) ?? 0);
+          weights.set(key, weight);
+        });
+
       entries.delete(key);
       entries.set(key, entry);
       trim();
@@ -158,6 +235,7 @@ export const createWarmViews = (limit = 6, byteLimit = 8_000_000) => {
     },
     trim,
     size: () => entries.size,
+    accounting: () => ({ bytes, measuredObjects: retained.objects() }),
   };
 };
 
@@ -165,7 +243,7 @@ type ReadingPosition = { top: number; pinned: boolean };
 
 type WarmSnapshot = { view: View | undefined; history: TranscriptView | undefined };
 
-const createWarmView = (endpoint: Endpoint) => {
+const createWarmView = (endpoint: Endpoint, account: (snapshot: WarmSnapshot) => void) => {
   const transcript = new ConversationTranscript(historyLoader(endpoint));
   let current: WarmSnapshot = { view: undefined, history: undefined };
   let scroll: ReadingPosition | undefined;
@@ -174,6 +252,7 @@ const createWarmView = (endpoint: Endpoint) => {
 
   const publish = (next: WarmSnapshot) => {
     current = next;
+    account(next);
 
     for (const listener of listeners) {
       listener();
