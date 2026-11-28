@@ -54,6 +54,18 @@ export const useReading = () => {
 export const readingIndex = (at: number, direction: number, length: number) =>
   Math.max(0, Math.min(length - 1, at + direction));
 
+export const wrapIndex = (at: number, direction: number, length: number) => {
+  if (length <= 0) {
+    return -1;
+  }
+
+  if (at < 0) {
+    return direction < 0 ? length - 1 : 0;
+  }
+
+  return (((at + direction) % length) + length) % length;
+};
+
 export const stableCaptains = (ids: ReadonlyArray<string>, next: ReadonlyArray<string>) => [
   ...ids.filter((id) => next.includes(id)),
   ...next.filter((id) => !ids.includes(id)).toSorted(),
@@ -328,7 +340,7 @@ export const Reading = ({
         event.preventDefault();
         const ids = order.current;
 
-        const id = ids[readingIndex(ids.indexOf(captain), event.key === "J" ? 1 : -1, ids.length)];
+        const id = ids[wrapIndex(ids.indexOf(captain), event.key === "J" ? 1 : -1, ids.length)];
 
         if (id !== undefined && id !== captain) {
           onCaptain(id);
@@ -348,7 +360,7 @@ export const Reading = ({
     <>
       {hint === 0 ? null : (
         <div className="reading-help" role="status" aria-label="Reading shortcuts">
-          j/k move · Esc stop · i compose · c annotate · l Crew · J/K Captains
+          j/k move · Esc stop · i compose · c annotate · l Crew · J/K Captains · gd Desk · gh Home
         </div>
       )}
       {quote === undefined ? null : (
