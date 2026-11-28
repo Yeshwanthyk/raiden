@@ -1,0 +1,559 @@
+
+==== baseline-1 ====
+
+[1m[30m[46m RUN [49m[39m[22m [36mv5.1.1 [39m[90m/workspace/work/release-base[39m
+
+Sourcemap for "/workspace/node_modules/.pnpm/quickjs-wasi@3.6.2/node_modules/quickjs-wasi/dist/index.js" points to missing source files
+Sourcemap for "/workspace/node_modules/.pnpm/quickjs-wasi@3.6.2/node_modules/quickjs-wasi/dist/wasi-shim.js" points to missing source files
+Sourcemap for "/workspace/node_modules/.pnpm/quickjs-wasi@3.6.2/node_modules/quickjs-wasi/dist/extensions.js" points to missing source files
+Sourcemap for "/workspace/node_modules/.pnpm/quickjs-wasi@3.6.2/node_modules/quickjs-wasi/dist/version.js" points to missing source files
+[90mstdout[2m | src/session/legacy.test.ts[2m > [22m[2ma session from before its checkout lived in the sandbox[2m > [22m[2mnever passes a tree it could not read as clean
+[22m[39mlegacy-probe seed-start [33m1795825394407[39m
+
+[90mstdout[2m | src/session/legacy.test.ts[2m > [22m[2ma session from before its checkout lived in the sandbox[2m > [22m[2mnever passes a tree it could not read as clean
+[22m[39mlegacy-probe seed-done [33m356[39m
+
+[90mstdout[2m | src/session/legacy.test.ts[2m > [22m[2ma session from before its checkout lived in the sandbox[2m > [22m[2mnever passes a tree it could not read as clean
+[22m[39mlegacy-probe workspace-ready [33m1795825394799[39m
+
+[90mstdout[2m | src/session/legacy.test.ts[2m > [22m[2ma session from before its checkout lived in the sandbox[2m > [22m[2mnever passes a tree it could not read as clean
+[22m[39mlegacy-probe bad-ref-done [33m8[39m
+
+[90mstdout[2m | src/session/legacy.test.ts[2m > [22m[2ma session from before its checkout lived in the sandbox[2m > [22m[2mnever passes a tree it could not read as clean
+[22m[39mlegacy-probe writes-done [33m2397[39m
+
+[90mstdout[2m | src/session/legacy.test.ts[2m > [22m[2ma session from before its checkout lived in the sandbox[2m > [22m[2mnever passes a tree it could not read as clean
+[22m[39mlegacy-probe diff-done [33m3400[39m
+
+[90mstdout[2m | src/session/legacy.test.ts[2m > [22m[2ma session from before its checkout lived in the sandbox[2m > [22m[2mnever passes a tree it could not read as clean
+[22m[39mlegacy-probe unshipped-done [33m4299[39m
+
+ [32m✓[39m [30m[42m contract [49m[39m src/session/legacy.test.ts [2m([22m[2m4 tests[22m[2m | [22m[33m3 skipped[39m[2m)[22m[33m 5127[2mms[22m[39m
+   [32m✓[39m a session from before its checkout lived in the sandbox [2m(4)[22m
+     [33m[2m✓[22m[39m never passes a tree it could not read as clean[33m 4694[2mms[22m[39m
+
+[2m Test Files [22m [1m[32m1 passed[39m[22m[90m (1)[39m
+[2m      Tests [22m [1m[32m1 passed[39m[22m[2m | [22m[33m3 skipped[39m[90m (4)[39m
+[2m   Start at [22m 00:22:58
+[2m   Duration [22m 20.95s[2m (transform 60%, tests 25%, setup 14%)[22m
+
+
+==== candidate-1 ====
+
+[1m[30m[46m RUN [49m[39m[22m [36mv5.1.1 [39m[90m/workspace[39m
+
+Sourcemap for "/workspace/node_modules/.pnpm/quickjs-wasi@3.6.2/node_modules/quickjs-wasi/dist/index.js" points to missing source files
+Sourcemap for "/workspace/node_modules/.pnpm/quickjs-wasi@3.6.2/node_modules/quickjs-wasi/dist/wasi-shim.js" points to missing source files
+Sourcemap for "/workspace/node_modules/.pnpm/quickjs-wasi@3.6.2/node_modules/quickjs-wasi/dist/extensions.js" points to missing source files
+Sourcemap for "/workspace/node_modules/.pnpm/quickjs-wasi@3.6.2/node_modules/quickjs-wasi/dist/version.js" points to missing source files
+[90mstdout[2m | src/session/legacy.test.ts[2m > [22m[2ma session from before its checkout lived in the sandbox[2m > [22m[2mnever passes a tree it could not read as clean
+[22m[39mlegacy-probe seed-start [33m1795825418010[39m
+
+[90mstdout[2m | src/session/legacy.test.ts[2m > [22m[2ma session from before its checkout lived in the sandbox[2m > [22m[2mnever passes a tree it could not read as clean
+[22m[39mlegacy-probe seed-done [33m371[39m
+
+[90mstdout[2m | src/session/legacy.test.ts[2m > [22m[2ma session from before its checkout lived in the sandbox[2m > [22m[2mnever passes a tree it could not read as clean
+[22m[39mlegacy-probe workspace-ready [33m1795825418435[39m
+
+[90mstdout[2m | src/session/legacy.test.ts[2m > [22m[2ma session from before its checkout lived in the sandbox[2m > [22m[2mnever passes a tree it could not read as clean
+[22m[39mlegacy-probe bad-ref-done [33m9[39m
+
+[90mstdout[2m | src/session/legacy.test.ts[2m > [22m[2ma session from before its checkout lived in the sandbox[2m > [22m[2mnever passes a tree it could not read as clean
+[22m[39mlegacy-probe writes-done [33m2558[39m
+
+[90mstdout[2m | src/session/legacy.test.ts[2m > [22m[2ma session from before its checkout lived in the sandbox[2m > [22m[2mnever passes a tree it could not read as clean
+[22m[39mlegacy-probe diff-done [33m3584[39m
+
+[90mstdout[2m | src/session/legacy.test.ts[2m > [22m[2ma session from before its checkout lived in the sandbox[2m > [22m[2mnever passes a tree it could not read as clean
+[22m[39mlegacy-probe unshipped-done [33m4518[39m
+
+ [32m✓[39m [30m[42m contract [49m[39m src/session/legacy.test.ts [2m([22m[2m4 tests[22m[2m | [22m[33m3 skipped[39m[2m)[22m[33m 5485[2mms[22m[39m
+   [32m✓[39m a session from before its checkout lived in the sandbox [2m(4)[22m
+     [33m[2m✓[22m[39m never passes a tree it could not read as clean[33m 4947[2mms[22m[39m
+
+[2m Test Files [22m [1m[32m1 passed[39m[22m[90m (1)[39m
+[2m      Tests [22m [1m[32m1 passed[39m[22m[2m | [22m[33m3 skipped[39m[90m (4)[39m
+[2m   Start at [22m 00:23:21
+[2m   Duration [22m 21.76s[2m (transform 60%, tests 26%, setup 14%)[22m
+
+
+==== baseline-2 ====
+
+[1m[30m[46m RUN [49m[39m[22m [36mv5.1.1 [39m[90m/workspace/work/release-base[39m
+
+Sourcemap for "/workspace/node_modules/.pnpm/quickjs-wasi@3.6.2/node_modules/quickjs-wasi/dist/index.js" points to missing source files
+Sourcemap for "/workspace/node_modules/.pnpm/quickjs-wasi@3.6.2/node_modules/quickjs-wasi/dist/wasi-shim.js" points to missing source files
+Sourcemap for "/workspace/node_modules/.pnpm/quickjs-wasi@3.6.2/node_modules/quickjs-wasi/dist/extensions.js" points to missing source files
+Sourcemap for "/workspace/node_modules/.pnpm/quickjs-wasi@3.6.2/node_modules/quickjs-wasi/dist/version.js" points to missing source files
+[90mstdout[2m | src/session/legacy.test.ts[2m > [22m[2ma session from before its checkout lived in the sandbox[2m > [22m[2mnever passes a tree it could not read as clean
+[22m[39mlegacy-probe seed-start [33m1795825441035[39m
+
+[90mstdout[2m | src/session/legacy.test.ts[2m > [22m[2ma session from before its checkout lived in the sandbox[2m > [22m[2mnever passes a tree it could not read as clean
+[22m[39mlegacy-probe seed-done [33m391[39m
+
+[90mstdout[2m | src/session/legacy.test.ts[2m > [22m[2ma session from before its checkout lived in the sandbox[2m > [22m[2mnever passes a tree it could not read as clean
+[22m[39mlegacy-probe workspace-ready [33m1795825441467[39m
+
+[90mstdout[2m | src/session/legacy.test.ts[2m > [22m[2ma session from before its checkout lived in the sandbox[2m > [22m[2mnever passes a tree it could not read as clean
+[22m[39mlegacy-probe bad-ref-done [33m9[39m
+
+[90mstdout[2m | src/session/legacy.test.ts[2m > [22m[2ma session from before its checkout lived in the sandbox[2m > [22m[2mnever passes a tree it could not read as clean
+[22m[39mlegacy-probe writes-done [33m2678[39m
+
+[90mstdout[2m | src/session/legacy.test.ts[2m > [22m[2ma session from before its checkout lived in the sandbox[2m > [22m[2mnever passes a tree it could not read as clean
+[22m[39mlegacy-probe diff-done [33m3648[39m
+
+[90mstdout[2m | src/session/legacy.test.ts[2m > [22m[2ma session from before its checkout lived in the sandbox[2m > [22m[2mnever passes a tree it could not read as clean
+[22m[39mlegacy-probe unshipped-done [33m4506[39m
+
+ [32m✓[39m [30m[42m contract [49m[39m src/session/legacy.test.ts [2m([22m[2m4 tests[22m[2m | [22m[33m3 skipped[39m[2m)[22m[33m 5380[2mms[22m[39m
+   [32m✓[39m a session from before its checkout lived in the sandbox [2m(4)[22m
+     [33m[2m✓[22m[39m never passes a tree it could not read as clean[33m 4941[2mms[22m[39m
+
+[2m Test Files [22m [1m[32m1 passed[39m[22m[90m (1)[39m
+[2m      Tests [22m [1m[32m1 passed[39m[22m[2m | [22m[33m3 skipped[39m[90m (4)[39m
+[2m   Start at [22m 00:23:45
+[2m   Duration [22m 20.96s[2m (transform 59%, tests 27%, setup 14%)[22m
+
+
+==== candidate-2 ====
+
+[1m[30m[46m RUN [49m[39m[22m [36mv5.1.1 [39m[90m/workspace[39m
+
+Sourcemap for "/workspace/node_modules/.pnpm/quickjs-wasi@3.6.2/node_modules/quickjs-wasi/dist/index.js" points to missing source files
+Sourcemap for "/workspace/node_modules/.pnpm/quickjs-wasi@3.6.2/node_modules/quickjs-wasi/dist/wasi-shim.js" points to missing source files
+Sourcemap for "/workspace/node_modules/.pnpm/quickjs-wasi@3.6.2/node_modules/quickjs-wasi/dist/extensions.js" points to missing source files
+Sourcemap for "/workspace/node_modules/.pnpm/quickjs-wasi@3.6.2/node_modules/quickjs-wasi/dist/version.js" points to missing source files
+[90mstdout[2m | src/session/legacy.test.ts[2m > [22m[2ma session from before its checkout lived in the sandbox[2m > [22m[2mnever passes a tree it could not read as clean
+[22m[39mlegacy-probe seed-start [33m1795825464128[39m
+
+[90mstdout[2m | src/session/legacy.test.ts[2m > [22m[2ma session from before its checkout lived in the sandbox[2m > [22m[2mnever passes a tree it could not read as clean
+[22m[39mlegacy-probe seed-done [33m369[39m
+
+[90mstdout[2m | src/session/legacy.test.ts[2m > [22m[2ma session from before its checkout lived in the sandbox[2m > [22m[2mnever passes a tree it could not read as clean
+[22m[39mlegacy-probe workspace-ready [33m1795825464537[39m
+
+[90mstdout[2m | src/session/legacy.test.ts[2m > [22m[2ma session from before its checkout lived in the sandbox[2m > [22m[2mnever passes a tree it could not read as clean
+[22m[39mlegacy-probe bad-ref-done [33m9[39m
+
+[90mstdout[2m | src/session/legacy.test.ts[2m > [22m[2ma session from before its checkout lived in the sandbox[2m > [22m[2mnever passes a tree it could not read as clean
+[22m[39mlegacy-probe writes-done [33m2652[39m
+
+[90mstdout[2m | src/session/legacy.test.ts[2m > [22m[2ma session from before its checkout lived in the sandbox[2m > [22m[2mnever passes a tree it could not read as clean
+[22m[39mlegacy-probe diff-done [33m3643[39m
+
+[90mstdout[2m | src/session/legacy.test.ts[2m > [22m[2ma session from before its checkout lived in the sandbox[2m > [22m[2mnever passes a tree it could not read as clean
+[22m[39mlegacy-probe unshipped-done [33m4601[39m
+
+ [31m❯[39m [30m[42m contract [49m[39m src/session/legacy.test.ts [2m([22m[2m4 tests[22m[2m | [22m[31m1 failed[39m[2m | [22m[33m3 skipped[39m[2m)[22m[33m 5541[2mms[22m[39m
+   [31m❯[39m a session from before its checkout lived in the sandbox [2m(4)[22m
+     [2m[90m↓[39m[22m answers what changed without waking a sandbox
+[31m     [31m×[31m never passes a tree it could not read as clean[39m[33m 5020[2mms[22m[39m
+     [2m[90m↓[39m[22m moves into a sandbox with every file, saves there, and ships
+     [2m[90m↓[39m[22m stays as it was when the sandbox cannot take it, and moves the next time
+
+[31m⎯⎯⎯⎯⎯⎯⎯[39m[1m[41m Failed Tests 1 [49m[22m[31m⎯⎯⎯⎯⎯⎯⎯[39m
+
+[41m[1m FAIL [22m[49m [30m[42m contract [49m[39m src/session/legacy.test.ts[2m > [22ma session from before its checkout lived in the sandbox[2m > [22mnever passes a tree it could not read as clean
+[31m[1mTestTimeoutError[22m: Test timed out in 5000ms.
+If this is a long-running test, pass a timeout value as the last argument or configure it globally with "testTimeout".[39m
+[36m [2m❯[22m src/session/legacy.test.ts:[2m98:3[22m[39m
+    [90m 96|[39m   })[33m;[39m
+    [90m 97|[39m
+    [90m 98|[39m   [34mit[39m([32m"never passes a tree it could not read as clean"[39m[33m,[39m [35masync[39m () [33m=>[39m {
+    [90m   |[39m   [31m^[39m
+    [90m 99|[39m     const seen = await inLegacy("legacy-full", async ({ checkout }, wo…
+    [90m100|[39m       [35mconst[39m start [33m=[39m [33mDate[39m[33m.[39m[34mnow[39m()[33m;[39m
+
+[31m[2m⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/1]⎯[22m[39m
+
+
+[2m Test Files [22m [1m[31m1 failed[39m[22m[90m (1)[39m
+[2m      Tests [22m [1m[31m1 failed[39m[22m[2m | [22m[33m3 skipped[39m[90m (4)[39m
+[2m   Start at [22m 00:24:08
+[2m   Duration [22m 21.17s[2m (transform 59%, tests 27%, setup 14%)[22m
+
+
+==== baseline-contended ====
+
+[1m[30m[46m RUN [49m[39m[22m [36mv5.1.1 [39m[90m/workspace/work/release-base[39m
+
+Sourcemap for "/workspace/node_modules/.pnpm/quickjs-wasi@3.6.2/node_modules/quickjs-wasi/dist/index.js" points to missing source files
+Sourcemap for "/workspace/node_modules/.pnpm/quickjs-wasi@3.6.2/node_modules/quickjs-wasi/dist/wasi-shim.js" points to missing source files
+Sourcemap for "/workspace/node_modules/.pnpm/quickjs-wasi@3.6.2/node_modules/quickjs-wasi/dist/extensions.js" points to missing source files
+Sourcemap for "/workspace/node_modules/.pnpm/quickjs-wasi@3.6.2/node_modules/quickjs-wasi/dist/version.js" points to missing source files
+[90mstdout[2m | src/session/legacy.test.ts[2m > [22m[2ma session from before its checkout lived in the sandbox[2m > [22m[2mnever passes a tree it could not read as clean
+[22m[39mlegacy-probe seed-start [33m1795825528139[39m
+
+[90mstdout[2m | src/session/legacy.test.ts[2m > [22m[2ma session from before its checkout lived in the sandbox[2m > [22m[2mnever passes a tree it could not read as clean
+[22m[39mlegacy-probe seed-done [33m714[39m
+
+ [31m❯[39m [30m[42m unit [49m[39m src/session/fold.test.ts [2m([22m[2m117 tests[22m[2m | [22m[31m1 failed[39m[2m | [22m[33m116 skipped[39m[2m)[22m[33m 37722[2mms[22m[39m
+   [2m[90m↓[39m[22m session scenarios [2m(52)[22m
+     [2m[90m↓[39m[22m create and clone (binding is written once)
+     [2m[90m↓[39m[22m first prompt survives the clone (the prompt has a durable owner until pi accepts it)
+     [2m[90m↓[39m[22m first prompt kept through a failed clone (retry keeps the prompt; nothing is sent without a tree)
+     [2m[90m↓[39m[22m a question waits for the owner, through a child's report (only the owner's message clears the question)
+     [2m[90m↓[39m[22m a newer question replaces an open one (an answer clears the question it was sent to, and a replayed call asks once)
+     [2m[90m↓[39m[22m a question stays open through a pull (leaving for a machine answers nothing)
+     [2m[90m↓[39m[22m pull with an undrained prompt under a container command (a pending first prompt counts as a running turn (minimized from the property test))
+     [2m[90m↓[39m[22m clone fails, retry clones (retry key applied once)
+     [2m[90m↓[39m[22m create again: same binding is a duplicate, another is a conflict (one binding per session)
+     [2m[90m↓[39m[22m phone and laptop submit together (I3: raiden admits both, pi runs one and queues the other)
+     [2m[90m↓[39m[22m retry after a dropped socket (I3: same operationId reaches pi, which answers accepted: false)
+     [2m[90m↓[39m[22m submit while cloning (no turn without a Workspace)
+     [2m[90m↓[39m[22m turn runs a container command (I2: the command holds the Workspace)
+     [2m[90m↓[39m[22m DO write during a container command (I2: writes, a second exec and pull wait or refuse)
+     [2m[90m↓[39m[22m dev server and preview beside a container command (a push for serve or preview never lands under a command's copy)
+     [2m[90m↓[39m[22m container killed mid-command (I2/I1: lost pull-back frees the lock, Workspace unchanged)
+     [2m[90m↓[39m[22m redeploy mid-turn (I1/I3: pi resumes its own run)
+     [2m[90m↓[39m[22m redeploy mid-container-command (I2: the lock survives restart until reconcile pulls once)
+     [2m[90m↓[39m[22m ChatGPT token lost mid-turn, sign in, continue (I4: the turn fails as model_error; continue reruns it)
+     [2m[90m↓[39m[22m pull right after a submit, before pi reports the turn (the logged turn, not the mirrored transcript, makes pull wait)
+     [2m[90m↓[39m[22m pull right after the first prompt drains (the drained prompt stays a running turn until pi ends it)
+     [2m[90m↓[39m[22m submit while a pull pushes (no turn runs on a branch that is moving to a machine)
+     [2m[90m↓[39m[22m pull while a turn runs (I6: one writer)
+     [2m[90m↓[39m[22m pull carries unshipped files (I6: pull commits and pushes the branch before the laptop takes it)
+     [2m[90m↓[39m[22m pull twice (I6: one pull holds the session)
+     [2m[90m↓[39m[22m pull push fails (I6: the session stays in the cloud and the pull can be retried)
+     [2m[90m↓[39m[22m push after the web took the session back and ran a turn (I6: Take back fences the laptop's pull id)
+     [2m[90m↓[39m[22m push matching the pull imports once (I6: one import per pull and payload, settled on the same DO)
+     [2m[90m↓[39m[22m a ship logged before ship was removed (old ship events replay without locking, and an opened PR still links)
+     [2m[90m↓[39m[22m second tab reconnects (the snapshot is a function of state, no transition)
+     [2m[90m↓[39m[22m exec while a pull commits (I2: the commit is an exclusive holder)
+     [2m[90m↓[39m[22m redeploy during the pull commit (I2: the commit job reruns on wake, before reconcile, and the pull goes on)
+     [2m[90m↓[39m[22m redeploy while a pull pushes (a lock-free push is still owed after a restart)
+     [2m[90m↓[39m[22m redeploy during the clone (a cut clone runs again by itself, and one cut every time is a retryable failure)
+     [2m[90m↓[39m[22m a second pull while one pushes (I6: the cloud finishes the first pull)
+     [2m[90m↓[39m[22m stop, then delete (delete is terminal and purges once)
+     [2m[90m↓[39m[22m records the pushed head as the new base
+     [2m[90m↓[39m[22m a pull moves the base to the pushed head and names the machine
+     [2m[90m↓[39m[22m the UI carries the command, the PR number and the failure kind
+     [2m[90m↓[39m[22m reruns only an idle session whose last run failed
+     [2m[90m↓[39m[22m names why the backup route failed on a blocked request
+     [2m[90m↓[39m[22m shows the linked PR whatever the tree holds, and a failure over it
+     [2m[90m↓[39m[22m shows an open question under a failure and over an open PR
+     [2m[90m↓[39m[22m links a PR once, never while a pull holds the lock, and gates PR actions on it
+     [2m[90m↓[39m[22m shows a merged PR as merged, then the next PR the agent links
+     [2m[90m↓[39m[22m reruns a commit found locked on wake before it reconciles
+     [2m[90m↓[39m[22m a fork holds the Workspace lock, so writes and execs wait until it ends
+     [2m[90m↓[39m[22m refuses a fork while the parent runs, is pulled, cloning, failed, locked or deleted
+     [2m[90m↓[39m[22m a forked session opens ready on the parent's base without owing a clone
+     [2m[90m↓[39m[22m a restart while forking releases the fork lock on reconcile
+     [2m[90m↓[39m[22m counts a command's settles until it ends, and starts the next one at zero
+     [2m[90m↓[39m[22m owes a drain until pi takes the first prompt
+   [2m[90m↓[39m[22m out-of-phase events change nothing [2m(60)[22m
+     [2m[90m↓[39m[22m created after create
+     [2m[90m↓[39m[22m cloned while ready
+     [2m[90m↓[39m[22m clone_failed while ready
+     [2m[90m↓[39m[22m clone_retried while ready
+     [2m[90m↓[39m[22m asked twice by one call
+     [2m[90m↓[39m[22m asked before clone
+     [2m[90m↓[39m[22m asked while pulled
+     [2m[90m↓[39m[22m asked after delete
+     [2m[90m↓[39m[22m answered with nothing asked
+     [2m[90m↓[39m[22m answered for another question
+     [2m[90m↓[39m[22m drained for another prompt
+     [2m[90m↓[39m[22m drained with no prompt
+     [2m[90m↓[39m[22m exec_started while locked
+     [2m[90m↓[39m[22m exec_ended for another exec
+     [2m[90m↓[39m[22m exec_ended with no lock
+     [2m[90m↓[39m[22m exec_settling for another exec
+     [2m[90m↓[39m[22m exec_settling with no lock
+     [2m[90m↓[39m[22m submitted while pulling
+     [2m[90m↓[39m[22m submitted while a pull pushes
+     [2m[90m↓[39m[22m ship_opened for a pull
+     [2m[90m↓[39m[22m ship_started without a machine
+     [2m[90m↓[39m[22m ship_started without a machine while pulling
+     [2m[90m↓[39m[22m ship_asked
+     [2m[90m↓[39m[22m ship_worded
+     [2m[90m↓[39m[22m ship_described
+     [2m[90m↓[39m[22m ship_committed for another pull
+     [2m[90m↓[39m[22m ship_opened while pulling
+     [2m[90m↓[39m[22m ship_failed for another pull
+     [2m[90m↓[39m[22m pulled while locked
+     [2m[90m↓[39m[22m pr_linked while committing
+     [2m[90m↓[39m[22m pr_linked while pushing
+     [2m[90m↓[39m[22m pr_linked before clone
+     [2m[90m↓[39m[22m pr_linked for the linked PR
+     [2m[90m↓[39m[22m pr_linked replayed after a relink
+     [2m[90m↓[39m[22m pulled while committing the pull
+     [2m[90m↓[39m[22m pulled for another pull
+     [2m[90m↓[39m[22m pulled while recovering
+     [2m[90m↓[39m[22m reclaimed while ready
+     [2m[90m↓[39m[22m reclaimed while importing
+     [2m[90m↓[39m[22m push_started for another pull
+     [2m[90m↓[39m[22m push_started while importing
+     [2m[90m↓[39m[22m pushed with no import
+     [2m[90m↓[39m[22m pushed for another import
+     [2m[90m↓[39m[22m exec_started while pulled
+     [2m[90m↓[39m[22m recovered while locked
+     [2m[90m↓[39m[22m recovered while live
+     [2m[90m↓[39m[22m woke while idle
+     [2m[90m↓[39m[22m cloned before create
+     [2m[90m↓[39m[22m forked while ready
+     [2m[90m↓[39m[22m forked while cloning
+     [2m[90m↓[39m[22m fork_started while locked
+     [2m[90m↓[39m[22m fork_ended with no lock
+     [2m[90m↓[39m[22m fork_ended for an exec lock
+     [2m[90m↓[39m[22m fork_started while pulled
+     [2m[90m↓[39m[22m purged before delete
+     [2m[90m↓[39m[22m purged twice
+     [2m[90m↓[39m[22m deleted twice
+     [2m[90m↓[39m[22m cloned after delete
+     [2m[90m↓[39m[22m woke after delete
+     [2m[90m↓[39m[22m exec_started after delete
+[31m   [31m×[31m any host sequence keeps invariants, the Workspace lock, one writer and an owed job[39m[33m 37720[2mms[22m[39m
+   [2m[90m↓[39m[22m the generated sequences reach every phase, lock, ship and pull placement
+   [2m[90m↓[39m[22m the index row follows every view change and converges under reordered, repeated delivery
+   [2m[90m↓[39m[22m session spend [2m(2)[22m
+     [2m[90m↓[39m[22m sums model and tool usage and flags any estimates
+     [2m[90m↓[39m[22m has no spend before the first usage bucket
+[90mstdout[2m | src/session/legacy.test.ts[2m > [22m[2ma session from before its checkout lived in the sandbox[2m > [22m[2mnever passes a tree it could not read as clean
+[22m[39mlegacy-probe workspace-ready [33m1795825528959[39m
+
+[90mstdout[2m | src/session/legacy.test.ts[2m > [22m[2ma session from before its checkout lived in the sandbox[2m > [22m[2mnever passes a tree it could not read as clean
+[22m[39mlegacy-probe bad-ref-done [33m21[39m
+
+[90mstdout[2m | src/session/legacy.test.ts[2m > [22m[2ma session from before its checkout lived in the sandbox[2m > [22m[2mnever passes a tree it could not read as clean
+[22m[39mlegacy-probe writes-done [33m5419[39m
+
+[90mstdout[2m | src/session/legacy.test.ts[2m > [22m[2ma session from before its checkout lived in the sandbox[2m > [22m[2mnever passes a tree it could not read as clean
+[22m[39mlegacy-probe diff-done [33m6702[39m
+
+[90mstdout[2m | src/session/legacy.test.ts[2m > [22m[2ma session from before its checkout lived in the sandbox[2m > [22m[2mnever passes a tree it could not read as clean
+[22m[39mlegacy-probe unshipped-done [33m7647[39m
+
+ [31m❯[39m [30m[42m contract [49m[39m src/session/legacy.test.ts [2m([22m[2m4 tests[22m[2m | [22m[31m1 failed[39m[2m | [22m[33m3 skipped[39m[2m)[22m[33m 9291[2mms[22m[39m
+   [31m❯[39m a session from before its checkout lived in the sandbox [2m(4)[22m
+     [2m[90m↓[39m[22m answers what changed without waking a sandbox
+[31m     [31m×[31m never passes a tree it could not read as clean[39m[33m 8475[2mms[22m[39m
+     [2m[90m↓[39m[22m moves into a sandbox with every file, saves there, and ships
+     [2m[90m↓[39m[22m stays as it was when the sandbox cannot take it, and moves the next time
+
+[31m⎯⎯⎯⎯⎯⎯⎯[39m[1m[41m Failed Tests 2 [49m[22m[31m⎯⎯⎯⎯⎯⎯⎯[39m
+
+[41m[1m FAIL [22m[49m [30m[42m contract [49m[39m src/session/legacy.test.ts[2m > [22ma session from before its checkout lived in the sandbox[2m > [22mnever passes a tree it could not read as clean
+[31m[1mTestTimeoutError[22m: Test timed out in 5000ms.
+If this is a long-running test, pass a timeout value as the last argument or configure it globally with "testTimeout".[39m
+[36m [2m❯[22m src/session/legacy.test.ts:[2m98:3[22m[39m
+    [90m 96|[39m   })[33m;[39m
+    [90m 97|[39m
+    [90m 98|[39m   [34mit[39m([32m"never passes a tree it could not read as clean"[39m[33m,[39m [35masync[39m () [33m=>[39m {
+    [90m   |[39m   [31m^[39m
+    [90m 99|[39m     const seen = await inLegacy("legacy-full", async ({ checkout }, wo…
+    [90m100|[39m       [35mconst[39m start [33m=[39m [33mDate[39m[33m.[39m[34mnow[39m()[33m;[39m
+
+[31m[2m⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/2]⎯[22m[39m
+
+[41m[1m FAIL [22m[49m [30m[42m unit [49m[39m src/session/fold.test.ts[2m > [22many host sequence keeps invariants, the Workspace lock, one writer and an owed job
+[31m[1mTestTimeoutError[22m: Test timed out in 30000ms.
+If this is a long-running test, pass a timeout value as the last argument or configure it globally with "testTimeout".[39m
+[36m [2m❯[22m src/session/fold.test.ts:[2m1253:4[22m[39m
+    [90m1251|[39m }[33m;[39m
+    [90m1252|[39m
+    [90m1253|[39m it[33m.[39m[34mprop[39m(
+    [90m   |[39m    [31m^[39m
+    [90m1254|[39m   "any host sequence keeps invariants, the Workspace lock, one writer …
+    [90m1255|[39m   [[33mArbitrary[39m[33m.[39m[34marray[39m(pick[33m,[39m { minLength[33m:[39m [34m30[39m[33m,[39m maxLength[33m:[39m [34m80[39m })][33m,[39m
+
+[31m[2m⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[2/2]⎯[22m[39m
+
+
+[2m Test Files [22m [1m[31m2 failed[39m[22m[90m (2)[39m
+[2m      Tests [22m [1m[31m2 failed[39m[22m[2m | [22m[33m119 skipped[39m[90m (121)[39m
+[2m   Start at [22m 00:24:55
+[2m   Duration [22m 41.15s[2m (tests 60%, transform 33%, setup 6%, import 1%)[22m
+
+
+==== candidate-contended ====
+
+[1m[30m[46m RUN [49m[39m[22m [36mv5.1.1 [39m[90m/workspace[39m
+
+Sourcemap for "/workspace/node_modules/.pnpm/quickjs-wasi@3.6.2/node_modules/quickjs-wasi/dist/index.js" points to missing source files
+Sourcemap for "/workspace/node_modules/.pnpm/quickjs-wasi@3.6.2/node_modules/quickjs-wasi/dist/wasi-shim.js" points to missing source files
+Sourcemap for "/workspace/node_modules/.pnpm/quickjs-wasi@3.6.2/node_modules/quickjs-wasi/dist/extensions.js" points to missing source files
+Sourcemap for "/workspace/node_modules/.pnpm/quickjs-wasi@3.6.2/node_modules/quickjs-wasi/dist/version.js" points to missing source files
+[90mstdout[2m | src/session/legacy.test.ts[2m > [22m[2ma session from before its checkout lived in the sandbox[2m > [22m[2mnever passes a tree it could not read as clean
+[22m[39mlegacy-probe seed-start [33m1795825569856[39m
+
+[90mstdout[2m | src/session/legacy.test.ts[2m > [22m[2ma session from before its checkout lived in the sandbox[2m > [22m[2mnever passes a tree it could not read as clean
+[22m[39mlegacy-probe seed-done [33m728[39m
+
+ [31m❯[39m [30m[42m unit [49m[39m src/session/fold.test.ts [2m([22m[2m117 tests[22m[2m | [22m[31m1 failed[39m[2m | [22m[33m116 skipped[39m[2m)[22m[33m 37581[2mms[22m[39m
+   [2m[90m↓[39m[22m session scenarios [2m(52)[22m
+     [2m[90m↓[39m[22m create and clone (binding is written once)
+     [2m[90m↓[39m[22m first prompt survives the clone (the prompt has a durable owner until pi accepts it)
+     [2m[90m↓[39m[22m first prompt kept through a failed clone (retry keeps the prompt; nothing is sent without a tree)
+     [2m[90m↓[39m[22m a question waits for the owner, through a child's report (only the owner's message clears the question)
+     [2m[90m↓[39m[22m a newer question replaces an open one (an answer clears the question it was sent to, and a replayed call asks once)
+     [2m[90m↓[39m[22m a question stays open through a pull (leaving for a machine answers nothing)
+     [2m[90m↓[39m[22m pull with an undrained prompt under a container command (a pending first prompt counts as a running turn (minimized from the property test))
+     [2m[90m↓[39m[22m clone fails, retry clones (retry key applied once)
+     [2m[90m↓[39m[22m create again: same binding is a duplicate, another is a conflict (one binding per session)
+     [2m[90m↓[39m[22m phone and laptop submit together (I3: raiden admits both, pi runs one and queues the other)
+     [2m[90m↓[39m[22m retry after a dropped socket (I3: same operationId reaches pi, which answers accepted: false)
+     [2m[90m↓[39m[22m submit while cloning (no turn without a Workspace)
+     [2m[90m↓[39m[22m turn runs a container command (I2: the command holds the Workspace)
+     [2m[90m↓[39m[22m DO write during a container command (I2: writes, a second exec and pull wait or refuse)
+     [2m[90m↓[39m[22m dev server and preview beside a container command (a push for serve or preview never lands under a command's copy)
+     [2m[90m↓[39m[22m container killed mid-command (I2/I1: lost pull-back frees the lock, Workspace unchanged)
+     [2m[90m↓[39m[22m redeploy mid-turn (I1/I3: pi resumes its own run)
+     [2m[90m↓[39m[22m redeploy mid-container-command (I2: the lock survives restart until reconcile pulls once)
+     [2m[90m↓[39m[22m ChatGPT token lost mid-turn, sign in, continue (I4: the turn fails as model_error; continue reruns it)
+     [2m[90m↓[39m[22m pull right after a submit, before pi reports the turn (the logged turn, not the mirrored transcript, makes pull wait)
+     [2m[90m↓[39m[22m pull right after the first prompt drains (the drained prompt stays a running turn until pi ends it)
+     [2m[90m↓[39m[22m submit while a pull pushes (no turn runs on a branch that is moving to a machine)
+     [2m[90m↓[39m[22m pull while a turn runs (I6: one writer)
+     [2m[90m↓[39m[22m pull carries unshipped files (I6: pull commits and pushes the branch before the laptop takes it)
+     [2m[90m↓[39m[22m pull twice (I6: one pull holds the session)
+     [2m[90m↓[39m[22m pull push fails (I6: the session stays in the cloud and the pull can be retried)
+     [2m[90m↓[39m[22m push after the web took the session back and ran a turn (I6: Take back fences the laptop's pull id)
+     [2m[90m↓[39m[22m push matching the pull imports once (I6: one import per pull and payload, settled on the same DO)
+     [2m[90m↓[39m[22m a ship logged before ship was removed (old ship events replay without locking, and an opened PR still links)
+     [2m[90m↓[39m[22m second tab reconnects (the snapshot is a function of state, no transition)
+     [2m[90m↓[39m[22m exec while a pull commits (I2: the commit is an exclusive holder)
+     [2m[90m↓[39m[22m redeploy during the pull commit (I2: the commit job reruns on wake, before reconcile, and the pull goes on)
+     [2m[90m↓[39m[22m redeploy while a pull pushes (a lock-free push is still owed after a restart)
+     [2m[90m↓[39m[22m redeploy during the clone (a cut clone runs again by itself, and one cut every time is a retryable failure)
+     [2m[90m↓[39m[22m a second pull while one pushes (I6: the cloud finishes the first pull)
+     [2m[90m↓[39m[22m stop, then delete (delete is terminal and purges once)
+     [2m[90m↓[39m[22m records the pushed head as the new base
+     [2m[90m↓[39m[22m a pull moves the base to the pushed head and names the machine
+     [2m[90m↓[39m[22m the UI carries the command, the PR number and the failure kind
+     [2m[90m↓[39m[22m reruns only an idle session whose last run failed
+     [2m[90m↓[39m[22m names why the backup route failed on a blocked request
+     [2m[90m↓[39m[22m shows the linked PR whatever the tree holds, and a failure over it
+     [2m[90m↓[39m[22m shows an open question under a failure and over an open PR
+     [2m[90m↓[39m[22m links a PR once, never while a pull holds the lock, and gates PR actions on it
+     [2m[90m↓[39m[22m shows a merged PR as merged, then the next PR the agent links
+     [2m[90m↓[39m[22m reruns a commit found locked on wake before it reconciles
+     [2m[90m↓[39m[22m a fork holds the Workspace lock, so writes and execs wait until it ends
+     [2m[90m↓[39m[22m refuses a fork while the parent runs, is pulled, cloning, failed, locked or deleted
+     [2m[90m↓[39m[22m a forked session opens ready on the parent's base without owing a clone
+     [2m[90m↓[39m[22m a restart while forking releases the fork lock on reconcile
+     [2m[90m↓[39m[22m counts a command's settles until it ends, and starts the next one at zero
+     [2m[90m↓[39m[22m owes a drain until pi takes the first prompt
+   [2m[90m↓[39m[22m out-of-phase events change nothing [2m(60)[22m
+     [2m[90m↓[39m[22m created after create
+     [2m[90m↓[39m[22m cloned while ready
+     [2m[90m↓[39m[22m clone_failed while ready
+     [2m[90m↓[39m[22m clone_retried while ready
+     [2m[90m↓[39m[22m asked twice by one call
+     [2m[90m↓[39m[22m asked before clone
+     [2m[90m↓[39m[22m asked while pulled
+     [2m[90m↓[39m[22m asked after delete
+     [2m[90m↓[39m[22m answered with nothing asked
+     [2m[90m↓[39m[22m answered for another question
+     [2m[90m↓[39m[22m drained for another prompt
+     [2m[90m↓[39m[22m drained with no prompt
+     [2m[90m↓[39m[22m exec_started while locked
+     [2m[90m↓[39m[22m exec_ended for another exec
+     [2m[90m↓[39m[22m exec_ended with no lock
+     [2m[90m↓[39m[22m exec_settling for another exec
+     [2m[90m↓[39m[22m exec_settling with no lock
+     [2m[90m↓[39m[22m submitted while pulling
+     [2m[90m↓[39m[22m submitted while a pull pushes
+     [2m[90m↓[39m[22m ship_opened for a pull
+     [2m[90m↓[39m[22m ship_started without a machine
+     [2m[90m↓[39m[22m ship_started without a machine while pulling
+     [2m[90m↓[39m[22m ship_asked
+     [2m[90m↓[39m[22m ship_worded
+     [2m[90m↓[39m[22m ship_described
+     [2m[90m↓[39m[22m ship_committed for another pull
+     [2m[90m↓[39m[22m ship_opened while pulling
+     [2m[90m↓[39m[22m ship_failed for another pull
+     [2m[90m↓[39m[22m pulled while locked
+     [2m[90m↓[39m[22m pr_linked while committing
+     [2m[90m↓[39m[22m pr_linked while pushing
+     [2m[90m↓[39m[22m pr_linked before clone
+     [2m[90m↓[39m[22m pr_linked for the linked PR
+     [2m[90m↓[39m[22m pr_linked replayed after a relink
+     [2m[90m↓[39m[22m pulled while committing the pull
+     [2m[90m↓[39m[22m pulled for another pull
+     [2m[90m↓[39m[22m pulled while recovering
+     [2m[90m↓[39m[22m reclaimed while ready
+     [2m[90m↓[39m[22m reclaimed while importing
+     [2m[90m↓[39m[22m push_started for another pull
+     [2m[90m↓[39m[22m push_started while importing
+     [2m[90m↓[39m[22m pushed with no import
+     [2m[90m↓[39m[22m pushed for another import
+     [2m[90m↓[39m[22m exec_started while pulled
+     [2m[90m↓[39m[22m recovered while locked
+     [2m[90m↓[39m[22m recovered while live
+     [2m[90m↓[39m[22m woke while idle
+     [2m[90m↓[39m[22m cloned before create
+     [2m[90m↓[39m[22m forked while ready
+     [2m[90m↓[39m[22m forked while cloning
+     [2m[90m↓[39m[22m fork_started while locked
+     [2m[90m↓[39m[22m fork_ended with no lock
+     [2m[90m↓[39m[22m fork_ended for an exec lock
+     [2m[90m↓[39m[22m fork_started while pulled
+     [2m[90m↓[39m[22m purged before delete
+     [2m[90m↓[39m[22m purged twice
+     [2m[90m↓[39m[22m deleted twice
+     [2m[90m↓[39m[22m cloned after delete
+     [2m[90m↓[39m[22m woke after delete
+     [2m[90m↓[39m[22m exec_started after delete
+[31m   [31m×[31m any host sequence keeps invariants, the Workspace lock, one writer and an owed job[39m[33m 37580[2mms[22m[39m
+   [2m[90m↓[39m[22m the generated sequences reach every phase, lock, ship and pull placement
+   [2m[90m↓[39m[22m the index row follows every view change and converges under reordered, repeated delivery
+   [2m[90m↓[39m[22m session spend [2m(2)[22m
+     [2m[90m↓[39m[22m sums model and tool usage and flags any estimates
+     [2m[90m↓[39m[22m has no spend before the first usage bucket
+[90mstdout[2m | src/session/legacy.test.ts[2m > [22m[2ma session from before its checkout lived in the sandbox[2m > [22m[2mnever passes a tree it could not read as clean
+[22m[39mlegacy-probe workspace-ready [33m1795825570662[39m
+
+[90mstdout[2m | src/session/legacy.test.ts[2m > [22m[2ma session from before its checkout lived in the sandbox[2m > [22m[2mnever passes a tree it could not read as clean
+[22m[39mlegacy-probe bad-ref-done [33m19[39m
+
+[90mstdout[2m | src/session/legacy.test.ts[2m > [22m[2ma session from before its checkout lived in the sandbox[2m > [22m[2mnever passes a tree it could not read as clean
+[22m[39mlegacy-probe writes-done [33m5487[39m
+
+[90mstdout[2m | src/session/legacy.test.ts[2m > [22m[2ma session from before its checkout lived in the sandbox[2m > [22m[2mnever passes a tree it could not read as clean
+[22m[39mlegacy-probe diff-done [33m7243[39m
+
+[90mstdout[2m | src/session/legacy.test.ts[2m > [22m[2ma session from before its checkout lived in the sandbox[2m > [22m[2mnever passes a tree it could not read as clean
+[22m[39mlegacy-probe unshipped-done [33m8180[39m
+
+ [31m❯[39m [30m[42m contract [49m[39m src/session/legacy.test.ts [2m([22m[2m4 tests[22m[2m | [22m[31m1 failed[39m[2m | [22m[33m3 skipped[39m[2m)[22m[33m 9848[2mms[22m[39m
+   [31m❯[39m a session from before its checkout lived in the sandbox [2m(4)[22m
+     [2m[90m↓[39m[22m answers what changed without waking a sandbox
+[31m     [31m×[31m never passes a tree it could not read as clean[39m[33m 8996[2mms[22m[39m
+     [2m[90m↓[39m[22m moves into a sandbox with every file, saves there, and ships
+     [2m[90m↓[39m[22m stays as it was when the sandbox cannot take it, and moves the next time
+
+[31m⎯⎯⎯⎯⎯⎯⎯[39m[1m[41m Failed Tests 2 [49m[22m[31m⎯⎯⎯⎯⎯⎯⎯[39m
+
+[41m[1m FAIL [22m[49m [30m[42m contract [49m[39m src/session/legacy.test.ts[2m > [22ma session from before its checkout lived in the sandbox[2m > [22mnever passes a tree it could not read as clean
+[31m[1mTestTimeoutError[22m: Test timed out in 5000ms.
+If this is a long-running test, pass a timeout value as the last argument or configure it globally with "testTimeout".[39m
+[36m [2m❯[22m src/session/legacy.test.ts:[2m98:3[22m[39m
+    [90m 96|[39m   })[33m;[39m
+    [90m 97|[39m
+    [90m 98|[39m   [34mit[39m([32m"never passes a tree it could not read as clean"[39m[33m,[39m [35masync[39m () [33m=>[39m {
+    [90m   |[39m   [31m^[39m
+    [90m 99|[39m     const seen = await inLegacy("legacy-full", async ({ checkout }, wo…
+    [90m100|[39m       [35mconst[39m start [33m=[39m [33mDate[39m[33m.[39m[34mnow[39m()[33m;[39m
+
+[31m[2m⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/2]⎯[22m[39m
+
+[41m[1m FAIL [22m[49m [30m[42m unit [49m[39m src/session/fold.test.ts[2m > [22many host sequence keeps invariants, the Workspace lock, one writer and an owed job
+[31m[1mTestTimeoutError[22m: Test timed out in 30000ms.
+If this is a long-running test, pass a timeout value as the last argument or configure it globally with "testTimeout".[39m
+[36m [2m❯[22m src/session/fold.test.ts:[2m1253:4[22m[39m
+    [90m1251|[39m }[33m;[39m
+    [90m1252|[39m
+    [90m1253|[39m it[33m.[39m[34mprop[39m(
+    [90m   |[39m    [31m^[39m
+    [90m1254|[39m   "any host sequence keeps invariants, the Workspace lock, one writer …
+    [90m1255|[39m   [[33mArbitrary[39m[33m.[39m[34marray[39m(pick[33m,[39m { minLength[33m:[39m [34m30[39m[33m,[39m maxLength[33m:[39m [34m80[39m })][33m,[39m
+
+[31m[2m⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[2/2]⎯[22m[39m
+
+
+[2m Test Files [22m [1m[31m2 failed[39m[22m[90m (2)[39m
+[2m      Tests [22m [1m[31m2 failed[39m[22m[2m | [22m[33m119 skipped[39m[90m (121)[39m
+[2m   Start at [22m 00:25:38
+[2m   Duration [22m 40.13s[2m (tests 62%, transform 31%, setup 6%, import 1%)[22m
+
