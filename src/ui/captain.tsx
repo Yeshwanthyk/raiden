@@ -199,16 +199,21 @@ export const CaptainIdentityMenu = ({
   row,
   onToggleSettled,
   settling,
+  onDelete,
+  deleting,
 }: {
   row: Row;
   onToggleSettled?: () => void;
   settling?: boolean;
+  onDelete?: () => void;
+  deleting?: boolean;
 }) => {
   const { open, setOpen, rootRef, mounted, menu } = usePopover();
 
   const trigger = useRef<HTMLButtonElement>(null);
 
   const [editing, setEditing] = useState(false);
+  const [confirming, setConfirming] = useState(false);
   const actions = onToggleSettled !== undefined;
   const label = actions ? `Actions for ${displayName(row)}` : "Edit Captain";
 
@@ -224,6 +229,7 @@ export const CaptainIdentityMenu = ({
         aria-expanded={open}
         onClick={() => {
           setEditing(false);
+          setConfirming(false);
           setOpen((shown) => !shown);
         }}
       >
@@ -247,6 +253,7 @@ export const CaptainIdentityMenu = ({
                 className="popover-item"
                 disabled={settling}
                 onClick={() => {
+                  setConfirming(false);
                   setOpen(false);
                   onToggleSettled();
                 }}
@@ -254,10 +261,39 @@ export const CaptainIdentityMenu = ({
                 <Icon name={row.settled ? "refresh" : "check"} size={14} />
                 {row.settled ? "Unsettle" : "Settle"}
               </button>
-              <button type="button" className="popover-item" onClick={() => setEditing(true)}>
+              <button
+                type="button"
+                className="popover-item"
+                onClick={() => {
+                  setConfirming(false);
+                  setEditing(true);
+                }}
+              >
                 <Icon name="pencil" size={14} />
                 Edit name &amp; avatar
               </button>
+              {onDelete === undefined ? null : (
+                <button
+                  type="button"
+                  className="popover-item"
+                  data-danger
+                  disabled={deleting}
+                  onClick={() => {
+                    if (!confirming) {
+                      setConfirming(true);
+
+                      return;
+                    }
+
+                    setConfirming(false);
+                    setOpen(false);
+                    onDelete();
+                  }}
+                >
+                  <Icon name="trash" size={14} />
+                  {confirming ? "Confirm delete?" : "Delete"}
+                </button>
+              )}
             </>
           ) : (
             <CaptainIdentity

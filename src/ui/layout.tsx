@@ -1,6 +1,6 @@
-import { Link, Outlet, useMatches, useParams } from "@tanstack/react-router";
+import { Link, Outlet, useMatches, useNavigate, useParams } from "@tanstack/react-router";
 import { createContext, useCallback, useContext, useEffect, useState } from "react";
-import { settle } from "../protocol/client.ts";
+import { deleteSession, settle } from "../protocol/client.ts";
 import type { Row } from "../protocol/home.ts";
 import {
   captainSubtitle,
@@ -365,7 +365,10 @@ const CaptainRow = ({
 
   const flash = useFlash(mark);
 
+  const navigate = useNavigate();
+
   const [saving, setSaving] = useState(false);
+  const [deleting, setDeleting] = useState(false);
   const [error, setError] = useState<string>();
 
   const toggleSettled = async () => {
@@ -378,6 +381,23 @@ const CaptainRow = ({
       setError(String(error_));
     } finally {
       setSaving(false);
+    }
+  };
+
+  const remove = async () => {
+    setDeleting(true);
+    setError(undefined);
+
+    try {
+      const result = await deleteSession({ ...PAGE, session: row.id });
+
+      if (current !== undefined && result.removed.includes(current)) {
+        await navigate({ to: "/" });
+      }
+    } catch (error_) {
+      setError(String(error_));
+    } finally {
+      setDeleting(false);
     }
   };
 
@@ -427,6 +447,8 @@ const CaptainRow = ({
             row={row}
             onToggleSettled={() => void toggleSettled()}
             settling={saving}
+            onDelete={() => void remove()}
+            deleting={deleting}
           />
         </div>
       </div>

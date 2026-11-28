@@ -5,6 +5,7 @@ import {
   changes,
   createSession,
   decodeFrame,
+  deleteSession,
   interrupt as interruptSession,
   listSessions,
   liveUrl,
@@ -22,7 +23,7 @@ import { transcript } from "../src/protocol/conversation.ts";
 import type { Line, Transcript } from "../src/protocol/conversation.ts";
 import { SessionId } from "../src/protocol/home.ts";
 import { Repo } from "../src/protocol/repo.ts";
-import type { Row } from "../src/protocol/home.ts";
+import type { Deleted, Row } from "../src/protocol/home.ts";
 import { advance } from "../src/protocol/live.ts";
 import type { Held } from "../src/protocol/live.ts";
 import type { View } from "../src/protocol/session.ts";
@@ -962,3 +963,46 @@ const settleCommand = (name: "settle" | "unsettle", target: boolean) =>
 export const settle = settleCommand("settle", true);
 
 export const unsettle = settleCommand("unsettle", false);
+
+export const remove = Command.make(
+  "delete",
+  { ids: Argument.String("id").pipe(Argument.atLeast(1)) },
+  ({ ids }) =>
+    Effect.gen(function* () {
+      const { origin: from } = yield* connect;
+
+      const rows = yield* resolveRows(from, ids, "delete");
+
+      const removed = new Set<string>();
+
+      const deleted: Array<Deleted> = [];
+
+      for (const row of rows) {
+        if (removed.has(row.id)) {
+          continue;
+        }
+
+        const result = yield* served("raiden ls --all", async () =>
+          deleteSession({ ...from, session: row.id }),
+        );
+
+        for (const each of result.removed) {
+          removed.add(each);
+        }
+
+        deleted.push(result);
+      }
+
+      yield* output(
+        deleted,
+        deleted
+          .map((each) => {
+            const extra = each.removed.length - 1;
+            const suffix = extra > 0 ? dim(` (+${extra} crew)`) : "";
+
+            return `${green("✓")} Deleted ${bold(short(each.id))}${suffix}`;
+          })
+          .join("\n"),
+      );
+    }),
+);

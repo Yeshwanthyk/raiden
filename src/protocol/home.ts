@@ -123,6 +123,10 @@ export const FORK_PATH = "/api/sessions/fork";
 
 export const Created = Schema.Struct({ id: Schema.String, accepted: Schema.Boolean });
 
+export const Deleted = Schema.Struct({ id: Schema.String, removed: Schema.Array(Schema.String) });
+
+export type Deleted = typeof Deleted.Type;
+
 export const Refused = Schema.Struct({
   error: Schema.Struct({
     _tag: Schema.Literals(["NoKey", "BadBody", "Conflict", "Unforkable", "Busy"]),

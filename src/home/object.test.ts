@@ -155,7 +155,28 @@ const listen = async () => {
     return pending.promise;
   };
 
-  return { socket, closed, row, nextBox };
+  const removed = (id: string) => {
+    const hit = (frame: ListFrame) => ListFrame.guards.removed(frame) && frame.id === id;
+
+    return new Promise<string>((resolve) => {
+      if (seen.some(hit)) {
+        resolve(id);
+
+        return;
+      }
+
+      const wake = (frame: ListFrame) => {
+        if (hit(frame)) {
+          waiting.delete(wake);
+          resolve(id);
+        }
+      };
+
+      waiting.add(wake);
+    });
+  };
+
+  return { socket, closed, row, nextBox, removed };
 };
 
 describe("Home", () => {
@@ -1573,5 +1594,135 @@ describe("settling a crew member", () => {
     expect(new Set(outcomes)).toStrictEqual(new Set(["outside", "refused", "settled"]));
     expect(outcomes.filter((kind) => kind === "settled").length).toBeGreaterThan(20);
     expect(outcomes.filter((kind) => kind === "refused").length).toBeGreaterThan(20);
+  });
+
+  it("deletes a session and its crew, clears desk entries, and returns 404 when missing", async () => {
+    await runInDurableObject(env.Home.getByName("delete-session"), async (home, state) => {
+      const sql = state.storage.sql;
+      const ready = JSON.stringify(Ui.cases.settled.make({}));
+
+      sql.exec(
+        "INSERT INTO sessions (id, repo, prompt, title, rev, ui, updated, parent, kind, settled) VALUES (?, 'acme/web', 'p', 'Cap', 1, ?, 10, NULL, 'captain', 0)",
+        "del-cap",
+        ready,
+      );
+      sql.exec(
+        "INSERT INTO sessions (id, repo, prompt, title, rev, ui, updated, parent, kind, settled) VALUES (?, 'acme/web', 'p', 'Thread', 1, ?, 11, 'del-cap', 'session', 0)",
+        "del-thread",
+        ready,
+      );
+      sql.exec(
+        "INSERT INTO sessions (id, repo, prompt, title, rev, ui, updated, parent, kind, settled) VALUES (?, 'acme/web', 'p', 'Keep', 1, ?, 12, NULL, 'session', 0)",
+        "del-keep",
+        ready,
+      );
+      sql.exec(
+        "INSERT INTO creates (key, id, body) VALUES ('k1', 'del-cap', 'h1'), ('k2', 'del-thread', 'h2')",
+      );
+
+      const response = await home.fetch(
+        new Request(`${ORIGIN}/api/sessions/del-cap`, { method: "DELETE" }),
+      );
+
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({ id: "del-cap", removed: ["del-cap", "del-thread"] });
+      expect(
+        sql
+          .exec("SELECT id FROM sessions ORDER BY id")
+          .toArray()
+          .map((row) => String(row["id"])),
+      ).toEqual(["del-keep"]);
+      expect(sql.exec("SELECT id FROM creates").toArray()).toEqual([]);
+
+      const missing = await home.fetch(
+        new Request(`${ORIGIN}/api/sessions/del-cap`, { method: "DELETE" }),
+      );
+
+      expect(missing.status).toBe(404);
+    });
+  });
+
+  it("deletes through the Worker, broadcasts removal, purges R2 and DO state, and refuses further submits", async () => {
+    const parentId = "e2e-del-parent";
+    const childId = "e2e-del-child";
+    const fileKey = `sessions/${parentId}/deadbeefdeadbeefdeadbeefdeadbeef`;
+
+    await env.FILES.put(fileKey, "proof");
+
+    const madeParent = await SELF.fetch(`${ORIGIN}/api/sessions`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "Idempotency-Key": "e2e-del-1" },
+      body: JSON.stringify({
+        id: parentId,
+        repo: "acme/web",
+        text: "Parent",
+        kind: "captain",
+      }),
+    });
+
+    expect(madeParent.status).toBe(202);
+    await madeParent.body?.cancel();
+
+    const madeChild = await SELF.fetch(`${ORIGIN}/api/sessions`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "Idempotency-Key": "e2e-del-2" },
+      body: JSON.stringify({
+        id: childId,
+        repo: "acme/web",
+        text: "Child",
+        parent: parentId,
+      }),
+    });
+
+    expect(madeChild.status).toBe(202);
+    await madeChild.body?.cancel();
+
+    const list = await listen();
+
+    const response = await SELF.fetch(`${ORIGIN}/api/sessions/${parentId}`, { method: "DELETE" });
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ id: parentId, removed: [parentId, childId] });
+
+    await expect(list.removed(parentId)).resolves.toBe(parentId);
+    await expect(list.removed(childId)).resolves.toBe(childId);
+    list.socket.close();
+
+    const listed = await SELF.fetch(`${ORIGIN}/api/sessions`);
+    const listing: { sessions: ReadonlyArray<Row> } = await listed.json();
+
+    expect(listing.sessions.map((row) => row.id)).not.toContain(parentId);
+    expect(listing.sessions.map((row) => row.id)).not.toContain(childId);
+
+    const parentSession = env.Session.getByName(parentId);
+
+    await vi.waitFor(
+      async () => {
+        const kinds = await runInDurableObject(parentSession, (_, state) =>
+          state.storage.sql
+            .exec("SELECT kind FROM events ORDER BY seq")
+            .toArray()
+            .map((row) => String(row["kind"])),
+        );
+
+        expect(kinds).toContain("deleted");
+        expect(kinds).toContain("purged");
+        expect(await env.FILES.head(fileKey)).toBeNull();
+      },
+      { timeout: 8000 },
+    );
+
+    const refused = await SELF.fetch(`${ORIGIN}/api/sessions/${parentId}/messages`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "Idempotency-Key": "after-delete" },
+      body: JSON.stringify({ text: "still there?" }),
+    });
+
+    expect(refused.status).toBe(409);
+    expect(await refused.text()).toContain("deleted");
+
+    const again = await SELF.fetch(`${ORIGIN}/api/sessions/${parentId}`, { method: "DELETE" });
+
+    expect(again.status).toBe(404);
   });
 });

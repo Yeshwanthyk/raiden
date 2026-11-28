@@ -1,6 +1,7 @@
 import { evictDurableObject, runInDurableObject, SELF } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { OWNER } from "../home/object.ts";
+import { deleteFiles, keyOf } from "./store.ts";
 import { Event } from "../session/state.ts";
 import { Schema } from "effect";
 import { describe, expect, it, vi } from "vitest";
@@ -320,5 +321,17 @@ describe("first message files", () => {
     );
 
     expect(row.body).toBe("ae4c2fc3a69a2f73617281fd4b2ec8a954801f97c33adf6b7367f57a5358596f");
+  });
+
+  it("deletes all R2 files for a session without touching other sessions", async () => {
+    const first = await stored("delete-a");
+    const second = await stored("delete-a");
+    const kept = await stored("delete-b");
+
+    expect(await deleteFiles(env.FILES, "delete-a")).toBe(2);
+    expect(await deleteFiles(env.FILES, "delete-a")).toBe(0);
+    expect(await env.FILES.head(keyOf("delete-a", first.file))).toBeNull();
+    expect(await env.FILES.head(keyOf("delete-a", second.file))).toBeNull();
+    expect(await env.FILES.head(keyOf("delete-b", kept.file))).not.toBeNull();
   });
 });

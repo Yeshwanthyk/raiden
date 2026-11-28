@@ -54,6 +54,7 @@ const PATHS = {
   thread: "M3.25 4.25h9.5M3.25 8h9.5M3.25 11.75h5.5",
   scout: "M3.75 2.75v4.5a3 3 0 0 0 3 3h5.5M9.5 7.25l3 3-3 3",
   fork: "M5 2.75v10.5M11 2.75v2a3 3 0 0 1-3 3H5",
+  trash: "M3 4.25h10M6.25 4.25v-1.5h3.5v1.5M4.5 4.25l.5 9h6l.5-9M6.75 6.75v4M9.25 6.75v4",
 } as const;
 
 export type IconName = keyof typeof PATHS;
