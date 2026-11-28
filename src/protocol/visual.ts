@@ -29,6 +29,8 @@ export const visualTitle = (source: string) => {
 
 export const VISUAL_GUIDE = [
   `Optional chart in the viz grammar, drawn on the owner's Desk; at most ${VISUAL_CHARS} characters, no HTML. Each section starts with "== <kind> <title>". Examples:`,
+  "For a Captain state preview, use a board with one card per work item. Put the state in the column and the short summary on the card. Indent key: value lines for evidence and next steps; select a card to inspect those details. This is a snapshot, not a control: selecting a card never updates a session.",
+  "== board Captain snapshot\ncolumns: working | needs owner | done\n-- working\n*checks: Verify migration\n  evidence: Staging copy has 420 rows, matching the source.\n  next: Compare checksums.\n-- needs owner\n!release: Schedule cutover # waiting for a window\n  decision: Which maintenance window can we use?",
   "== board Migration, by table\ncolumns: queued | copying 2 | done\n-- copying\n*users: users\n  progress: 62%\n!orders: orders # lock wait",
   "== gantt Test run\naxis: s\nbuild: Build 0..40\ntests: Tests 90s after build",
   "== stock Queue depth\nunit: k\nmeter: depth | 0 ok | 20 slow | 50\n9:00 2\n9:20 14 # campaign",
