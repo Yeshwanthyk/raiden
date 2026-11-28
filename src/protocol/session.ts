@@ -238,6 +238,20 @@ export const PrAnswer = Schema.Struct({
 
 export type PrAnswer = typeof PrAnswer.Type;
 
+export const PrEntry = Schema.TaggedUnion({
+  available: { number: Schema.Number, url: Schema.String, pr: PrStatus },
+  unavailable: { number: Schema.Number, url: Schema.String, detail: Schema.String },
+});
+
+export type PrEntry = typeof PrEntry.Type;
+
+export const PrList = Schema.Struct({
+  latest: Schema.NullOr(Schema.Number),
+  entries: Schema.Array(PrEntry),
+});
+
+export type PrList = typeof PrList.Type;
+
 export const AttachPlace = Schema.Literals(["comment", "body"]);
 
 export const MAX_ATTACH_FILES = 10;

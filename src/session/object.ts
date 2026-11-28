@@ -59,6 +59,7 @@ import {
   MAX_ATTACH_FILES,
   PrAction,
   PrAnswer,
+  PrEntry,
   QueueChange,
   SubmitBody,
   SETUP,
@@ -80,6 +81,7 @@ import {
 import type {
   Changes,
   FrameOps,
+  PrList,
   PrStatus,
   SandboxStatus,
   SessionDebug,
@@ -181,7 +183,7 @@ const PREAMBLE =
   "You are raiden, a coding assistant. The user's repository is checked out at /workspace. Use the tools to read and change its files and to run commands there, then answer plainly and briefly. Each tool's description says what it can run: npm, node, tests and builds need the container tool, and a dev server needs serve (which polls until ready and supports setup: 'auto'); when neither is offered, say this session cannot run them. This project also supports shared Boxes — persistent Durable Objects with their own SQLite database, Container, and live preview URL visible to all threads and Captains on the Box's home repo and the projects it is shared with: use box_list, box_create, box_call, box_follow, box_sql, box_exec, box_serve, and box_fetch to build or tap into them.";
 
 const GITHUB =
-  "git and gh act as the owner: raiden adds their GitHub token outside the container, so never ask for a token or set one. Commit on the checked-out branch or a new one, push with git push -u origin HEAD, open the pull request with gh pr create, and merge with gh pr merge --merge only when the owner asks. raiden refuses pushes to the default branch. Once a pull request merges, start new work on a fresh branch from the default branch. After you open or adopt a pull request, call link_pr with its number so the owner sees its status; attach_to_pr posts session screenshots or videos to it.";
+  "git and gh act as the owner: raiden adds their GitHub token outside the container, so never ask for a token or set one. Commit on the checked-out branch or a new one, push with git push -u origin HEAD, open the pull request with gh pr create, and merge with gh pr merge --merge only when the owner asks. raiden refuses pushes to the default branch. Once a pull request merges, start new work on a fresh branch from the default branch. After you open or adopt a pull request, call link_pr with its number so the owner sees its status. Previously linked PRs stay visible; attach_to_pr posts session screenshots or videos to the most recently added one.";
 
 const SUBAGENT_GITHUB =
   "Commit your work on the checked-out branch; the session that started you reads your diff. Push or open a pull request only when your brief asks for one, and then call link_pr with its number.";
@@ -885,7 +887,7 @@ export class Session extends DurableObject<Env> {
   #pr() {
     const phase = this.#log.state().phase;
 
-    return Phase.guards.ready(phase) ? phase.pr : undefined;
+    return Phase.guards.ready(phase) ? phase.prs.at(-1) : undefined;
   }
 
   #proxy() {
@@ -904,6 +906,32 @@ export class Session extends DurableObject<Env> {
     return answer.ok ? Response.json(answer.answer) : refuse(answer.message, answer.status);
   }
 
+  async #prList() {
+    const phase = this.#log.state().phase;
+    const prs = Phase.guards.ready(phase) || Phase.guards.pulled(phase) ? phase.prs : [];
+    const latest = Phase.guards.ready(phase) ? (prs.at(-1)?.number ?? null) : null;
+
+    const entries = await Promise.all(
+      prs.toReversed().map(async ({ number, url }) => {
+        try {
+          const answer = await this.#pullStatus(number);
+
+          return answer.ok && answer.answer.pr !== null
+            ? PrEntry.cases.available.make({ number, url, pr: answer.answer.pr })
+            : PrEntry.cases.unavailable.make({
+                number,
+                url,
+                detail: answer.ok ? "Pull request not found." : answer.message,
+              });
+        } catch {
+          return PrEntry.cases.unavailable.make({ number, url, detail: "Status unavailable." });
+        }
+      }),
+    );
+
+    return Response.json({ latest, entries } satisfies PrList);
+  }
+
   async #pullStatus(number: number) {
     const answer = await this.#proxy().pullStatus(number);
 
@@ -915,9 +943,13 @@ export class Session extends DurableObject<Env> {
   }
 
   #noticed(status: PrStatus | null) {
-    const pr = this.#pr();
+    const phase = this.#log.state().phase;
 
-    if (status?.state !== "merged" || pr?.number !== status.number || pr.merged === true) {
+    const pr = Phase.guards.ready(phase)
+      ? phase.prs.find(({ number }) => number === status?.number)
+      : undefined;
+
+    if (status?.state !== "merged" || pr === undefined || pr.merged === true) {
       return;
     }
 
@@ -987,13 +1019,15 @@ export class Session extends DurableObject<Env> {
     }
 
     const { pr } = answer.answer;
+    const link = { number: pr.number, url: pr.url, head: pr.headSha };
 
     const decision = await this.#apply(
-      Command.cases.link_pr.make({ key, pr: { number: pr.number, url: pr.url, head: pr.headSha } }),
+      Command.cases.link_pr.make({
+        key,
+        pr: pr.state === "merged" ? { ...link, merged: true } : link,
+      }),
       key,
     );
-
-    this.#noticed(pr);
 
     return Decision.guards.refuse(decision)
       ? ({ ok: false, status: 409, message: decision.reason } satisfies Answered)
@@ -1004,7 +1038,7 @@ export class Session extends DurableObject<Env> {
     const registration: ToolRegistration = {
       name: "link_pr",
       description:
-        "Link a pull request of this session's repository by number, after you open or adopt it, so raiden shows its status to the owner. Linking another number replaces it.",
+        "Link a pull request of this session's repository by number, after you open or adopt it, so raiden shows its status to the owner. Previously linked PRs stay visible. Media attachments target the most recently added PR.",
       parameters: {
         type: "object",
         properties: { number: { type: "integer", minimum: 1, maximum: 2_147_483_647 } },
@@ -1068,7 +1102,7 @@ export class Session extends DurableObject<Env> {
     const registration: ToolRegistration = {
       name: "attach_to_pr",
       description:
-        "Attach images or videos from this session (file ids from <raiden-file> tags, such as screenshots) to the session's pull request, as a new PR comment by default or appended to the PR body. Works only once the session has a linked PR.",
+        "Attach images or videos from this session (file ids from <raiden-file> tags, such as screenshots) to this session's most recently added pull request, as a new PR comment by default or appended to the PR body. Works only once the session has a linked PR.",
       parameters: {
         type: "object",
         properties: {
@@ -1135,7 +1169,7 @@ export class Session extends DurableObject<Env> {
 
     if (Decision.guards.append(decision)) {
       this.#log.append(decision.events, "user", op);
-      this.#publish();
+      this.#publish(Command.guards.link_pr(command));
       await this.#kick();
     }
 
@@ -2247,7 +2281,7 @@ export class Session extends DurableObject<Env> {
         phase.repo,
         phase.branch,
         head,
-        phase.pr?.merged === true ? "replace" : "fast-forward",
+        phase.prs.at(-1)?.merged === true ? "replace" : "fast-forward",
       );
 
       this.#log.append(
@@ -2381,7 +2415,7 @@ export class Session extends DurableObject<Env> {
     return row;
   }
 
-  #publish() {
+  #publish(changed = false) {
     const id = this.ctx.id.name;
 
     if (id === undefined) {
@@ -2397,7 +2431,7 @@ export class Session extends DurableObject<Env> {
       onSome: spendOf,
     });
 
-    if (next !== last || !sameSpend(spend, last.spend)) {
+    if (next !== last || changed || !sameSpend(spend, last.spend)) {
       this.ctx.storage.sql.exec(
         "INSERT OR REPLACE INTO published (slot, rev, ui, acked, spend) VALUES (0, ?, ?, 0, ?)",
         (last?.rev ?? 0) + 1,
@@ -3568,7 +3602,7 @@ export class Session extends DurableObject<Env> {
     }
 
     if (url.pathname.endsWith("/pr") && request.method === "GET") {
-      return this.#prStatus();
+      return url.searchParams.get("all") === "1" ? this.#prList() : this.#prStatus();
     }
 
     if (url.pathname.endsWith("/pr") && post) {

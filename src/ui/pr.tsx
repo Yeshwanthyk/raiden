@@ -1,10 +1,14 @@
+import { Link } from "@tanstack/react-router";
 import { Predicate } from "effect";
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { MouseEvent } from "react";
 import type { Tile } from "../files/media.ts";
 import type { Endpoint } from "../protocol/client.ts";
-import { attachToPr, fileUrl, prStatus } from "../protocol/client.ts";
-import type { PrAnswer, PrStatus } from "../protocol/session.ts";
+import { attachToPr, fileUrl, pullRequests } from "../protocol/client.ts";
+import type { Row } from "../protocol/home.ts";
+import { displayName } from "../protocol/list.ts";
+import { PrEntry } from "../protocol/session.ts";
+import type { PrAnswer, PrList, PrStatus } from "../protocol/session.ts";
 import { Icon } from "./icon.tsx";
 import {
   Checks,
@@ -23,11 +27,10 @@ import {
 } from "./pr-parts.tsx";
 import { quoteThreads } from "./review-quote.ts";
 
-export type LoadedPr =
+type LoadedPrs =
   | { readonly state: "loading" }
   | { readonly state: "failed"; readonly detail: string }
-  | { readonly state: "none" }
-  | { readonly state: "loaded"; readonly pr: PrStatus };
+  | { readonly state: "loaded"; readonly list: PrList };
 
 const known = new Map<string, PrStatus>();
 
@@ -60,7 +63,7 @@ export const useKnownPr = (session: string) => {
 };
 
 export const usePr = (endpoint: Endpoint, moment: string) => {
-  const [loaded, setLoaded] = useState<LoadedPr>({ state: "loading" });
+  const [loaded, setLoaded] = useState<LoadedPrs>({ state: "loading" });
 
   const [tick, setTick] = useState(0);
 
@@ -69,11 +72,13 @@ export const usePr = (endpoint: Endpoint, moment: string) => {
 
     void (async () => {
       try {
-        const answer = await prStatus(endpoint);
+        const list = await pullRequests(endpoint);
 
         if (current) {
-          remember(endpoint.session, answer.pr);
-          setLoaded(answer.pr === null ? { state: "none" } : { state: "loaded", pr: answer.pr });
+          const latest = list.entries.find(({ number }) => number === list.latest);
+
+          remember(endpoint.session, PrEntry.guards.available(latest) ? latest.pr : null);
+          setLoaded({ state: "loaded", list });
         }
       } catch (error) {
         if (current) {
@@ -87,12 +92,16 @@ export const usePr = (endpoint: Endpoint, moment: string) => {
     };
   }, [endpoint, moment, tick]);
 
-  const accept = (answer: PrAnswer) => {
-    remember(endpoint.session, answer.pr);
-    setLoaded(answer.pr === null ? { state: "none" } : { state: "loaded", pr: answer.pr });
-  };
+  const list = loaded.state === "loaded" ? loaded.list : undefined;
+  const latest = list?.entries.find(({ number }) => number === list.latest);
+  const pr = PrEntry.guards.available(latest) ? latest.pr : undefined;
 
-  return { loaded, refresh: () => setTick((value) => value + 1), accept };
+  return {
+    loaded,
+    pr,
+    count: list?.entries.length ?? 0,
+    refresh: () => setTick((value) => value + 1),
+  };
 };
 
 const WORD: Record<PrStatus["state"], string> = {
@@ -299,21 +308,160 @@ const Attach = ({
   );
 };
 
+const EntryLabel = ({ entry }: { entry: PrEntry }) => (
+  <>
+    <span className="tabular">#{entry.number}</span>
+    {PrEntry.guards.available(entry) ? (
+      <>
+        <span>{WORD[entry.pr.state]}</span>
+        <ChecksDot rollup={entry.pr.checksRollup} />
+      </>
+    ) : (
+      <span>Status unavailable</span>
+    )}
+  </>
+);
+
+const ChildPulls = ({ endpoint, row, tick }: { endpoint: Endpoint; row: Row; tick: number }) => {
+  const source = useMemo(() => ({ ...endpoint, session: row.id }), [endpoint, row.id]);
+  const { loaded } = usePr(source, `${row.rev}:${tick}`);
+
+  if (loaded.state === "loaded" && loaded.list.entries.length === 0) {
+    return null;
+  }
+
+  return (
+    <div className="pr-workstream">
+      <Link to="/s/$sessionId" params={{ sessionId: row.id }} className="pr-workstream-name">
+        {displayName(row)}
+      </Link>
+      {loaded.state === "loading" ? <span className="quiet">Loading…</span> : null}
+      {loaded.state === "failed" ? <span className="quiet">{loaded.detail}</span> : null}
+      {loaded.state === "loaded"
+        ? loaded.list.entries.map((entry) => (
+            <a
+              key={entry.number}
+              className="pill pr-link-choice pressable"
+              href={entry.url}
+              target="_blank"
+              rel="noreferrer"
+              title={PrEntry.guards.available(entry) ? entry.pr.title : entry.detail}
+            >
+              <EntryLabel entry={entry} />
+            </a>
+          ))
+        : null}
+    </div>
+  );
+};
+
 export const PrPanel = ({
   endpoint,
   loaded,
   media,
   now,
+  crew,
   onRefresh,
-  onAnswer,
   onSend,
 }: {
   endpoint: Endpoint;
-  loaded: LoadedPr;
+  loaded: LoadedPrs;
+  media: ReadonlyArray<Tile>;
+  now: number;
+  crew: ReadonlyArray<Row>;
+  onRefresh: () => void;
+  onSend: (message: string) => Promise<void>;
+}) => {
+  const [selected, setSelected] = useState<number>();
+  const [tick, setTick] = useState(0);
+  const list = loaded.state === "loaded" ? loaded.list : undefined;
+  const active = list?.entries.find(({ number }) => number === selected) ?? list?.entries[0];
+
+  const refresh = () => {
+    onRefresh();
+    setTick((value) => value + 1);
+  };
+
+  return (
+    <section className="pr-panel" aria-label="Pull requests">
+      {crew.length > 0 || (list?.entries.length ?? 0) > 1 || loaded.state === "failed" ? (
+        <div className="pr-workstreams" data-detail={PrEntry.guards.available(active) || undefined}>
+          <div className="pr-workstream">
+            <span className="pr-workstream-name">This session</span>
+            <button type="button" className="button pressable" onClick={refresh}>
+              <Icon name="refresh" size={12} /> Refresh
+            </button>
+            {list?.entries.map((entry) => (
+              <button
+                key={entry.number}
+                type="button"
+                className="pill pr-link-choice pressable"
+                aria-pressed={entry.number === active?.number}
+                title={PrEntry.guards.available(entry) ? entry.pr.title : entry.detail}
+                onClick={() => setSelected(entry.number)}
+              >
+                <EntryLabel entry={entry} />
+              </button>
+            ))}
+          </div>
+          {crew.map((row) => (
+            <ChildPulls key={row.id} endpoint={endpoint} row={row} tick={tick} />
+          ))}
+        </div>
+      ) : null}
+      {PrEntry.guards.available(active) ? (
+        <PrDetail
+          key={active.number}
+          endpoint={endpoint}
+          pr={active.pr}
+          actionable={active.number === list?.latest}
+          media={media}
+          now={now}
+          onRefresh={refresh}
+          onSend={onSend}
+        />
+      ) : (
+        <div className="changes-empty quiet">
+          {active === undefined ? (
+            loaded.state === "failed" ? (
+              loaded.detail
+            ) : loaded.state === "loading" ? (
+              "Loading…"
+            ) : (
+              "No pull request linked in this session."
+            )
+          ) : (
+            <>
+              <a href={active.url} target="_blank" rel="noreferrer">
+                #{active.number}
+              </a>{" "}
+              · {active.detail}{" "}
+              <button type="button" className="button pressable" onClick={refresh}>
+                Refresh
+              </button>
+            </>
+          )}
+        </div>
+      )}
+    </section>
+  );
+};
+
+const PrDetail = ({
+  endpoint,
+  pr,
+  actionable,
+  media,
+  now,
+  onRefresh,
+  onSend,
+}: {
+  endpoint: Endpoint;
+  pr: PrStatus;
+  actionable: boolean;
   media: ReadonlyArray<Tile>;
   now: number;
   onRefresh: () => void;
-  onAnswer: (answer: PrAnswer) => void;
   onSend: (message: string) => Promise<void>;
 }) => {
   const [busy, setBusy] = useState<string>();
@@ -335,7 +483,7 @@ export const PrPanel = ({
         const answer = await action(key);
 
         keys.current.delete(name);
-        onAnswer(answer);
+        onRefresh();
         setNote(answer.note === undefined ? undefined : { tone: "info", text: answer.note });
       } catch (error) {
         if (Predicate.hasProperty(error, "status")) {
@@ -354,36 +502,6 @@ export const PrPanel = ({
     void onSend(message).finally(() => setBusy(undefined));
   };
 
-  if (loaded.state === "loading") {
-    return <div className="changes-empty quiet">Loading…</div>;
-  }
-
-  if (loaded.state === "failed") {
-    return (
-      <section className="pr-panel">
-        <div className="notice" data-tone="error">
-          {loaded.detail}
-        </div>
-        <div className="pr-row">
-          <button type="button" className="button pressable" onClick={onRefresh}>
-            <Icon name="refresh" size={12} />
-            <span>Refresh</span>
-          </button>
-        </div>
-      </section>
-    );
-  }
-
-  if (loaded.state === "none") {
-    return (
-      <div className="changes-empty quiet">
-        No pull request yet. The agent links one when it opens it.
-      </div>
-    );
-  }
-
-  const { pr } = loaded;
-
   const blocked = blockOf(pr);
 
   return (
@@ -391,19 +509,21 @@ export const PrPanel = ({
       <div className="pr-scroll" data-scroll>
         <PrHead pr={pr} now={now} busy={busy !== undefined} onRefresh={onRefresh} />
         <div className="pr-tabs" role="tablist" aria-label="Pull request views">
-          {TABS.map(([name, label]) => (
-            <button
-              key={name}
-              type="button"
-              role="tab"
-              className="tab"
-              aria-selected={tab === name}
-              onClick={() => setTab(name)}
-            >
-              <span>{label}</span>
-              {name === "files" ? <span className="tab-count tabular">{pr.files}</span> : null}
-            </button>
-          ))}
+          {TABS.map(([name, label]) =>
+            !actionable && name === "files" ? null : (
+              <button
+                key={name}
+                type="button"
+                role="tab"
+                className="tab"
+                aria-selected={tab === name}
+                onClick={() => setTab(name)}
+              >
+                <span>{label}</span>
+                {name === "files" ? <span className="tab-count tabular">{pr.files}</span> : null}
+              </button>
+            ),
+          )}
           <button
             type="button"
             className="pr-rollup"
@@ -419,13 +539,15 @@ export const PrPanel = ({
             {note.text}
           </div>
         )}
-        {tab === "files" ? <Files key={pr.headSha} endpoint={endpoint} onSend={onSend} /> : null}
+        {actionable && tab === "files" ? (
+          <Files key={pr.headSha} endpoint={endpoint} onSend={onSend} />
+        ) : null}
         {tab === "timeline" ? (
           <div className="pr-body">
             <Timeline pr={pr} now={now} />
           </div>
         ) : null}
-        {tab === "summary" ? (
+        {tab === "summary" || (!actionable && tab === "files") ? (
           <div className="pr-body">
             {blocked === undefined ? null : (
               <div className="pr-blocked">
@@ -442,7 +564,7 @@ export const PrPanel = ({
               onSend={(threads) => send("threads", quoteThreads(pr, threads))}
             />
             <Comments pr={pr} now={now} />
-            {pr.state === "open" || pr.state === "draft" ? (
+            {actionable && (pr.state === "open" || pr.state === "draft") ? (
               <Attach
                 endpoint={endpoint}
                 media={media}

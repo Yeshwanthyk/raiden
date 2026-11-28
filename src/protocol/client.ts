@@ -40,6 +40,7 @@ import {
   Changes,
   LiveFrame,
   PrAnswer,
+  PrList,
   PreviewLink,
   Receipt,
   SandboxStatus,
@@ -81,6 +82,8 @@ const historyOf = Schema.decodeUnknownOption(Schema.fromJsonString(HistoryPage))
 const previewLinkOf = Schema.decodeUnknownOption(Schema.fromJsonString(PreviewLink));
 
 const sandboxOf = Schema.decodeUnknownOption(Schema.fromJsonString(SandboxStatus));
+
+const prListOf = Schema.decodeUnknownOption(Schema.fromJsonString(PrList));
 
 const prAnswerOf = Schema.decodeUnknownOption(Schema.fromJsonString(PrAnswer));
 
@@ -340,14 +343,18 @@ export const sandboxAction = async (endpoint: Endpoint, action: "stop" | "restar
   return answered(response, sandboxOf, "Sandbox");
 };
 
-export const prStatus = async (endpoint: Endpoint) => {
-  const response = await fetch(sessionUrl(endpoint, "pr"), {
+export const pullRequests = async (endpoint: Endpoint) => {
+  const url = sessionUrl(endpoint, "pr");
+
+  url.searchParams.set("all", "1");
+
+  const response = await fetch(url, {
     headers: { ...endpoint.headers, accept: "application/json" },
     credentials: "same-origin",
     cache: "no-store",
   });
 
-  return answered(response, prAnswerOf, "PR");
+  return answered(response, prListOf, "Pull requests");
 };
 
 export const prAction = (endpoint: Endpoint, action: PrAction, key: string) =>

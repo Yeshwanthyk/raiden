@@ -21,6 +21,9 @@ const Staged = Schema.Struct({
       merged: Schema.optionalKey(Schema.Boolean),
       title: Schema.optionalKey(Schema.String),
       headRefOid: Schema.optionalKey(Schema.String),
+      headRepository: Schema.optionalKey(
+        Schema.NullOr(Schema.Struct({ nameWithOwner: Schema.String })),
+      ),
       mergeable: Schema.optionalKey(Schema.String),
       mergeStateStatus: Schema.optionalKey(Schema.String),
       check: Schema.optionalKey(
