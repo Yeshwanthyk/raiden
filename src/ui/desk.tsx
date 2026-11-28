@@ -24,6 +24,7 @@ import type {
 import type { Row } from "../protocol/home.ts";
 import { captainsOf, crewOf, displayName } from "../protocol/list.ts";
 import type { Rows } from "../protocol/list.ts";
+import { DeskHtml } from "./html-render.tsx";
 import { Icon, Spinner } from "./icon.tsx";
 import { ago, markOf, SidebarButton, ViewSwitch, StatusMark, useNow } from "./layout.tsx";
 import { Markdown } from "./markdown.tsx";
@@ -323,6 +324,10 @@ const useQueue = (rows: Rows) => {
 
 const UNDO_MS = 4500;
 
+type DeskItem =
+  | { readonly kind: "ask"; readonly id: string; readonly ask: Ask }
+  | { readonly kind: "brief"; readonly id: string; readonly brief: Brief };
+
 const CaughtUp = ({ reserved }: { reserved: boolean }) => (
   <div className="brief-caught-up" data-reserved={reserved || undefined} role="status">
     <svg
@@ -357,7 +362,7 @@ const DeskBoard = ({
   visit: number;
   now: number;
 }) => {
-  const { asks, queue, defer, done } = useQueue(rows);
+  const { asks, queue, done } = useQueue(rows);
 
   const [reviewedOne, setReviewedOne] = useState(false);
 
@@ -446,21 +451,37 @@ const DeskBoard = ({
     setReturnedId(active.brief.id);
   }, []);
 
-  const deferredBriefs = new Set(laterBriefs);
+  const deferredItems = new Set(laterBriefs);
 
   const visibleBriefs = view.briefs.filter((item) => item.id !== pendingDismiss?.id);
 
-  const briefs = [
-    ...visibleBriefs.filter((item) => !deferredBriefs.has(item.id)),
-    ...laterBriefs.flatMap((id) => visibleBriefs.filter((item) => item.id === id)),
+  const rawItems: ReadonlyArray<DeskItem> = [
+    ...queue.map((ask) => ({ kind: "ask", id: `ask:${askKey(ask)}`, ask }) satisfies DeskItem),
+    ...visibleBriefs.map(
+      (item) => ({ kind: "brief", id: item.id, brief: item }) satisfies DeskItem,
+    ),
   ];
 
-  const [brief] = briefs;
+  const items = [
+    ...rawItems.filter((item) => !deferredItems.has(item.id)),
+    ...laterBriefs.flatMap((id) => rawItems.filter((item) => item.id === id)),
+  ];
 
-  const deferBrief = useCallback((id: string) => {
+  const [top] = items;
+
+  const deferItem = useCallback((id: string) => {
     setReturnedId(undefined);
     setLaterBriefs((ids) => [...ids.filter((each) => each !== id), id]);
   }, []);
+
+  const finishAsk = useCallback(
+    (ask: Ask) => {
+      setReviewedOne(true);
+      setLaterBriefs((ids) => ids.filter((each) => each !== `ask:${askKey(ask)}`));
+      done(ask);
+    },
+    [done],
+  );
 
   const progress = progressOf(view.tracks, rows);
 
@@ -472,78 +493,76 @@ const DeskBoard = ({
 
   return (
     <div className="desk-board">
-      {(brief !== undefined || loading || reviewedOne || queue.length === 0) && (
-        <section
-          className="desk-section brief-review"
-          data-has-asks={queue.length > 0 || undefined}
-          aria-label="Briefs"
-        >
-          {brief !== undefined && (
-            <div className="desk-section-head">
-              <h2>Briefs to review</h2>
-              <span className="desk-keys desktop-only">
-                {briefs.length > 1 ? (
-                  <>
-                    <kbd>←</kbd> later ·{" "}
-                  </>
-                ) : null}
-                <kbd>→</kbd> done
-              </span>
-              <span className="desk-hint">
-                <Tick value={briefs.length} /> left
-              </span>
-            </div>
-          )}
-          {dismissError === undefined ? null : (
-            <div className="notice" data-tone="error">
-              <Icon name="alert" size={14} />
-              <span>{dismissError}</span>
-            </div>
-          )}
-          {brief === undefined ? (
-            loading ? (
-              <p className="desk-empty" data-reserved="true" role="status">
-                Loading briefs…
-              </p>
-            ) : (
-              <CaughtUp reserved={reviewedOne} />
-            )
-          ) : (
-            <BriefDeck
-              key={brief.id}
-              briefs={briefs}
-              rows={rows}
-              visit={visit}
-              now={now}
-              returned={brief.id === returnedId}
-              onLater={deferBrief}
-              onReviewed={queueDismiss}
-            />
-          )}
-          {pendingDismiss === undefined ? null : (
-            <div className="brief-undo" role="status" key={pendingDismiss.id}>
-              <span className="brief-undo-text">Dismissed “{pendingDismiss.title}”</span>
-              <button type="button" className="brief-undo-action pressable" onClick={undoDismiss}>
-                Undo
-              </button>
-              <span className="brief-undo-bar" aria-hidden="true" />
-            </div>
-          )}
-        </section>
-      )}
-      {queue.length > 0 && (
-        <section className="desk-section" aria-label="Questions to answer">
+      <section className="desk-section brief-review" aria-label="Desk inbox">
+        {top !== undefined && (
           <div className="desk-section-head">
-            <h2>Questions to answer</h2>
+            <h2>{top.kind === "ask" ? "Needs your answer" : "Desk inbox"}</h2>
             {queue.length > 0 ? <span className="desk-count">{queue.length}</span> : null}
             <span className="desk-keys desktop-only">
-              <kbd>1</kbd>–<kbd>4</kbd> pick · <kbd>r</kbd> reply · <kbd>l</kbd> later ·{" "}
+              {(top.kind === "ask" ? top.ask.options.length : top.brief.actions.length) > 0 ? (
+                <>
+                  <kbd>1</kbd>–
+                  <kbd>
+                    {top.kind === "ask" ? top.ask.options.length : top.brief.actions.length}
+                  </kbd>{" "}
+                  pick ·{" "}
+                </>
+              ) : null}
+              <kbd>r</kbd> reply ·{" "}
+              {items.length > 1 ? (
+                <>
+                  <kbd>←</kbd> later ·{" "}
+                </>
+              ) : null}
+              {top.kind === "brief" ? (
+                <>
+                  <kbd>→</kbd> done ·{" "}
+                </>
+              ) : null}
               <kbd>o</kbd> open
             </span>
+            <span className="desk-hint">
+              <Tick value={items.length} /> left
+            </span>
           </div>
-          <Deck queue={queue} rows={rows} now={now} onLater={defer} onDone={done} />
-        </section>
-      )}
+        )}
+        {dismissError === undefined ? null : (
+          <div className="notice" data-tone="error">
+            <Icon name="alert" size={14} />
+            <span>{dismissError}</span>
+          </div>
+        )}
+        {top === undefined ? (
+          loading ? (
+            <p className="desk-empty" data-reserved="true" role="status">
+              Loading Desk…
+            </p>
+          ) : (
+            <CaughtUp reserved={reviewedOne} />
+          )
+        ) : (
+          <BriefDeck
+            key={top.id}
+            items={items}
+            rows={rows}
+            visit={visit}
+            now={now}
+            returned={top.id === returnedId}
+            onLater={deferItem}
+            onReviewed={queueDismiss}
+            onAnswered={finishAsk}
+          />
+        )}
+        {pendingDismiss === undefined ? null : (
+          <div className="brief-undo" role="status" key={pendingDismiss.id}>
+            <span className="brief-undo-text">Dismissed “{pendingDismiss.title}”</span>
+            <button type="button" className="brief-undo-action pressable" onClick={undoDismiss}>
+              Undo
+            </button>
+            <span className="brief-undo-bar" aria-hidden="true" />
+          </div>
+        )}
+      </section>
       {hasActivity ? (
         <div className="desk-activity">
           {progress.length > 0 ? (
@@ -597,53 +616,6 @@ export const Waiting = ({ rows, now }: { rows: Rows; now: number }) => {
         onDone={done}
       />
     </section>
-  );
-};
-
-const Deck = ({
-  queue,
-  rows,
-  now,
-  onLater,
-  onDone,
-}: {
-  queue: ReadonlyArray<Ask>;
-  rows: Rows;
-  now: number;
-  onLater: (ask: Ask) => void;
-  onDone: (ask: Ask) => void;
-}) => {
-  const [top] = queue;
-
-  const behind = queue.slice(1, 1 + PEEK);
-
-  return (
-    <div className="desk-deck" data-depth={behind.length}>
-      {behind.toReversed().map((ask, index) => (
-        <div
-          key={askKey(ask)}
-          className="desk-card desk-card-behind"
-          data-depth={behind.length - index}
-          aria-hidden="true"
-        >
-          <Crumb ask={ask} now={now} />
-          <p className="desk-question">{ask.question}</p>
-        </div>
-      ))}
-      {top === undefined ? null : (
-        <AskCard
-          key={askKey(top)}
-          ask={top}
-          rows={rows}
-          now={now}
-          position={1}
-          total={queue.length}
-          place="desk"
-          onLater={onLater}
-          onDone={onDone}
-        />
-      )}
-    </div>
   );
 };
 
@@ -840,6 +812,9 @@ const AskCard = ({
       <Crumb ask={ask} now={now} position={position} total={total} />
       <p className="desk-question">{ask.question}</p>
       {ask.why === undefined ? null : <p className="desk-why">{ask.why}</p>}
+      {ask.html === undefined ? null : (
+        <DeskHtml session={ask.row.id} rev={ask.html} title={ask.question} />
+      )}
       {ask.visual === undefined ? null : (
         <Visual
           session={ask.row.id}
@@ -1097,25 +1072,29 @@ const TUCK_OUT_MS = 165;
 const TUCK_IN_MS = 195;
 
 const BriefDeck = ({
-  briefs,
+  items,
   rows,
   visit,
   now,
   returned,
   onLater,
   onReviewed,
+  onAnswered,
 }: {
-  briefs: ReadonlyArray<Brief>;
+  items: ReadonlyArray<DeskItem>;
   rows: Rows;
   visit: number;
   now: number;
   returned: boolean;
   onLater: (id: string) => void;
   onReviewed: (brief: Brief) => void;
+  onAnswered: (ask: Ask) => void;
 }) => {
-  const [top] = briefs;
+  const [top] = items;
 
-  const canSkip = briefs.length > 1;
+  const canSkip = items.length > 1;
+
+  const canDismiss = top?.kind === "brief";
 
   const [drag, setDrag] = useState<Swipe>(SWIPE_REST);
 
@@ -1146,12 +1125,12 @@ const BriefDeck = ({
   );
 
   const finish = (thrown?: Omit<Exit, "kind">) => {
-    if (top === undefined || exit !== undefined) {
+    if (top === undefined || top.kind !== "brief" || exit !== undefined) {
       return;
     }
 
     if (still()) {
-      onReviewed(top);
+      onReviewed(top.brief);
 
       return;
     }
@@ -1168,7 +1147,7 @@ const BriefDeck = ({
     setExit(next);
 
     leaveTimer.current = setTimeout(() => {
-      onReviewed(top);
+      onReviewed(top.brief);
     }, next.ms);
   };
 
@@ -1208,7 +1187,7 @@ const BriefDeck = ({
       return;
     }
 
-    if (event.key === "ArrowRight") {
+    if (event.key === "ArrowRight" && canDismiss) {
       event.preventDefault();
       finish();
     }
@@ -1280,10 +1259,10 @@ const BriefDeck = ({
     }
 
     if (active.locked === "x") {
-      const clamped = !canSkip && dx < 0 ? dx * 0.25 : dx;
+      const clamped = (!canSkip && dx < 0) || (!canDismiss && dx > 0) ? dx * 0.25 : dx;
 
       const nextArmed: Leave | undefined =
-        clamped >= SWIPE_THRESHOLD
+        canDismiss && clamped >= SWIPE_THRESHOLD
           ? "done"
           : canSkip && clamped <= -SWIPE_THRESHOLD
             ? "later"
@@ -1327,7 +1306,7 @@ const BriefDeck = ({
     const ms = Math.round(Math.max(150, 230 - speed * 45));
     const throwY = dy * 0.14 + Math.max(-110, Math.min(130, vy * 160));
 
-    if (dx >= SWIPE_THRESHOLD || (vx > 0.45 && dx > 42)) {
+    if (canDismiss && (dx >= SWIPE_THRESHOLD || (vx > 0.45 && dx > 42))) {
       finish({
         x: Math.max(width * 1.15, dx + Math.max(260, vx * 220)),
         y: throwY,
@@ -1356,7 +1335,11 @@ const BriefDeck = ({
 
   const lift = exit === undefined ? Math.min(1, Math.abs(drag.x) / 140) : 1;
 
-  const doneAlpha = leaving === "done" ? 1 : Math.min(1, Math.max(0, (drag.x - 24) / 76));
+  const doneAlpha = !canDismiss
+    ? 0
+    : leaving === "done"
+      ? 1
+      : Math.min(1, Math.max(0, (drag.x - 24) / 76));
 
   const laterAlpha = !canSkip
     ? 0
@@ -1366,7 +1349,7 @@ const BriefDeck = ({
         : 1
       : Math.min(1, Math.max(0, (-drag.x - 24) / 76));
 
-  const armedDone = leaving === "done" || drag.x >= SWIPE_THRESHOLD;
+  const armedDone = canDismiss && (leaving === "done" || drag.x >= SWIPE_THRESHOLD);
 
   const armedLater = canSkip && (leaving === "later" || drag.x <= -SWIPE_THRESHOLD);
 
@@ -1379,18 +1362,46 @@ const BriefDeck = ({
         : undefined;
 
   return (
-    <div className="brief-stack" data-depth={Math.min(PEEK, briefs.length - 1)}>
-      {briefs.slice(0, PEEK + 1).map((item, depth) => {
+    <div className="brief-stack" data-depth={Math.min(PEEK, items.length - 1)}>
+      {items.slice(0, PEEK + 1).map((item, depth) => {
         const behindTransform =
           depth > 0
             ? `translateY(${(depth - lift) * 10}px) scaleX(${1 - (depth - lift) * 0.025})`
             : undefined;
+
+        const renderItem = (entry: DeskItem, interactive: boolean) =>
+          entry.kind === "ask" ? (
+            <AskCard
+              ask={entry.ask}
+              rows={rows}
+              now={now}
+              position={1}
+              total={items.length}
+              place={interactive ? "desk" : "home"}
+              onLater={() => skip()}
+              onDone={onAnswered}
+            />
+          ) : (
+            <BriefCard
+              brief={entry.brief}
+              rows={rows}
+              fresh={entry.brief.at > visit}
+              now={now}
+              canSkip={interactive ? canSkip : items.length > 2}
+              saving={interactive && exit !== undefined}
+              failed={false}
+              interactive={interactive}
+              onLater={() => skip()}
+              onDone={() => finish()}
+            />
+          );
 
         return (
           <div
             className="brief-sheet"
             key={item.id}
             data-depth={depth}
+            data-kind={item.kind}
             data-dragging={depth === 0 && drag.active ? "true" : undefined}
             data-leaving={depth === 0 && leaving === "done" ? "done" : undefined}
             data-tuck-out={depth === 0 && leaving === "later" && !tucking ? "true" : undefined}
@@ -1450,32 +1461,12 @@ const BriefDeck = ({
                     Later
                   </span>
                 ) : null}
-                <BriefCard
-                  brief={item}
-                  rows={rows}
-                  fresh={item.at > visit}
-                  now={now}
-                  canSkip={canSkip}
-                  saving={exit !== undefined}
-                  failed={false}
-                  onLater={() => skip()}
-                  onDone={() => finish()}
-                />
+                {renderItem(item, true)}
               </>
             ) : null}
             {depth === 1 ? (
               <div className="brief-peek" style={{ opacity: 0.42 + 0.58 * lift }}>
-                <BriefCard
-                  brief={item}
-                  rows={rows}
-                  fresh={item.at > visit}
-                  now={now}
-                  canSkip={briefs.length > 2}
-                  saving={false}
-                  failed={false}
-                  onLater={() => undefined}
-                  onDone={() => undefined}
-                />
+                {renderItem(item, false)}
               </div>
             ) : null}
           </div>
@@ -1493,6 +1484,7 @@ const BriefCard = ({
   canSkip,
   saving,
   failed,
+  interactive = true,
   onLater,
   onDone,
 }: {
@@ -1503,14 +1495,103 @@ const BriefCard = ({
   canSkip: boolean;
   saving: boolean;
   failed: boolean;
+  interactive?: boolean;
   onLater: () => void;
   onDone: () => void;
 }) => {
+  const navigate = useNavigate();
+
   const [opened, setOpened] = useState<{ readonly src: string; readonly from: OriginRect }>();
 
   const [feedbackOpen, setFeedbackOpen] = useState(false);
 
+  const [replyOpen, setReplyOpen] = useState(false);
+
+  const [replyText, setReplyText] = useState("");
+
+  const [sending, setSending] = useState(false);
+
+  const [picked, setPicked] = useState<string>();
+
+  const [sendError, setSendError] = useState<string>();
+
+  const replyRef = useRef<HTMLTextAreaElement>(null);
+
+  const beatTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
+
+  useEffect(
+    () => () => {
+      clearTimeout(beatTimer.current);
+    },
+    [],
+  );
+
   const endpoint = { ...origin(), session: brief.session };
+
+  const sendReply = async (said: string, chosen?: string) => {
+    if (sending || saving || said.trim() === "") {
+      return;
+    }
+
+    setSending(true);
+    setPicked(chosen);
+    setSendError(undefined);
+
+    const payload = `Re: ${brief.title}\n\n${said.trim()}`;
+
+    const beat =
+      chosen === undefined || still()
+        ? Promise.resolve()
+        : new Promise<void>((resolve) => {
+            beatTimer.current = setTimeout(resolve, 180);
+          });
+
+    try {
+      await Promise.all([submit(endpoint, payload, crypto.randomUUID()), beat]);
+      onDone();
+    } catch (error_) {
+      setPicked(undefined);
+      setSendError(String(error_));
+    } finally {
+      setSending(false);
+    }
+  };
+
+  const onKey = useEffectEvent((event: KeyboardEvent) => {
+    if (!interactive || event.metaKey || event.ctrlKey || event.altKey || editing()) {
+      return;
+    }
+
+    const action = brief.actions[OPTION_KEYS.indexOf(event.key)];
+
+    if (action !== undefined) {
+      event.preventDefault();
+      void sendReply(action.reply ?? action.label, action.label);
+
+      return;
+    }
+
+    if (event.key === "r") {
+      event.preventDefault();
+      setReplyOpen(true);
+      requestAnimationFrame(() => replyRef.current?.focus());
+    }
+
+    if (event.key === "o") {
+      event.preventDefault();
+      void navigate({ to: "/s/$sessionId", params: { sessionId: brief.session } });
+    }
+  });
+
+  useEffect(() => {
+    if (!interactive) {
+      return;
+    }
+
+    window.addEventListener("keydown", onKey);
+
+    return () => window.removeEventListener("keydown", onKey);
+  }, [interactive]);
 
   return (
     <article className="desk-brief" data-tone={brief.tone} data-fresh={fresh || undefined}>
@@ -1567,7 +1648,92 @@ const BriefCard = ({
             })}
           </div>
         )}
+        {brief.html === null ? null : (
+          <DeskHtml session={brief.session} rev={brief.html} title={brief.title} />
+        )}
         {brief.visual === null ? null : <Visual session={brief.session} rev={brief.visual} />}
+        {brief.actions.length === 0 ? null : (
+          <div className="desk-options" data-picked={picked === undefined ? undefined : "true"}>
+            {brief.actions.map((action, index) => {
+              const chosen = picked === action.label;
+
+              return (
+                <button
+                  key={action.label}
+                  type="button"
+                  className="desk-option pressable"
+                  data-picked={chosen ? "true" : undefined}
+                  disabled={saving || sending}
+                  onClick={() => void sendReply(action.reply ?? action.label, action.label)}
+                >
+                  <span className="desk-option-text">
+                    <span>{action.label}</span>
+                    {action.detail === undefined ? null : <small>{action.detail}</small>}
+                  </span>
+                  {chosen ? (
+                    <span className="desk-option-check" aria-hidden="true">
+                      <Icon name="check" size={12} />
+                    </span>
+                  ) : index < OPTION_KEYS.length ? (
+                    <kbd>{OPTION_KEYS[index]}</kbd>
+                  ) : null}
+                </button>
+              );
+            })}
+          </div>
+        )}
+        <Reveal open={replyOpen}>
+          <form
+            className="desk-reply brief-reply"
+            onSubmit={(event) => {
+              event.preventDefault();
+              void sendReply(replyText);
+            }}
+          >
+            <textarea
+              ref={replyRef}
+              value={replyText}
+              rows={2}
+              placeholder={`Reply to ${nameOf(rows, brief.session)}…`}
+              aria-label="Reply to brief"
+              onChange={(event) => setReplyText(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
+                  event.preventDefault();
+                  void sendReply(replyText);
+                }
+
+                if (event.key === "Escape") {
+                  setReplyOpen(false);
+                }
+              }}
+            />
+            <div className="desk-actions">
+              <button
+                type="submit"
+                className="button pressable"
+                data-primary
+                disabled={sending || saving || replyText.trim() === ""}
+              >
+                {sending ? <Spinner /> : null}
+                Send to {nameOf(rows, brief.session)}
+              </button>
+              <button
+                type="button"
+                className="button pressable"
+                onClick={() => setReplyOpen(false)}
+              >
+                Cancel
+              </button>
+            </div>
+          </form>
+        </Reveal>
+        {sendError === undefined ? null : (
+          <div className="notice" data-tone="error">
+            <Icon name="alert" size={14} />
+            <span>{sendError}</span>
+          </div>
+        )}
       </div>
       <div className="brief-footer">
         <div className="brief-feedback" data-open={feedbackOpen ? "true" : undefined}>
@@ -1590,8 +1756,32 @@ const BriefCard = ({
           </Reveal>
         </div>
         <div className="brief-footer-actions">
+          <button
+            type="button"
+            className="button pressable"
+            aria-pressed={replyOpen}
+            disabled={saving || sending}
+            onClick={() => {
+              setReplyOpen((open) => {
+                const next = !open;
+
+                if (next) {
+                  requestAnimationFrame(() => replyRef.current?.focus());
+                }
+
+                return next;
+              });
+            }}
+          >
+            Reply
+          </button>
           {canSkip ? (
-            <button type="button" className="button pressable" disabled={saving} onClick={onLater}>
+            <button
+              type="button"
+              className="button pressable"
+              disabled={saving || sending}
+              onClick={onLater}
+            >
               <Icon name="chevronLeft" size={13} />
               Later
             </button>
@@ -1608,7 +1798,7 @@ const BriefCard = ({
             type="button"
             className="button pressable"
             data-primary="true"
-            disabled={saving}
+            disabled={saving || sending}
             onClick={onDone}
           >
             <Icon name="check" size={14} /> Done

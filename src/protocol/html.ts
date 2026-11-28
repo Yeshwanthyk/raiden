@@ -10,9 +10,19 @@ export const HTML_MAX_HEIGHT = 2000;
 
 export const HTML_TALLEST = 4000;
 
+export const HtmlSource = Schema.String.check(
+  Schema.isPattern(/\S/u),
+  Schema.isMaxLength(HTML_CHARS),
+);
+
+export type HtmlSource = typeof HtmlSource.Type;
+
+export const htmlPath = (session: string, rev: number) =>
+  `/api/sessions/${encodeURIComponent(session)}/html/${rev}`;
+
 export const HtmlRenderArgs = Schema.Struct({
   title: Schema.String.check(Schema.isPattern(/\S/u), Schema.isMaxLength(HTML_TITLE_CHARS)),
-  html: Schema.String.check(Schema.isPattern(/\S/u), Schema.isMaxLength(HTML_CHARS)),
+  html: HtmlSource,
   height: Schema.optionalKey(
     Schema.Int.check(Schema.isBetween({ minimum: HTML_MIN_HEIGHT, maximum: HTML_MAX_HEIGHT })),
   ),

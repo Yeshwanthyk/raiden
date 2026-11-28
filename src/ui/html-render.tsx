@@ -1,8 +1,10 @@
 import { Option, Schema } from "effect";
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { htmlSource } from "../protocol/client.ts";
 import { HTML_TALLEST, htmlDoc, HtmlMessage } from "../protocol/html.ts";
 import type { HtmlRenderArgs } from "../protocol/html.ts";
-import { Icon } from "./icon.tsx";
+import { Icon, Spinner } from "./icon.tsx";
+import { PAGE } from "./sessions.tsx";
 
 const messageOf = Schema.decodeUnknownOption(HtmlMessage);
 
@@ -239,4 +241,81 @@ export const HtmlRender = ({
       ) : null}
     </figure>
   );
+};
+
+const htmlCache = new Map<string, Promise<string>>();
+
+const loadHtml = (session: string, rev: number) => {
+  const key = `${session}/${rev}`;
+
+  const known = htmlCache.get(key);
+
+  if (known !== undefined) {
+    return known;
+  }
+
+  const loading = htmlSource(PAGE, session, rev);
+
+  htmlCache.set(key, loading);
+  void loading.catch(() => htmlCache.delete(key));
+
+  return loading;
+};
+
+export const DeskHtml = ({
+  session,
+  rev,
+  title,
+}: {
+  session: string;
+  rev: number;
+  title: string;
+}) => {
+  const [state, setState] = useState<
+    | { readonly kind: "loading" }
+    | { readonly kind: "ready"; readonly html: string }
+    | { readonly kind: "failed"; readonly error: string }
+  >({ kind: "loading" });
+
+  useEffect(() => {
+    let active = true;
+
+    void (async () => {
+      try {
+        const html = await loadHtml(session, rev);
+
+        if (active) {
+          setState({ kind: "ready", html });
+        }
+      } catch (error) {
+        if (active) {
+          setState({ kind: "failed", error: String(error) });
+        }
+      }
+    })();
+
+    return () => {
+      active = false;
+    };
+  }, [session, rev]);
+
+  if (state.kind === "loading") {
+    return (
+      <div className="visual" data-state="loading">
+        <Spinner size={12} />
+        <span>Loading preview…</span>
+      </div>
+    );
+  }
+
+  if (state.kind === "failed") {
+    return (
+      <div className="notice visual-error" data-tone="error">
+        <Icon name="alert" size={14} />
+        <span>Couldn’t load preview: {state.error}</span>
+      </div>
+    );
+  }
+
+  return <HtmlRender artifact={{ title, html: state.html }} arrived={false} />;
 };
