@@ -1,0 +1,22 @@
+{
+  "passed": true,
+  "anchor": "Paragraph 21: Reading should keep focus on this passage while notes collect in the existing composer.",
+  "top": 912,
+  "before": 8652,
+  "resized": {
+    "top": 8652,
+    "below": 289
+  },
+  "errors": [],
+  "checks": [
+    "two annotations with Ctrl/Meta Enter",
+    "i/Escape",
+    "J/K round trip preserves both notes and scroll/paragraph anchor",
+    "B draft untouched",
+    "H/L reserved",
+    "collapsed worklog stop/Enter",
+    "Crew j/h and Enter route",
+    "no auto-repin"
+  ],
+  "fixture": "real HTTP-created local Worker sessions; persisted seeded transcript read by actual WebSocket; no model/container call"
+}
