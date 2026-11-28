@@ -8,7 +8,7 @@ import { decodeFrame } from "../protocol/client.ts";
 import { transcript } from "../protocol/conversation.ts";
 import type { SessionKind } from "../protocol/home.ts";
 import { firstLine } from "../protocol/list.ts";
-import { LiveFrame } from "../protocol/session.ts";
+import { LiveFrame, PrAnswer, PrList } from "../protocol/session.ts";
 import { Event, Ui } from "./state.ts";
 import { ROOT } from "./root.ts";
 
@@ -390,6 +390,84 @@ describe("a paired session going to sleep", () => {
 });
 
 describe("a pull request the agent opened", () => {
+  it("retains legacy and new links across eviction without moving duplicate links", async () => {
+    const session = "pr-history";
+    const route = `${ORIGIN}/api/sessions/${session}/pr`;
+    const listOf = Schema.decodeUnknownSync(Schema.fromJsonString(PrList));
+    const answerOf = Schema.decodeUnknownSync(Schema.fromJsonString(PrAnswer));
+    const read = async () => listOf(await (await SELF.fetch(`${route}?all=1`)).text());
+
+    const post = (key: string, action: Schema.Json) =>
+      SELF.fetch(route, {
+        method: "POST",
+        headers: { "Idempotency-Key": key },
+        body: JSON.stringify(action),
+      });
+
+    const link = async (key: string, number: number) => {
+      const response = await post(key, { action: "link", number });
+
+      await response.text();
+
+      return response.status;
+    };
+
+    await seed(session, { pr: true, kind: "captain" });
+    expect(await read()).toMatchObject({
+      latest: 1,
+      entries: [{ number: 1, pr: { state: "open" } }],
+    });
+    await hub(session, { node: { merged: true, state: "MERGED" } });
+    await hub(session, { open: { branch: branchOf(session), head: "2".repeat(40) } });
+    expect(await link("second", 2)).toBe(200);
+    expect(await link("duplicate", 1)).toBe(200);
+    expect(await link("seeded-pr", 1)).toBe(200);
+    await hub(session, {
+      open: { branch: "raiden/other", head: "3".repeat(40) },
+      node: { headRepository: { nameWithOwner: "other/fork" } },
+    });
+    expect(await link("foreign", 3)).toBe(403);
+    expect(await row(session)).toStrictEqual({ ui: Ui.cases.pr_open.make({ number: 2 }) });
+
+    await evictDurableObject(env.Session.getByName(session));
+    expect(await read()).toMatchObject({
+      latest: 2,
+      entries: [
+        { number: 2, pr: { state: "open", checksRollup: "success" } },
+        { number: 1, pr: { state: "merged" } },
+      ],
+    });
+    expect(answerOf(await (await SELF.fetch(route)).text()).pr?.number).toBe(2);
+  });
+
+  it("keeps the other statuses readable when one link fails its GitHub guard, without retargeting attachments", async () => {
+    const session = "pr-unavailable";
+    const route = `${ORIGIN}/api/sessions/${session}/pr`;
+
+    const post = (key: string, action: Schema.Json) =>
+      SELF.fetch(route, {
+        method: "POST",
+        headers: { "Idempotency-Key": key },
+        body: JSON.stringify(action),
+      });
+
+    await seed(session, { pr: true });
+    await hub(session, { open: { branch: branchOf(session), head: "2".repeat(40) } });
+    expect((await post("second", { action: "link", number: 2 })).status).toBe(200);
+    await hub(session, { node: { headRepository: { nameWithOwner: "other/fork" } } });
+
+    const response = await SELF.fetch(`${route}?all=1`);
+    expect(response.status).toBe(200);
+    expect(
+      Schema.decodeUnknownSync(Schema.fromJsonString(PrList))(await response.text()),
+    ).toMatchObject({
+      latest: 2,
+      entries: [{ number: 2, detail: expect.any(String) }, { number: 1 }],
+    });
+    expect((await post("attach", { action: "attach", files: ["0".repeat(32)] })).status).toBe(403);
+    expect((await SELF.fetch(route)).status).toBe(403);
+  });
+
   it("is linked by number, and the row shows it", async () => {
     await seed("linked");
     await hub("linked", { open: { branch: branchOf("linked"), head: "0".repeat(40) } });

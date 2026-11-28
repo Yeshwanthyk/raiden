@@ -791,12 +791,12 @@ describe("session scenarios", () => {
     ]);
 
     expect(uis[1]).toStrictEqual(Ui.cases.pr_open.make({ number: 34 }));
-    expect(Phase.guards.ready(state.phase) && state.phase.pr?.number).toBe(34);
+    expect(Phase.guards.ready(state.phase) && state.phase.prs.at(-1)?.number).toBe(34);
     expect(decide(initial, idle, link("l4"))).toStrictEqual(decide(initial, idle, pull("l4")));
   });
 
   it("shows a merged PR as merged, then the next PR the agent links", () => {
-    const { uis } = play(ready, [
+    const { state, uis } = play(ready, [
       on(linked("l1"), answered),
       on(mergedPr("m1"), answered),
       see(changed),
@@ -808,6 +808,10 @@ describe("session scenarios", () => {
       Ui.cases.pr_open.make({ number: 34, merged: true }),
       Ui.cases.pr_open.make({ number: 34, merged: true }),
       Ui.cases.pr_open.make({ number: 35 }),
+    ]);
+    expect(Phase.guards.ready(state.phase) && state.phase.prs).toStrictEqual([
+      { ...linkedPr(34), merged: true },
+      linkedPr(35),
     ]);
   });
 
