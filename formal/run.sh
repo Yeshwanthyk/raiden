@@ -7,6 +7,7 @@ mkdir -p "$out"
 cd "$here"
 python3 tla_chart.py run Sync.tla --config SyncBefore.cfg --fix Sync.cfg --chart tool --viz chart.viz -o "$out/chart.checked.viz"
 python3 tla_chart.py run Recovery.tla --config RecoveryBefore.cfg --fix Recovery.cfg --chart wake --viz recovery.viz -o "$out/recovery.checked.viz"
+python3 tla_chart.py run Memory.tla --config MemoryEdit.cfg --fix Memory.cfg --chart phase --viz memory.viz -o "$out/memory.checked.viz"
 for before in SyncChain SyncAbort RecoveryWhole RecoveryEarly; do
   code=0
   python3 tla_chart.py run "${before%?????}.tla" --config "$before.cfg" > "$out/$before.txt" || code=$?
@@ -17,10 +18,24 @@ for before in SyncChain SyncAbort RecoveryWhole RecoveryEarly; do
   fi
   sed -n '1,2p' "$out/$before.txt"
 done
+for before in MemoryStale MemoryFork MemoryCache; do
+  code=0
+  python3 tla_chart.py run Memory.tla --config "$before.cfg" > "$out/$before.txt" || code=$?
+  if [ "$code" -ne 1 ]; then
+    cat "$out/$before.txt"
+    echo "$before.cfg: expected a broken rule (exit 1), got exit $code"
+    exit 1
+  fi
+  sed -n '1,2p' "$out/$before.txt"
+done
 python3 tla_chart.py types Sync.tla | python3 -c 'import sys; print("\n".join(l if not l.startswith("export type") else "\n" + l for l in sys.stdin.read().splitlines() if not l.startswith(("//", "/**"))))' > "$out/sync.types.ts"
 diff -u "$root/src/session/sync.types.ts" "$out/sync.types.ts"
+python3 tla_chart.py types Memory.tla | python3 -c 'import sys; print("\n".join(l if not l.startswith("export type") else "\n" + l for l in sys.stdin.read().splitlines() if not l.startswith(("//", "/**"))))' > "$out/memory.types.ts"
+diff -u "$root/src/session/memory/memory.types.ts" "$out/memory.types.ts"
 node --experimental-strip-types --no-warnings conform.ts > "$out/sync.jsonl"
 python3 tla_chart.py conform "$out/sync.jsonl" Sync.tla
+node --experimental-strip-types --no-warnings memory-conform.ts > "$out/memory.jsonl"
+python3 tla_chart.py conform "$out/memory.jsonl" Memory.tla
 mutant() {
   local name="$1" from="$2" to="$3" count="$4"
   local dir="$out/mutant-$name"

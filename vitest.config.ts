@@ -16,6 +16,8 @@ const unitSources = [
   "src/browse/steps.test.ts",
   "src/protocol/*.test.ts",
   "src/session/exec.test.ts",
+  "src/session/memory/checkpoint.test.ts",
+  "src/session/memory/project.test.ts",
   "src/session/models.test.ts",
   "src/session/read.test.ts",
   "src/session/subagents.test.ts",

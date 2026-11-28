@@ -187,3 +187,13 @@ Settled choices. Code that disagrees is wrong; change this file first to change 
   - Cost: a stage without containers (`pnpm dev`, or a deploy whose token lacks Containers: Edit) cannot start a session. It says so in the clone error.
   - Not saved: stash entries, embedded repositories' contents, a merge or rebase in progress. A process left in the background can write after its command's save; the next save has it.
 - The sandbox in contract tests (`tools/sandbox/`) is real git in a temporary directory outside workerd, behind the same `Sandbox` type as the container, with a local git server for GitHub. It stands in for the container only; `GithubProxy` and the intercept are proven in `src/github/proxy.test.ts` and on a deployed stage.
+
+- Per-session memory & compaction (`src/session/memory/`, `formal/Memory.tla`, skill `verify-formal-memory`):
+  - **M1 (Prompt-cache preservation):** `memory_recall` and `memory_zoom` are registered statically from turn 1 and grounding rules live in static `PREAMBLE` (`MEMORY_PREAMBLE`); background indexing (`MEMORY` host job) writes only to `memory_*` SQLite tables and emits zero `pi.system` patches between compactions.
+  - **M2 (Bounded non-blocking compaction):** `CompactionTask.beforeCompact` performs bounded SQLite reads only and never returns `{ decline: true }`; when the index is cold or validation fails it returns `undefined` so `pi-durable` runs native compaction.
+  - **M3 (Conversation independence):** Indexing runs in a fixed-id `Lifecycle` job (`memory`) with bounded batches (`100` entries) and capped retries (`5`), never in `afterRun` child tasks.
+  - **M4 (Visibility parity):** `project.ts` mirrors `deriveContext` visibility—applying `omit`/`replace` edits (invalidating affected checkpoints), excluding `aborted`/`error`/`deferred` assistant turns, thinking, `pi.system`, `pi.compaction`, and `memory_*` tool dumps, and advancing `scope_start_id` on `pi.reset`.
+  - **M5 (Provenance fidelity):** `owner`, `parent`, `child`, `box`, `ship`, `assistant`, and `tool` origins are preserved across indexing, `memory_recall`, `memory_zoom`, and checkpoints.
+  - **M6 (Cut-bound immutability):** Checkpoints in `memory_checkpoints` are keyed by `(scope_start_id, first_kept_id)` so stale background writes cannot corrupt active cuts.
+  - **M7 (Fork locality):** `Session.beginFork` resets `memory_*` tables and re-queues `memory` so parent `EntryId`s never leak into a fork.
+  - **M8 (Validated refs & token budget):** Every `[#id]` in a checkpoint returned by `beforeCompact` is validated inside `[scopeStartId, firstKeptId)` against visible entries and budgeted against `contextWindow - reserveTokens - keepRecentTokens - overhead`.
