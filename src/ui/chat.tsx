@@ -22,6 +22,7 @@ import {
 } from "../protocol/client.ts";
 import type { Line, Transcript } from "../protocol/conversation.ts";
 import { historyTranscript } from "../protocol/conversation.ts";
+import type { HtmlRenderArgs } from "../protocol/html.ts";
 import type { Row } from "../protocol/home.ts";
 import { captainsOf, crewOf, crewSpend, displayName, threadsOf } from "../protocol/list.ts";
 import type { Rows } from "../protocol/list.ts";
@@ -32,6 +33,7 @@ import { CaptainAvatar, CaptainIdentityMenu, TierBadge } from "./captain.tsx";
 import { CaptainChanges, Changes, useChanges, useCrewChanges } from "./changes.tsx";
 import { BoxEvents, CrewBar, CrewMenu, CrewEvent, childReports, reportOf } from "./crew.tsx";
 import { DotGrid, Icon } from "./icon.tsx";
+import { HtmlRender } from "./html-render.tsx";
 import { markOf, SidebarButton, StatusMark, useNow } from "./layout.tsx";
 import { useLive } from "./live.ts";
 import type { HistoryGap } from "./live.ts";
@@ -68,6 +70,7 @@ const NO_CREW: ReadonlyArray<Row> = [];
 
 type Block =
   | { readonly kind: "line"; readonly line: Line; readonly index: number }
+  | { readonly kind: "html"; readonly html: HtmlRenderArgs; readonly index: number }
   | { readonly kind: "work"; readonly lines: ReadonlyArray<Line>; readonly index: number };
 
 const blocksOf = (lines: ReadonlyArray<Line>, split: ReadonlySet<number>) => {
@@ -78,6 +81,8 @@ const blocksOf = (lines: ReadonlyArray<Line>, split: ReadonlySet<number>) => {
 
     if (line.role !== "tool") {
       blocks.push({ kind: "line", line, index });
+    } else if (line.tool?.html !== undefined) {
+      blocks.push({ kind: "html", html: line.tool.html, index });
     } else if (last?.kind === "work" && !split.has(index)) {
       blocks[blocks.length - 1] = { ...last, lines: [...last.lines, line] };
     } else {
@@ -509,7 +514,11 @@ const Thread = ({
                 parent={parent}
                 onOpen={onOpen}
               />
-            ) : (
+            ) : null}
+            {block.kind === "html" ? (
+              <HtmlRender artifact={block.html} arrived={entry > first} />
+            ) : null}
+            {block.kind === "work" ? (
               <div
                 className="worklog"
                 data-arrived={entry > first || undefined}
@@ -517,7 +526,7 @@ const Thread = ({
               >
                 <WorkRows lines={block.lines} />
               </div>
-            )}
+            ) : null}
           </Fragment>
         );
       })}

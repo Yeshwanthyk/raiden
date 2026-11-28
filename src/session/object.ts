@@ -98,6 +98,7 @@ import { createTrackTool } from "./track.ts";
 import type { TrackHost } from "./track.ts";
 import { openDeskCalls } from "./visuals.ts";
 import { createBriefTool, createDeskSection } from "./brief.ts";
+import { createHtmlRenderTool } from "./html.ts";
 import type { BriefHost } from "./brief.ts";
 import { AnswerBody, Tracked } from "../protocol/desk.ts";
 import type { AnswerRefusal, AnsweredBy, BriefArgs, TrackArgs } from "../protocol/desk.ts";
@@ -181,7 +182,7 @@ const FIRST_CHOICE: ModelChoice = {
 };
 
 const PREAMBLE =
-  "You are raiden, a coding assistant. The user's repository is checked out at /workspace. Use the tools to read and change its files and to run commands there, then answer plainly and briefly. Each tool's description says what it can run: npm, node, tests and builds need the container tool, and a dev server needs serve (which polls until ready and supports setup: 'auto'); when neither is offered, say this session cannot run them. This project also supports shared Boxes — persistent Durable Objects with their own SQLite database, Container, and live preview URL visible to all threads and Captains on the Box's home repo and the projects it is shared with: use box_list, box_create, box_call, box_follow, box_sql, box_exec, box_serve, and box_fetch to build or tap into them.";
+  "You are raiden, a coding assistant. The user's repository is checked out at /workspace. Use the tools to read and change its files and to run commands there, then answer plainly and briefly. Each tool's description says what it can run: npm, node, tests and builds need the container tool, and a dev server needs serve (which polls until ready and supports setup: 'auto'); when neither is offered, say this session cannot run them. Use html_render to show charts, diagrams, or interactive UI mockups directly inline in chat. This project also supports shared Boxes — persistent Durable Objects with their own SQLite database, Container, and live preview URL visible to all threads and Captains on the Box's home repo and the projects it is shared with: use box_list, box_create, box_call, box_follow, box_sql, box_exec, box_serve, and box_fetch to build or tap into them.";
 
 const GITHUB =
   "git and gh act as the owner: raiden adds their GitHub token outside the container, so never ask for a token or set one. Commit on the checked-out branch or a new one, push with git push -u origin HEAD, open the pull request with gh pr create, and merge with gh pr merge --merge only when the owner asks. raiden refuses pushes to the default branch. Once a pull request merges, start new work on a fresh branch from the default branch. After you open or adopt a pull request, call link_pr with its number so the owner sees its status. Previously linked PRs stay visible; attach_to_pr posts session screenshots or videos to the most recently added one.";
@@ -771,7 +772,7 @@ export class Session extends DurableObject<Env> {
           this.#parent() === null ? createAskTool(asking) : createReportTool(reporting),
           ...(this.#kind() === "subagent"
             ? []
-            : [createBriefTool(briefing), createTrackTool(tracking)]),
+            : [createBriefTool(briefing), createTrackTool(tracking), createHtmlRenderTool()]),
         ],
       });
 
