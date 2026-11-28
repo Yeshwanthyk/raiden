@@ -1,7 +1,15 @@
 import { Link, useNavigate } from "@tanstack/react-router";
 import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
+import type { PointerEvent } from "react";
 import type { Origin } from "../protocol/client.ts";
-import { answerAsk, deskView, dismissBrief, sendFeedback, submit } from "../protocol/client.ts";
+import {
+  answerAsk,
+  deskView,
+  dismissBrief,
+  fileUrl,
+  sendFeedback,
+  submit,
+} from "../protocol/client.ts";
 import { askKey, asksOf, audit, progressOf, queueOf } from "../protocol/desk.ts";
 import type {
   Ask,
@@ -19,7 +27,9 @@ import type { Rows } from "../protocol/list.ts";
 import { Icon, Spinner } from "./icon.tsx";
 import { ago, markOf, SidebarButton, ViewSwitch, StatusMark, useNow } from "./layout.tsx";
 import { Markdown } from "./markdown.tsx";
+import { still } from "./motion.tsx";
 import { PAGE, useSessions } from "./sessions.tsx";
+import { Lightbox } from "./tiles.tsx";
 import { Visual } from "./visual.tsx";
 import { Ui } from "../session/state.ts";
 
@@ -339,8 +349,20 @@ const DeskBoard = ({
 
   const [reviewedOne, setReviewedOne] = useState(false);
 
-  const { briefs } = view;
+  const [laterBriefs, setLaterBriefs] = useState<ReadonlyArray<string>>([]);
+
+  const deferredBriefs = new Set(laterBriefs);
+
+  const briefs = [
+    ...view.briefs.filter((item) => !deferredBriefs.has(item.id)),
+    ...laterBriefs.flatMap((id) => view.briefs.filter((item) => item.id === id)),
+  ];
+
   const [brief] = briefs;
+
+  const deferBrief = useCallback((id: string) => {
+    setLaterBriefs((ids) => [...ids.filter((each) => each !== id), id]);
+  }, []);
 
   const progress = progressOf(view.tracks, rows);
 
@@ -380,10 +402,22 @@ const DeskBoard = ({
   return (
     <div className="desk-board">
       {(brief !== undefined || loading || reviewedOne || queue.length === 0) && (
-        <section className="desk-section brief-review" aria-label="Briefs">
+        <section
+          className="desk-section brief-review"
+          data-has-asks={queue.length > 0 || undefined}
+          aria-label="Briefs"
+        >
           {brief !== undefined && (
             <div className="desk-section-head">
               <h2>Briefs to review</h2>
+              <span className="desk-keys desktop-only">
+                {briefs.length > 1 ? (
+                  <>
+                    <kbd>←</kbd> later ·{" "}
+                  </>
+                ) : null}
+                <kbd>→</kbd> done
+              </span>
               <span className="desk-hint">{briefs.length} left</span>
             </div>
           )}
@@ -396,29 +430,19 @@ const DeskBoard = ({
               {loading ? "Loading briefs…" : "No briefs to review."}
             </p>
           ) : (
-            <div className="brief-stack" data-depth={Math.min(PEEK, briefs.length - 1)}>
-              {briefs.slice(0, PEEK + 1).map((item, depth) => (
-                <div
-                  className="brief-sheet"
-                  key={item.id}
-                  data-depth={depth}
-                  aria-hidden={depth > 0 || undefined}
-                >
-                  {depth === 0 ? (
-                    <BriefCard
-                      brief={item}
-                      rows={rows}
-                      fresh={item.at > visit}
-                      now={now}
-                      onReviewed={(id) => {
-                        setReviewedOne(true);
-                        onReviewed(id);
-                      }}
-                    />
-                  ) : null}
-                </div>
-              ))}
-            </div>
+            <BriefDeck
+              key={brief.id}
+              briefs={briefs}
+              rows={rows}
+              visit={visit}
+              now={now}
+              onLater={deferBrief}
+              onReviewed={(id) => {
+                setReviewedOne(true);
+                setLaterBriefs((ids) => ids.filter((each) => each !== id));
+                onReviewed(id);
+              }}
+            />
           )}
         </section>
       )}
@@ -898,39 +922,349 @@ const Rate = ({
   );
 };
 
-const BriefCard = ({
-  onReviewed,
-  brief,
+type Swipe = { readonly x: number; readonly y: number; readonly active: boolean };
+
+type Leave = "done" | "later";
+
+const SWIPE_REST: Swipe = { x: 0, y: 0, active: false };
+
+const SWIPE_THRESHOLD = 100;
+
+const SWIPE_FLY_MS = 210;
+
+const INTERACTIVE = "a, button, input, textarea, select, summary, details, iframe, pre, code";
+
+const BriefDeck = ({
+  briefs,
   rows,
-  fresh,
+  visit,
   now,
+  onLater,
+  onReviewed,
 }: {
-  onReviewed: (id: string) => void;
-  brief: Brief;
+  briefs: ReadonlyArray<Brief>;
   rows: Rows;
-  fresh: boolean;
+  visit: number;
   now: number;
+  onLater: (id: string) => void;
+  onReviewed: (id: string) => void;
 }) => {
+  const [top] = briefs;
+
+  const canSkip = briefs.length > 1;
+
+  const [drag, setDrag] = useState<Swipe>(SWIPE_REST);
+
+  const [leaving, setLeaving] = useState<Leave>();
+
   const [saving, setSaving] = useState(false);
+
   const [failed, setFailed] = useState(false);
 
+  const gesture = useRef<{
+    id: number;
+    x0: number;
+    y0: number;
+    t0: number;
+    locked: "none" | "x" | "y";
+  }>(undefined);
+
+  const leaveTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
+
+  useEffect(
+    () => () => {
+      clearTimeout(leaveTimer.current);
+    },
+    [],
+  );
+
   const finish = async () => {
+    if (top === undefined || saving || leaving !== undefined) {
+      return;
+    }
+
     setSaving(true);
     setFailed(false);
+    setDrag(SWIPE_REST);
+    setLeaving("done");
+
+    const delay = still() ? 0 : SWIPE_FLY_MS;
+
+    const settled = new Promise<void>((resolve) => {
+      leaveTimer.current = setTimeout(resolve, delay);
+    });
 
     try {
-      await dismissBrief(origin(), brief.id);
-      onReviewed(brief.id);
+      await Promise.all([dismissBrief(origin(), top.id), settled]);
+      onReviewed(top.id);
     } catch {
+      clearTimeout(leaveTimer.current);
+      setLeaving(undefined);
       setFailed(true);
     } finally {
       setSaving(false);
     }
   };
 
+  const skip = () => {
+    if (top === undefined || !canSkip || saving || leaving !== undefined) {
+      return;
+    }
+
+    setDrag(SWIPE_REST);
+    setLeaving("later");
+
+    if (still()) {
+      onLater(top.id);
+
+      return;
+    }
+
+    leaveTimer.current = setTimeout(() => {
+      onLater(top.id);
+    }, SWIPE_FLY_MS);
+  };
+
+  const onKey = useEffectEvent((event: KeyboardEvent) => {
+    if (event.metaKey || event.ctrlKey || event.altKey || editing()) {
+      return;
+    }
+
+    if (event.key === "ArrowRight") {
+      event.preventDefault();
+      void finish();
+    }
+
+    if (event.key === "ArrowLeft" && canSkip) {
+      event.preventDefault();
+      skip();
+    }
+  });
+
+  useEffect(() => {
+    window.addEventListener("keydown", onKey);
+
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
+  const onPointerDown = (event: PointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0 || saving || leaving !== undefined) {
+      return;
+    }
+
+    if (
+      document
+        .elementsFromPoint(event.clientX, event.clientY)
+        .some((element) => element.matches(INTERACTIVE))
+    ) {
+      return;
+    }
+
+    gesture.current = {
+      id: event.pointerId,
+      x0: event.clientX,
+      y0: event.clientY,
+      t0: performance.now(),
+      locked: "none",
+    };
+  };
+
+  const onPointerMove = (event: PointerEvent<HTMLDivElement>) => {
+    const active = gesture.current;
+
+    if (active === undefined || active.id !== event.pointerId) {
+      return;
+    }
+
+    const dx = event.clientX - active.x0;
+    const dy = event.clientY - active.y0;
+
+    if (active.locked === "none") {
+      if (Math.hypot(dx, dy) < 8) {
+        return;
+      }
+
+      if (Math.abs(dx) > Math.abs(dy) * 1.15) {
+        active.locked = "x";
+        event.currentTarget.setPointerCapture(event.pointerId);
+      } else {
+        active.locked = "y";
+
+        return;
+      }
+    }
+
+    if (active.locked === "x") {
+      const clamped = !canSkip && dx < 0 ? dx * 0.25 : dx;
+
+      setDrag({ x: clamped, y: dy * 0.12, active: true });
+    }
+  };
+
+  const endGesture = (event: PointerEvent<HTMLDivElement>, cancelled: boolean) => {
+    const active = gesture.current;
+
+    if (active === undefined || active.id !== event.pointerId) {
+      return;
+    }
+
+    gesture.current = undefined;
+
+    if (active.locked !== "x") {
+      return;
+    }
+
+    if (cancelled) {
+      setDrag(SWIPE_REST);
+
+      return;
+    }
+
+    const dx = event.clientX - active.x0;
+    const elapsed = Math.max(1, performance.now() - active.t0);
+    const vx = dx / elapsed;
+
+    if (dx >= SWIPE_THRESHOLD || (vx > 0.45 && dx > 42)) {
+      void finish();
+
+      return;
+    }
+
+    if (canSkip && (dx <= -SWIPE_THRESHOLD || (vx < -0.45 && dx < -42))) {
+      skip();
+
+      return;
+    }
+
+    setDrag(SWIPE_REST);
+  };
+
+  const lift = leaving === undefined ? Math.min(1, Math.abs(drag.x) / 140) : 1;
+
+  const doneAlpha = leaving === "done" ? 1 : Math.min(1, Math.max(0, (drag.x - 24) / 76));
+
+  const laterAlpha = !canSkip
+    ? 0
+    : leaving === "later"
+      ? 1
+      : Math.min(1, Math.max(0, (-drag.x - 24) / 76));
+
+  const topTransform =
+    leaving === "done"
+      ? "translate3d(118%, 22px, 0) rotate(12deg)"
+      : leaving === "later"
+        ? "translate3d(-118%, 22px, 0) rotate(-12deg)"
+        : drag.active || drag.x !== 0
+          ? `translate3d(${drag.x}px, ${drag.y}px, 0) rotate(${drag.x * 0.032}deg)`
+          : undefined;
+
+  return (
+    <div className="brief-stack" data-depth={Math.min(PEEK, briefs.length - 1)}>
+      {briefs.slice(0, PEEK + 1).map((item, depth) => {
+        const behindTransform =
+          depth > 0
+            ? `translateY(${(depth - lift) * 10}px) scaleX(${1 - (depth - lift) * 0.025})`
+            : undefined;
+
+        return (
+          <div
+            className="brief-sheet"
+            key={item.id}
+            data-depth={depth}
+            data-dragging={depth === 0 && drag.active ? "true" : undefined}
+            data-leaving={depth === 0 ? leaving : undefined}
+            data-swipe={
+              depth === 0 && doneAlpha > 0.25
+                ? "done"
+                : depth === 0 && laterAlpha > 0.25
+                  ? "later"
+                  : undefined
+            }
+            aria-hidden={depth > 0 || undefined}
+            style={
+              depth === 0
+                ? topTransform === undefined
+                  ? undefined
+                  : { transform: topTransform }
+                : behindTransform === undefined
+                  ? undefined
+                  : { transform: behindTransform }
+            }
+            onPointerDown={depth === 0 ? onPointerDown : undefined}
+            onPointerMove={depth === 0 ? onPointerMove : undefined}
+            onPointerUp={depth === 0 ? (event) => endGesture(event, false) : undefined}
+            onPointerCancel={depth === 0 ? (event) => endGesture(event, true) : undefined}
+          >
+            {depth === 0 ? (
+              <>
+                {doneAlpha > 0 ? (
+                  <span
+                    className="brief-stamp"
+                    data-kind="done"
+                    aria-hidden="true"
+                    style={{ opacity: doneAlpha }}
+                  >
+                    <Icon name="check" size={14} /> Done
+                  </span>
+                ) : null}
+                {laterAlpha > 0 ? (
+                  <span
+                    className="brief-stamp"
+                    data-kind="later"
+                    aria-hidden="true"
+                    style={{ opacity: laterAlpha }}
+                  >
+                    Later
+                  </span>
+                ) : null}
+                <BriefCard
+                  brief={item}
+                  rows={rows}
+                  fresh={item.at > visit}
+                  now={now}
+                  canSkip={canSkip}
+                  saving={saving}
+                  failed={failed}
+                  onLater={skip}
+                  onDone={() => void finish()}
+                />
+              </>
+            ) : null}
+          </div>
+        );
+      })}
+    </div>
+  );
+};
+
+const BriefCard = ({
+  brief,
+  rows,
+  fresh,
+  now,
+  canSkip,
+  saving,
+  failed,
+  onLater,
+  onDone,
+}: {
+  brief: Brief;
+  rows: Rows;
+  fresh: boolean;
+  now: number;
+  canSkip: boolean;
+  saving: boolean;
+  failed: boolean;
+  onLater: () => void;
+  onDone: () => void;
+}) => {
+  const [opened, setOpened] = useState<string>();
+
+  const endpoint = { ...origin(), session: brief.session };
+
   return (
     <article className="desk-brief" data-tone={brief.tone} data-fresh={fresh || undefined}>
-      <div className="desk-brief-main">
+      <div className="desk-brief-main" data-scroll>
         <div className="desk-brief-head">
           <span className="desk-brief-tone">
             {fresh ? <span className="sr-only">New: </span> : null}
@@ -952,9 +1286,26 @@ const BriefCard = ({
         <div className="desk-brief-body">
           <Markdown text={brief.body} />
         </div>
-        {brief.visual === null ? null : (
-          <Visual session={brief.session} rev={brief.visual} compact />
+        {brief.files.length === 0 ? null : (
+          <div className="brief-files">
+            {brief.files.map((file, index) => {
+              const src = fileUrl(endpoint, file);
+
+              return (
+                <button
+                  key={file}
+                  type="button"
+                  className="brief-file pressable"
+                  aria-label={`Open attachment ${index + 1}`}
+                  onClick={() => setOpened(src)}
+                >
+                  <img src={src} alt="" loading="lazy" />
+                </button>
+              );
+            })}
+          </div>
         )}
+        {brief.visual === null ? null : <Visual session={brief.session} rev={brief.visual} />}
       </div>
       <div className="brief-footer">
         <details className="brief-feedback">
@@ -966,21 +1317,38 @@ const BriefCard = ({
             what="brief"
           />
         </details>
-        <button
-          type="button"
-          className="button pressable"
-          data-primary="true"
-          disabled={saving}
-          onClick={() => void finish()}
-        >
-          <Icon name="check" size={14} /> Done
-        </button>
+        <div className="brief-footer-actions">
+          {canSkip ? (
+            <button type="button" className="button pressable" disabled={saving} onClick={onLater}>
+              <Icon name="chevronLeft" size={13} />
+              Later
+            </button>
+          ) : null}
+          <Link
+            to="/s/$sessionId"
+            params={{ sessionId: brief.session }}
+            className="button pressable"
+          >
+            Open
+            <Icon name="arrowRight" size={13} />
+          </Link>
+          <button
+            type="button"
+            className="button pressable"
+            data-primary="true"
+            disabled={saving}
+            onClick={onDone}
+          >
+            <Icon name="check" size={14} /> Done
+          </button>
+        </div>
         {failed ? (
           <span className="desk-rate-error" role="alert">
             Couldn’t save. Try Done again.
           </span>
         ) : null}
       </div>
+      {opened === undefined ? null : <Lightbox src={opened} onClose={() => setOpened(undefined)} />}
     </article>
   );
 };

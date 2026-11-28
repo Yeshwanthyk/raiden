@@ -108,9 +108,55 @@ const Fence = ({ lang, source }: { lang: string; source: string }) => {
   );
 };
 
+const GITHUB_LINK =
+  /^https?:\/\/github\.com\/[^/]+\/[^/]+\/(pull|issues|commit)\/([^/?#]+)(?:#([^?]+))?/u;
+
+export const bareLinkLabel = (href: string) => {
+  const match = GITHUB_LINK.exec(href);
+
+  if (match === null) {
+    return undefined;
+  }
+
+  const [, kind, id = "", hash = ""] = match;
+
+  if (kind === "commit") {
+    return id.slice(0, 7);
+  }
+
+  const base = kind === "pull" ? `PR #${id}` : `Issue #${id}`;
+
+  if (hash.startsWith("issuecomment-")) {
+    return `${base} (comment)`;
+  }
+
+  if (hash.startsWith("discussion_r") || hash.startsWith("pullrequestreview-")) {
+    return `${base} (review)`;
+  }
+
+  return base;
+};
+
 const components = (settled: boolean) =>
   ({
-    a: ({ node: _node, ...props }) => <a {...props} target="_blank" rel="noreferrer" />,
+    a: ({ node, children, href, title, ...props }) => {
+      const short =
+        href !== undefined && node !== undefined && textOf(node.children) === href
+          ? bareLinkLabel(href)
+          : undefined;
+
+      return (
+        <a
+          {...props}
+          href={href}
+          title={title ?? (short === undefined ? undefined : href)}
+          target="_blank"
+          rel="noreferrer"
+        >
+          {short ?? children}
+        </a>
+      );
+    },
     pre: ({ node, ...props }) => {
       const block = settled ? blockIn(node) : undefined;
 

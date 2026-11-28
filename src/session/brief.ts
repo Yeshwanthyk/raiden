@@ -50,18 +50,20 @@ export const createBriefTool = (host: BriefHost) => {
         title: {
           type: "string",
           maxLength: BRIEF_TITLE_CHARS,
-          description: "Name the concrete result or risk in one line.",
+          description:
+            "Plain one-line headline naming the concrete outcome or risk (e.g. 'PR #49 ready to merge'). No hedging or filler.",
         },
         body: {
           type: "string",
           maxLength: BRIEF_CHARS,
           description:
-            "Use everyday words. Say who or what is affected. Give one detail that supports the title, such as a test result or a number you measured. Keep qualifications that matter. Cut repeated context, praise and generic conclusions.",
+            "Write for a busy owner skimming on their phone: clear, direct, zero filler. Lead with one short sentence stating the bottom line or what needs their eyes, then 2–4 crisp bullet points for what changed, what you verified, and any real gap. Format URLs as short markdown links like [PR #49](url), never raw URLs. Use active voice and plain product terms; cut internal thread/fixture numbers, tool-fallback narration, and throat-clearing unless the owner must act on them.",
         },
         tone: {
           type: "string",
           enum: ["progress", "review", "done", "risk"],
-          description: "progress by default; review when something waits for the owner's eyes.",
+          description:
+            "progress by default; review when something waits for the owner's eyes; done when finished or shipped; risk when blocked or broken.",
         },
         files: {
           type: "array",
