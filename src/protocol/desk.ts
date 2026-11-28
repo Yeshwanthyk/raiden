@@ -5,11 +5,18 @@ import type { Row } from "./home.ts";
 import { SessionId } from "./home.ts";
 import type { Rows } from "./list.ts";
 import { FileId, SubmitBody } from "./session.ts";
+import { HtmlSource } from "./html.ts";
 import { VisualRev, VisualSource } from "./visual.ts";
 
 export const BRIEF_TITLE_CHARS = 80;
 
 export const BRIEF_CHARS = 4000;
+
+export const BRIEF_ACTION_CHARS = 80;
+
+export const BRIEF_ACTION_DETAIL_CHARS = 120;
+
+export const MOST_BRIEF_ACTIONS = 4;
 
 export const NOTE_CHARS = 500;
 
@@ -22,18 +29,37 @@ export const BriefTone = Schema.Literals(["progress", "review", "done", "risk"])
 
 export type BriefTone = typeof BriefTone.Type;
 
+export const BriefAction = Schema.Struct({
+  label: said(BRIEF_ACTION_CHARS),
+  detail: Schema.optionalKey(said(BRIEF_ACTION_DETAIL_CHARS)),
+  reply: Schema.optionalKey(said(NOTE_CHARS)),
+});
+
+export type BriefAction = typeof BriefAction.Type;
+
 const Briefed = {
   title: said(BRIEF_TITLE_CHARS),
   body: said(BRIEF_CHARS),
   tone: Schema.optionalKey(BriefTone),
   files: Schema.optionalKey(Schema.Array(FileId).check(Schema.isMaxLength(MAX_FILES))),
+  actions: Schema.optionalKey(
+    Schema.Array(BriefAction).check(Schema.isMaxLength(MOST_BRIEF_ACTIONS)),
+  ),
 };
 
-export const BriefArgs = Schema.Struct({ ...Briefed, visual: Schema.optionalKey(VisualSource) });
+export const BriefArgs = Schema.Struct({
+  ...Briefed,
+  visual: Schema.optionalKey(VisualSource),
+  html: Schema.optionalKey(HtmlSource),
+});
 
 export type BriefArgs = typeof BriefArgs.Type;
 
-export const Posted = Schema.Struct({ ...Briefed, visual: Schema.optionalKey(VisualRev) });
+export const Posted = Schema.Struct({
+  ...Briefed,
+  visual: Schema.optionalKey(VisualRev),
+  html: Schema.optionalKey(VisualRev),
+});
 
 export type Posted = typeof Posted.Type;
 
@@ -110,7 +136,9 @@ export const Brief = Schema.Struct({
   body: Schema.String,
   tone: BriefTone,
   files: Schema.Array(Schema.String),
+  actions: Schema.Array(BriefAction),
   visual: Schema.NullOr(Schema.Number),
+  html: Schema.NullOr(Schema.Number),
   at: Schema.Number,
   dismissed: Schema.Boolean,
 });
@@ -201,6 +229,7 @@ export type Ask = {
   readonly why: string | undefined;
   readonly options: ReadonlyArray<{ readonly label: string; readonly detail?: string }>;
   readonly visual: number | undefined;
+  readonly html: number | undefined;
   readonly chain: ReadonlyArray<Row>;
 };
 
@@ -238,9 +267,9 @@ export const asksOf = (rows: Rows) =>
         return [];
       }
 
-      const { question, why, call, options = [], visual } = row.ui;
+      const { question, why, call, options = [], visual, html } = row.ui;
 
-      return [{ row, call, question, why, options, visual, chain } satisfies Ask];
+      return [{ row, call, question, why, options, visual, html, chain } satisfies Ask];
     })
     .toSorted((a, b) => a.row.updated - b.row.updated);
 

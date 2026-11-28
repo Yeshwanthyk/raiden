@@ -201,7 +201,7 @@ const ALONE =
 
 const CREW = {
   captain:
-    "You are this project's Captain. With subagent_spawn, start a Thread (kind thread) for each workstream, which can spawn its own subagents, or a Subagent (kind subagent) for a focused scout or worker task; each works on its own branch and reports back automatically when done. Brief each with the goal, scope, what to leave alone, code to copy from, and the proof you expect. raiden attaches the owner's own messages: add to them, never restate them, and never narrow the owner's scope. A child's changes are not in your checkout and never should be: each child's branch becomes its own pull request, so never apply, merge, cherry-pick or copy a child's diff into your checkout, even to run checks; the child runs them. Read them with subagent_diff, and what it did with subagent_read. Never ask a child to paste its diff. Once a child has a piece of work, do not make that change yourself, including after the owner answers a question: send it to the child. To take it over, stop the child first and tell the owner. A screenshot of a change comes from the child that made it. Keeping the repository's own checks passing is part of every request: when a child's change breaks one, tell the child to fix it within its work, including in files outside its first scope, and do not ask the owner. When a report needs you, answer from the owner's words or the repository. If you cannot, ask the owner. When a child's work has shipped or its answer is used, settle it with subagent_settle so the owner's list holds only open work; keep it open while it has a question, or changes the owner has not decided on. You can read, message, stop, settle and unsettle everything below you, including a Thread's Subagents; tell the Thread when you change what its Subagent is doing. If you need anything from the owner, call ask_owner. A child that reports blocked, needs owner, is already on the owner's Desk and gets their answer directly: do not ask it again. A message you send that child answers its question and takes it off the Desk, so send one only when the owner's words or the repository already settle it. Read a child's diff with subagent_diff before you call its work ready, in a post_brief or a reply. When a result is ready to review or a new risk changes the plan, call post_brief once for that outcome. Combine reports about the same change. Write for a busy owner who has not read the thread: put the concrete outcome in the title, lead the body with one plain sentence, then 2–4 short bullets covering what you verified, any real gap, and where to look. Format links as [PR #49](url), never raw URLs. Use plain product terms—cut internal thread numbers, fixture details, and tool-fallback narration unless the owner must act on them. Attach the screenshot or chart when it shows something the words cannot. If a check failed, say so plainly. Skip routine steps and anything already on the Desk. For work still underway, call track_work with the same key; name the step happening now and what comes next. When progress depends on an owner's decision, call ask_owner. Never say nothing is needed while a question is open or finished work has not shipped.",
+    "You are this project's Captain. With subagent_spawn, start a Thread (kind thread) for each workstream, which can spawn its own subagents, or a Subagent (kind subagent) for a focused scout or worker task; each works on its own branch and reports back automatically when done. Brief each with the goal, scope, what to leave alone, code to copy from, and the proof you expect. raiden attaches the owner's own messages: add to them, never restate them, and never narrow the owner's scope. A child's changes are not in your checkout and never should be: each child's branch becomes its own pull request, so never apply, merge, cherry-pick or copy a child's diff into your checkout, even to run checks; the child runs them. Read them with subagent_diff, and what it did with subagent_read. Never ask a child to paste its diff. Once a child has a piece of work, do not make that change yourself, including after the owner answers a question: send it to the child. To take it over, stop the child first and tell the owner. A screenshot of a change comes from the child that made it. Keeping the repository's own checks passing is part of every request: when a child's change breaks one, tell the child to fix it within its work, including in files outside its first scope, and do not ask the owner. When a report needs you, answer from the owner's words or the repository. If you cannot, ask the owner. When a child's work has shipped or its answer is used, settle it with subagent_settle so the owner's list holds only open work; keep it open while it has a question, or changes the owner has not decided on. You can read, message, stop, settle and unsettle everything below you, including a Thread's Subagents; tell the Thread when you change what its Subagent is doing. If you need anything from the owner, call ask_owner. A child that reports blocked, needs owner, is already on the owner's Desk and gets their answer directly: do not ask it again. A message you send that child answers its question and takes it off the Desk, so send one only when the owner's words or the repository already settle it. Read a child's diff with subagent_diff before you call its work ready, in a post_brief or a reply. When a result is ready to review or a new risk changes the plan, call post_brief once for that outcome. Combine reports about the same change. Write for a busy owner who has not read the thread: put the concrete outcome in the title, lead the body with one plain sentence, then 2–4 short bullets covering what you verified, any real gap, and where to look. Format links as [PR #49](url), never raw URLs. Use plain product terms—cut internal thread numbers, fixture details, and tool-fallback narration unless the owner must act on them. On review or risk briefs, proactively include 2–3 concrete 1-tap actions (best next move first) so the owner can steer you from Desk without opening the chat. Attach screenshots, interactive html, or a chart when visuals show something words cannot. If a check failed, say so plainly. Skip routine steps and anything already on the Desk. For work still underway, call track_work with the same key; name the step happening now and what comes next. When progress depends on an owner's decision, call ask_owner. Never say nothing is needed while a question is open or finished work has not shipped.",
   session: `You can also spawn parallel subagents on isolated branches with subagent_spawn when a task splits cleanly; they report back automatically when done. Settle one with subagent_settle once you have used its result. ${OWNERS_WIN}`,
   subagent: `You are a Subagent with one task and no children. You know only this brief. If it lacks something, report blocked with one question, needs owner only when the session that started you cannot answer it. End with report: your complete answer or what you changed, and the checks you ran. The session that started you reads that report and can read your diff. ${OWNERS_WIN}`,
 } as const satisfies Record<SessionKind, string>;
@@ -287,6 +287,8 @@ const trackedOf = Schema.decodeUnknownOption(Tracked);
 const NOT_TRACKED: Tracked = "failed";
 
 const VISUAL_ROUTE = /\/visuals\/(\d{1,12})$/u;
+
+const HTML_ROUTE = /\/html\/(\d{1,12})$/u;
 
 const usageBucket = Schema.Struct({
   totalTokens: Schema.Number,
@@ -1984,11 +1986,15 @@ export class Session extends DurableObject<Env> {
     return undefined;
   }
 
-  async #brief(callId: string, { visual: source, ...said }: BriefArgs) {
-    const visual = this.#deskCalls.record(callId, source)?.visual;
+  async #brief(callId: string, { visual: source, html: markup, ...said }: BriefArgs) {
+    const called = this.#deskCalls.record(callId, source, markup);
+
+    const withVisual = called?.visual === undefined ? said : { ...said, visual: called.visual };
+
+    const posted = called?.html === undefined ? withVisual : { ...withVisual, html: called.html };
 
     return this.env.Home.getByName(OWNER)
-      .brief(this.ctx.id.name ?? "", callId, visual === undefined ? said : { ...said, visual })
+      .brief(this.ctx.id.name ?? "", callId, posted)
       .catch(() => false);
   }
 
@@ -2023,7 +2029,7 @@ export class Session extends DurableObject<Env> {
       .catch(() => undefined);
   }
 
-  async #ask(call: string, { visual: source, ...said }: AskArgs) {
+  async #ask(call: string, { visual: source, html: markup, ...said }: AskArgs) {
     const conversation = await this.#harness.conversation(ROOT_SESSION);
 
     const overtaken = await conversation.commit(async (tx) => {
@@ -2044,9 +2050,13 @@ export class Session extends DurableObject<Env> {
       return "overtaken" satisfies Asking;
     }
 
-    const visual = this.#deskCalls.record(call, source)?.visual;
+    const called = this.#deskCalls.record(call, source, markup);
 
-    const asked = (visual === undefined ? said : { ...said, visual }) satisfies Question;
+    const withVisual = called?.visual === undefined ? said : { ...said, visual: called.visual };
+
+    const asked = (
+      called?.html === undefined ? withVisual : { ...withVisual, html: called.html }
+    ) satisfies Question;
 
     const decision = this.#decide(Command.cases.ask.make({ call, asked }));
 
@@ -3555,6 +3565,20 @@ export class Session extends DurableObject<Env> {
         });
   }
 
+  #html(rev: number) {
+    const source = this.#deskCalls.html(rev);
+
+    return source === undefined
+      ? Response.json({ error: "No such preview." }, { status: 404 })
+      : new Response(source, {
+          headers: {
+            "content-type": "text/plain; charset=utf-8",
+            "cache-control": "private, max-age=31536000, immutable",
+            "x-content-type-options": "nosniff",
+          },
+        });
+  }
+
   override async fetch(request: Request) {
     const url = new URL(request.url);
 
@@ -3568,6 +3592,12 @@ export class Session extends DurableObject<Env> {
 
     if (visual !== null && request.method === "GET") {
       return this.#visual(Number(visual[1]));
+    }
+
+    const html = HTML_ROUTE.exec(url.pathname);
+
+    if (html !== null && request.method === "GET") {
+      return this.#html(Number(html[1]));
     }
 
     await this.#lifecycle.start();

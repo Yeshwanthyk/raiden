@@ -22,6 +22,7 @@ const briefOf = Schema.decodeUnknownOption(
   Schema.Struct({
     ...Brief.fields,
     files: Schema.fromJsonString(Schema.Array(Schema.String)),
+    actions: Schema.NullOr(Schema.fromJsonString(Brief.fields.actions)),
     dismissed: Schema.Union([Schema.Boolean, Schema.Number]),
   }),
 );
@@ -77,6 +78,14 @@ export const openDesk = (sql: SqlStorage) => {
 
   if (!briefCols.has("visual")) {
     sql.exec("ALTER TABLE desk_briefs ADD COLUMN visual INTEGER");
+  }
+
+  if (!briefCols.has("actions")) {
+    sql.exec("ALTER TABLE desk_briefs ADD COLUMN actions TEXT");
+  }
+
+  if (!briefCols.has("html")) {
+    sql.exec("ALTER TABLE desk_briefs ADD COLUMN html INTEGER");
   }
 
   const tracked = (session: string, key: string) =>
@@ -175,14 +184,16 @@ export const openDesk = (sql: SqlStorage) => {
       const id = briefId(session, call);
 
       const written = sql.exec(
-        "INSERT OR IGNORE INTO desk_briefs (id, session, title, body, tone, files, visual, at, dismissed) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0)",
+        "INSERT OR IGNORE INTO desk_briefs (id, session, title, body, tone, files, actions, visual, html, at, dismissed) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)",
         id,
         session,
         posted.title,
         posted.body,
         posted.tone ?? "progress",
         JSON.stringify(posted.files ?? []),
+        JSON.stringify(posted.actions ?? []),
         posted.visual ?? null,
+        posted.html ?? null,
         at,
       ).rowsWritten;
 
@@ -283,6 +294,7 @@ export const openDesk = (sql: SqlStorage) => {
               (brief) =>
                 ({
                   ...brief,
+                  actions: brief.actions ?? [],
                   dismissed: brief.dismissed === true || brief.dismissed === 1,
                 }) satisfies Brief,
             ),

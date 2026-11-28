@@ -35,6 +35,7 @@ import {
 import type { BoxFetchBody, BoxServeBody, UpdateBoxBody } from "./box.ts";
 import type { SkillSource } from "./skills.ts";
 import { AnswerMoved, DESK_DISMISS_PATH, DESK_FEEDBACK_PATH, DESK_PATH, DeskView } from "./desk.ts";
+import { HtmlSource, htmlPath } from "./html.ts";
 import { VisualSource, visualPath } from "./visual.ts";
 import type { FeedbackBody } from "./desk.ts";
 import {
@@ -779,6 +780,8 @@ export const sendFeedback = async (origin: Origin, feedback: FeedbackBody) =>
 
 const visualOf = Schema.decodeUnknownOption(VisualSource);
 
+const htmlOf = Schema.decodeUnknownOption(HtmlSource);
+
 export const visualSource = async (origin: Origin, session: string, rev: number) =>
   answered(
     await fetch(new URL(visualPath(session, rev), origin.base), {
@@ -787,6 +790,16 @@ export const visualSource = async (origin: Origin, session: string, rev: number)
     }),
     visualOf,
     "Chart",
+  );
+
+export const htmlSource = async (origin: Origin, session: string, rev: number) =>
+  answered(
+    await fetch(new URL(htmlPath(session, rev), origin.base), {
+      headers: { ...origin.headers, accept: "text/plain" },
+      credentials: "same-origin",
+    }),
+    htmlOf,
+    "Preview",
   );
 
 export const dismissBrief = async (origin: Origin, id: string) =>

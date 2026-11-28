@@ -8956,6 +8956,19 @@ button.diff-line:active:not(:disabled) {
     box-shadow var(--fast) var(--ease-out),
     background var(--standard);
 }
+.brief-sheet > .desk-card,
+.brief-sheet > .brief-peek > .desk-card {
+  border: 0;
+  box-shadow: none;
+  background: transparent;
+  min-block-size: var(--brief-min);
+  padding: 24px 28px 20px;
+}
+
+.brief-reply {
+  padding-top: 6px;
+}
+
 .brief-sheet[data-depth="0"] {
   z-index: 2;
   touch-action: pan-y;

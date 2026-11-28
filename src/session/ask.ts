@@ -1,11 +1,13 @@
 import type { ToolRegistration } from "@earendil-works/pi-durable";
 import { Option, Schema } from "effect";
+import { HTML_CHARS, HtmlSource } from "../protocol/html.ts";
 import { VISUAL_CHARS, VISUAL_GUIDE, VisualSource } from "../protocol/visual.ts";
 import { Asked, LABEL_CHARS, MOST_OPTIONS, QUESTION_CHARS } from "./state.ts";
 
 export const AskArgs = Schema.Struct({
   ...Asked.fields,
   visual: Schema.optionalKey(VisualSource),
+  html: Schema.optionalKey(HtmlSource),
 });
 
 export type AskArgs = typeof AskArgs.Type;
@@ -98,6 +100,12 @@ export const createAskTool = (host: AskHost) => {
           },
         },
         visual: { type: "string", maxLength: VISUAL_CHARS, description: VISUAL_GUIDE },
+        html: {
+          type: "string",
+          maxLength: HTML_CHARS,
+          description:
+            "Optional self-contained interactive HTML/CSS/SVG snippet rendered inline on the Desk card (uses :root theme CSS variables, transparent outer background, no vh/height:100%).",
+        },
       },
       required: ["question"],
       additionalProperties: false,

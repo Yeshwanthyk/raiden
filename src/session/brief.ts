@@ -1,7 +1,16 @@
 import type { PromptSection, ToolRegistration } from "@earendil-works/pi-durable";
 import { Option, Schema } from "effect";
 import { MAX_FILES } from "../files/media.ts";
-import { BRIEF_CHARS, BRIEF_TITLE_CHARS, BriefArgs } from "../protocol/desk.ts";
+import {
+  BRIEF_ACTION_CHARS,
+  BRIEF_ACTION_DETAIL_CHARS,
+  BRIEF_CHARS,
+  BRIEF_TITLE_CHARS,
+  BriefArgs,
+  MOST_BRIEF_ACTIONS,
+  NOTE_CHARS,
+} from "../protocol/desk.ts";
+import { HTML_CHARS } from "../protocol/html.ts";
 import { VISUAL_CHARS, VISUAL_GUIDE } from "../protocol/visual.ts";
 
 const briefOf = Schema.decodeUnknownOption(BriefArgs);
@@ -70,6 +79,33 @@ export const createBriefTool = (host: BriefHost) => {
           maxItems: MAX_FILES,
           items: { type: "string" },
           description: "Ids of files in this chat that show it, such as screenshots.",
+        },
+        actions: {
+          type: "array",
+          maxItems: MOST_BRIEF_ACTIONS,
+          description:
+            "Optional 1-tap next-step buttons for the owner (up to 4, best first). Tapping one sends reply (or label) back to this chat without blocking your turn. Offer actions on review or risk briefs whenever obvious next moves exist (e.g. 'Merge PR #49', 'Verify on eval').",
+          items: {
+            type: "object",
+            properties: {
+              label: { type: "string", maxLength: BRIEF_ACTION_CHARS },
+              detail: { type: "string", maxLength: BRIEF_ACTION_DETAIL_CHARS },
+              reply: {
+                type: "string",
+                maxLength: NOTE_CHARS,
+                description:
+                  "Exact instruction sent back to this chat when tapped; defaults to label.",
+              },
+            },
+            required: ["label"],
+            additionalProperties: false,
+          },
+        },
+        html: {
+          type: "string",
+          maxLength: HTML_CHARS,
+          description:
+            "Optional self-contained interactive HTML/CSS/SVG snippet rendered inline on the Desk card (uses :root theme CSS variables, transparent outer background, no vh/height:100%). Use for interactive mockups or rich comparisons.",
         },
         visual: {
           type: "string",

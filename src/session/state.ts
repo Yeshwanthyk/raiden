@@ -119,6 +119,7 @@ export const Asked = Schema.Struct({
 export const Question = Schema.Struct({
   ...Asked.fields,
   visual: Schema.optionalKey(VisualRev),
+  html: Schema.optionalKey(VisualRev),
 });
 
 export type Question = typeof Question.Type;
@@ -269,6 +270,7 @@ export const Ui = Schema.TaggedUnion({
     why: Question.fields.why,
     options: Question.fields.options,
     visual: Question.fields.visual,
+    html: Question.fields.html,
     call: Schema.optionalKey(Key),
   },
   shipping: {},
