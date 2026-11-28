@@ -17,8 +17,8 @@ const DIFF = [
   " const c = 1;",
 ].join("\n");
 
-const html = (text: string, streaming = false) =>
-  renderToStaticMarkup(<Markdown text={text} streaming={streaming} />);
+const html = (text: string, streaming = false, assistant = false) =>
+  renderToStaticMarkup(<Markdown text={text} streaming={streaming} assistant={assistant} />);
 
 describe("Markdown", () => {
   it("renders GitHub Markdown", () => {
@@ -60,17 +60,29 @@ describe("Markdown", () => {
   it("draws a viz fence only after streaming finishes", () => {
     const fence = "```viz\n== graph Path\na: Start\n```";
 
-    expect(html(fence)).toContain("Loading chart");
-    expect(html(fence, true)).toContain('<code class="language-viz">== graph Path');
+    expect(html(fence)).not.toContain("Loading chart");
+    expect(html(fence, false, true)).toContain("Loading chart");
+    expect(html(fence, true, true)).toContain('<code class="language-viz">== graph Path');
+  });
+
+  it("keeps incomplete and surplus assistant charts as source", () => {
+    const open = "~~~~viz\n== graph X\n~~~";
+    const closed = `${open}\n~~~~~`;
+
+    expect(html(open, false, true)).not.toContain("Loading chart");
+    const out = html(Array.from({ length: 6 }, () => closed).join("\n"), false, true);
+
+    expect(out.match(/Loading chart/gu)).toHaveLength(4);
+    expect(out.match(/language-viz/gu)).toHaveLength(2);
   });
 
   it("shows invalid viz as escaped, bounded source", () => {
-    expect(html("```viz\n== graph X\n</script>\n```")).toContain("&lt;/script&gt;");
+    expect(html("```viz\n== graph X\n</script>\n```", false, true)).toContain("&lt;/script&gt;");
     const long = `~~~viz\n== graph X\n${"x".repeat(VISUAL_CHARS)}tail\n~~~`;
 
     for (const streaming of [true, false]) {
-      expect(html(long, streaming)).toContain("…</code>");
-      expect(html(long, streaming)).not.toContain("tail");
+      expect(html(long, streaming, true)).toContain("…</code>");
+      expect(html(long, streaming, true)).not.toContain("tail");
     }
   });
 
