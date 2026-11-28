@@ -1,112 +1,10 @@
-import { mountAsync } from "pele/lazy";
-import { useEffect, useRef, useState } from "react";
-import ReactMarkdown from "react-markdown";
-import type { Components, ExtraProps } from "react-markdown";
-import remarkGfm from "remark-gfm";
-import { CodeBlock } from "./code-block.tsx";
-
-type Element = NonNullable<ExtraProps["node"]>;
-
-type ElementContent = Element["children"][number];
-
-const Diagram = ({ source }: { source: string }) => {
-  const host = useRef<HTMLDivElement>(null);
-  const [failed, setFailed] = useState(false);
-
-  useEffect(() => {
-    const element = host.current;
-
-    if (element === null) {
-      return;
-    }
-
-    let gone = false;
-    let mounted: { destroy(): void } | undefined;
-
-    setFailed(false);
-    void mountAsync(element, source, { onError: () => setFailed(true) }).then(
-      (done) => {
-        if (gone) {
-          done.destroy();
-
-          return;
-        }
-
-        mounted = done;
-
-        if (done.error !== undefined) {
-          setFailed(true);
-        }
-      },
-      () => setFailed(true),
-    );
-
-    return () => {
-      gone = true;
-      mounted?.destroy();
-    };
-  }, [source]);
-
-  return (
-    <figure className="diagram" data-failed={failed ? "true" : undefined}>
-      <div ref={host} hidden={failed} />
-      {failed ? (
-        <>
-          <figcaption>Couldn&rsquo;t draw this diagram</figcaption>
-          <pre>
-            <code>{source}</code>
-          </pre>
-        </>
-      ) : null}
-    </figure>
-  );
-};
-
-const textOf: (nodes: ReadonlyArray<ElementContent>) => string = (nodes) =>
-  nodes.map(textIn).join("");
-
-const textIn = (node: ElementContent) => {
-  if (node.type === "text") {
-    return node.value;
-  }
-
-  return node.type === "element" ? textOf(node.children) : "";
-};
-
-const LANGUAGE = /^language-(.+)$/u;
-
-const SHELLS = new Set(["sh", "bash", "zsh", "shell", "console"]);
-
-const blockIn = (pre: Element | undefined) => {
-  const code = pre?.children[0];
-
-  if (code?.type !== "element" || code.tagName !== "code") {
-    return undefined;
-  }
-
-  const classes = code.properties.className;
-
-  const lang = Array.isArray(classes)
-    ? (classes.flatMap((name) => LANGUAGE.exec(String(name))?.[1] ?? [])[0] ?? "")
-    : "";
-
-  return { lang: lang.toLowerCase(), source: textOf(code.children).replace(/\n$/u, "") };
-};
-
-const Fence = ({ lang, source }: { lang: string; source: string }) => {
-  const shell = SHELLS.has(lang);
-
-  return (
-    <CodeBlock
-      code={source}
-      title={lang === "" ? undefined : lang}
-      icon={shell ? "terminal" : "file"}
-      lineNumbers={!shell && lang !== "diff" && source.split("\n").length > 3}
-      diff={lang === "diff"}
-      collapseAfter={24}
-    />
-  );
-};
+import { pierreDark, pierreLight } from "@pierre/highlights";
+import { createHighlightsPlugin } from "@pierre/words/highlights";
+import { createMermaidPlugin } from "@pierre/words/mermaid";
+import { Markdown as WordsMarkdown } from "@pierre/words/react";
+import type { Components, ControlsConfig, PluginConfig } from "@pierre/words/react";
+import { render } from "pele";
+import { useMemo } from "react";
 
 const GITHUB_LINK =
   /^https?:\/\/github\.com\/[^/]+\/[^/]+\/(pull|issues|commit)\/([^/?#]+)(?:#([^?]+))?/u;
@@ -137,40 +35,51 @@ export const bareLinkLabel = (href: string) => {
   return base;
 };
 
-const components = (settled: boolean) =>
-  ({
-    a: ({ node, children, href, title, ...props }) => {
-      const short =
-        href !== undefined && node !== undefined && textOf(node.children) === href
-          ? bareLinkLabel(href)
-          : undefined;
+const ANCHOR = /^<a\b([^>]*)>([\s\S]*?)<\/a>$/u;
 
-      return (
-        <a
-          {...props}
-          href={href}
-          title={title ?? (short === undefined ? undefined : href)}
-          target="_blank"
-          rel="noreferrer"
-        >
-          {short ?? children}
-        </a>
-      );
-    },
-    pre: ({ node, ...props }) => {
-      const block = settled ? blockIn(node) : undefined;
+const HREF = /\bhref="([^"]+)"/u;
 
-      if (block === undefined) {
-        return <pre {...props} />;
-      }
+const enhanceLink = (html: string) => {
+  const match = ANCHOR.exec(html);
 
-      return block.lang === "mermaid" ? <Diagram source={block.source} /> : <Fence {...block} />;
-    },
-  }) satisfies Components;
+  if (match === null) {
+    return html;
+  }
 
-const drawn = components(true);
+  const [, rawAttrs = "", inner = ""] = match;
 
-const typed = components(false);
+  const hrefMatch = HREF.exec(rawAttrs);
+
+  if (hrefMatch === null) {
+    return html;
+  }
+
+  const href = hrefMatch[1] ?? "";
+
+  const short = inner === href ? bareLinkLabel(href) : undefined;
+
+  const titleAttr = short !== undefined && !/\btitle="/u.test(rawAttrs) ? ` title="${href}"` : "";
+
+  const externalAttr = /\btarget="/u.test(rawAttrs) ? "" : ' target="_blank" rel="noreferrer"';
+
+  return `<a${rawAttrs}${titleAttr}${externalAttr}>${short ?? inner}</a>`;
+};
+
+const PLUGINS: PluginConfig = {
+  code: createHighlightsPlugin({
+    themes: { light: pierreLight, dark: pierreDark },
+    defaultColor: "light-dark()",
+  }),
+  mermaid: createMermaidPlugin({ render }),
+};
+
+const COMPONENTS: Components = {
+  a: enhanceLink,
+};
+
+const CONTROLS: ControlsConfig = {
+  code: { copy: true, download: false },
+};
 
 const FENCE = /^ {0,3}(`{3,}|~{3,})(.*)$/u;
 
@@ -299,9 +208,9 @@ export const fenceDiffs = (text: string) => {
     } else {
       const [, mark = "", rest = ""] = FENCE.exec(line) ?? [];
 
-      if (open === undefined) {
-        open = mark === "" || (mark.startsWith("`") && rest.includes("`")) ? undefined : mark;
-      } else if (mark.startsWith(open) && rest.trim() === "") {
+      if (open === undefined && mark !== "") {
+        open = mark;
+      } else if (open !== undefined && mark.startsWith(open) && rest.trim() === "") {
         open = undefined;
       }
 
@@ -313,8 +222,20 @@ export const fenceDiffs = (text: string) => {
   return out.join("\n");
 };
 
-export const Markdown = ({ text, streaming = false }: { text: string; streaming?: boolean }) => (
-  <ReactMarkdown remarkPlugins={[remarkGfm]} components={streaming ? typed : drawn}>
-    {fenceDiffs(text)}
-  </ReactMarkdown>
-);
+export const Markdown = ({ text, streaming = false }: { text: string; streaming?: boolean }) => {
+  const content = useMemo(() => fenceDiffs(text), [text]);
+
+  return (
+    <WordsMarkdown
+      mode={streaming ? "streaming" : "static"}
+      isAnimating={streaming}
+      animated={streaming}
+      plugins={PLUGINS}
+      components={COMPONENTS}
+      controls={CONTROLS}
+      lineNumbers
+    >
+      {content}
+    </WordsMarkdown>
+  );
+};

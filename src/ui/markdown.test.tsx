@@ -23,9 +23,11 @@ describe("Markdown", () => {
   it("renders GitHub Markdown", () => {
     const out = html("**bold** and `code`\n\n| a | b |\n| - | - |\n| 1 | 2 |\n\n- [x] done");
 
-    expect(out).toContain("<strong>bold</strong>");
-    expect(out).toContain("<code>code</code>");
-    expect(out).toContain("<table>");
+    expect(out).toContain("<strong");
+    expect(out).toContain("bold</strong>");
+    expect(out).toContain("<code");
+    expect(out).toContain("code</code>");
+    expect(out).toContain("<table");
     expect(out).toContain('type="checkbox"');
   });
 
@@ -38,13 +40,13 @@ describe("Markdown", () => {
 
   it("opens links in a new tab without a referrer", () => {
     expect(html("[raiden](https://example.com)")).toContain(
-      '<a href="https://example.com" target="_blank" rel="noreferrer">raiden</a>',
+      '<a data-markdown="a" href="https://example.com" target="_blank" rel="noreferrer">raiden</a>',
     );
   });
 
   it("shortens bare GitHub PR, issue, and commit URLs while keeping custom labels", () => {
     expect(html("See https://github.com/org/repo/pull/49#issuecomment-123")).toContain(
-      '<a href="https://github.com/org/repo/pull/49#issuecomment-123" title="https://github.com/org/repo/pull/49#issuecomment-123" target="_blank" rel="noreferrer">PR #49 (comment)</a>',
+      '<a data-markdown="a" href="https://github.com/org/repo/pull/49#issuecomment-123" title="https://github.com/org/repo/pull/49#issuecomment-123" target="_blank" rel="noreferrer">PR #49 (comment)</a>',
     );
     expect(html("See https://github.com/org/repo/pull/49")).toContain(">PR #49</a>");
     expect(html("See https://github.com/org/repo/issues/12")).toContain(">Issue #12</a>");
@@ -56,49 +58,32 @@ describe("Markdown", () => {
     expect(html("[x](javascript:alert(1))")).not.toContain("javascript:");
   });
 
-  it("draws a settled mermaid block as a diagram", () => {
+  it("renders mermaid diagrams as inline SVG", () => {
     const out = html(DIAGRAM);
 
-    expect(out).toContain('<figure class="diagram">');
-    expect(out).not.toContain("<pre");
+    expect(out).toContain('data-markdown="mermaid"');
+    expect(out).toContain("<svg");
   });
 
-  it("shows a streaming mermaid block as source until the reply settles", () => {
-    const out = html(DIAGRAM, true);
-
-    expect(out).not.toContain("diagram");
-    expect(out).toContain('<code class="language-mermaid">flowchart LR');
-  });
-
-  it("shows an unfenced diff as a diff block", () => {
+  it("shows an unfenced diff as a highlighted diff block", () => {
     const out = html(`Here it is:\n${DIFF}\n\nThat **fixes** it.\n\n- one`);
+    const text = out.replaceAll(/<[^>]+>/gu, "");
 
-    expect(out).toContain('<p>Here it is:</p>\n<figure class="code-block"');
-    expect(out).toContain("<span>diff</span>");
-    expect(out).toContain('data-kind="hunk">@@ -1,3 +1,3 @@\n');
-    expect(out).toContain('data-kind="removed">-const b = 2;\n');
-    expect(out).toContain('data-kind="added">+const b = 3;\n');
-    expect(out).toContain('data-kind="default">--- a/src/a.ts\n');
-    expect(out).toContain('data-kind="default"> const c = 1;\n</span></code></pre>');
-    expect(out).toContain('data-numbers="false"');
-    expect(out).toContain("<p>That <strong>fixes</strong> it.</p>");
-    expect(out).toContain("<li>one</li>");
+    expect(out).toContain("Here it is:");
+    expect(out).toContain('data-markdown="code-block" data-language="diff"');
+    expect(text).toContain("@@ -1,3 +1,3 @@");
+    expect(text).toContain("-const b = 2;");
+    expect(text).toContain("+const b = 3;");
+    expect(out).toContain("fixes</strong>");
+    expect(out).toContain("one</li>");
   });
 
   it("keeps several files of an unfenced diff in one block", () => {
     const out = html(`${DIFF}\n${DIFF}`);
+    const text = out.replaceAll(/<[^>]+>/gu, "");
 
-    expect(out.match(/<figure/gu)).toHaveLength(1);
-    expect(out.match(/diff --git/gu)).toHaveLength(2);
-    expect(out).not.toContain("more lines");
-  });
-
-  it("folds a diff longer than 24 lines", () => {
-    const out = html(`${DIFF}\n${DIFF}\n${DIFF}`);
-
-    expect(out.match(/class="code-line"/gu)).toHaveLength(24);
-    expect(out).toContain('class="code-block-more pressable" aria-expanded="false"');
-    expect(out).toContain("Show 3 more lines");
+    expect(out.match(/data-markdown="code-block"/gu)).toHaveLength(1);
+    expect(text.match(/diff --git/gu)).toHaveLength(2);
   });
 
   it("holds an unfenced diff whose lines are fences themselves", () => {
@@ -106,10 +91,8 @@ describe("Markdown", () => {
       "diff --git a/a.md b/a.md\n--- a/a.md\n+++ b/a.md\n@@ -1,3 +1,5 @@\n # Title\n ```sh\n ```\n+```ts\n+```\n\nDone.",
     );
 
-    expect(out.match(/<figure/gu)).toHaveLength(1);
-    expect(out).toContain('data-kind="default"> ```sh\n');
-    expect(out).toContain('data-kind="added">+```\n</span></code></pre>');
-    expect(out).toContain("<p>Done.</p>");
+    expect(out.match(/data-markdown="code-block"/gu)).toHaveLength(1);
+    expect(out).toContain("Done.</p>");
   });
 
   it("holds a fenced diff whose lines would close its fence", () => {
@@ -117,17 +100,8 @@ describe("Markdown", () => {
       "```diff\n--- a/a.md\n+++ b/a.md\n@@ -1,2 +1,3 @@\n ```\n+```ts\n ```\n```\n\nDone.",
     );
 
-    expect(out.match(/<figure/gu)).toHaveLength(1);
-    expect(out).toContain('data-kind="added">+```ts\n');
-    expect(out).toContain('data-kind="default"> ```\n</span></code></pre>');
-    expect(out).toContain("<p>Done.</p>");
-  });
-
-  it("keeps a diff plain while it is still streaming", () => {
-    const out = html("diff --git a/a.ts b/a.ts\nindex 1..2", true);
-
-    expect(out).toContain('<pre><code class="language-diff">diff --git a/a.ts b/a.ts\nindex 1..2');
-    expect(out).not.toContain("code-block");
+    expect(out.match(/data-markdown="code-block"/gu)).toHaveLength(1);
+    expect(out).toContain("Done.</p>");
   });
 
   it("leaves fenced diffs and prose about diffs alone", () => {
@@ -140,34 +114,23 @@ describe("Markdown", () => {
     expect(fenceDiffs(fenced)).toBe(fenced);
     expect(fenceDiffs(tilded)).toBe(tilded);
     expect(fenceDiffs(prose)).toBe(prose);
-    expect(html(fenced).match(/<figure/gu)).toHaveLength(1);
+    expect(html(fenced).match(/data-markdown="code-block"/gu)).toHaveLength(1);
   });
 
-  it("gives a fenced block its language, wrap and copy", () => {
+  it("highlights fenced code blocks with language, line numbers, and copy control", () => {
     const out = html("```ts\nconst a = 1;\n```");
 
-    expect(out).toContain("<span>ts</span>");
-    expect(out).toContain('aria-label="Wrap lines" aria-pressed="false"');
-    expect(out).toContain('aria-label="Copy"');
-    expect(out).toContain("const a = 1;");
+    expect(out).toContain('data-language="ts"');
+    expect(out).toContain('data-markdown="line-numbers"');
+    expect(out).toContain('data-code-action="copy"');
+    expect(out).toContain("light-dark(");
   });
 
-  it("numbers lines past three, except in a shell block", () => {
-    expect(html("```ts\na\nb\nc\nd\n```")).toContain('data-numbers="true"');
-    expect(html("```ts\na\nb\nc\n```")).toContain('data-numbers="false"');
-    expect(html("```sh\na\nb\nc\nd\n```")).toContain('data-numbers="false"');
-  });
-
-  it("offers copy on a block without a language", () => {
-    const out = html("```\nplain\n```");
-
-    expect(out).toContain('aria-label="Copy"');
-  });
-
-  it("keeps a code block plain while it is still streaming", () => {
+  it("streams incomplete markdown fences cleanly", () => {
     const out = html("```ts\nconst a = 1;", true);
 
-    expect(out).toContain('<pre><code class="language-ts">const a = 1;');
-    expect(out).not.toContain("code-block");
+    expect(out).toContain('data-streaming="true"');
+    expect(out).toContain('data-language="ts"');
+    expect(out).toContain("const ");
   });
 });
