@@ -242,14 +242,16 @@ export const Visual = ({
 export const InlineVisual = ({ source }: { source: string }) => {
   const load = useCallback(() => Promise.resolve(source), [source]);
 
-  return <Chart key={source} load={load} compact={false} />;
+  return <Chart key={source} load={load} compact={false} fallback={source} />;
 };
 
 const Chart = ({
+  fallback,
   load,
   actions,
   compact,
 }: {
+  fallback?: string;
   load: () => Promise<string>;
   actions?: ReactNode;
   compact: boolean;
@@ -281,10 +283,15 @@ const Chart = ({
     );
   }
 
-  if (loaded.kind === "failed") {
+  if (loaded.kind === "failed" || (fallback !== undefined && error !== undefined)) {
     return (
       <div className="visual" data-state="failed">
-        <VisualError error={loaded.error} />
+        <VisualError error={loaded.kind === "failed" ? loaded.error : (error ?? "Invalid chart")} />
+        {fallback === undefined ? null : (
+          <pre>
+            <code>{fallback}</code>
+          </pre>
+        )}
       </div>
     );
   }
