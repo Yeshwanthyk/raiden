@@ -715,11 +715,15 @@ const chatSteps = async (
         const prompt = [
           "Reply with the following Markdown verbatim. Keep both fenced blocks, including the invalid one.",
           "```viz",
-          "== graph Request path",
-          "view: flow",
-          "api: API",
-          "db: Database",
-          "api -> db: query",
+          "== board Preview a Captain row",
+          "columns: Choose a state",
+          "-- Choose a state",
+          "*working: Working",
+          "  row: Atlas · Working · Checking the migration",
+          "needs-you: Needs you",
+          "  row: Atlas · Needs you · Which cutover window should I use?",
+          "+done: Done",
+          "  row: Atlas · Done · Migration verified",
           "```",
           "```viz",
           "Not a chart",
@@ -730,17 +734,20 @@ const chatSteps = async (
         await settledIn(page, 1);
         const reply = answers(page).last();
         const chart = reply.frameLocator("iframe");
-        const db = chart.locator(".vz-box").filter({ hasText: "Database" });
+        const working = chart.getByText("Working", { exact: true });
         const fallback = reply.getByText("Not a chart", { exact: true });
-        await db.waitFor();
+        await working.click();
+        await chart.getByText(/Atlas · Working · Checking the migration/u).waitFor();
         await fallback.waitFor();
         await page.screenshot({ path: join(evidence, "viz-desktop.png") });
         await page.setViewportSize({ width: 375, height: 812 });
         await page.reload();
         await fallback.waitFor();
-        await db.click();
-        const inspector = chart.locator(".vz-insp");
-        await inspector.getByText("Database", { exact: true }).first().waitFor();
+        await chart.getByText("Done", { exact: true }).click();
+        await chart.getByText(/Atlas · Done · Migration verified/u).waitFor();
+        await chart.getByText("Needs you", { exact: true }).click();
+        const inspector = chart.getByText(/Atlas · Needs you · Which cutover window/u);
+        await inspector.waitFor();
         const width = await page.locator("html").evaluate((html) => html.scrollWidth);
         await page.screenshot({ path: join(evidence, "viz-phone.png") });
         return {
