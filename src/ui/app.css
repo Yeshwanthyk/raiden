@@ -9747,3 +9747,39 @@ button.diff-line:active:not(:disabled) {
     --segmented-h: 44px;
   }
 }
+
+[data-reading="true"] {
+  outline: 2px solid var(--accent, #7d8cff);
+  outline-offset: 5px;
+  border-radius: 3px;
+  scroll-margin-block: 40px;
+}
+.reading-help {
+  position: absolute;
+  bottom: 4px;
+  left: 20px;
+  font-size: 11px;
+  z-index: 2;
+  pointer-events: none;
+}
+.reading-note {
+  position: absolute;
+  inset: auto 24px 150px;
+  z-index: 30;
+  background: var(--surface, #202127);
+  padding: 20px;
+  border: 1px solid;
+  border-radius: 12px;
+  max-height: 60vh;
+  overflow: auto;
+}
+.reading-note blockquote {
+  max-height: 150px;
+  overflow: auto;
+  white-space: pre-wrap;
+}
+.reading-note textarea {
+  display: block;
+  width: 100%;
+  min-height: 90px;
+}
