@@ -27,7 +27,7 @@ import type { Rows } from "../protocol/list.ts";
 import { Icon, Spinner } from "./icon.tsx";
 import { ago, markOf, SidebarButton, ViewSwitch, StatusMark, useNow } from "./layout.tsx";
 import { Markdown } from "./markdown.tsx";
-import { still } from "./motion.tsx";
+import { Reveal, still, Tick } from "./motion.tsx";
 import { PAGE, useSessions } from "./sessions.tsx";
 import { Lightbox } from "./tiles.tsx";
 import { Visual } from "./visual.tsx";
@@ -114,10 +114,6 @@ const nameOf = (rows: Rows, session: string) => {
 
 type Moved = { readonly key: string; readonly error: string; readonly text: string };
 
-const TABS = { desk: "Briefs", activity: "Activity" } as const;
-
-type Tab = keyof typeof TABS;
-
 export const Desk = () => {
   const sessions = useSessions();
 
@@ -125,7 +121,7 @@ export const Desk = () => {
 
   const { view, error, reviewed } = useDeskView(sessions.desk);
 
-  const [tab, setTab] = useState<Tab>("desk");
+  const [history, setHistory] = useState(false);
 
   const [visit] = useState(readVisit);
 
@@ -150,20 +146,14 @@ export const Desk = () => {
         <div className="header-title">
           <h1>Desk</h1>
         </div>
-        <div className="segmented desk-tabs" role="tablist" aria-label="Desk view">
-          {(["desk", "activity"] as const).map((each) => (
-            <button
-              key={each}
-              type="button"
-              role="tab"
-              aria-selected={tab === each}
-              className="segmented-option pressable"
-              onClick={() => setTab(each)}
-            >
-              {TABS[each]}
-            </button>
-          ))}
-        </div>
+        <button
+          type="button"
+          className="button pressable desk-history-toggle"
+          aria-pressed={history}
+          onClick={() => setHistory((open) => !open)}
+        >
+          {history ? "Back to Desk" : "History"}
+        </button>
       </header>
       <main className="desk" data-scroll>
         {error === undefined ? null : (
@@ -173,7 +163,7 @@ export const Desk = () => {
           </div>
         )}
         <DeskBoard
-          activity={tab === "activity"}
+          history={history}
           loading={view === EMPTY_VIEW && error === undefined}
           onReviewed={reviewed}
           rows={sessions.rows}
@@ -263,7 +253,14 @@ const CaptainStrip = ({
   const shown = all ? active : active.slice(0, CAPTAINS_SHOWN);
 
   return (
-    <div className="desk-crew">
+    <section className="desk-section desk-crew" aria-label="Crew">
+      <div className="desk-section-head">
+        <h2>Crew</h2>
+        <span className="desk-hint">
+          {active.length > 0 ? `${active.length} active · ` : ""}
+          {captains.length} {captains.length === 1 ? "captain" : "captains"}
+        </span>
+      </div>
       {shown.length === 0 ? null : (
         <div className="desk-captains">
           {shown.map((each) => (
@@ -277,11 +274,8 @@ const CaptainStrip = ({
         </button>
       )}
       {idle.length === 0 ? null : (
-        <section className="desk-section desk-idle">
-          <div className="desk-section-head">
-            <h2>Idle captains</h2>
-            <span className="desk-hint">{idle.length}</span>
-          </div>
+        <div className="desk-idle-bar">
+          <span className="desk-idle-label">Idle</span>
           <div className="desk-idle-list">
             {idle.map(({ captain, crew }) => (
               <Link
@@ -295,9 +289,9 @@ const CaptainStrip = ({
               </Link>
             ))}
           </div>
-        </section>
+        </div>
       )}
-    </div>
+    </section>
   );
 };
 
@@ -327,7 +321,7 @@ const useQueue = (rows: Rows) => {
 };
 
 const DeskBoard = ({
-  activity,
+  history,
   loading,
   onReviewed,
   rows,
@@ -335,7 +329,7 @@ const DeskBoard = ({
   visit,
   now,
 }: {
-  activity: boolean;
+  history: boolean;
   loading: boolean;
   onReviewed: (id: string) => void;
   rows: Rows;
@@ -344,8 +338,6 @@ const DeskBoard = ({
   now: number;
 }) => {
   const { asks, queue, defer, done } = useQueue(rows);
-
-  const [history, setHistory] = useState(false);
 
   const [reviewedOne, setReviewedOne] = useState(false);
 
@@ -366,37 +358,10 @@ const DeskBoard = ({
 
   const progress = progressOf(view.tracks, rows);
 
-  if (activity) {
-    return (
-      <div className="desk-board">
-        {progress.length > 0 ? (
-          <section className="desk-section">
-            <div className="desk-section-head">
-              <h2>Work status</h2>
-              <span className="desk-hint">{progress.length}</span>
-            </div>
-            <div className="desk-list">
-              {progress.map((each) => (
-                <ProgressRow key={progressKey(each)} progress={each} rows={rows} now={now} />
-              ))}
-            </div>
-          </section>
-        ) : (
-          <p className="desk-empty">No work in progress.</p>
-        )}
-        <CaptainStrip rows={rows} asks={asks} now={now} />
-        <button
-          type="button"
-          className="button pressable"
-          style={{ alignSelf: "start" }}
-          aria-expanded={history}
-          onClick={() => setHistory((open) => !open)}
-        >
-          {history ? "Hide history" : "View history"}
-        </button>
-        {history && <AuditBoard rows={rows} events={view.events} now={now} />}
-      </div>
-    );
+  const hasActivity = progress.length > 0 || captainsOf(rows).length > 0;
+
+  if (history) {
+    return <AuditBoard rows={rows} events={view.events} now={now} />;
   }
 
   return (
@@ -418,7 +383,9 @@ const DeskBoard = ({
                 ) : null}
                 <kbd>→</kbd> done
               </span>
-              <span className="desk-hint">{briefs.length} left</span>
+              <span className="desk-hint">
+                <Tick value={briefs.length} /> left
+              </span>
             </div>
           )}
           {brief === undefined ? (
@@ -459,6 +426,24 @@ const DeskBoard = ({
           <Deck queue={queue} rows={rows} now={now} onLater={defer} onDone={done} />
         </section>
       )}
+      {hasActivity ? (
+        <div className="desk-activity">
+          {progress.length > 0 ? (
+            <section className="desk-section" aria-label="Work status">
+              <div className="desk-section-head">
+                <h2>Work status</h2>
+                <span className="desk-hint">{progress.length}</span>
+              </div>
+              <div className="desk-list">
+                {progress.map((each) => (
+                  <ProgressRow key={progressKey(each)} progress={each} rows={rows} now={now} />
+                ))}
+              </div>
+            </section>
+          ) : null}
+          <CaptainStrip rows={rows} asks={asks} now={now} />
+        </div>
+      ) : null}
     </div>
   );
 };
@@ -922,17 +907,32 @@ const Rate = ({
   );
 };
 
-type Swipe = { readonly x: number; readonly y: number; readonly active: boolean };
+type Swipe = {
+  readonly x: number;
+  readonly y: number;
+  readonly rot: number;
+  readonly active: boolean;
+};
 
 type Leave = "done" | "later";
 
-const SWIPE_REST: Swipe = { x: 0, y: 0, active: false };
+type Exit = {
+  readonly kind: Leave;
+  readonly x: number;
+  readonly y: number;
+  readonly rot: number;
+  readonly ms: number;
+};
+
+const SWIPE_REST: Swipe = { x: 0, y: 0, rot: 0, active: false };
 
 const SWIPE_THRESHOLD = 100;
 
-const SWIPE_FLY_MS = 210;
+const SWIPE_FLY_MS = 220;
 
 const INTERACTIVE = "a, button, input, textarea, select, summary, details, iframe, pre, code";
+
+const tiltFor = (offset: number) => 0.034 * (1 - Math.max(-1, Math.min(1, offset)) * 1.25);
 
 const BriefDeck = ({
   briefs,
@@ -955,7 +955,7 @@ const BriefDeck = ({
 
   const [drag, setDrag] = useState<Swipe>(SWIPE_REST);
 
-  const [leaving, setLeaving] = useState<Leave>();
+  const [exit, setExit] = useState<Exit>();
 
   const [saving, setSaving] = useState(false);
 
@@ -966,6 +966,8 @@ const BriefDeck = ({
     x0: number;
     y0: number;
     t0: number;
+    tilt: number;
+    armed: Leave | undefined;
     locked: "none" | "x" | "y";
   }>(undefined);
 
@@ -978,17 +980,25 @@ const BriefDeck = ({
     [],
   );
 
-  const finish = async () => {
-    if (top === undefined || saving || leaving !== undefined) {
+  const finish = async (thrown?: Omit<Exit, "kind">) => {
+    if (top === undefined || saving || exit !== undefined) {
       return;
     }
+
+    const next: Exit = {
+      kind: "done",
+      x: thrown?.x ?? 520,
+      y: thrown?.y ?? 22,
+      rot: thrown?.rot ?? 12,
+      ms: thrown?.ms ?? SWIPE_FLY_MS,
+    };
 
     setSaving(true);
     setFailed(false);
     setDrag(SWIPE_REST);
-    setLeaving("done");
+    setExit(next);
 
-    const delay = still() ? 0 : SWIPE_FLY_MS;
+    const delay = still() ? 0 : next.ms;
 
     const settled = new Promise<void>((resolve) => {
       leaveTimer.current = setTimeout(resolve, delay);
@@ -999,20 +1009,28 @@ const BriefDeck = ({
       onReviewed(top.id);
     } catch {
       clearTimeout(leaveTimer.current);
-      setLeaving(undefined);
+      setExit(undefined);
       setFailed(true);
     } finally {
       setSaving(false);
     }
   };
 
-  const skip = () => {
-    if (top === undefined || !canSkip || saving || leaving !== undefined) {
+  const skip = (thrown?: Omit<Exit, "kind">) => {
+    if (top === undefined || !canSkip || saving || exit !== undefined) {
       return;
     }
 
+    const next: Exit = {
+      kind: "later",
+      x: thrown?.x ?? -520,
+      y: thrown?.y ?? 22,
+      rot: thrown?.rot ?? -12,
+      ms: thrown?.ms ?? SWIPE_FLY_MS,
+    };
+
     setDrag(SWIPE_REST);
-    setLeaving("later");
+    setExit(next);
 
     if (still()) {
       onLater(top.id);
@@ -1022,7 +1040,7 @@ const BriefDeck = ({
 
     leaveTimer.current = setTimeout(() => {
       onLater(top.id);
-    }, SWIPE_FLY_MS);
+    }, next.ms);
   };
 
   const onKey = useEffectEvent((event: KeyboardEvent) => {
@@ -1048,7 +1066,7 @@ const BriefDeck = ({
   }, []);
 
   const onPointerDown = (event: PointerEvent<HTMLDivElement>) => {
-    if (event.button !== 0 || saving || leaving !== undefined) {
+    if (event.button !== 0 || saving || exit !== undefined) {
       return;
     }
 
@@ -1060,11 +1078,18 @@ const BriefDeck = ({
       return;
     }
 
+    const rect = event.currentTarget.getBoundingClientRect();
+
+    const offset =
+      rect.height > 0 ? (event.clientY - (rect.top + rect.height / 2)) / (rect.height / 2) : 0;
+
     gesture.current = {
       id: event.pointerId,
       x0: event.clientX,
       y0: event.clientY,
       t0: performance.now(),
+      tilt: tiltFor(offset),
+      armed: undefined,
       locked: "none",
     };
   };
@@ -1097,7 +1122,19 @@ const BriefDeck = ({
     if (active.locked === "x") {
       const clamped = !canSkip && dx < 0 ? dx * 0.25 : dx;
 
-      setDrag({ x: clamped, y: dy * 0.12, active: true });
+      const nextArmed: Leave | undefined =
+        clamped >= SWIPE_THRESHOLD
+          ? "done"
+          : canSkip && clamped <= -SWIPE_THRESHOLD
+            ? "later"
+            : undefined;
+
+      if (nextArmed !== undefined && active.armed !== nextArmed) {
+        navigator.vibrate?.(8);
+      }
+
+      active.armed = nextArmed;
+      setDrag({ x: clamped, y: dy * 0.14, rot: clamped * active.tilt, active: true });
     }
   };
 
@@ -1121,17 +1158,33 @@ const BriefDeck = ({
     }
 
     const dx = event.clientX - active.x0;
+    const dy = event.clientY - active.y0;
     const elapsed = Math.max(1, performance.now() - active.t0);
     const vx = dx / elapsed;
+    const vy = dy / elapsed;
+    const width = Math.max(event.currentTarget.clientWidth, 380);
+    const speed = Math.min(2.2, Math.abs(vx));
+    const ms = Math.round(Math.max(150, 230 - speed * 45));
+    const throwY = dy * 0.14 + Math.max(-110, Math.min(130, vy * 160));
 
     if (dx >= SWIPE_THRESHOLD || (vx > 0.45 && dx > 42)) {
-      void finish();
+      void finish({
+        x: Math.max(width * 1.15, dx + Math.max(260, vx * 220)),
+        y: throwY,
+        rot: dx * active.tilt + 8,
+        ms,
+      });
 
       return;
     }
 
     if (canSkip && (dx <= -SWIPE_THRESHOLD || (vx < -0.45 && dx < -42))) {
-      skip();
+      skip({
+        x: Math.min(-width * 1.15, dx + Math.min(-260, vx * 220)),
+        y: throwY,
+        rot: dx * active.tilt - 8,
+        ms,
+      });
 
       return;
     }
@@ -1139,7 +1192,9 @@ const BriefDeck = ({
     setDrag(SWIPE_REST);
   };
 
-  const lift = leaving === undefined ? Math.min(1, Math.abs(drag.x) / 140) : 1;
+  const leaving = exit?.kind;
+
+  const lift = exit === undefined ? Math.min(1, Math.abs(drag.x) / 140) : 1;
 
   const doneAlpha = leaving === "done" ? 1 : Math.min(1, Math.max(0, (drag.x - 24) / 76));
 
@@ -1149,14 +1204,16 @@ const BriefDeck = ({
       ? 1
       : Math.min(1, Math.max(0, (-drag.x - 24) / 76));
 
+  const armedDone = leaving === "done" || drag.x >= SWIPE_THRESHOLD;
+
+  const armedLater = canSkip && (leaving === "later" || drag.x <= -SWIPE_THRESHOLD);
+
   const topTransform =
-    leaving === "done"
-      ? "translate3d(118%, 22px, 0) rotate(12deg)"
-      : leaving === "later"
-        ? "translate3d(-118%, 22px, 0) rotate(-12deg)"
-        : drag.active || drag.x !== 0
-          ? `translate3d(${drag.x}px, ${drag.y}px, 0) rotate(${drag.x * 0.032}deg)`
-          : undefined;
+    exit !== undefined
+      ? `translate3d(${exit.x}px, ${exit.y}px, 0) rotate(${exit.rot}deg)`
+      : drag.active || drag.x !== 0
+        ? `translate3d(${drag.x}px, ${drag.y}px, 0) rotate(${drag.rot}deg)`
+        : undefined;
 
   return (
     <div className="brief-stack" data-depth={Math.min(PEEK, briefs.length - 1)}>
@@ -1185,7 +1242,10 @@ const BriefDeck = ({
               depth === 0
                 ? topTransform === undefined
                   ? undefined
-                  : { transform: topTransform }
+                  : {
+                      transform: topTransform,
+                      transitionDuration: exit === undefined ? undefined : `${exit.ms}ms`,
+                    }
                 : behindTransform === undefined
                   ? undefined
                   : { transform: behindTransform }
@@ -1201,6 +1261,7 @@ const BriefDeck = ({
                   <span
                     className="brief-stamp"
                     data-kind="done"
+                    data-armed={armedDone ? "true" : undefined}
                     aria-hidden="true"
                     style={{ opacity: doneAlpha }}
                   >
@@ -1211,6 +1272,7 @@ const BriefDeck = ({
                   <span
                     className="brief-stamp"
                     data-kind="later"
+                    data-armed={armedLater ? "true" : undefined}
                     aria-hidden="true"
                     style={{ opacity: laterAlpha }}
                   >
@@ -1225,10 +1287,25 @@ const BriefDeck = ({
                   canSkip={canSkip}
                   saving={saving}
                   failed={failed}
-                  onLater={skip}
+                  onLater={() => skip()}
                   onDone={() => void finish()}
                 />
               </>
+            ) : null}
+            {depth === 1 ? (
+              <div className="brief-peek" style={{ opacity: 0.42 + 0.58 * lift }}>
+                <BriefCard
+                  brief={item}
+                  rows={rows}
+                  fresh={item.at > visit}
+                  now={now}
+                  canSkip={briefs.length > 2}
+                  saving={false}
+                  failed={false}
+                  onLater={() => undefined}
+                  onDone={() => undefined}
+                />
+              </div>
             ) : null}
           </div>
         );
@@ -1446,7 +1523,7 @@ const TrackCard = ({
           ))}
         </span>
       )}
-      {open ? (
+      <Reveal open={open}>
         <div className="desk-track-body">
           {track.steps.length === 0 ? null : (
             <ol className="desk-steps">
@@ -1468,7 +1545,7 @@ const TrackCard = ({
           {track.note === null ? null : <p className="desk-track-note">{track.note}</p>}
           {track.visual === null ? null : <Visual session={track.session} rev={track.visual} />}
         </div>
-      ) : null}
+      </Reveal>
     </article>
   );
 };
