@@ -27,10 +27,26 @@ export const visualTitle = (source: string) => {
   return named ?? (section === undefined || section === "" ? "Chart" : section);
 };
 
+const CAPTAIN_PREVIEW = `== board Preview a Captain row
+columns: Choose a state
+-- Choose a state
+*working: Working
+  row: Atlas · Working · Checking the migration
+needs-you: Needs you
+  row: Atlas · Needs you · Which cutover window should I use?
++done: Done
+  row: Atlas · Done · Migration verified`;
+
+export const CHAT_VISUAL_GUIDE = [
+  "To show an interactive preview in a chat reply, put trusted viz grammar inside a fenced code block labeled viz. Use plain labels and indented key: value lines for details revealed on selection; do not write HTML or JavaScript. For example:",
+  "```viz",
+  CAPTAIN_PREVIEW,
+  "```",
+].join("\n");
+
 export const VISUAL_GUIDE = [
   `Optional chart in the viz grammar, drawn on the owner's Desk; at most ${VISUAL_CHARS} characters, no HTML. Each section starts with "== <kind> <title>". Examples:`,
-  "For a Captain state preview, use a board with one card per work item. Put the state in the column and the short summary on the card. Indent key: value lines for evidence and next steps; select a card to inspect those details. This is a snapshot, not a control: selecting a card never updates a session.",
-  "== board Captain snapshot\ncolumns: working | needs owner | done\n-- working\n*checks: Verify migration\n  evidence: Staging copy has 420 rows, matching the source.\n  next: Compare checksums.\n-- needs owner\n!release: Schedule cutover # waiting for a window\n  decision: Which maintenance window can we use?",
+  CAPTAIN_PREVIEW,
   "== board Migration, by table\ncolumns: queued | copying 2 | done\n-- copying\n*users: users\n  progress: 62%\n!orders: orders # lock wait",
   "== gantt Test run\naxis: s\nbuild: Build 0..40\ntests: Tests 90s after build",
   "== stock Queue depth\nunit: k\nmeter: depth | 0 ok | 20 slow | 50\n9:00 2\n9:20 14 # campaign",

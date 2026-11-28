@@ -1,3 +1,4 @@
+import { CHAT_VISUAL_GUIDE } from "../protocol/visual.ts";
 import { DurableObject } from "cloudflare:workers";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { createInlineCodemodeSandbox } from "@earendil-works/pi-codemode/cloudflare";
@@ -736,7 +737,7 @@ export class Session extends DurableObject<Env> {
           {
             key: "preamble",
             render: () =>
-              `${PREAMBLE} ${this.#kind() === "subagent" ? SUBAGENT_GITHUB : GITHUB} ${this.#crew()}`,
+              `${PREAMBLE} ${this.#kind() === "subagent" ? SUBAGENT_GITHUB : GITHUB} ${this.#crew()}\n\n${CHAT_VISUAL_GUIDE}`,
             tag: false,
           },
           ...createSkillSections(skills),
