@@ -1,0 +1,38 @@
+--- a/src/session/legacy.test.ts
++++ b/src/session/legacy.test.ts
+@@ -30,8 +30,11 @@
+ ) => {
+   const repo = `scripted/${session}`;
+ 
++  const start = Date.now();
++  console.log("legacy-probe", "seed-start", start);
+   const origin = await seedCheckout(`${session}-origin`, repo);
+ 
++  console.log("legacy-probe", "seed-done", Date.now() - start);
+   return runInDurableObject(env.Session.getByName(session), async (_, state) => {
+     const workspace = openWorkspace(state.storage, fetch);
+ 
+@@ -94,14 +97,22 @@
+ 
+   it("never passes a tree it could not read as clean", async () => {
+     const seen = await inLegacy("legacy-full", async ({ checkout }, workspace, base) => {
++      const start = Date.now();
++      console.log("legacy-probe", "workspace-ready", start);
+       const failed = await diff(checkout, "0".repeat(40));
++      console.log("legacy-probe", "bad-ref-done", Date.now() - start);
+ 
+       await write(
+         workspace,
+         Array.from({ length: MAX_UNTRACKED + 50 }, (_, at) => `out/${at}`),
+       );
+ 
+-      return { failed, full: await diff(checkout, base), shipped: await unshipped(checkout, base) };
++      console.log("legacy-probe", "writes-done", Date.now() - start);
++      const full = await diff(checkout, base);
++      console.log("legacy-probe", "diff-done", Date.now() - start);
++      const shipped = await unshipped(checkout, base);
++      console.log("legacy-probe", "unshipped-done", Date.now() - start);
++      return { failed, full, shipped };
+     });
+ 
+     expect(seen).toStrictEqual({
