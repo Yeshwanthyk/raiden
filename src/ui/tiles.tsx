@@ -1,10 +1,19 @@
 import { Predicate } from "effect";
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
+import type { PointerEvent } from "react";
 import type { Tile } from "../files/media.ts";
 import { baseType, kindOf, MAX_FILES, MAX_IMAGES } from "../files/media.ts";
 import type { Endpoint } from "../protocol/client.ts";
 import { fileUrl, upload } from "../protocol/client.ts";
 import { Icon } from "./icon.tsx";
+import { still } from "./motion.tsx";
 import "./tiles.css";
 
 export const Tiles = ({
@@ -41,22 +50,187 @@ export const Tiles = ({
   </div>
 );
 
-export const Lightbox = ({ src, onClose }: { src: string; onClose: () => void }) => {
+export type OriginRect = {
+  readonly left: number;
+  readonly top: number;
+  readonly width: number;
+  readonly height: number;
+};
+
+const LIGHTBOX_CLOSE_MS = 180;
+
+export const Lightbox = ({
+  src,
+  from,
+  onClose,
+}: {
+  src: string;
+  from?: OriginRect | undefined;
+  onClose: () => void;
+}) => {
+  const imgRef = useRef<HTMLImageElement>(null);
+
+  const [closing, setClosing] = useState(false);
+
+  const [dragY, setDragY] = useState(0);
+
+  const [dragging, setDragging] = useState(false);
+
+  const gesture = useRef<{ id: number; y0: number; t0: number; moved: boolean }>(undefined);
+
+  const timerRef = useRef<ReturnType<typeof setTimeout>>(undefined);
+
+  const finishClose = useCallback(() => {
+    if (closing) {
+      return;
+    }
+
+    if (still()) {
+      onClose();
+
+      return;
+    }
+
+    setClosing(true);
+    timerRef.current = setTimeout(onClose, LIGHTBOX_CLOSE_MS);
+  }, [closing, onClose]);
+
+  useEffect(
+    () => () => {
+      clearTimeout(timerRef.current);
+    },
+    [],
+  );
+
+  useLayoutEffect(() => {
+    const img = imgRef.current;
+
+    if (img === null || from === undefined || still()) {
+      return;
+    }
+
+    const to = img.getBoundingClientRect();
+
+    if (to.width === 0 || to.height === 0) {
+      return;
+    }
+
+    const dx = from.left + from.width / 2 - (to.left + to.width / 2);
+    const dy = from.top + from.height / 2 - (to.top + to.height / 2);
+    const scale = Math.max(0.2, Math.min(1, from.width / to.width));
+
+    img.animate(
+      [
+        { transform: `translate3d(${dx}px, ${dy}px, 0) scale(${scale})`, opacity: 0.7 },
+        { transform: "translate3d(0, 0, 0) scale(1)", opacity: 1 },
+      ],
+      { duration: 280, easing: "cubic-bezier(0.22, 1.12, 0.36, 1)" },
+    );
+  }, [from]);
+
   useEffect(() => {
     const onKey = (event: globalThis.KeyboardEvent) => {
       if (event.key === "Escape") {
-        onClose();
+        finishClose();
       }
     };
 
     window.addEventListener("keydown", onKey);
 
     return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
+  }, [finishClose]);
+
+  const onPointerDown = (event: PointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0 || closing) {
+      return;
+    }
+
+    gesture.current = {
+      id: event.pointerId,
+      y0: event.clientY,
+      t0: performance.now(),
+      moved: false,
+    };
+  };
+
+  const onPointerMove = (event: PointerEvent<HTMLDivElement>) => {
+    const active = gesture.current;
+
+    if (active === undefined || active.id !== event.pointerId) {
+      return;
+    }
+
+    const dy = event.clientY - active.y0;
+
+    if (!active.moved && Math.abs(dy) > 8) {
+      active.moved = true;
+      event.currentTarget.setPointerCapture(event.pointerId);
+      setDragging(true);
+    }
+
+    if (active.moved) {
+      setDragY(dy);
+    }
+  };
+
+  const onPointerUp = (event: PointerEvent<HTMLDivElement>) => {
+    const active = gesture.current;
+
+    if (active === undefined || active.id !== event.pointerId) {
+      return;
+    }
+
+    gesture.current = undefined;
+    setDragging(false);
+
+    if (!active.moved) {
+      finishClose();
+
+      return;
+    }
+
+    const dy = event.clientY - active.y0;
+    const vy = Math.abs(dy) / Math.max(1, performance.now() - active.t0);
+
+    if (Math.abs(dy) >= 110 || (vy > 0.5 && Math.abs(dy) > 48)) {
+      finishClose();
+
+      return;
+    }
+
+    setDragY(0);
+  };
+
+  const progress = Math.min(1, Math.abs(dragY) / 320);
+  const scale = closing ? 0.92 : 1 - progress * 0.14;
+  const backdropAlpha = closing ? 0 : Math.max(0.15, 0.92 * (1 - progress * 0.85));
 
   return (
-    <div className="lightbox" role="dialog" aria-modal="true" onClick={onClose}>
-      <img src={src} alt="" />
+    <div
+      className="lightbox"
+      role="dialog"
+      aria-modal="true"
+      data-closing={closing ? "true" : undefined}
+      data-dragging={dragging ? "true" : undefined}
+      style={{ background: `rgb(11 11 10 / ${backdropAlpha})` }}
+      onPointerDown={onPointerDown}
+      onPointerMove={onPointerMove}
+      onPointerUp={onPointerUp}
+      onPointerCancel={() => {
+        gesture.current = undefined;
+        setDragging(false);
+        setDragY(0);
+      }}
+    >
+      <img
+        ref={imgRef}
+        src={src}
+        alt=""
+        draggable={false}
+        style={{
+          transform: `translate3d(0, ${dragY}px, 0) scale(${scale})`,
+        }}
+      />
     </div>
   );
 };

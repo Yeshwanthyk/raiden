@@ -27,9 +27,10 @@ import type { Rows } from "../protocol/list.ts";
 import { Icon, Spinner } from "./icon.tsx";
 import { ago, markOf, SidebarButton, ViewSwitch, StatusMark, useNow } from "./layout.tsx";
 import { Markdown } from "./markdown.tsx";
-import { still } from "./motion.tsx";
+import { Reveal, still, Tick } from "./motion.tsx";
 import { PAGE, useSessions } from "./sessions.tsx";
 import { Lightbox } from "./tiles.tsx";
+import type { OriginRect } from "./tiles.tsx";
 import { Visual } from "./visual.tsx";
 import { Ui } from "../session/state.ts";
 
@@ -114,10 +115,6 @@ const nameOf = (rows: Rows, session: string) => {
 
 type Moved = { readonly key: string; readonly error: string; readonly text: string };
 
-const TABS = { desk: "Briefs", activity: "Activity" } as const;
-
-type Tab = keyof typeof TABS;
-
 export const Desk = () => {
   const sessions = useSessions();
 
@@ -125,7 +122,7 @@ export const Desk = () => {
 
   const { view, error, reviewed } = useDeskView(sessions.desk);
 
-  const [tab, setTab] = useState<Tab>("desk");
+  const [history, setHistory] = useState(false);
 
   const [visit] = useState(readVisit);
 
@@ -150,20 +147,14 @@ export const Desk = () => {
         <div className="header-title">
           <h1>Desk</h1>
         </div>
-        <div className="segmented desk-tabs" role="tablist" aria-label="Desk view">
-          {(["desk", "activity"] as const).map((each) => (
-            <button
-              key={each}
-              type="button"
-              role="tab"
-              aria-selected={tab === each}
-              className="segmented-option pressable"
-              onClick={() => setTab(each)}
-            >
-              {TABS[each]}
-            </button>
-          ))}
-        </div>
+        <button
+          type="button"
+          className="button pressable desk-history-toggle"
+          aria-pressed={history}
+          onClick={() => setHistory((open) => !open)}
+        >
+          {history ? "Back to Desk" : "History"}
+        </button>
       </header>
       <main className="desk" data-scroll>
         {error === undefined ? null : (
@@ -173,7 +164,7 @@ export const Desk = () => {
           </div>
         )}
         <DeskBoard
-          activity={tab === "activity"}
+          history={history}
           loading={view === EMPTY_VIEW && error === undefined}
           onReviewed={reviewed}
           rows={sessions.rows}
@@ -263,7 +254,14 @@ const CaptainStrip = ({
   const shown = all ? active : active.slice(0, CAPTAINS_SHOWN);
 
   return (
-    <div className="desk-crew">
+    <section className="desk-section desk-crew" aria-label="Crew">
+      <div className="desk-section-head">
+        <h2>Crew</h2>
+        <span className="desk-hint">
+          {active.length > 0 ? `${active.length} active · ` : ""}
+          {captains.length} {captains.length === 1 ? "captain" : "captains"}
+        </span>
+      </div>
       {shown.length === 0 ? null : (
         <div className="desk-captains">
           {shown.map((each) => (
@@ -277,11 +275,8 @@ const CaptainStrip = ({
         </button>
       )}
       {idle.length === 0 ? null : (
-        <section className="desk-section desk-idle">
-          <div className="desk-section-head">
-            <h2>Idle captains</h2>
-            <span className="desk-hint">{idle.length}</span>
-          </div>
+        <div className="desk-idle-bar">
+          <span className="desk-idle-label">Idle</span>
           <div className="desk-idle-list">
             {idle.map(({ captain, crew }) => (
               <Link
@@ -295,9 +290,9 @@ const CaptainStrip = ({
               </Link>
             ))}
           </div>
-        </section>
+        </div>
       )}
-    </div>
+    </section>
   );
 };
 
@@ -326,8 +321,27 @@ const useQueue = (rows: Rows) => {
   return { asks, queue, defer, done };
 };
 
+const UNDO_MS = 4500;
+
+const CaughtUp = ({ reserved }: { reserved: boolean }) => (
+  <div className="brief-caught-up" data-reserved={reserved || undefined} role="status">
+    <svg
+      className="brief-caught-mark"
+      viewBox="0 0 36 36"
+      width="36"
+      height="36"
+      aria-hidden="true"
+    >
+      <circle className="brief-caught-ring" cx="18" cy="18" r="15" />
+      <path className="brief-caught-check" d="M11.5 18.5l4.25 4.25L24.5 13.75" />
+    </svg>
+    <p className="brief-caught-title">All caught up</p>
+    <p className="brief-caught-sub">No briefs waiting on you.</p>
+  </div>
+);
+
 const DeskBoard = ({
-  activity,
+  history,
   loading,
   onReviewed,
   rows,
@@ -335,7 +349,7 @@ const DeskBoard = ({
   visit,
   now,
 }: {
-  activity: boolean;
+  history: boolean;
   loading: boolean;
   onReviewed: (id: string) => void;
   rows: Rows;
@@ -345,58 +359,115 @@ const DeskBoard = ({
 }) => {
   const { asks, queue, defer, done } = useQueue(rows);
 
-  const [history, setHistory] = useState(false);
-
   const [reviewedOne, setReviewedOne] = useState(false);
 
   const [laterBriefs, setLaterBriefs] = useState<ReadonlyArray<string>>([]);
 
+  const [pendingDismiss, setPendingDismiss] = useState<Brief>();
+
+  const [returnedId, setReturnedId] = useState<string>();
+
+  const [dismissError, setDismissError] = useState<string>();
+
+  const pendingRef = useRef<{
+    readonly brief: Brief;
+    readonly timer: ReturnType<typeof setTimeout>;
+  }>(undefined);
+
+  const commitDismiss = useCallback(
+    (item: Brief) => {
+      void dismissBrief(origin(), item.id).then(
+        () => {
+          onReviewed(item.id);
+        },
+        () => {
+          setDismissError("Couldn’t dismiss brief. Try again.");
+          setPendingDismiss((current) => (current?.id === item.id ? undefined : current));
+        },
+      );
+    },
+    [onReviewed],
+  );
+
+  const flushPending = useCallback(() => {
+    const active = pendingRef.current;
+
+    if (active === undefined) {
+      return;
+    }
+
+    clearTimeout(active.timer);
+    pendingRef.current = undefined;
+    setPendingDismiss(undefined);
+    commitDismiss(active.brief);
+  }, [commitDismiss]);
+
+  useEffect(() => {
+    window.addEventListener("pagehide", flushPending);
+
+    return () => {
+      window.removeEventListener("pagehide", flushPending);
+      flushPending();
+    };
+  }, [flushPending]);
+
+  const queueDismiss = useCallback(
+    (item: Brief) => {
+      flushPending();
+      setReviewedOne(true);
+      setDismissError(undefined);
+      setReturnedId(undefined);
+      setLaterBriefs((ids) => ids.filter((each) => each !== item.id));
+      setPendingDismiss(item);
+
+      const timer = setTimeout(() => {
+        if (pendingRef.current?.brief.id === item.id) {
+          pendingRef.current = undefined;
+          setPendingDismiss(undefined);
+          commitDismiss(item);
+        }
+      }, UNDO_MS);
+
+      pendingRef.current = { brief: item, timer };
+    },
+    [commitDismiss, flushPending],
+  );
+
+  const undoDismiss = useCallback(() => {
+    const active = pendingRef.current;
+
+    if (active === undefined) {
+      return;
+    }
+
+    clearTimeout(active.timer);
+    pendingRef.current = undefined;
+    setPendingDismiss(undefined);
+    setReturnedId(active.brief.id);
+  }, []);
+
   const deferredBriefs = new Set(laterBriefs);
 
+  const visibleBriefs = view.briefs.filter((item) => item.id !== pendingDismiss?.id);
+
   const briefs = [
-    ...view.briefs.filter((item) => !deferredBriefs.has(item.id)),
-    ...laterBriefs.flatMap((id) => view.briefs.filter((item) => item.id === id)),
+    ...visibleBriefs.filter((item) => !deferredBriefs.has(item.id)),
+    ...laterBriefs.flatMap((id) => visibleBriefs.filter((item) => item.id === id)),
   ];
 
   const [brief] = briefs;
 
   const deferBrief = useCallback((id: string) => {
+    setReturnedId(undefined);
     setLaterBriefs((ids) => [...ids.filter((each) => each !== id), id]);
   }, []);
 
   const progress = progressOf(view.tracks, rows);
 
-  if (activity) {
-    return (
-      <div className="desk-board">
-        {progress.length > 0 ? (
-          <section className="desk-section">
-            <div className="desk-section-head">
-              <h2>Work status</h2>
-              <span className="desk-hint">{progress.length}</span>
-            </div>
-            <div className="desk-list">
-              {progress.map((each) => (
-                <ProgressRow key={progressKey(each)} progress={each} rows={rows} now={now} />
-              ))}
-            </div>
-          </section>
-        ) : (
-          <p className="desk-empty">No work in progress.</p>
-        )}
-        <CaptainStrip rows={rows} asks={asks} now={now} />
-        <button
-          type="button"
-          className="button pressable"
-          style={{ alignSelf: "start" }}
-          aria-expanded={history}
-          onClick={() => setHistory((open) => !open)}
-        >
-          {history ? "Hide history" : "View history"}
-        </button>
-        {history && <AuditBoard rows={rows} events={view.events} now={now} />}
-      </div>
-    );
+  const hasActivity = progress.length > 0 || captainsOf(rows).length > 0;
+
+  if (history) {
+    return <AuditBoard rows={rows} events={view.events} now={now} />;
   }
 
   return (
@@ -418,17 +489,25 @@ const DeskBoard = ({
                 ) : null}
                 <kbd>→</kbd> done
               </span>
-              <span className="desk-hint">{briefs.length} left</span>
+              <span className="desk-hint">
+                <Tick value={briefs.length} /> left
+              </span>
+            </div>
+          )}
+          {dismissError === undefined ? null : (
+            <div className="notice" data-tone="error">
+              <Icon name="alert" size={14} />
+              <span>{dismissError}</span>
             </div>
           )}
           {brief === undefined ? (
-            <p
-              className="desk-empty"
-              data-reserved={reviewedOne || loading || undefined}
-              role="status"
-            >
-              {loading ? "Loading briefs…" : "No briefs to review."}
-            </p>
+            loading ? (
+              <p className="desk-empty" data-reserved="true" role="status">
+                Loading briefs…
+              </p>
+            ) : (
+              <CaughtUp reserved={reviewedOne} />
+            )
           ) : (
             <BriefDeck
               key={brief.id}
@@ -436,13 +515,19 @@ const DeskBoard = ({
               rows={rows}
               visit={visit}
               now={now}
+              returned={brief.id === returnedId}
               onLater={deferBrief}
-              onReviewed={(id) => {
-                setReviewedOne(true);
-                setLaterBriefs((ids) => ids.filter((each) => each !== id));
-                onReviewed(id);
-              }}
+              onReviewed={queueDismiss}
             />
+          )}
+          {pendingDismiss === undefined ? null : (
+            <div className="brief-undo" role="status" key={pendingDismiss.id}>
+              <span className="brief-undo-text">Dismissed “{pendingDismiss.title}”</span>
+              <button type="button" className="brief-undo-action pressable" onClick={undoDismiss}>
+                Undo
+              </button>
+              <span className="brief-undo-bar" aria-hidden="true" />
+            </div>
           )}
         </section>
       )}
@@ -459,6 +544,24 @@ const DeskBoard = ({
           <Deck queue={queue} rows={rows} now={now} onLater={defer} onDone={done} />
         </section>
       )}
+      {hasActivity ? (
+        <div className="desk-activity">
+          {progress.length > 0 ? (
+            <section className="desk-section" aria-label="Work status">
+              <div className="desk-section-head">
+                <h2>Work status</h2>
+                <span className="desk-hint">{progress.length}</span>
+              </div>
+              <div className="desk-list">
+                {progress.map((each) => (
+                  <ProgressRow key={progressKey(each)} progress={each} rows={rows} now={now} />
+                ))}
+              </div>
+            </section>
+          ) : null}
+          <CaptainStrip rows={rows} asks={asks} now={now} />
+        </div>
+      ) : null}
     </div>
   );
 };
@@ -599,6 +702,8 @@ const AskCard = ({
 
   const [busy, setBusy] = useState(false);
 
+  const [picked, setPicked] = useState<string>();
+
   const [failed, setFailed] = useState<string>();
 
   const [moved, setMoved] = useState<Moved>();
@@ -606,6 +711,15 @@ const AskCard = ({
   const reply = useRef<HTMLTextAreaElement>(null);
 
   const keys = useRef(new Map<string, string>());
+
+  const confirmTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
+
+  useEffect(
+    () => () => {
+      clearTimeout(confirmTimer.current);
+    },
+    [],
+  );
 
   const endpoint = { ...origin(), session: ask.row.id };
 
@@ -623,30 +737,43 @@ const AskCard = ({
     return made;
   };
 
-  const send = async (said: string) => {
+  const send = async (said: string, chosen?: string) => {
     if (busy || said.trim() === "") {
       return;
     }
 
     setBusy(true);
+    setPicked(chosen);
     setFailed(undefined);
+
+    const beat =
+      chosen === undefined || still()
+        ? Promise.resolve()
+        : new Promise<void>((resolve) => {
+            confirmTimer.current = setTimeout(resolve, 180);
+          });
 
     try {
       if (ask.call === undefined) {
-        await submit(endpoint, said, keyFor(said));
+        await Promise.all([submit(endpoint, said, keyFor(said)), beat]);
         onDone(ask);
 
         return;
       }
 
-      const result = await answerAsk(endpoint, { call: ask.call, text: said }, keyFor(said));
+      const [result] = await Promise.all([
+        answerAsk(endpoint, { call: ask.call, text: said }, keyFor(said)),
+        beat,
+      ]);
 
       if (result.sent) {
         onDone(ask);
       } else {
+        setPicked(undefined);
         setMoved({ key: askKey(ask), error: result.error, text: said });
       }
     } catch (error_) {
+      setPicked(undefined);
       setFailed(String(error_));
     } finally {
       setBusy(false);
@@ -681,7 +808,7 @@ const AskCard = ({
 
     if (option !== undefined) {
       event.preventDefault();
-      void send(option.label);
+      void send(option.label, option.label);
 
       return;
     }
@@ -734,24 +861,33 @@ const AskCard = ({
         />
       )}
       {ask.options.length === 0 ? null : (
-        <div className="desk-options">
-          {ask.options.map((option, index) => (
-            <button
-              key={option.label}
-              type="button"
-              className="desk-option pressable"
-              disabled={busy}
-              onClick={() => void send(option.label)}
-            >
-              <span className="desk-option-text">
-                <span>{option.label}</span>
-                {option.detail === undefined ? null : <small>{option.detail}</small>}
-              </span>
-              {place === "desk" && index < OPTION_KEYS.length ? (
-                <kbd>{OPTION_KEYS[index]}</kbd>
-              ) : null}
-            </button>
-          ))}
+        <div className="desk-options" data-picked={picked === undefined ? undefined : "true"}>
+          {ask.options.map((option, index) => {
+            const chosen = picked === option.label;
+
+            return (
+              <button
+                key={option.label}
+                type="button"
+                className="desk-option pressable"
+                data-picked={chosen ? "true" : undefined}
+                disabled={busy}
+                onClick={() => void send(option.label, option.label)}
+              >
+                <span className="desk-option-text">
+                  <span>{option.label}</span>
+                  {option.detail === undefined ? null : <small>{option.detail}</small>}
+                </span>
+                {chosen ? (
+                  <span className="desk-option-check" aria-hidden="true">
+                    <Icon name="check" size={12} />
+                  </span>
+                ) : place === "desk" && index < OPTION_KEYS.length ? (
+                  <kbd>{OPTION_KEYS[index]}</kbd>
+                ) : null}
+              </button>
+            );
+          })}
         </div>
       )}
       {moved === undefined ? null : (
@@ -867,7 +1003,14 @@ const Rate = ({
   if (rated !== undefined) {
     return (
       <p className="desk-rate" data-done>
-        {rated === "useful" ? "Marked useful." : "Noted. Crews in this repo will see it next turn."}
+        <span className="desk-rate-mark" aria-hidden="true">
+          <Icon name="check" size={12} />
+        </span>
+        <span>
+          {rated === "useful"
+            ? "Marked useful."
+            : "Noted. Crews in this repo will see it next turn."}
+        </span>
       </p>
     );
   }
@@ -922,23 +1065,43 @@ const Rate = ({
   );
 };
 
-type Swipe = { readonly x: number; readonly y: number; readonly active: boolean };
+type Swipe = {
+  readonly x: number;
+  readonly y: number;
+  readonly rot: number;
+  readonly active: boolean;
+};
 
 type Leave = "done" | "later";
 
-const SWIPE_REST: Swipe = { x: 0, y: 0, active: false };
+type Exit = {
+  readonly kind: Leave;
+  readonly x: number;
+  readonly y: number;
+  readonly rot: number;
+  readonly ms: number;
+};
+
+const SWIPE_REST: Swipe = { x: 0, y: 0, rot: 0, active: false };
 
 const SWIPE_THRESHOLD = 100;
 
-const SWIPE_FLY_MS = 210;
+const SWIPE_FLY_MS = 220;
 
 const INTERACTIVE = "a, button, input, textarea, select, summary, details, iframe, pre, code";
+
+const tiltFor = (offset: number) => 0.034 * (1 - Math.max(-1, Math.min(1, offset)) * 1.25);
+
+const TUCK_OUT_MS = 165;
+
+const TUCK_IN_MS = 195;
 
 const BriefDeck = ({
   briefs,
   rows,
   visit,
   now,
+  returned,
   onLater,
   onReviewed,
 }: {
@@ -946,8 +1109,9 @@ const BriefDeck = ({
   rows: Rows;
   visit: number;
   now: number;
+  returned: boolean;
   onLater: (id: string) => void;
-  onReviewed: (id: string) => void;
+  onReviewed: (brief: Brief) => void;
 }) => {
   const [top] = briefs;
 
@@ -955,64 +1119,63 @@ const BriefDeck = ({
 
   const [drag, setDrag] = useState<Swipe>(SWIPE_REST);
 
-  const [leaving, setLeaving] = useState<Leave>();
+  const [exit, setExit] = useState<Exit>();
 
-  const [saving, setSaving] = useState(false);
-
-  const [failed, setFailed] = useState(false);
+  const [tucking, setTucking] = useState(false);
 
   const gesture = useRef<{
     id: number;
     x0: number;
     y0: number;
     t0: number;
+    tilt: number;
+    armed: Leave | undefined;
     locked: "none" | "x" | "y";
   }>(undefined);
 
   const leaveTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
 
+  const tuckTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
+
   useEffect(
     () => () => {
       clearTimeout(leaveTimer.current);
+      clearTimeout(tuckTimer.current);
     },
     [],
   );
 
-  const finish = async () => {
-    if (top === undefined || saving || leaving !== undefined) {
+  const finish = (thrown?: Omit<Exit, "kind">) => {
+    if (top === undefined || exit !== undefined) {
       return;
     }
 
-    setSaving(true);
-    setFailed(false);
-    setDrag(SWIPE_REST);
-    setLeaving("done");
+    if (still()) {
+      onReviewed(top);
 
-    const delay = still() ? 0 : SWIPE_FLY_MS;
-
-    const settled = new Promise<void>((resolve) => {
-      leaveTimer.current = setTimeout(resolve, delay);
-    });
-
-    try {
-      await Promise.all([dismissBrief(origin(), top.id), settled]);
-      onReviewed(top.id);
-    } catch {
-      clearTimeout(leaveTimer.current);
-      setLeaving(undefined);
-      setFailed(true);
-    } finally {
-      setSaving(false);
+      return;
     }
+
+    const next: Exit = {
+      kind: "done",
+      x: thrown?.x ?? 520,
+      y: thrown?.y ?? 22,
+      rot: thrown?.rot ?? 12,
+      ms: thrown?.ms ?? SWIPE_FLY_MS,
+    };
+
+    setDrag(SWIPE_REST);
+    setExit(next);
+
+    leaveTimer.current = setTimeout(() => {
+      onReviewed(top);
+    }, next.ms);
   };
 
-  const skip = () => {
-    if (top === undefined || !canSkip || saving || leaving !== undefined) {
+  const skip = (thrown?: Omit<Exit, "kind">) => {
+    if (top === undefined || !canSkip || exit !== undefined) {
       return;
     }
-
-    setDrag(SWIPE_REST);
-    setLeaving("later");
 
     if (still()) {
       onLater(top.id);
@@ -1020,9 +1183,24 @@ const BriefDeck = ({
       return;
     }
 
+    const next: Exit = {
+      kind: "later",
+      x: thrown?.x ?? -320,
+      y: thrown?.y ?? 14,
+      rot: thrown?.rot ?? -8,
+      ms: TUCK_OUT_MS,
+    };
+
+    setDrag(SWIPE_REST);
+    setExit(next);
+
+    tuckTimer.current = setTimeout(() => {
+      setTucking(true);
+    }, TUCK_OUT_MS);
+
     leaveTimer.current = setTimeout(() => {
       onLater(top.id);
-    }, SWIPE_FLY_MS);
+    }, TUCK_OUT_MS + TUCK_IN_MS);
   };
 
   const onKey = useEffectEvent((event: KeyboardEvent) => {
@@ -1032,7 +1210,7 @@ const BriefDeck = ({
 
     if (event.key === "ArrowRight") {
       event.preventDefault();
-      void finish();
+      finish();
     }
 
     if (event.key === "ArrowLeft" && canSkip) {
@@ -1048,7 +1226,7 @@ const BriefDeck = ({
   }, []);
 
   const onPointerDown = (event: PointerEvent<HTMLDivElement>) => {
-    if (event.button !== 0 || saving || leaving !== undefined) {
+    if (event.button !== 0 || exit !== undefined) {
       return;
     }
 
@@ -1060,11 +1238,18 @@ const BriefDeck = ({
       return;
     }
 
+    const rect = event.currentTarget.getBoundingClientRect();
+
+    const offset =
+      rect.height > 0 ? (event.clientY - (rect.top + rect.height / 2)) / (rect.height / 2) : 0;
+
     gesture.current = {
       id: event.pointerId,
       x0: event.clientX,
       y0: event.clientY,
       t0: performance.now(),
+      tilt: tiltFor(offset),
+      armed: undefined,
       locked: "none",
     };
   };
@@ -1097,7 +1282,19 @@ const BriefDeck = ({
     if (active.locked === "x") {
       const clamped = !canSkip && dx < 0 ? dx * 0.25 : dx;
 
-      setDrag({ x: clamped, y: dy * 0.12, active: true });
+      const nextArmed: Leave | undefined =
+        clamped >= SWIPE_THRESHOLD
+          ? "done"
+          : canSkip && clamped <= -SWIPE_THRESHOLD
+            ? "later"
+            : undefined;
+
+      if (nextArmed !== undefined && active.armed !== nextArmed) {
+        navigator.vibrate?.(8);
+      }
+
+      active.armed = nextArmed;
+      setDrag({ x: clamped, y: dy * 0.14, rot: clamped * active.tilt, active: true });
     }
   };
 
@@ -1121,17 +1318,33 @@ const BriefDeck = ({
     }
 
     const dx = event.clientX - active.x0;
+    const dy = event.clientY - active.y0;
     const elapsed = Math.max(1, performance.now() - active.t0);
     const vx = dx / elapsed;
+    const vy = dy / elapsed;
+    const width = Math.max(event.currentTarget.clientWidth, 380);
+    const speed = Math.min(2.2, Math.abs(vx));
+    const ms = Math.round(Math.max(150, 230 - speed * 45));
+    const throwY = dy * 0.14 + Math.max(-110, Math.min(130, vy * 160));
 
     if (dx >= SWIPE_THRESHOLD || (vx > 0.45 && dx > 42)) {
-      void finish();
+      finish({
+        x: Math.max(width * 1.15, dx + Math.max(260, vx * 220)),
+        y: throwY,
+        rot: dx * active.tilt + 8,
+        ms,
+      });
 
       return;
     }
 
     if (canSkip && (dx <= -SWIPE_THRESHOLD || (vx < -0.45 && dx < -42))) {
-      skip();
+      skip({
+        x: Math.min(-width * 0.72, dx - 90),
+        y: Math.max(-40, Math.min(40, throwY * 0.4)),
+        rot: Math.max(-12, dx * active.tilt - 4),
+        ms: TUCK_OUT_MS,
+      });
 
       return;
     }
@@ -1139,24 +1352,31 @@ const BriefDeck = ({
     setDrag(SWIPE_REST);
   };
 
-  const lift = leaving === undefined ? Math.min(1, Math.abs(drag.x) / 140) : 1;
+  const leaving = exit?.kind;
+
+  const lift = exit === undefined ? Math.min(1, Math.abs(drag.x) / 140) : 1;
 
   const doneAlpha = leaving === "done" ? 1 : Math.min(1, Math.max(0, (drag.x - 24) / 76));
 
   const laterAlpha = !canSkip
     ? 0
     : leaving === "later"
-      ? 1
+      ? tucking
+        ? 0
+        : 1
       : Math.min(1, Math.max(0, (-drag.x - 24) / 76));
 
-  const topTransform =
-    leaving === "done"
-      ? "translate3d(118%, 22px, 0) rotate(12deg)"
-      : leaving === "later"
-        ? "translate3d(-118%, 22px, 0) rotate(-12deg)"
-        : drag.active || drag.x !== 0
-          ? `translate3d(${drag.x}px, ${drag.y}px, 0) rotate(${drag.x * 0.032}deg)`
-          : undefined;
+  const armedDone = leaving === "done" || drag.x >= SWIPE_THRESHOLD;
+
+  const armedLater = canSkip && (leaving === "later" || drag.x <= -SWIPE_THRESHOLD);
+
+  const topTransform = tucking
+    ? "translate3d(0, 18px, 0) scaleX(0.95) rotate(0deg)"
+    : exit !== undefined
+      ? `translate3d(${exit.x}px, ${exit.y}px, 0) rotate(${exit.rot}deg)`
+      : drag.active || drag.x !== 0
+        ? `translate3d(${drag.x}px, ${drag.y}px, 0) rotate(${drag.rot}deg)`
+        : undefined;
 
   return (
     <div className="brief-stack" data-depth={Math.min(PEEK, briefs.length - 1)}>
@@ -1172,7 +1392,11 @@ const BriefDeck = ({
             key={item.id}
             data-depth={depth}
             data-dragging={depth === 0 && drag.active ? "true" : undefined}
-            data-leaving={depth === 0 ? leaving : undefined}
+            data-leaving={depth === 0 && leaving === "done" ? "done" : undefined}
+            data-tuck-out={depth === 0 && leaving === "later" && !tucking ? "true" : undefined}
+            data-tucking={depth === 0 && tucking ? "true" : undefined}
+            data-promoted={depth === 1 && tucking ? "true" : undefined}
+            data-returned={depth === 0 && returned ? "true" : undefined}
             data-swipe={
               depth === 0 && doneAlpha > 0.25
                 ? "done"
@@ -1185,7 +1409,14 @@ const BriefDeck = ({
               depth === 0
                 ? topTransform === undefined
                   ? undefined
-                  : { transform: topTransform }
+                  : {
+                      transform: topTransform,
+                      transitionDuration: tucking
+                        ? `${TUCK_IN_MS}ms`
+                        : exit === undefined
+                          ? undefined
+                          : `${exit.ms}ms`,
+                    }
                 : behindTransform === undefined
                   ? undefined
                   : { transform: behindTransform }
@@ -1201,6 +1432,7 @@ const BriefDeck = ({
                   <span
                     className="brief-stamp"
                     data-kind="done"
+                    data-armed={armedDone ? "true" : undefined}
                     aria-hidden="true"
                     style={{ opacity: doneAlpha }}
                   >
@@ -1211,6 +1443,7 @@ const BriefDeck = ({
                   <span
                     className="brief-stamp"
                     data-kind="later"
+                    data-armed={armedLater ? "true" : undefined}
                     aria-hidden="true"
                     style={{ opacity: laterAlpha }}
                   >
@@ -1223,12 +1456,27 @@ const BriefDeck = ({
                   fresh={item.at > visit}
                   now={now}
                   canSkip={canSkip}
-                  saving={saving}
-                  failed={failed}
-                  onLater={skip}
-                  onDone={() => void finish()}
+                  saving={exit !== undefined}
+                  failed={false}
+                  onLater={() => skip()}
+                  onDone={() => finish()}
                 />
               </>
+            ) : null}
+            {depth === 1 ? (
+              <div className="brief-peek" style={{ opacity: 0.42 + 0.58 * lift }}>
+                <BriefCard
+                  brief={item}
+                  rows={rows}
+                  fresh={item.at > visit}
+                  now={now}
+                  canSkip={briefs.length > 2}
+                  saving={false}
+                  failed={false}
+                  onLater={() => undefined}
+                  onDone={() => undefined}
+                />
+              </div>
             ) : null}
           </div>
         );
@@ -1258,7 +1506,9 @@ const BriefCard = ({
   onLater: () => void;
   onDone: () => void;
 }) => {
-  const [opened, setOpened] = useState<string>();
+  const [opened, setOpened] = useState<{ readonly src: string; readonly from: OriginRect }>();
+
+  const [feedbackOpen, setFeedbackOpen] = useState(false);
 
   const endpoint = { ...origin(), session: brief.session };
 
@@ -1297,7 +1547,19 @@ const BriefCard = ({
                   type="button"
                   className="brief-file pressable"
                   aria-label={`Open attachment ${index + 1}`}
-                  onClick={() => setOpened(src)}
+                  onClick={(event) => {
+                    const rect = event.currentTarget.getBoundingClientRect();
+
+                    setOpened({
+                      src,
+                      from: {
+                        left: rect.left,
+                        top: rect.top,
+                        width: rect.width,
+                        height: rect.height,
+                      },
+                    });
+                  }}
                 >
                   <img src={src} alt="" loading="lazy" />
                 </button>
@@ -1308,15 +1570,25 @@ const BriefCard = ({
         {brief.visual === null ? null : <Visual session={brief.session} rev={brief.visual} />}
       </div>
       <div className="brief-footer">
-        <details className="brief-feedback">
-          <summary>Feedback</summary>
-          <Rate
-            session={brief.session}
-            call={brief.id.slice(brief.session.length + 1)}
-            rows={rows}
-            what="brief"
-          />
-        </details>
+        <div className="brief-feedback" data-open={feedbackOpen ? "true" : undefined}>
+          <button
+            type="button"
+            className="brief-feedback-toggle pressable"
+            aria-expanded={feedbackOpen}
+            onClick={() => setFeedbackOpen((open) => !open)}
+          >
+            <Icon name="chevronRight" size={12} />
+            <span>Feedback</span>
+          </button>
+          <Reveal open={feedbackOpen}>
+            <Rate
+              session={brief.session}
+              call={brief.id.slice(brief.session.length + 1)}
+              rows={rows}
+              what="brief"
+            />
+          </Reveal>
+        </div>
         <div className="brief-footer-actions">
           {canSkip ? (
             <button type="button" className="button pressable" disabled={saving} onClick={onLater}>
@@ -1348,7 +1620,9 @@ const BriefCard = ({
           </span>
         ) : null}
       </div>
-      {opened === undefined ? null : <Lightbox src={opened} onClose={() => setOpened(undefined)} />}
+      {opened === undefined ? null : (
+        <Lightbox src={opened.src} from={opened.from} onClose={() => setOpened(undefined)} />
+      )}
     </article>
   );
 };
@@ -1446,7 +1720,7 @@ const TrackCard = ({
           ))}
         </span>
       )}
-      {open ? (
+      <Reveal open={open}>
         <div className="desk-track-body">
           {track.steps.length === 0 ? null : (
             <ol className="desk-steps">
@@ -1468,7 +1742,7 @@ const TrackCard = ({
           {track.note === null ? null : <p className="desk-track-note">{track.note}</p>}
           {track.visual === null ? null : <Visual session={track.session} rev={track.visual} />}
         </div>
-      ) : null}
+      </Reveal>
     </article>
   );
 };
