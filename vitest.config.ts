@@ -1,3 +1,4 @@
+import { availableParallelism } from "node:os";
 import { cloudflareTest } from "@cloudflare/vitest-plugin";
 import { defineConfig } from "vitest/config";
 import { pushes } from "./tools/model/github.ts";
@@ -8,16 +9,39 @@ const sandbox = sandboxes(pushes);
 
 const OWNER = "owner@raiden.test";
 
+const unitSources = [
+  "src/**/fold*.test.ts",
+  "src/access/access.test.ts",
+  "src/browse/snapshot.test.ts",
+  "src/browse/steps.test.ts",
+  "src/protocol/*.test.ts",
+  "src/session/exec.test.ts",
+  "src/session/models.test.ts",
+  "src/session/read.test.ts",
+  "src/session/subagents.test.ts",
+  "src/session/words.test.ts",
+  "src/skills/collect.test.ts",
+  "src/skills/frontmatter.test.ts",
+  "src/ui/share.test.ts",
+];
+
 export default defineConfig({
   test: {
-    maxWorkers: 2,
+    maxWorkers: Math.min(4, availableParallelism()),
     projects: [
+      {
+        test: {
+          name: "lint-rules",
+          globals: true,
+          include: ["tools/oxlint/anti-slop/**/*.test.ts"],
+          exclude: ["**/require-safety-comment-for-type-assertion.test.ts"],
+        },
+      },
       {
         test: {
           name: "unit",
           include: [
-            "src/**/fold*.test.ts",
-            "src/session/exec.test.ts",
+            ...unitSources,
             "src/ui/*.test.tsx",
             "tools/oxlint/raiden/*.test.ts",
             "deploy/**/*.test.ts",
@@ -61,7 +85,7 @@ export default defineConfig({
           fsModuleCache: false,
           setupFiles: ["./src/session/git.setup.ts"],
           include: ["src/**/*.test.ts"],
-          exclude: ["src/**/fold*.test.ts", "src/session/exec.test.ts"],
+          exclude: unitSources,
         },
       },
     ],

@@ -25,12 +25,14 @@ const ADD = {
   },
 };
 
-const calls: Array<{ readonly a: number; readonly b: number }> = [];
+type Call = { readonly a: number; readonly b: number };
+
+const callsBySuite = new Map<string, Array<Call>>();
 
 const reply = (id: string | number, result: Schema.Json) =>
   Response.json({ jsonrpc: "2.0", id, result });
 
-const answer = (rpc: typeof Rpc.Type) => {
+const answer = (rpc: typeof Rpc.Type, calls: Array<Call>) => {
   if (rpc.id === undefined) {
     return new Response(null, { status: 202 });
   }
@@ -65,12 +67,18 @@ export const mcpServer = (url: URL, method: string, body: ArrayBuffer) => {
     return undefined;
   }
 
+  const suite = url.searchParams.get("suite") ?? "";
+
+  const calls = callsBySuite.get(suite) ?? [];
+
+  callsBySuite.set(suite, calls);
+
   if (method === "GET" && url.pathname === "/calls") {
     return Response.json(calls);
   }
 
   return Option.match(rpcOf(new TextDecoder().decode(body)), {
     onNone: () => new Response("Bad request", { status: 400 }),
-    onSome: answer,
+    onSome: (rpc) => answer(rpc, calls),
   });
 };

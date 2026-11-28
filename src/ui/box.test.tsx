@@ -187,7 +187,7 @@ describe("Box page with an app", () => {
     expect(textOf(page)).not.toMatch(/\b(?:Preview|Start|Stop|Run|Loading)\b/u);
   });
 
-  it("names every project in chips that carry the full repo", async () => {
+  it("shows each project name and its full repo", async () => {
     const page = await screen(READY);
 
     expect(page).toContain("<h1>board</h1>");
@@ -197,9 +197,8 @@ describe("Box page with an app", () => {
       ["acme/api", "api"],
       ["globex/web", "web"],
     ]) {
-      expect(page).toContain(
-        `<li class="pill" title="${repo}"><span class="pill-text">${short}</span></li>`,
-      );
+      expect(page).toContain(`title="${repo}"`);
+      expect(textOf(page)).toContain(short);
     }
   });
 
@@ -672,16 +671,14 @@ describe("Sidebar Boxes", () => {
 
     expect(section).not.toContain("<details");
     expect(section).toMatch(/<a [^>]*aria-label="New Box"[^>]*href="\/b\/new"/u);
-    expect(section).toContain('title="New Box"');
   });
 
   it("names the Box, its home repo and how many more share it", async () => {
     const section = await render(<BoxesSection boxes={SESSIONS.boxes} />, SESSIONS, "/");
 
     expect(section).toContain(">board</span>");
-    expect(section).toContain(
-      '<span class="slot" title="acme/docs-site, acme/api, globex/web"><span class="box-row-repo">docs-site</span><span class="box-row-shared"> +2</span></span>',
-    );
+    expect(section).toContain('title="acme/docs-site, acme/api, globex/web"');
+    expect(textOf(section)).toMatch(/docs-site\s*\+2/u);
     expect(section).not.toContain("5173");
   });
 

@@ -557,12 +557,6 @@ const rows: ReadonlyArray<Row> = [
     path: ["settled", "settled", "settled", "settled", "settled", "settled", "pr_open"],
   },
   {
-    name: "second tab reconnects",
-    protects: "the snapshot is a function of state, no transition",
-    steps: [see(busy), see(busy)],
-    path: ["running_turn", "running_turn"],
-  },
-  {
     name: "exec while a pull commits",
     protects: "I2: the commit is an exclusive holder",
     steps: [

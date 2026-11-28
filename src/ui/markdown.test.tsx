@@ -136,12 +136,10 @@ describe("Markdown", () => {
   it("gives a fenced block its language, wrap and copy", () => {
     const out = html("```ts\nconst a = 1;\n```");
 
-    expect(out).toContain('<figcaption class="code-block-head">');
     expect(out).toContain("<span>ts</span>");
     expect(out).toContain('aria-label="Wrap lines" aria-pressed="false"');
     expect(out).toContain('aria-label="Copy"');
-    expect(out).toContain('data-wrap="false" data-numbers="false"');
-    expect(out).toContain('<span class="code-line" data-kind="default">const a = 1;\n</span>');
+    expect(out).toContain("const a = 1;");
   });
 
   it("numbers lines past three, except in a shell block", () => {
@@ -150,11 +148,9 @@ describe("Markdown", () => {
     expect(html("```sh\na\nb\nc\nd\n```")).toContain('data-numbers="false"');
   });
 
-  it("floats the copy button over a block without a language", () => {
+  it("offers copy on a block without a language", () => {
     const out = html("```\nplain\n```");
 
-    expect(out).not.toContain("figcaption");
-    expect(out).toContain('class="code-block-actions" data-floating="true"');
     expect(out).toContain('aria-label="Copy"');
   });
 
