@@ -62,14 +62,14 @@ const callsOf = Schema.decodeUnknownSync(
 
 const fixtureCalls = async () =>
   runInDurableObject(env.Session.getByName("fixture"), async () =>
-    callsOf(await (await fetch(`https://${MCP_HOST}/calls`)).text()),
+    callsOf(await (await fetch(`https://${MCP_HOST}/calls?suite=server`)).text()),
   );
 
 const addServer = async (name: string) => {
   const added = await SELF.fetch(`${ORIGIN}/api/mcp/servers`, {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ name, url: `https://${MCP_HOST}/mcp` }),
+    body: JSON.stringify({ name, url: `https://${MCP_HOST}/mcp?suite=server` }),
   });
 
   expect(added.status).toBe(200);

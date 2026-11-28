@@ -2,6 +2,7 @@ name: CI
 
 on:
   pull_request:
+  merge_group:
   push:
     branches: [main]
   workflow_dispatch:
@@ -21,6 +22,7 @@ jobs:
         with:
           persist-credentials: false
           submodules: true
+          fetch-depth: 2
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
         with:
@@ -29,7 +31,13 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - name: Fetch the recorded Effect release tag
         run: git -C vendor/effect fetch --depth 1 origin "tag" "effect@$(node -p 'require("./package.json").dependencies.effect')"
-      - run: pnpm check
+      - run: pnpm check:static
+      - if: github.event_name == 'pull_request'
+        run: pnpm test:affected HEAD^1
+      - if: github.event_name != 'pull_request'
+        env:
+          BASE: ${{ github.event.merge_group.base_sha || github.event.before || 'unknown' }}
+        run: pnpm test:affected "$BASE" true
       - run: pnpm verify:smoke
         env:
           RAIDEN_OFFLINE: "1"
