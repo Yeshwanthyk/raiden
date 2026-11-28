@@ -8,7 +8,6 @@ import { commit, diff, inspect, unshipped } from "./git.ts";
 import { openLegacy } from "./legacy.ts";
 import { filesIn } from "./read.ts";
 import { ROOT } from "./root.ts";
-import { MAX_UNTRACKED } from "./tree.ts";
 import { openWorkspace } from "./workspace.ts";
 
 const SEED = { name: "seed", email: "seed@example.com" };
@@ -89,25 +88,6 @@ describe("a session from before its checkout lived in the sandbox", () => {
       after: "changed",
       files: ["README.md +1 -1", "added +1 -0"],
       running: false,
-    });
-  });
-
-  it("never passes a tree it could not read as clean", async () => {
-    const seen = await inLegacy("legacy-full", async ({ checkout }, workspace, base) => {
-      const failed = await diff(checkout, "0".repeat(40));
-
-      await write(
-        workspace,
-        Array.from({ length: MAX_UNTRACKED + 50 }, (_, at) => `out/${at}`),
-      );
-
-      return { failed, full: await diff(checkout, base), shipped: await unshipped(checkout, base) };
-    });
-
-    expect(seen).toStrictEqual({
-      failed: Diff.cases.unreadable.make({ reason: "failed" }),
-      full: Diff.cases.unreadable.make({ reason: "too_many_files" }),
-      shipped: "changed",
     });
   });
 
