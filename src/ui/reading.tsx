@@ -4,8 +4,6 @@ import type { RefObject } from "react";
 const KEY = "raiden:reading";
 const listeners = new Set<() => void>();
 
-let captainOrder: ReadonlyArray<string> = [];
-
 const anchors = new Map<string, string>();
 
 const read = () => {
@@ -66,16 +64,14 @@ export const wrapIndex = (at: number, direction: number, length: number) => {
   return (((at + direction) % length) + length) % length;
 };
 
-export const stableCaptains = (ids: ReadonlyArray<string>, next: ReadonlyArray<string>) => [
-  ...ids.filter((id) => next.includes(id)),
-  ...next.filter((id) => !ids.includes(id)).toSorted(),
-];
-
 export const quoteReading = (quote: string, note: string) =>
   `${quote
     .split("\n")
     .map((line) => `> ${line}`)
     .join("\n")}\n\n${note.trim()}`;
+
+export const settleNotice = (settled: boolean | undefined) =>
+  settled === true ? "Unsettled" : "Settled";
 
 const STOPS =
   ".answer p, .answer h1, .answer h2, .answer h3, .answer h4, .answer li, .answer pre, .answer table, .answer figure, .user-message, .worklog > .tool > .tool-row:not(:disabled), .worklog > .tool:has(> .tool-row:disabled)";
@@ -86,7 +82,9 @@ export const Reading = ({
   session,
   captains,
   captain,
+  settled,
   onCaptain,
+  onSettle,
   onAdd,
   onRead,
   onInsert,
@@ -96,21 +94,23 @@ export const Reading = ({
   session: string;
   captains: ReadonlyArray<string>;
   captain: string;
+  settled?: boolean;
   onCaptain: (id: string) => void;
+  onSettle?: (() => void) | undefined;
   onAdd: (text: string) => void;
   onRead: () => void;
   onInsert: () => void;
 }) => {
   const { on } = useReading();
   const selected = useRef<HTMLElement | null>(null);
-  const order = useRef<ReadonlyArray<string>>([]);
+  const order = useRef<ReadonlyArray<string>>(captains);
   useEffect(() => {
-    captainOrder = stableCaptains(captainOrder, captains);
-    order.current = captainOrder;
+    order.current = captains;
   }, [captains]);
   const [quote, setQuote] = useState<string>();
   const [note, setNote] = useState("");
   const [hint, setHint] = useState(0);
+  const [notice, setNotice] = useState<string>();
 
   useEffect(() => {
     if (hint === 0) {
@@ -121,6 +121,16 @@ export const Reading = ({
 
     return () => clearTimeout(timer);
   }, [hint]);
+
+  useEffect(() => {
+    if (notice === undefined) {
+      return;
+    }
+
+    const timer = setTimeout(() => setNotice(undefined), 2000);
+
+    return () => clearTimeout(timer);
+  }, [notice]);
   const returnToStop = () => selected.current?.focus({ preventScroll: true });
 
   useEffect(() => {
@@ -336,6 +346,10 @@ export const Reading = ({
         requestAnimationFrame(() =>
           root.querySelector<HTMLAnchorElement>(".crew-menu a[href]")?.focus(),
         );
+      } else if (!event.repeat && event.key === "s" && onSettle !== undefined) {
+        event.preventDefault();
+        setNotice(settleNotice(settled));
+        onSettle();
       } else if (!event.repeat && ["J", "K"].includes(event.key)) {
         event.preventDefault();
         const ids = order.current;
@@ -354,13 +368,14 @@ export const Reading = ({
       observer.disconnect();
       document.removeEventListener("keydown", keydown);
     };
-  }, [on, host, composer, quote, captain, onCaptain, onRead, onInsert, session]);
+  }, [on, host, composer, quote, captain, settled, onCaptain, onSettle, onRead, onInsert, session]);
 
   return on ? (
     <>
-      {hint === 0 ? null : (
+      {hint === 0 && notice === undefined ? null : (
         <div className="reading-help" role="status" aria-label="Reading shortcuts">
-          j/k move · Esc stop · i compose · c annotate · l Crew · J/K Captains · gd Desk · gh Home
+          {notice ??
+            "j/k move · Esc stop · i compose · c annotate · s settle · l Crew · J/K Captains · gd Desk · gh Home"}
         </div>
       )}
       {quote === undefined ? null : (

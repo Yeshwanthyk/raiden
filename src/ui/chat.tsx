@@ -1288,9 +1288,11 @@ export const Chat = ({ session }: { session: string }) => {
         session={session}
         captains={captainsOf(sessions.rows).map((each) => each.id)}
         captain={captain?.id ?? session}
+        settled={managed?.settled === true}
         onCaptain={(id) => {
           void navigate({ to: "/s/$sessionId", params: { sessionId: id } });
         }}
+        onSettle={managed === undefined || busySettle ? undefined : () => void toggleSettle()}
         onAdd={(text) => setDraft((current) => mergeDraft(current, text))}
         onInsert={() => {
           readingActive.current = false;

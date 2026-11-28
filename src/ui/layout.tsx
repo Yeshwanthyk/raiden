@@ -992,6 +992,8 @@ const Shell = () => {
 
   const [menu, setMenu] = useState(false);
 
+  const settling = useRef(false);
+
   const palette = usePresence(menu);
 
   useEffect(() => {
@@ -1062,6 +1064,17 @@ const Shell = () => {
           event.preventDefault();
           event.stopImmediatePropagation();
           void navigate({ to: "/" });
+        } else if (event.key === "s" && sessionId !== undefined) {
+          const active = rows.get(sessionId);
+
+          if (active !== undefined && active.kind !== "subagent" && !settling.current) {
+            event.preventDefault();
+            event.stopImmediatePropagation();
+            settling.current = true;
+            void settle({ ...PAGE, session: active.id }, active.settled !== true).finally(() => {
+              settling.current = false;
+            });
+          }
         }
 
         return;
@@ -1079,7 +1092,7 @@ const Shell = () => {
       clearChord();
       window.removeEventListener("keydown", onKey, true);
     };
-  }, [menu, navigate]);
+  }, [menu, navigate, rows, sessionId]);
 
   const closeMenu = useCallback(() => setMenu(false), []);
 
