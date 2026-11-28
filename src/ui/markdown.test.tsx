@@ -1,5 +1,6 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
+import { VISUAL_CHARS } from "../protocol/visual.ts";
 import { fenceDiffs, Markdown } from "./markdown.tsx";
 
 const DIAGRAM = "```mermaid\nflowchart LR\n  A --> B\n```";
@@ -54,6 +55,23 @@ describe("Markdown", () => {
 
   it("drops javascript links", () => {
     expect(html("[x](javascript:alert(1))")).not.toContain("javascript:");
+  });
+
+  it("draws a viz fence only after streaming finishes", () => {
+    const fence = "```viz\n== graph Path\na: Start\n```";
+
+    expect(html(fence)).toContain("Loading chart");
+    expect(html(fence, true)).toContain('<code class="language-viz">== graph Path');
+  });
+
+  it("shows invalid viz as escaped, bounded source", () => {
+    expect(html("```viz\n== graph X\n</script>\n```")).toContain("&lt;/script&gt;");
+    const long = `~~~viz\n== graph X\n${"x".repeat(VISUAL_CHARS)}tail\n~~~`;
+
+    for (const streaming of [true, false]) {
+      expect(html(long, streaming)).toContain("…</code>");
+      expect(html(long, streaming)).not.toContain("tail");
+    }
   });
 
   it("draws a settled mermaid block as a diagram", () => {

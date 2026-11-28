@@ -1,8 +1,11 @@
+import { Schema } from "effect";
 import { mountAsync } from "pele/lazy";
 import { useEffect, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import type { Components, ExtraProps } from "react-markdown";
 import remarkGfm from "remark-gfm";
+import { VISUAL_CHARS, VisualSource } from "../protocol/visual.ts";
+import { InlineVisual } from "./visual.tsx";
 import { CodeBlock } from "./code-block.tsx";
 
 type Element = NonNullable<ExtraProps["node"]>;
@@ -137,6 +140,8 @@ export const bareLinkLabel = (href: string) => {
   return base;
 };
 
+const isVisual = Schema.is(VisualSource);
+
 const components = (settled: boolean) =>
   ({
     a: ({ node, children, href, title, ...props }) => {
@@ -158,9 +163,24 @@ const components = (settled: boolean) =>
       );
     },
     pre: ({ node, ...props }) => {
-      const block = settled ? blockIn(node) : undefined;
+      const block = blockIn(node);
 
-      if (block === undefined) {
+      if (block?.lang === "viz") {
+        if (settled && isVisual(block.source)) {
+          return <InlineVisual source={block.source} />;
+        }
+
+        return (
+          <pre>
+            <code className="language-viz">
+              {block.source.slice(0, VISUAL_CHARS)}
+              {block.source.length > VISUAL_CHARS ? "…" : ""}
+            </code>
+          </pre>
+        );
+      }
+
+      if (!settled || block === undefined) {
         return <pre {...props} />;
       }
 
