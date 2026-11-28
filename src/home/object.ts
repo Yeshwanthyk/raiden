@@ -16,7 +16,7 @@ import {
   SECRETS_SCAN,
   VaultBody,
 } from "../protocol/home.ts";
-import type { Listing, RepoPage, ScanAnswer, SessionKind } from "../protocol/home.ts";
+import type { Deleted, Listing, RepoPage, ScanAnswer, SessionKind } from "../protocol/home.ts";
 import { captainName, firstLine } from "../protocol/list.ts";
 import { IdempotencyKey } from "../protocol/session.ts";
 import { keep } from "../session/fold.ts";
@@ -1564,6 +1564,42 @@ export class Home extends DurableObject<Env> {
     return row;
   }
 
+  #delete(id: string) {
+    const stored = this.#row(id);
+
+    if (stored === undefined) {
+      return Response.json({ error: "Session not found." }, { status: 404 });
+    }
+
+    const ids = this.#crew(id);
+
+    const deskChanged = this.ctx.storage.transactionSync(() => {
+      let changed = false;
+
+      for (const each of ids) {
+        this.ctx.storage.sql.exec("DELETE FROM sessions WHERE id = ?", each);
+        this.ctx.storage.sql.exec("DELETE FROM creates WHERE id = ?", each);
+        changed = this.#desk.remove(each) || changed;
+      }
+
+      return changed;
+    });
+
+    for (const each of ids) {
+      this.#broadcastFrame(JSON.stringify(ListFrame.cases.removed.make({ id: each })));
+    }
+
+    if (deskChanged) {
+      this.#deskChanged();
+    }
+
+    this.ctx.waitUntil(
+      Promise.allSettled(ids.map(async (each) => this.env.Session.getByName(each).remove())),
+    );
+
+    return Response.json({ id, removed: ids } satisfies Deleted);
+  }
+
   runnerExec(name: string, frame: ExecFrame) {
     return this.#runners.exec(name, frame);
   }
@@ -1672,6 +1708,10 @@ export class Home extends DurableObject<Env> {
 
     if (identityMatch !== null && request.method === "PATCH") {
       return this.#identity(identityMatch[1] ?? "", request);
+    }
+
+    if (identityMatch !== null && request.method === "DELETE") {
+      return this.#delete(identityMatch[1] ?? "");
     }
 
     const settleMatch = SETTLE_PATH.exec(pathname);

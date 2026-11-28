@@ -11,7 +11,15 @@ import {
 } from "react";
 import type { ClipboardEvent, KeyboardEvent, ReactNode } from "react";
 import type { Endpoint } from "../protocol/client.ts";
-import { forkSession, interrupt, rerun, retryClone, settle, submit } from "../protocol/client.ts";
+import {
+  deleteSession,
+  forkSession,
+  interrupt,
+  rerun,
+  retryClone,
+  settle,
+  submit,
+} from "../protocol/client.ts";
 import type { Line, Transcript } from "../protocol/conversation.ts";
 import { historyTranscript } from "../protocol/conversation.ts";
 import type { Row } from "../protocol/home.ts";
@@ -841,6 +849,8 @@ export const Chat = ({ session }: { session: string }) => {
 
   const [busySettle, setBusySettle] = useState(false);
 
+  const [busyDelete, setBusyDelete] = useState(false);
+
   const toggleSettle = async () => {
     if (row === undefined || busySettle) {
       return;
@@ -855,6 +865,29 @@ export const Chat = ({ session }: { session: string }) => {
       setNote(String(error));
     } finally {
       setBusySettle(false);
+    }
+  };
+
+  const remove = async () => {
+    if (row === undefined || busyDelete) {
+      return;
+    }
+
+    setBusyDelete(true);
+    setNote(undefined);
+
+    try {
+      await deleteSession(endpoint);
+
+      if (parentRow !== undefined) {
+        await navigate({ to: "/s/$sessionId", params: { sessionId: parentRow.id } });
+      } else {
+        await navigate({ to: "/" });
+      }
+    } catch (error) {
+      setNote(String(error));
+    } finally {
+      setBusyDelete(false);
     }
   };
 
@@ -1613,6 +1646,14 @@ export const Chat = ({ session }: { session: string }) => {
                   label: "Fork",
                   run: () => void fork(),
                   disabled: busyFork || !forkable(managed),
+                },
+          remove:
+            row === undefined
+              ? undefined
+              : {
+                  label: "Delete",
+                  run: () => void remove(),
+                  disabled: busyDelete,
                 },
           spend: totalSpend === null ? undefined : { label: spendLabel, spend: totalSpend },
         }}

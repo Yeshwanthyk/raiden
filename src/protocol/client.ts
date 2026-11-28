@@ -5,6 +5,7 @@ import { ModelChoice, ModelsStatus } from "../providers/contract.ts";
 import type { Vendor } from "../providers/contract.ts";
 import {
   Created,
+  Deleted,
   FORK_PATH,
   ListFrame,
   Listing,
@@ -92,6 +93,8 @@ const debugOf = Schema.decodeUnknownOption(Schema.fromJsonString(SessionDebug));
 const vaultOf = Schema.decodeUnknownOption(Schema.fromJsonString(VaultStatus));
 
 const createdOf = Schema.decodeUnknownOption(Schema.fromJsonString(Created));
+
+const sessionDeletedOf = Schema.decodeUnknownOption(Schema.fromJsonString(Deleted));
 
 const listingOf = Schema.decodeUnknownOption(Schema.fromJsonString(Listing));
 
@@ -265,6 +268,18 @@ export const settle = async (endpoint: Endpoint, settled: boolean) =>
     await call(endpoint, sessionUrl(endpoint, settled ? "settle" : "unsettle"), "POST", "{}"),
     rowOf,
     settled ? "Settle" : "Unsettle",
+  );
+
+export const deleteSession = async (endpoint: Endpoint) =>
+  answered(
+    await fetch(new URL(`/api/sessions/${encodeURIComponent(endpoint.session)}`, endpoint.base), {
+      method: "DELETE",
+      headers: { ...endpoint.headers, accept: "application/json" },
+      credentials: "same-origin",
+      cache: "no-store",
+    }),
+    sessionDeletedOf,
+    "Delete",
   );
 
 export const changes = async (endpoint: Endpoint, of: "session" | "pr" = "session") => {

@@ -164,6 +164,13 @@ export const openDesk = (sql: SqlStorage) => {
       log({ session, call, kind: "stale" }, at);
     },
     withdraw,
+    remove: (session: string) => {
+      const briefs = sql.exec("DELETE FROM desk_briefs WHERE session = ?", session).rowsWritten;
+      const tracks = sql.exec("DELETE FROM desk_tracks WHERE session = ?", session).rowsWritten;
+      const events = sql.exec("DELETE FROM desk_events WHERE session = ?", session).rowsWritten;
+
+      return briefs + tracks + events > 0;
+    },
     brief: (session: string, call: string, posted: Posted, at: number) => {
       const id = briefId(session, call);
 
