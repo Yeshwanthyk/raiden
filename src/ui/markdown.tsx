@@ -1,6 +1,6 @@
 import { Schema } from "effect";
 import { mountAsync } from "pele/lazy";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import type { Components, ExtraProps } from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -142,7 +142,7 @@ export const bareLinkLabel = (href: string) => {
 
 const isVisual = Schema.is(VisualSource);
 
-const components = (settled: boolean) =>
+const components = (settled: boolean, visuals?: ReadonlyMap<number, number>) =>
   ({
     a: ({ node, children, href, title, ...props }) => {
       const short =
@@ -165,8 +165,13 @@ const components = (settled: boolean) =>
     pre: ({ node, ...props }) => {
       const block = blockIn(node);
 
-      if (block?.lang === "viz") {
-        if (settled && isVisual(block.source)) {
+      if (visuals !== undefined && block?.lang === "viz") {
+        if (
+          settled &&
+          node?.position !== undefined &&
+          visuals.get(node.position.start.line) === node.position.end.line &&
+          isVisual(block.source)
+        ) {
           return <InlineVisual source={block.source} />;
         }
 
@@ -191,6 +196,8 @@ const components = (settled: boolean) =>
 const drawn = components(true);
 
 const typed = components(false);
+
+const streamingAssistant = components(false, new Map());
 
 const FENCE = /^ {0,3}(`{3,}|~{3,})(.*)$/u;
 
@@ -333,8 +340,66 @@ export const fenceDiffs = (text: string) => {
   return out.join("\n");
 };
 
-export const Markdown = ({ text, streaming = false }: { text: string; streaming?: boolean }) => (
-  <ReactMarkdown remarkPlugins={[remarkGfm]} components={streaming ? typed : drawn}>
-    {fenceDiffs(text)}
-  </ReactMarkdown>
-);
+const MAX_VISUALS = 4;
+
+const closedVisuals = (text: string) => {
+  const closed = new Map<number, number>();
+  const lines = text.split(/\r\n?|\n/u);
+  let open: { mark: string; line: number; viz: boolean } | undefined;
+
+  for (const [at, line] of lines.entries()) {
+    const [, mark, rest = ""] = FENCE.exec(line) ?? [];
+
+    if (mark === undefined) {
+      continue;
+    }
+
+    if (open === undefined) {
+      if (!mark.startsWith("`") || !rest.includes("`")) {
+        open = { mark, line: at + 1, viz: /^viz(?:\s|$)/iu.test(rest.trim()) };
+      }
+    } else if (mark.startsWith(open.mark) && rest.trim() === "") {
+      if (open.viz) {
+        closed.set(open.line, at + 1);
+
+        if (closed.size === MAX_VISUALS) {
+          break;
+        }
+      }
+
+      open = undefined;
+    }
+  }
+
+  return closed;
+};
+
+export const Markdown = ({
+  text,
+  streaming = false,
+  assistant = false,
+}: {
+  text: string;
+  streaming?: boolean;
+  assistant?: boolean;
+}) => {
+  const body = fenceDiffs(text);
+
+  const parts = useMemo(
+    () =>
+      assistant
+        ? streaming
+          ? streamingAssistant
+          : components(true, closedVisuals(body))
+        : streaming
+          ? typed
+          : drawn,
+    [assistant, body, streaming],
+  );
+
+  return (
+    <ReactMarkdown remarkPlugins={[remarkGfm]} components={parts}>
+      {body}
+    </ReactMarkdown>
+  );
+};
