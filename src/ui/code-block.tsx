@@ -38,11 +38,19 @@ const CopyButton = ({ value }: { value: string }) => {
         type="button"
         className="icon-button pressable"
         aria-label="Copy"
+        data-copied={copied ? "true" : undefined}
         onClick={() => {
           void navigator.clipboard.writeText(value).then(() => setCopied(true));
         }}
       >
-        <Icon name={copied ? "check" : "copy"} size={13} />
+        <span className="icon-swap" data-swapped={copied ? "true" : undefined}>
+          <span className="icon-swap-a">
+            <Icon name="copy" size={13} />
+          </span>
+          <span className="icon-swap-b">
+            <Icon name="check" size={13} />
+          </span>
+        </span>
       </button>
       <span className="sr-only" role="status">
         {copied ? "Copied" : ""}

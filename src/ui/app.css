@@ -1265,22 +1265,94 @@ kbd {
   color: var(--danger);
 }
 
+.icon-swap {
+  position: relative;
+  display: inline-grid;
+  place-items: center;
+  width: 14px;
+  height: 14px;
+}
+
+.icon-swap-a,
+.icon-swap-b {
+  grid-area: 1 / 1;
+  display: grid;
+  place-items: center;
+  transition:
+    transform 200ms cubic-bezier(0.22, 1.25, 0.36, 1),
+    opacity 150ms var(--ease-out);
+}
+
+.icon-swap-b {
+  opacity: 0;
+  transform: scale(0.6);
+  color: var(--done);
+}
+
+.icon-swap[data-swapped="true"] .icon-swap-a {
+  opacity: 0;
+  transform: scale(0.6);
+}
+
+.icon-swap[data-swapped="true"] .icon-swap-b {
+  opacity: 1;
+  transform: scale(1);
+}
+
 .status-mark[data-pop] > * {
-  animation: mark-pop 200ms var(--ease-out);
+  animation: mark-pop 280ms cubic-bezier(0.22, 1.35, 0.36, 1);
 }
 
 @keyframes mark-pop {
-  from {
-    transform: scale(0.95);
+  0% {
+    transform: scale(0.5);
     opacity: 0;
+  }
+  100% {
+    transform: scale(1);
+    opacity: 1;
   }
 }
 
 .dot {
+  position: relative;
   width: 6px;
   height: 6px;
   border-radius: 50%;
   background: currentColor;
+}
+
+.status-mark[data-pop] .dot::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  background: currentColor;
+  animation: dot-bloom 480ms var(--ease-out) forwards;
+  pointer-events: none;
+}
+
+@keyframes dot-bloom {
+  from {
+    transform: scale(1);
+    opacity: 0.55;
+  }
+  to {
+    transform: scale(2.8);
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .icon-swap-a,
+  .icon-swap-b {
+    transition: none;
+  }
+
+  .status-mark[data-pop] .dot::after {
+    animation: none;
+    opacity: 0;
+  }
 }
 
 .sidebar-foot {
