@@ -66,7 +66,7 @@ export const quoteReading = (quote: string, note: string) =>
     .join("\n")}\n\n${note.trim()}`;
 
 const STOPS =
-  ".answer p, .answer h1, .answer h2, .answer h3, .answer h4, .answer li, .answer pre, .answer table, .answer figure, .user-message, .worklog > .tool > .tool-row";
+  ".answer p, .answer h1, .answer h2, .answer h3, .answer h4, .answer li, .answer pre, .answer table, .answer figure, .user-message, .worklog > .tool > .tool-row:not(:disabled), .worklog > .tool:has(> .tool-row:disabled)";
 
 export const Reading = ({
   host,
