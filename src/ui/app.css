@@ -8672,6 +8672,33 @@ button.diff-line:active:not(:disabled) {
   text-align: left;
   font-size: 13px;
   color: var(--ink);
+  transition:
+    opacity 150ms var(--ease-out),
+    border-color 150ms var(--ease-out),
+    background-color 150ms var(--ease-out),
+    transform 160ms var(--ease-out);
+}
+
+.desk-options[data-picked="true"] .desk-option:not([data-picked="true"]) {
+  opacity: 0.42;
+}
+
+.desk-option[data-picked="true"] {
+  border-color: color-mix(in srgb, var(--done) 60%, var(--line));
+  background: color-mix(in srgb, var(--done) 12%, var(--surface));
+  opacity: 1;
+}
+
+.desk-option-check {
+  display: inline-grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: var(--done);
+  color: var(--bg);
+  flex: none;
+  animation: pop 180ms cubic-bezier(0.22, 1.35, 0.36, 1);
 }
 
 .desk-option-text {
@@ -8748,6 +8775,19 @@ button.diff-line:active:not(:disabled) {
 
 .desk-rate[data-done] {
   color: var(--muted);
+  animation: appear 180ms var(--ease-out);
+}
+
+.desk-rate-mark {
+  display: inline-grid;
+  place-items: center;
+  width: 17px;
+  height: 17px;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--done) 16%, transparent);
+  color: var(--done);
+  flex: none;
+  animation: pop 200ms cubic-bezier(0.22, 1.35, 0.36, 1);
 }
 
 .desk-rate-label {
@@ -9109,16 +9149,26 @@ button.diff-line:active:not(:disabled) {
   overflow-y: auto;
   min-width: 0;
 }
-.brief-feedback summary {
-  width: fit-content;
-  cursor: pointer;
-  padding: 6px 0;
+.brief-feedback-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 6px 2px;
   font-size: 12.5px;
   color: var(--muted);
 }
+.brief-feedback-toggle .icon {
+  transition: transform 180ms var(--ease-out);
+}
+.brief-feedback[data-open="true"] .brief-feedback-toggle {
+  color: var(--ink);
+}
+.brief-feedback[data-open="true"] .brief-feedback-toggle .icon {
+  transform: rotate(90deg);
+}
 .brief-feedback .desk-rate {
   border: 0;
-  padding: 4px 0 0;
+  padding: 6px 0 0;
 }
 .desk-brief {
   box-sizing: border-box;

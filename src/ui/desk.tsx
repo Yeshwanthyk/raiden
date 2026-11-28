@@ -702,6 +702,8 @@ const AskCard = ({
 
   const [busy, setBusy] = useState(false);
 
+  const [picked, setPicked] = useState<string>();
+
   const [failed, setFailed] = useState<string>();
 
   const [moved, setMoved] = useState<Moved>();
@@ -709,6 +711,15 @@ const AskCard = ({
   const reply = useRef<HTMLTextAreaElement>(null);
 
   const keys = useRef(new Map<string, string>());
+
+  const confirmTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
+
+  useEffect(
+    () => () => {
+      clearTimeout(confirmTimer.current);
+    },
+    [],
+  );
 
   const endpoint = { ...origin(), session: ask.row.id };
 
@@ -726,30 +737,43 @@ const AskCard = ({
     return made;
   };
 
-  const send = async (said: string) => {
+  const send = async (said: string, chosen?: string) => {
     if (busy || said.trim() === "") {
       return;
     }
 
     setBusy(true);
+    setPicked(chosen);
     setFailed(undefined);
+
+    const beat =
+      chosen === undefined || still()
+        ? Promise.resolve()
+        : new Promise<void>((resolve) => {
+            confirmTimer.current = setTimeout(resolve, 180);
+          });
 
     try {
       if (ask.call === undefined) {
-        await submit(endpoint, said, keyFor(said));
+        await Promise.all([submit(endpoint, said, keyFor(said)), beat]);
         onDone(ask);
 
         return;
       }
 
-      const result = await answerAsk(endpoint, { call: ask.call, text: said }, keyFor(said));
+      const [result] = await Promise.all([
+        answerAsk(endpoint, { call: ask.call, text: said }, keyFor(said)),
+        beat,
+      ]);
 
       if (result.sent) {
         onDone(ask);
       } else {
+        setPicked(undefined);
         setMoved({ key: askKey(ask), error: result.error, text: said });
       }
     } catch (error_) {
+      setPicked(undefined);
       setFailed(String(error_));
     } finally {
       setBusy(false);
@@ -784,7 +808,7 @@ const AskCard = ({
 
     if (option !== undefined) {
       event.preventDefault();
-      void send(option.label);
+      void send(option.label, option.label);
 
       return;
     }
@@ -837,24 +861,33 @@ const AskCard = ({
         />
       )}
       {ask.options.length === 0 ? null : (
-        <div className="desk-options">
-          {ask.options.map((option, index) => (
-            <button
-              key={option.label}
-              type="button"
-              className="desk-option pressable"
-              disabled={busy}
-              onClick={() => void send(option.label)}
-            >
-              <span className="desk-option-text">
-                <span>{option.label}</span>
-                {option.detail === undefined ? null : <small>{option.detail}</small>}
-              </span>
-              {place === "desk" && index < OPTION_KEYS.length ? (
-                <kbd>{OPTION_KEYS[index]}</kbd>
-              ) : null}
-            </button>
-          ))}
+        <div className="desk-options" data-picked={picked === undefined ? undefined : "true"}>
+          {ask.options.map((option, index) => {
+            const chosen = picked === option.label;
+
+            return (
+              <button
+                key={option.label}
+                type="button"
+                className="desk-option pressable"
+                data-picked={chosen ? "true" : undefined}
+                disabled={busy}
+                onClick={() => void send(option.label, option.label)}
+              >
+                <span className="desk-option-text">
+                  <span>{option.label}</span>
+                  {option.detail === undefined ? null : <small>{option.detail}</small>}
+                </span>
+                {chosen ? (
+                  <span className="desk-option-check" aria-hidden="true">
+                    <Icon name="check" size={12} />
+                  </span>
+                ) : place === "desk" && index < OPTION_KEYS.length ? (
+                  <kbd>{OPTION_KEYS[index]}</kbd>
+                ) : null}
+              </button>
+            );
+          })}
         </div>
       )}
       {moved === undefined ? null : (
@@ -970,7 +1003,14 @@ const Rate = ({
   if (rated !== undefined) {
     return (
       <p className="desk-rate" data-done>
-        {rated === "useful" ? "Marked useful." : "Noted. Crews in this repo will see it next turn."}
+        <span className="desk-rate-mark" aria-hidden="true">
+          <Icon name="check" size={12} />
+        </span>
+        <span>
+          {rated === "useful"
+            ? "Marked useful."
+            : "Noted. Crews in this repo will see it next turn."}
+        </span>
       </p>
     );
   }
@@ -1468,6 +1508,8 @@ const BriefCard = ({
 }) => {
   const [opened, setOpened] = useState<{ readonly src: string; readonly from: OriginRect }>();
 
+  const [feedbackOpen, setFeedbackOpen] = useState(false);
+
   const endpoint = { ...origin(), session: brief.session };
 
   return (
@@ -1528,15 +1570,25 @@ const BriefCard = ({
         {brief.visual === null ? null : <Visual session={brief.session} rev={brief.visual} />}
       </div>
       <div className="brief-footer">
-        <details className="brief-feedback">
-          <summary>Feedback</summary>
-          <Rate
-            session={brief.session}
-            call={brief.id.slice(brief.session.length + 1)}
-            rows={rows}
-            what="brief"
-          />
-        </details>
+        <div className="brief-feedback" data-open={feedbackOpen ? "true" : undefined}>
+          <button
+            type="button"
+            className="brief-feedback-toggle pressable"
+            aria-expanded={feedbackOpen}
+            onClick={() => setFeedbackOpen((open) => !open)}
+          >
+            <Icon name="chevronRight" size={12} />
+            <span>Feedback</span>
+          </button>
+          <Reveal open={feedbackOpen}>
+            <Rate
+              session={brief.session}
+              call={brief.id.slice(brief.session.length + 1)}
+              rows={rows}
+              what="brief"
+            />
+          </Reveal>
+        </div>
         <div className="brief-footer-actions">
           {canSkip ? (
             <button type="button" className="button pressable" disabled={saving} onClick={onLater}>
