@@ -364,7 +364,7 @@ const DeskBoard = ({
 }) => {
   const { asks, queue, done } = useQueue(rows);
 
-  const [reviewedOne, setReviewedOne] = useState(false);
+  const [reviewedCount, setReviewedCount] = useState(0);
 
   const [laterBriefs, setLaterBriefs] = useState<ReadonlyArray<string>>([]);
 
@@ -419,7 +419,7 @@ const DeskBoard = ({
   const queueDismiss = useCallback(
     (item: Brief) => {
       flushPending();
-      setReviewedOne(true);
+      setReviewedCount((count) => count + 1);
       setDismissError(undefined);
       setReturnedId(undefined);
       setLaterBriefs((ids) => ids.filter((each) => each !== item.id));
@@ -448,6 +448,7 @@ const DeskBoard = ({
     clearTimeout(active.timer);
     pendingRef.current = undefined;
     setPendingDismiss(undefined);
+    setReviewedCount((count) => Math.max(0, count - 1));
     setReturnedId(active.brief.id);
   }, []);
 
@@ -476,12 +477,16 @@ const DeskBoard = ({
 
   const finishAsk = useCallback(
     (ask: Ask) => {
-      setReviewedOne(true);
+      setReviewedCount((count) => count + 1);
       setLaterBriefs((ids) => ids.filter((each) => each !== `ask:${askKey(ask)}`));
       done(ask);
     },
     [done],
   );
+
+  const deckTotal = reviewedCount + items.length;
+
+  const deckStep = Math.min(deckTotal, reviewedCount + 1);
 
   const progress = progressOf(view.tracks, rows);
 
@@ -522,10 +527,26 @@ const DeskBoard = ({
               <kbd>o</kbd> open
             </span>
             <span className="desk-hint">
-              <Tick value={items.length} /> left
+              {deckTotal > 1 ? (
+                <>
+                  <Tick value={deckStep} /> / {deckTotal}
+                </>
+              ) : (
+                <>
+                  <Tick value={items.length} /> left
+                </>
+              )}
             </span>
           </div>
         )}
+        {top !== undefined && deckTotal > 1 ? (
+          <div className="brief-progress" aria-hidden="true">
+            <span
+              className="brief-progress-fill"
+              style={{ width: `${Math.round((reviewedCount / deckTotal) * 100)}%` }}
+            />
+          </div>
+        ) : null}
         {dismissError === undefined ? null : (
           <div className="notice" data-tone="error">
             <Icon name="alert" size={14} />
@@ -538,7 +559,7 @@ const DeskBoard = ({
               Loading Desk…
             </p>
           ) : (
-            <CaughtUp reserved={reviewedOne} />
+            <CaughtUp reserved={reviewedCount > 0} />
           )
         ) : (
           <BriefDeck
