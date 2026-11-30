@@ -1,5 +1,7 @@
-import { createHash } from "node:crypto";
-import { Schema } from "effect";
+import { createHash, randomUUID } from "node:crypto";
+import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
+import { Option, Schema } from "effect";
 
 export const BASE = {
   registry: "https://registry-1.docker.io",
@@ -17,11 +19,15 @@ const TAR = "application/vnd.oci.image.layer.v1.tar";
 
 export const TAR_GZIP = "application/vnd.oci.image.layer.v1.tar+gzip";
 
+const Digest = Schema.String.check(Schema.isPattern(/^sha256:[a-f0-9]{64}$/u));
+
 const Descriptor = Schema.Struct({
   mediaType: Schema.String,
-  digest: Schema.String,
+  digest: Digest,
   size: Schema.Number,
 });
+
+const CachedLayer = Schema.fromJsonString(Schema.Struct({ layer: Descriptor, diffId: Digest }));
 
 const Manifest = Schema.fromJsonString(
   Schema.Struct({ config: Descriptor, layers: Schema.Array(Descriptor) }),
@@ -52,14 +58,63 @@ export const utf8 = (value: string) => new TextEncoder().encode(value);
 
 export const text = (bytes: Uint8Array) => new TextDecoder().decode(bytes);
 
-export const fetched = async (url: string, headers: Record<string, string>, step: string) => {
+const cachePath = (...parts: ReadonlyArray<string>) =>
+  join(
+    process.env.RAIDEN_IMAGE_CACHE ?? join(import.meta.dirname, "../work/image-cache"),
+    ...parts,
+  );
+
+const readCached = async (digest: string) => {
+  const bytes = await readFile(cachePath("blobs", digest)).catch(() => undefined);
+
+  return bytes !== undefined && sha(bytes) === digest ? new Uint8Array(bytes) : undefined;
+};
+
+const writeCached = async (file: string, bytes: Uint8Array) => {
+  await mkdir(dirname(file), { recursive: true });
+
+  const next = `${file}.${randomUUID()}`;
+
+  try {
+    await writeFile(next, bytes, { flag: "wx" });
+    await rename(next, file);
+  } finally {
+    await rm(next, { force: true });
+  }
+};
+
+export const fetched = async (
+  url: string,
+  headers: Record<string, string>,
+  step: string,
+  digest?: string,
+) => {
+  if (digest !== undefined) {
+    const cached = await readCached(digest);
+
+    if (cached !== undefined) {
+      process.stderr.write(`cached ${step} ${digest}\n`);
+
+      return cached;
+    }
+  }
+
   const response = await fetch(url, { headers });
 
   if (response.status !== 200) {
     throw new Error(`${step}: ${url} answered ${response.status}`);
   }
 
-  return new Uint8Array(await response.arrayBuffer());
+  const bytes = new Uint8Array(await response.arrayBuffer());
+
+  if (digest !== undefined) {
+    pinned(bytes, digest, step);
+    await writeCached(cachePath("blobs", digest), bytes);
+  }
+
+  process.stderr.write(`fetched ${step} ${url}\n`);
+
+  return bytes;
 };
 
 export const pinned = (bytes: Uint8Array, digest: string, step: string) => {
@@ -77,22 +132,15 @@ export const open = async (source: Source) => {
   const headers = { authorization: `Bearer ${token}`, accept: OCI_MANIFEST };
 
   const blob = async (digest: string) =>
-    pinned(
-      await fetched(`${source.registry}/v2/${source.repo}/blobs/${digest}`, headers, "blob"),
-      digest,
-      "blob",
-    );
+    fetched(`${source.registry}/v2/${source.repo}/blobs/${digest}`, headers, "blob", digest);
 
   const manifest = Schema.decodeUnknownSync(Manifest)(
     text(
-      pinned(
-        await fetched(
-          `${source.registry}/v2/${source.repo}/manifests/${source.manifest}`,
-          headers,
-          "manifest",
-        ),
-        source.manifest,
+      await fetched(
+        `${source.registry}/v2/${source.repo}/manifests/${source.manifest}`,
+        headers,
         "manifest",
+        source.manifest,
       ),
     ),
   );
@@ -150,6 +198,37 @@ export const layerOf = (bytes: Uint8Array) => ({
   diffIds: [sha(bytes)],
   blob: async () => bytes,
 });
+
+export const cachedLayer = async (
+  inputs: ReadonlyArray<string>,
+  build: () => Promise<{ raw: Uint8Array; compressed: Uint8Array }>,
+) => {
+  const key = sha(utf8(JSON.stringify([...inputs, process.versions.zlib])));
+  const file = cachePath("layers", `${key}.json`);
+  const saved = await readFile(file, "utf8").catch(() => "");
+  const decoded = Schema.decodeUnknownOption(CachedLayer)(saved);
+
+  if (Option.isSome(decoded)) {
+    const { layer, diffId } = decoded.value;
+    const bytes = await readCached(layer.digest);
+
+    if (bytes !== undefined && bytes.byteLength === layer.size && layer.mediaType === TAR_GZIP) {
+      process.stderr.write(`cached layer ${key}\n`);
+
+      return { layers: [layer], diffIds: [diffId], blob: async () => bytes };
+    }
+  }
+
+  const { raw, compressed } = await build();
+  const layer = { mediaType: TAR_GZIP, digest: sha(compressed), size: compressed.byteLength };
+  const diffId = sha(raw);
+
+  await writeCached(cachePath("blobs", layer.digest), compressed);
+  await writeCached(file, utf8(JSON.stringify({ layer, diffId })));
+  process.stderr.write(`built layer ${key}\n`);
+
+  return { layers: [layer], diffIds: [diffId], blob: async () => compressed };
+};
 
 export const pulled = ({ manifest, config, blob }: Awaited<ReturnType<typeof open>>) => ({
   layers: manifest.layers,

@@ -2,19 +2,7 @@ import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { claudeImage } from "./claude/image.ts";
-import {
-  assemble,
-  BASE,
-  fetched,
-  layerOf,
-  open,
-  pinned,
-  pulled,
-  push,
-  tar,
-  text,
-  utf8,
-} from "./oci.ts";
+import { assemble, BASE, fetched, layerOf, open, pulled, push, tar, text, utf8 } from "./oci.ts";
 
 const SANDBOX = "raiden/sandbox";
 
@@ -74,7 +62,7 @@ const member = (deb: Uint8Array, path: string) => {
 const ghBinary = async () =>
   new Uint8Array(
     execFileSync("tar", ["-xOzf", "-", GH.path], {
-      input: pinned(await fetched(GH.url, {}, "gh"), `sha256:${GH.sha256}`, "gh"),
+      input: await fetched(GH.url, {}, "gh", `sha256:${GH.sha256}`),
       maxBuffer: MAX_GH_BYTES,
     }),
   );
@@ -84,7 +72,7 @@ const toolsLayer = async () => {
 
   const [fuse, lib] = await Promise.all(
     [FUSE, LIBFUSE].map(async (deb) =>
-      pinned(await fetched(`${DEBS}/${deb.name}`, {}, "deb"), `sha256:${deb.sha256}`, "deb"),
+      fetched(`${DEBS}/${deb.name}`, {}, "deb", `sha256:${deb.sha256}`),
     ),
   );
 
