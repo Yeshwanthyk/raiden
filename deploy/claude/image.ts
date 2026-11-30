@@ -2,19 +2,7 @@ import { execFileSync } from "node:child_process";
 import { join } from "node:path";
 import { gzipSync } from "node:zlib";
 import { rolldown } from "rolldown";
-import {
-  assemble,
-  BASE,
-  fetched,
-  layerOf,
-  open,
-  pinned,
-  pulled,
-  sha,
-  TAR_GZIP,
-  tar,
-  utf8,
-} from "../oci.ts";
+import { assemble, BASE, cachedLayer, fetched, layerOf, open, pulled, tar, utf8 } from "../oci.ts";
 
 const REPOSITORY = "raiden/claude";
 
@@ -49,37 +37,28 @@ const bridgeLayer = async () => {
   ]);
 };
 
-const claudeLayer = async () => {
-  const archive = pinned(
-    await fetched(CLAUDE_CODE.url, {}, "claude"),
-    CLAUDE_CODE.digest,
-    "claude",
-  );
+const claudeLayer = async () =>
+  cachedLayer(["claude-layer-v1", CLAUDE_CODE.digest], async () => {
+    const archive = await fetched(CLAUDE_CODE.url, {}, "claude", CLAUDE_CODE.digest);
 
-  const binary = new Uint8Array(
-    execFileSync("tar", ["-xOzf", "-", "package/claude"], {
-      input: archive,
-      maxBuffer: MAX_BINARY_BYTES,
-    }),
-  );
+    const binary = new Uint8Array(
+      execFileSync("tar", ["-xOzf", "-", "package/claude"], {
+        input: archive,
+        maxBuffer: MAX_BINARY_BYTES,
+      }),
+    );
 
-  const raw = tar([
-    { path: "package/", mode: 0o755 },
-    { path: "package/claude", mode: 0o755, body: binary },
-  ]);
+    const raw = tar([
+      { path: "package/", mode: 0o755 },
+      { path: "package/claude", mode: 0o755, body: binary },
+    ]);
 
-  const compressed = new Uint8Array(gzipSync(raw, { level: 1 }));
+    const compressed = new Uint8Array(gzipSync(raw, { level: 1 }));
 
-  compressed[9] = 3;
+    compressed[9] = 3;
 
-  const digest = sha(compressed);
-
-  return {
-    layers: [{ mediaType: TAR_GZIP, digest, size: compressed.byteLength }],
-    diffIds: [sha(raw)],
-    blob: async () => compressed,
-  };
-};
+    return { raw, compressed };
+  });
 
 export const claudeImage = async () => {
   const [base, claude, bridge] = await Promise.all([open(SLIM), claudeLayer(), bridgeLayer()]);
