@@ -233,6 +233,17 @@ export const fold: (state: State, event: Event) => State = (state, event) => {
         },
         key,
       ),
+    pr_unlinked: ({ key, number }) =>
+      inReady(
+        state,
+        (ready) => {
+          const prs = ready.prs.filter((pr) => pr.number !== number);
+          return pulling(ready) || state.keys.includes(key) || prs.length === ready.prs.length
+            ? undefined
+            : { ...ready, prs };
+        },
+        key,
+      ),
     pulled: (pulled) =>
       inReady(state, (ready) =>
         Ship.guards.pushing(ready.ship) &&
@@ -441,6 +452,23 @@ export const decide: (state: State, observed: Observed, command: Command) => Dec
       return linkInto(phase.prs, link.pr) === phase.prs
         ? duplicate
         : append(Event.cases.pr_linked.make({ key: link.key, pr: link.pr }));
+    },
+    unlink_pr: (unlink) => {
+      if (seen(unlink.key)) {
+        return duplicate;
+      }
+
+      if (!Phase.guards.ready(phase)) {
+        return gate(phase);
+      }
+
+      if (pulling(phase)) {
+        return refuse("locked");
+      }
+
+      return phase.prs.some(({ number }) => number === unlink.number)
+        ? append(Event.cases.pr_unlinked.make({ key: unlink.key, number: unlink.number }))
+        : refuse("no_pr");
     },
     pr: () => {
       if (!Phase.guards.ready(phase)) {

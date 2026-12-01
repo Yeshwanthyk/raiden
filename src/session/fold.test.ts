@@ -789,6 +789,23 @@ describe("session scenarios", () => {
     expect(decide(initial, idle, link("l4"))).toStrictEqual(decide(initial, idle, pull("l4")));
   });
 
+  it("replays an unlink once, preserving newer links and a later relink", () => {
+    const unlink = Command.cases.unlink_pr.make({ key: "u1", number: 34 });
+    const removed = Event.cases.pr_unlinked.make({ key: "u1", number: 34 });
+    const { state } = play(ready, [
+      cmd(link("l1"), "append"),
+      cmd(link("l2", 35), "append"),
+      cmd(unlink, "append"),
+    ]);
+    expect(Phase.guards.ready(state.phase) && state.phase.prs).toEqual([linkedPr(35)]);
+    const relinked = play(state, [cmd(link("l3"), "append"), cmd(unlink, "duplicate")]).state;
+    expect(fold(relinked, removed)).toBe(relinked);
+    expect(Phase.guards.ready(relinked.phase) && relinked.phase.prs).toEqual([
+      linkedPr(35),
+      linkedPr(34),
+    ]);
+  });
+
   it("shows a merged PR as merged, then the next PR the agent links", () => {
     const { state, uis } = play(ready, [
       on(linked("l1"), answered),

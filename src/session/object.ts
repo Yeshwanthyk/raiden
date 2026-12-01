@@ -787,7 +787,8 @@ export class Session extends DurableObject<Env> {
           }),
           ...this.#execs.tools,
           this.#attachTool(),
-          this.#linkTool(),
+          this.#linkTool("link_pr"),
+          this.#linkTool("unlink_pr"),
           this.#parent() === null ? createAskTool(asking) : createReportTool(reporting),
           ...(this.#kind() === "subagent"
             ? []
@@ -1056,11 +1057,21 @@ export class Session extends DurableObject<Env> {
       : answer;
   }
 
-  #linkTool() {
+  async #unlink(key: string, number: number) {
+    const decision = await this.#apply(Command.cases.unlink_pr.make({ key, number }), key);
+
+    return Decision.guards.refuse(decision)
+      ? ({ ok: false, status: 409, message: decision.reason } satisfies Answered)
+      : ({ ok: true, answer: { pr: null } } satisfies Answered);
+  }
+
+  #linkTool(name: "link_pr" | "unlink_pr") {
     const registration: ToolRegistration = {
-      name: "link_pr",
+      name,
       description:
-        "Link a pull request of this session's repository by number, after you open or adopt it, so raiden shows its status to the owner. Previously linked PRs stay visible. Media attachments target the most recently added PR.",
+        name === "unlink_pr"
+          ? "Remove a pull request from this session by number without changing it on GitHub. Attachments target the newest remaining link."
+          : "Link a pull request of this session's repository by number, after you open or adopt it, so raiden shows its status to the owner. Previously linked PRs stay visible. Media attachments target the most recently added PR.",
       parameters: {
         type: "object",
         properties: { number: { type: "integer", minimum: 1, maximum: 2_147_483_647 } },
@@ -1078,15 +1089,19 @@ export class Session extends DurableObject<Env> {
                 status: 400,
                 message: "number must be a pull request number.",
               } as const)
-            : await this.#link(`link:${api.callId}`, number.number);
+            : name === "unlink_pr"
+              ? await this.#unlink(`unlink:${api.callId}`, number.number)
+              : await this.#link(`link:${api.callId}`, number.number);
 
         return {
           output: [
             {
               type: "text",
               text: answer.ok
-                ? `Linked #${answer.answer.pr?.number ?? ""} (${answer.answer.pr?.state ?? ""}): ${answer.answer.pr?.url ?? ""}`
-                : `Not linked: ${Option.match(refusalNamed(answer.message), { onNone: () => answer.message, onSome: reasonOf })}.`,
+                ? name === "unlink_pr"
+                  ? `Unlinked #${number?.number}`
+                  : `Linked #${answer.answer.pr?.number ?? ""} (${answer.answer.pr?.state ?? ""}): ${answer.answer.pr?.url ?? ""}`
+                : `Not ${name === "unlink_pr" ? "unlinked" : "linked"}: ${Option.match(refusalNamed(answer.message), { onNone: () => answer.message, onSome: reasonOf })}.`,
             } as const,
           ],
           isError: !answer.ok,
@@ -1200,7 +1215,7 @@ export class Session extends DurableObject<Env> {
 
     if (Decision.guards.append(decision)) {
       this.#log.append(decision.events, "user", op);
-      this.#publish(Command.guards.link_pr(command));
+      this.#publish(Command.guards.link_pr(command) || Command.guards.unlink_pr(command));
       await this.#kick();
     }
 
