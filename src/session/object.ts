@@ -388,7 +388,7 @@ const prAnswerOf = Schema.decodeUnknownOption(Schema.fromJsonString(PrAnswer));
 const answerRowOf = Schema.decodeUnknownOption(Schema.Struct({ answer: Schema.String }));
 
 const PR_ACTION =
-  'The body must be {"action": "link", "number": <n>} or {"action": "attach", "files": [<file id>], "comment"?, "place"?}.';
+  'The body must be {"action": "link" or "unlink", "number": <n>} or {"action": "attach", "files": [<file id>], "comment"?, "place"?}.';
 
 const QUEUE_CHANGE =
   'The body must be {"action": "mode", "id": <n>, "mode": "steer" or "followUp"}, {"action": "move", "id": <n>, "before": <n> or null} or {"action": "remove", "id": <n>}.';
@@ -1110,12 +1110,21 @@ export class Session extends DurableObject<Env> {
       return refuse(PR_ACTION, 400);
     }
 
-    const proxy = this.#proxy();
+    let answer: Answered;
 
-    const answer =
-      action.action === "link"
-        ? await this.#link(key.value, action.number)
-        : await this.#once(key.value, async (number) => proxy.attach(number, action));
+    switch (action.action) {
+      case "link":
+        answer = await this.#link(key.value, action.number);
+        break;
+      case "unlink":
+        answer = await this.#unlink(key.value, action.number);
+        break;
+      case "attach":
+        answer = await this.#once(key.value, async (number) =>
+          this.#proxy().attach(number, action),
+        );
+        break;
+    }
 
     return answer.ok ? Response.json(answer.answer) : refuse(answer.message, answer.status);
   }

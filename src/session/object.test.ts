@@ -677,6 +677,9 @@ describe("Session PR routes", () => {
 
     const keyless = await act("pr-malformed", { action: "link", number: 7 });
 
+    const unlinkKeyless = await act("pr-malformed", { action: "unlink", number: 7 });
+    const invalidNumber = await act("pr-malformed", { action: "unlink", number: 0 }, "u1");
+
     const tooMany = await act(
       "pr-malformed",
       {
@@ -686,7 +689,9 @@ describe("Session PR routes", () => {
       "a1",
     );
 
-    expect([keyless, tooMany].map((answer) => answer.status)).toStrictEqual([400, 400]);
+    expect(
+      [keyless, unlinkKeyless, invalidNumber, tooMany].map((answer) => answer.status),
+    ).toStrictEqual([400, 400, 400, 400]);
   });
 
   it("refuses attach until a PR is linked", async () => {

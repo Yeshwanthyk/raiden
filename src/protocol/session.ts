@@ -268,7 +268,7 @@ export type AttachRequest = typeof AttachRequest.Type;
 
 export const PrAction = Schema.Union([
   Schema.Struct({
-    action: Schema.Literal("link"),
+    action: Schema.Literals(["link", "unlink"]),
     number: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 2_147_483_647 })),
   }),
   Schema.Struct({ action: Schema.Literal("attach"), ...AttachRequest.fields }),
