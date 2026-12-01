@@ -284,22 +284,32 @@ export const openDesk = (sql: SqlStorage) => {
       log({ session, call, kind: "feedback", verdict, text: note }, at);
     },
     view: (now: number) => ({
-      briefs: sql
-        .exec("SELECT * FROM desk_briefs WHERE dismissed = 0 ORDER BY rowid LIMIT ?", BRIEFS_SHOWN)
-        .toArray()
-        .flatMap((raw) =>
-          Option.toArray(
-            Option.map(
-              briefOf(raw),
-              (brief) =>
-                ({
-                  ...brief,
-                  actions: brief.actions ?? [],
-                  dismissed: brief.dismissed === true || brief.dismissed === 1,
-                }) satisfies Brief,
-            ),
+      briefs: [
+        ...sql
+          .exec(
+            "SELECT * FROM desk_briefs WHERE dismissed = 0 AND tone IN ('review', 'risk') ORDER BY rowid LIMIT ?",
+            BRIEFS_SHOWN,
+          )
+          .toArray(),
+        ...sql
+          .exec(
+            "SELECT * FROM desk_briefs WHERE dismissed = 0 AND tone IN ('progress', 'done') ORDER BY rowid DESC LIMIT ?",
+            BRIEFS_SHOWN,
+          )
+          .toArray(),
+      ].flatMap((raw) =>
+        Option.toArray(
+          Option.map(
+            briefOf(raw),
+            (brief) =>
+              ({
+                ...brief,
+                actions: brief.actions ?? [],
+                dismissed: brief.dismissed === true || brief.dismissed === 1,
+              }) satisfies Brief,
           ),
         ),
+      ),
       tracks: sql
         .exec(
           "SELECT session || '/' || key AS id, * FROM desk_tracks WHERE dismissed = 0 AND (status = 'working' OR at > ?) ORDER BY at DESC LIMIT ?",

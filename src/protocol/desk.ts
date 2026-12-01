@@ -145,6 +145,8 @@ export const Brief = Schema.Struct({
 
 export type Brief = typeof Brief.Type;
 
+export const needsReview = ({ tone }: Brief) => tone === "review" || tone === "risk";
+
 export const AnsweredBy = Schema.Literals(["desk", "chat", "captain"]);
 
 export type AnsweredBy = typeof AnsweredBy.Type;
@@ -193,6 +195,7 @@ export const AnswerBody = Schema.Struct({
   call: Call,
   text: SubmitBody.fields.text.check(Schema.isPattern(/\S/u)),
   files: SubmitBody.fields.files,
+  by: Schema.optionalKey(Schema.Literals(["desk", "chat"])),
 });
 
 export type AnswerBody = typeof AnswerBody.Type;
@@ -274,6 +277,28 @@ export const asksOf = (rows: Rows) =>
     .toSorted((a, b) => a.row.updated - b.row.updated);
 
 export const askKey = (ask: Ask) => `${ask.row.id}:${ask.call ?? ask.row.rev}`;
+
+export const blockersOf = (rows: Rows) => {
+  const questions = asksOf(rows).map(
+    (ask) => ({ kind: "ask", id: askKey(ask), ask, row: ask.row }) as const,
+  );
+
+  const failures = [...rows.values()].flatMap((row) => {
+    if (!Ui.guards.error(row.ui) || resting(chainOf(rows, row))) {
+      return [];
+    }
+
+    const { cause, detail } = row.ui;
+
+    return row.parent && cause !== "clone" && cause !== "sign_in"
+      ? []
+      : [{ kind: "failure", id: `${row.id}:failure:${row.rev}`, row, cause, detail } as const];
+  });
+
+  return [...questions, ...failures].toSorted((a, b) => a.row.updated - b.row.updated);
+};
+
+export type Blocker = ReturnType<typeof blockersOf>[number];
 
 export const queueOf = (asks: ReadonlyArray<Ask>, later: ReadonlyArray<string>) => {
   const deferred = new Set(later);

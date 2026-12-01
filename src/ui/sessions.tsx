@@ -2,7 +2,8 @@ import { Option } from "effect";
 import { createContext, useContext, useEffect, useState } from "react";
 import type { ReactNode } from "react";
 import type { Origin } from "../protocol/client.ts";
-import { decodeListFrame, listSessions, listUrl } from "../protocol/client.ts";
+import { decodeListFrame, deskView, listSessions, listUrl } from "../protocol/client.ts";
+import type { DeskView } from "../protocol/desk.ts";
 import { ListFrame } from "../protocol/home.ts";
 import { fold, foldBoxes, merge, mergeBox } from "../protocol/list.ts";
 import type { Boxes, Rows } from "../protocol/list.ts";
@@ -93,6 +94,51 @@ export const SessionsProvider = ({ children }: { children: ReactNode }) => {
 };
 
 export const useSessions = () => useContext(SessionsContext);
+
+const EMPTY_DESK: DeskView = { briefs: [], tracks: [], events: [] };
+
+export const useDeskView = (seq: number) => {
+  const [view, setView] = useState(EMPTY_DESK);
+
+  const [error, setError] = useState<string>();
+
+  const [revision, setRevision] = useState(0);
+
+  const reviewed = (id: string) => {
+    setView((current) => ({
+      ...current,
+      briefs: current.briefs.filter((brief) => brief.id !== id),
+    }));
+    setRevision((value) => value + 1);
+  };
+
+  useEffect(() => {
+    let current = true;
+
+    const load = async () => {
+      try {
+        const next = await deskView(PAGE);
+
+        if (current) {
+          setView(next);
+          setError(undefined);
+        }
+      } catch (error_) {
+        if (current) {
+          setError(String(error_));
+        }
+      }
+    };
+
+    void load();
+
+    return () => {
+      current = false;
+    };
+  }, [seq, revision]);
+
+  return { view, error, reviewed, loading: view === EMPTY_DESK && error === undefined };
+};
 
 const SEEN = "raiden:seen:";
 

@@ -37,7 +37,7 @@ import type { SkillSource } from "./skills.ts";
 import { AnswerMoved, DESK_DISMISS_PATH, DESK_FEEDBACK_PATH, DESK_PATH, DeskView } from "./desk.ts";
 import { HtmlSource, htmlPath } from "./html.ts";
 import { VisualSource, visualPath } from "./visual.ts";
-import type { FeedbackBody } from "./desk.ts";
+import type { AnswerBody, FeedbackBody } from "./desk.ts";
 import {
   Changes,
   LiveFrame,
@@ -744,11 +744,7 @@ export const stopPreview = async (endpoint: Endpoint, port: number) =>
 export const deskView = async (origin: Origin) =>
   answered(await call(origin, new URL(DESK_PATH, origin.base), "GET"), deskOf, "Desk");
 
-export const answerAsk = async (
-  endpoint: Endpoint,
-  ask: { readonly call: string; readonly text: string; readonly files?: ReadonlyArray<string> },
-  key: string,
-) => {
+export const answerAsk = async (endpoint: Endpoint, ask: AnswerBody, key: string) => {
   const url = sessionUrl(endpoint, "answer");
 
   const response = await fetch(url, {

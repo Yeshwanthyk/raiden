@@ -17,10 +17,33 @@ const posted = (key: string, rev: number, extra: Partial<TrackPosted> = {}) =>
   ({ key, title: `Track ${key}`, rev, ...extra }) satisfies TrackPosted;
 
 describe("desk briefs", () => {
+  it("shows a review even when older updates fill the activity window", async () => {
+    await withDesk("desk-brief-lanes", (desk) => {
+      for (let index = 0; index < 100; index++) {
+        desk.brief("s", `progress-${index}`, { title: `Progress ${index}`, body: "Report" }, NOW);
+      }
+
+      desk.brief("s", "review", { title: "Read this", body: "Proof", tone: "review" }, NOW + 1);
+      desk.brief("s", "risk", { title: "Check this", body: "Risk", tone: "risk" }, NOW + 2);
+
+      const briefs = desk.view(NOW + 2).briefs;
+
+      expect(
+        briefs.filter(({ tone }) => tone === "review" || tone === "risk").map(({ id }) => id),
+      ).toEqual(["s:review", "s:risk"]);
+      expect(briefs.filter(({ tone }) => tone === "progress")).toHaveLength(100);
+    });
+  });
+
   it("serves pending briefs in arrival order across a full review window", async () => {
     await withDesk("desk-brief-order", (desk) => {
       for (let index = 0; index < 101; index++) {
-        desk.brief("s", String(index), { title: String(index), body: "Report" }, NOW);
+        desk.brief(
+          "s",
+          String(index),
+          { title: String(index), body: "Report", tone: "review" },
+          NOW,
+        );
       }
 
       expect(desk.view(NOW).briefs[0]?.title).toBe("0");

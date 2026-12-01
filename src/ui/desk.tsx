@@ -1,6 +1,6 @@
 import { Link, useNavigate } from "@tanstack/react-router";
 import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
-import type { PointerEvent } from "react";
+import type { KeyboardEvent as ReactKeyboardEvent, PointerEvent } from "react";
 import type { Origin } from "../protocol/client.ts";
 import {
   answerAsk,
@@ -10,9 +10,10 @@ import {
   sendFeedback,
   submit,
 } from "../protocol/client.ts";
-import { askKey, asksOf, audit, progressOf, queueOf } from "../protocol/desk.ts";
+import { askKey, asksOf, audit, blockersOf, progressOf, queueOf } from "../protocol/desk.ts";
 import type {
   Ask,
+  Blocker,
   Brief,
   DeskEvent,
   DeskView,
@@ -41,6 +42,8 @@ const LAST_VISIT = "raiden:desk-visit";
 
 const PEEK = 2;
 
+const WAITING_PEEK = 3;
+
 const OPTION_KEYS: ReadonlyArray<string> = ["1", "2", "3", "4"];
 
 const EMPTY_VIEW: DeskView = { briefs: [], tracks: [], events: [] };
@@ -68,6 +71,8 @@ const tierOf = (row: Row) => TIER[row.kind ?? "session"];
 const useDeskView = (seq: number) => {
   const [view, setView] = useState(EMPTY_VIEW);
 
+  const [loaded, setLoaded] = useState(false);
+
   const [error, setError] = useState<string>();
 
   const [revision, setRevision] = useState(0);
@@ -89,10 +94,12 @@ const useDeskView = (seq: number) => {
 
         if (current) {
           setView(next);
+          setLoaded(true);
           setError(undefined);
         }
       } catch (error_) {
         if (current) {
+          setLoaded(true);
           setError(String(error_));
         }
       }
@@ -105,7 +112,7 @@ const useDeskView = (seq: number) => {
     };
   }, [seq, revision]);
 
-  return { view, error, reviewed };
+  return { view, error, loading: !loaded && error === undefined, reviewed };
 };
 
 const nameOf = (rows: Rows, session: string) => {
@@ -114,14 +121,30 @@ const nameOf = (rows: Rows, session: string) => {
   return row === undefined ? session.slice(0, 8) : displayName(row);
 };
 
-type Moved = { readonly key: string; readonly error: string; readonly text: string };
+const needsReview = (brief: Brief) => brief.tone === "review" || brief.tone === "risk";
 
-export const Desk = () => {
+const callOf = (brief: Brief) => brief.id.slice(brief.session.length + 1);
+
+const failureLabel = (cause: Extract<Blocker, { kind: "failure" }>["cause"]) => {
+  const labels = {
+    clone: "Clone failed",
+    sign_in: "Sign-in needed",
+    run: "Run failed",
+    ship: "Hand-off failed",
+    blocked: "Work stopped",
+  };
+
+  return labels[cause];
+};
+
+export const Desk = ({ item }: { item: string | undefined }) => {
   const sessions = useSessions();
 
   const now = useNow();
 
-  const { view, error, reviewed } = useDeskView(sessions.desk);
+  const { view, error, loading, reviewed } = useDeskView(sessions.desk);
+
+  const blockers = blockersOf(sessions.rows);
 
   const [history, setHistory] = useState(false);
 
@@ -166,7 +189,10 @@ export const Desk = () => {
         )}
         <DeskBoard
           history={history}
-          loading={view === EMPTY_VIEW && error === undefined}
+          loading={loading}
+          rowsLoaded={sessions.loaded}
+          item={item}
+          blockers={blockers}
           onReviewed={reviewed}
           rows={sessions.rows}
           view={view}
@@ -175,7 +201,7 @@ export const Desk = () => {
         />
       </main>
       <footer className="desk-mobile-foot mobile-only">
-        <ViewSwitch asking={asksOf(sessions.rows).length} />
+        <ViewSwitch asking={blockers.length} />
       </footer>
     </div>
   );
@@ -345,9 +371,45 @@ const CaughtUp = ({ reserved }: { reserved: boolean }) => (
   </div>
 );
 
+const DeskRow = ({
+  title,
+  subtitle,
+  mark,
+  at,
+  now,
+  open,
+  onPick,
+}: {
+  title: string;
+  subtitle: string;
+  mark: "waiting" | "failed" | "review" | "risk";
+  at: number;
+  now: number;
+  open?: boolean;
+  onPick: () => void;
+}) => (
+  <button
+    type="button"
+    className="desk-inbox-row pressable"
+    data-mark={mark}
+    aria-expanded={open}
+    onClick={onPick}
+  >
+    <span className="desk-inbox-copy">
+      <strong>{title}</strong>
+      <small>{subtitle}</small>
+    </span>
+    <span className="desk-ago">{ago(at, now)}</span>
+    <Icon name={open ? "chevronDown" : "chevronRight"} className="desk-inbox-arrow" size={14} />
+  </button>
+);
+
 const DeskBoard = ({
   history,
   loading,
+  rowsLoaded,
+  item,
+  blockers,
   onReviewed,
   rows,
   view,
@@ -356,13 +418,26 @@ const DeskBoard = ({
 }: {
   history: boolean;
   loading: boolean;
+  rowsLoaded: boolean;
+  item: string | undefined;
+  blockers: ReadonlyArray<Blocker>;
   onReviewed: (id: string) => void;
   rows: Rows;
   view: DeskView;
   visit: number;
   now: number;
 }) => {
-  const { asks, queue, done } = useQueue(rows);
+  const { asks, done } = useQueue(rows);
+
+  const [selection, setSelection] = useState(item);
+
+  const [heldAsk, setHeldAsk] = useState<Extract<Blocker, { kind: "ask" }>>();
+
+  const [more, setMore] = useState(false);
+
+  const [later, setLater] = useState<ReadonlyArray<string>>([]);
+
+  const [sent, setSent] = useState<ReadonlySet<string>>(new Set());
 
   const [reviewedCount, setReviewedCount] = useState(0);
 
@@ -374,20 +449,26 @@ const DeskBoard = ({
 
   const [dismissError, setDismissError] = useState<string>();
 
+  const focus = useRef<HTMLDivElement>(null);
+
+  const restoreBriefFocus = useRef(false);
+
+  const restoreWaitingFocus = useRef(false);
+
   const pendingRef = useRef<{
     readonly brief: Brief;
     readonly timer: ReturnType<typeof setTimeout>;
   }>(undefined);
 
   const commitDismiss = useCallback(
-    (item: Brief) => {
-      void dismissBrief(origin(), item.id).then(
+    (brief: Brief) => {
+      void dismissBrief(origin(), brief.id).then(
         () => {
-          onReviewed(item.id);
+          onReviewed(brief.id);
         },
         () => {
           setDismissError("Couldn’t dismiss brief. Try again.");
-          setPendingDismiss((current) => (current?.id === item.id ? undefined : current));
+          setPendingDismiss((current) => (current?.id === brief.id ? undefined : current));
         },
       );
     },
@@ -416,24 +497,37 @@ const DeskBoard = ({
     };
   }, [flushPending]);
 
+  const rememberWaitingFocus = (id: string) => {
+    const active = focus.current?.querySelector(".desk-waiting .desk-card:focus-within");
+
+    restoreWaitingFocus.current =
+      active?.closest<HTMLElement>(".desk-inbox-item")?.dataset.item === id;
+  };
+
+  const rememberBriefFocus = () => {
+    restoreBriefFocus.current = Boolean(focus.current?.querySelector(".brief-stack:focus-within"));
+  };
+
   const queueDismiss = useCallback(
-    (item: Brief) => {
+    (brief: Brief) => {
+      rememberBriefFocus();
       flushPending();
       setReviewedCount((count) => count + 1);
       setDismissError(undefined);
       setReturnedId(undefined);
-      setLaterBriefs((ids) => ids.filter((each) => each !== item.id));
-      setPendingDismiss(item);
+      setSelection((current) => (current === brief.id ? undefined : current));
+      setLaterBriefs((ids) => ids.filter((each) => each !== brief.id));
+      setPendingDismiss(brief);
 
       const timer = setTimeout(() => {
-        if (pendingRef.current?.brief.id === item.id) {
+        if (pendingRef.current?.brief.id === brief.id) {
           pendingRef.current = undefined;
           setPendingDismiss(undefined);
-          commitDismiss(item);
+          commitDismiss(brief);
         }
       }, UNDO_MS);
 
-      pendingRef.current = { brief: item, timer };
+      pendingRef.current = { brief, timer };
     },
     [commitDismiss, flushPending],
   );
@@ -452,80 +546,252 @@ const DeskBoard = ({
     setReturnedId(active.brief.id);
   }, []);
 
-  const deferredItems = new Set(laterBriefs);
+  const selected = blockers.find((entry) => entry.id === selection);
 
-  const visibleBriefs = view.briefs.filter((item) => item.id !== pendingDismiss?.id);
+  if (selected?.kind === "ask" && heldAsk?.id !== selected.id) {
+    setHeldAsk(selected);
+  }
 
-  const rawItems: ReadonlyArray<DeskItem> = [
-    ...queue.map((ask) => ({ kind: "ask", id: `ask:${askKey(ask)}`, ask }) satisfies DeskItem),
-    ...visibleBriefs.map(
-      (item) => ({ kind: "brief", id: item.id, brief: item }) satisfies DeskItem,
-    ),
+  const stale = selected === undefined && heldAsk?.id === selection ? heldAsk : undefined;
+
+  const opened = selected ?? stale;
+
+  const waiting = blockers
+    .filter(({ id }) => !sent.has(id) && !later.includes(id))
+    .concat(later.flatMap((id) => blockers.filter((entry) => entry.id === id && !sent.has(id))));
+
+  const listed = stale === undefined ? waiting : [stale, ...waiting];
+
+  const shown = more
+    ? listed
+    : listed.filter((entry, index) => index < WAITING_PEEK || entry.id === selection);
+
+  const canToggle = more ? listed.length > WAITING_PEEK : listed.length > shown.length;
+
+  const pending = view.briefs.filter(
+    (brief) => needsReview(brief) && brief.id !== pendingDismiss?.id,
+  );
+
+  const deferredBriefs = [
+    ...pending.filter(({ id }) => id !== selection && !laterBriefs.includes(id)),
+    ...laterBriefs.flatMap((id) => pending.filter((brief) => brief.id === id && id !== selection)),
   ];
 
-  const items = [
-    ...rawItems.filter((item) => !deferredItems.has(item.id)),
-    ...laterBriefs.flatMap((id) => rawItems.filter((item) => item.id === id)),
-  ];
+  const selectedBrief = pending.find((brief) => brief.id === selection);
 
-  const [top] = items;
+  const ordered = selectedBrief === undefined ? deferredBriefs : [selectedBrief, ...deferredBriefs];
+
+  const [brief, ...otherBriefs] = ordered;
+
+  const reviewItems: ReadonlyArray<DeskItem> = ordered.map(
+    (entry) => ({ kind: "brief", id: entry.id, brief: entry }) satisfies DeskItem,
+  );
+
+  const missing = selection !== undefined && opened === undefined && selectedBrief === undefined;
+
+  const originId = selection?.split(":", 1)[0];
+
+  const originRow = originId === undefined ? undefined : rows.get(originId);
+
+  const retained =
+    originRow !== undefined && !Ui.guards.deleted(originRow.ui) ? originRow : undefined;
 
   const deferItem = useCallback((id: string) => {
+    rememberBriefFocus();
     setReturnedId(undefined);
     setLaterBriefs((ids) => [...ids.filter((each) => each !== id), id]);
+    setSelection(undefined);
   }, []);
 
   const finishAsk = useCallback(
     (ask: Ask) => {
-      setReviewedCount((count) => count + 1);
-      setLaterBriefs((ids) => ids.filter((each) => each !== `ask:${askKey(ask)}`));
+      const id = askKey(ask);
+
+      if (selection === id) {
+        rememberWaitingFocus(id);
+      }
+
+      setSent((ids) => new Set(ids).add(id));
+      setSelection((current) => (current === id ? undefined : current));
       done(ask);
     },
-    [done],
+    [done, selection],
   );
 
-  const deckTotal = reviewedCount + items.length;
+  useEffect(() => {
+    if (restoreBriefFocus.current) {
+      restoreBriefFocus.current = false;
+
+      const next =
+        focus.current?.querySelector<HTMLElement>(".brief-stack") ??
+        focus.current?.querySelector<HTMLElement>(".desk-review-head h2");
+
+      next?.focus({ preventScroll: true });
+    }
+  }, [brief?.id]);
+
+  useEffect(() => {
+    if (restoreWaitingFocus.current && selection === undefined) {
+      restoreWaitingFocus.current = false;
+
+      const next =
+        focus.current?.querySelector<HTMLElement>(".desk-waiting .desk-inbox-row") ??
+        focus.current?.querySelector<HTMLElement>(".desk-waiting-head h2");
+
+      next?.focus({ preventScroll: true });
+      next?.scrollIntoView({ block: "nearest" });
+    }
+
+    if (!history && item !== undefined && selection === item && !missing) {
+      focus.current?.querySelector("[data-desk-focus]")?.scrollIntoView({ block: "nearest" });
+    }
+  }, [history, item, selection, missing]);
+
+  const deckTotal = reviewedCount + reviewItems.length;
 
   const deckStep = Math.min(deckTotal, reviewedCount + 1);
 
   const progress = progressOf(view.tracks, rows);
 
-  const hasActivity = progress.length > 0 || captainsOf(rows).length > 0;
+  const updates = view.briefs.filter((entry) => !needsReview(entry));
+
+  const hasActivity = progress.length > 0 || captainsOf(rows).length > 0 || updates.length > 0;
 
   if (history) {
     return <AuditBoard rows={rows} events={view.events} now={now} />;
   }
 
   return (
-    <div className="desk-board">
-      <section className="desk-section brief-review" aria-label="Desk inbox">
-        {top !== undefined && (
-          <div className="desk-section-head">
-            <h2>{top.kind === "ask" ? "Needs your answer" : "Desk inbox"}</h2>
-            {queue.length > 0 ? <span className="desk-count">{queue.length}</span> : null}
+    <div className="desk-board" ref={focus}>
+      {missing && rowsLoaded && !loading ? (
+        <div className="notice desk-moved">
+          <span role="status">This Desk item is no longer in the queue.</span>
+          {retained === undefined ? (
+            <span className="quiet">The source thread is no longer available.</span>
+          ) : (
+            <Link
+              to="/s/$sessionId"
+              params={{ sessionId: retained.id }}
+              className="button pressable"
+            >
+              Open thread
+            </Link>
+          )}
+        </div>
+      ) : null}
+      <section className="desk-section desk-waiting" aria-label="Waiting on you">
+        <div className="desk-section-head desk-waiting-head">
+          <h2 tabIndex={-1}>Waiting on you</h2>
+          {blockers.length === 0 ? null : <span className="desk-count">{blockers.length}</span>}
+        </div>
+        {shown.length === 0 ? (
+          <p className="desk-empty">
+            {rowsLoaded ? "Nothing is waiting on you." : "Loading sessions…"}
+          </p>
+        ) : (
+          <div className="desk-list desk-inbox">
+            {shown.map((entry) => {
+              const open = entry.id === selection;
+
+              return (
+                <div
+                  key={entry.id}
+                  className="desk-inbox-item"
+                  data-item={entry.id}
+                  data-desk-focus={open || undefined}
+                >
+                  <DeskRow
+                    title={entry.kind === "ask" ? entry.ask.question : failureLabel(entry.cause)}
+                    subtitle={
+                      entry.kind === "ask"
+                        ? entry.ask.chain.map(displayName).join(" / ")
+                        : displayName(entry.row)
+                    }
+                    mark={entry.kind === "ask" ? "waiting" : "failed"}
+                    at={entry.row.updated}
+                    now={now}
+                    open={open}
+                    onPick={() => setSelection(open ? undefined : entry.id)}
+                  />
+                  {!open ? null : entry.kind === "ask" ? (
+                    <AskCard
+                      ask={entry.ask}
+                      rows={rows}
+                      now={now}
+                      place="desk"
+                      stale={entry.id === stale?.id}
+                      replacement={
+                        blockers.find(
+                          (next) =>
+                            next.kind === "ask" &&
+                            next.row.id === entry.row.id &&
+                            next.id !== entry.id,
+                        )?.id
+                      }
+                      onReplacement={setSelection}
+                      onLater={(ask) => {
+                        const id = askKey(ask);
+
+                        rememberWaitingFocus(id);
+                        setLater((ids) => [...ids.filter((each) => each !== id), id]);
+                        setSelection(undefined);
+                      }}
+                      onDone={finishAsk}
+                    />
+                  ) : (
+                    <div className="desk-card">
+                      <p className="desk-why">{entry.detail}</p>
+                      <div>
+                        <Link
+                          to="/s/$sessionId"
+                          params={{ sessionId: entry.row.id }}
+                          className="button pressable"
+                        >
+                          Open thread
+                        </Link>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
+        {!canToggle ? null : (
+          <button
+            type="button"
+            className="show-more"
+            aria-expanded={more}
+            onClick={() => setMore(!more)}
+          >
+            {more ? "Show fewer" : `Show ${listed.length - shown.length} more waiting`}
+          </button>
+        )}
+      </section>
+      <section
+        className="desk-section brief-review"
+        aria-label="Briefs to review"
+        data-desk-focus={selectedBrief !== undefined || undefined}
+      >
+        <div className="desk-section-head desk-review-head">
+          <h2 tabIndex={-1}>Briefs to review</h2>
+          {brief !== undefined && opened === undefined ? (
             <span className="desk-keys desktop-only">
-              {(top.kind === "ask" ? top.ask.options.length : top.brief.actions.length) > 0 ? (
+              {brief.actions.length > 0 ? (
                 <>
-                  <kbd>1</kbd>–
-                  <kbd>
-                    {top.kind === "ask" ? top.ask.options.length : top.brief.actions.length}
-                  </kbd>{" "}
-                  pick ·{" "}
+                  <kbd>1</kbd>–<kbd>{brief.actions.length}</kbd> pick ·{" "}
                 </>
               ) : null}
               <kbd>r</kbd> reply ·{" "}
-              {items.length > 1 ? (
+              {reviewItems.length > 1 ? (
                 <>
                   <kbd>←</kbd> later ·{" "}
                 </>
               ) : null}
-              {top.kind === "brief" ? (
-                <>
-                  <kbd>→</kbd> done ·{" "}
-                </>
-              ) : null}
-              <kbd>o</kbd> open
+              <kbd>→</kbd> done · <kbd>o</kbd> open
             </span>
+          ) : null}
+          {brief === undefined ? null : (
             <span className="desk-hint">
               {deckTotal > 1 ? (
                 <>
@@ -533,13 +799,13 @@ const DeskBoard = ({
                 </>
               ) : (
                 <>
-                  <Tick value={items.length} /> left
+                  <Tick value={reviewItems.length} /> left
                 </>
               )}
             </span>
-          </div>
-        )}
-        {top !== undefined && deckTotal > 1 ? (
+          )}
+        </div>
+        {brief !== undefined && opened === undefined && deckTotal > 1 ? (
           <div className="brief-progress" aria-hidden="true">
             <span
               className="brief-progress-fill"
@@ -553,26 +819,37 @@ const DeskBoard = ({
             <span>{dismissError}</span>
           </div>
         )}
-        {top === undefined ? (
+        {brief === undefined ? (
           loading ? (
             <p className="desk-empty" data-reserved="true" role="status">
-              Loading Desk…
+              Loading briefs…
             </p>
           ) : (
             <CaughtUp reserved={reviewedCount > 0} />
           )
-        ) : (
+        ) : opened === undefined ? (
           <BriefDeck
-            key={top.id}
-            items={items}
+            key={brief.id}
+            items={reviewItems}
             rows={rows}
             visit={visit}
             now={now}
-            returned={top.id === returnedId}
+            returned={brief.id === returnedId}
             onLater={deferItem}
             onReviewed={queueDismiss}
             onAnswered={finishAsk}
           />
+        ) : (
+          <div className="desk-list desk-inbox">
+            <DeskRow
+              title={brief.title}
+              subtitle={nameOf(rows, brief.session)}
+              mark={brief.tone === "risk" ? "risk" : "review"}
+              at={brief.at}
+              now={now}
+              onPick={() => setSelection(brief.id)}
+            />
+          </div>
         )}
         {pendingDismiss === undefined ? null : (
           <div className="brief-undo" role="status" key={pendingDismiss.id}>
@@ -582,6 +859,27 @@ const DeskBoard = ({
             </button>
             <span className="brief-undo-bar" aria-hidden="true" />
           </div>
+        )}
+        {otherBriefs.length === 0 ? null : (
+          <details className="desk-browse">
+            <summary>
+              Browse briefs · {ordered.length}
+              <Icon name="chevronDown" size={13} />
+            </summary>
+            <div className="desk-list desk-inbox">
+              {otherBriefs.map((candidate) => (
+                <DeskRow
+                  key={candidate.id}
+                  title={candidate.title}
+                  subtitle={nameOf(rows, candidate.session)}
+                  mark={candidate.tone === "risk" ? "risk" : "review"}
+                  at={candidate.at}
+                  now={now}
+                  onPick={() => setSelection(candidate.id)}
+                />
+              ))}
+            </div>
+          </details>
         )}
       </section>
       {hasActivity ? (
@@ -600,6 +898,31 @@ const DeskBoard = ({
             </section>
           ) : null}
           <CaptainStrip rows={rows} asks={asks} now={now} />
+          {updates.length === 0 ? null : (
+            <section className="desk-section" aria-label="Updates">
+              <div className="desk-section-head">
+                <h2>Updates</h2>
+              </div>
+              <div className="desk-list">
+                {updates.map((update) => (
+                  <Link
+                    key={update.id}
+                    to="/s/$sessionId"
+                    params={{ sessionId: update.session }}
+                    search={{ call: callOf(update) }}
+                    className="desk-working pressable"
+                  >
+                    <span className="desk-working-name">{update.title}</span>
+                    <span className="desk-tier">
+                      {update.tone === "done" ? "Done" : "Progress"}
+                    </span>
+                    <span className="desk-working-sub">{nameOf(rows, update.session)}</span>
+                    <span className="desk-ago">{ago(update.at, now)}</span>
+                  </Link>
+                ))}
+              </div>
+            </section>
+          )}
         </div>
       ) : null}
     </div>
@@ -611,7 +934,13 @@ export const Waiting = ({ rows, now }: { rows: Rows; now: number }) => {
 
   const [top] = queue;
 
-  if (top === undefined) {
+  const blockers = blockersOf(rows);
+
+  const failure = blockers.find((entry) => entry.kind === "failure");
+
+  const item = top === undefined ? failure?.id : askKey(top);
+
+  if (item === undefined) {
     return null;
   }
 
@@ -619,23 +948,29 @@ export const Waiting = ({ rows, now }: { rows: Rows; now: number }) => {
     <section className="waiting" aria-labelledby="waiting-label">
       <div className="waiting-head">
         <h2 id="waiting-label">Waiting on you</h2>
-        <span className="desk-count">{queue.length}</span>
-        <Link to="/desk" className="waiting-all pressable">
+        <span className="desk-count">{blockers.length}</span>
+        <Link to="/desk" search={{ item }} className="waiting-all pressable">
           Open Desk
           <Icon name="arrowRight" size={12} />
         </Link>
       </div>
-      <AskCard
-        key={askKey(top)}
-        ask={top}
-        rows={rows}
-        now={now}
-        position={1}
-        total={queue.length}
-        place="home"
-        onLater={defer}
-        onDone={done}
-      />
+      {top === undefined ? (
+        <p className="desk-why">
+          {failure === undefined
+            ? null
+            : `${failureLabel(failure.cause)} · ${displayName(failure.row)}`}
+        </p>
+      ) : (
+        <AskCard
+          key={askKey(top)}
+          ask={top}
+          rows={rows}
+          now={now}
+          place="home"
+          onLater={defer}
+          onDone={done}
+        />
+      )}
     </section>
   );
 };
@@ -648,8 +983,8 @@ const Crumb = ({
 }: {
   ask: Ask;
   now: number;
-  position?: number;
-  total?: number;
+  position?: number | undefined;
+  total?: number | undefined;
 }) => (
   <div className="desk-crumb">
     {ask.chain.map((row, index) => (
@@ -677,15 +1012,21 @@ const AskCard = ({
   position,
   total,
   place,
+  stale = false,
+  replacement,
+  onReplacement,
   onLater,
   onDone,
 }: {
   ask: Ask;
   rows: Rows;
   now: number;
-  position: number;
-  total: number;
+  position?: number;
+  total?: number;
   place: "desk" | "home";
+  stale?: boolean;
+  replacement?: string | undefined;
+  onReplacement?: (id: string) => void;
   onLater: (ask: Ask) => void;
   onDone: (ask: Ask) => void;
 }) => {
@@ -699,9 +1040,15 @@ const AskCard = ({
 
   const [failed, setFailed] = useState<string>();
 
-  const [moved, setMoved] = useState<Moved>();
+  const [moved, setMoved] = useState<string>();
+
+  const [copied, setCopied] = useState(false);
+
+  const card = useRef<HTMLElement>(null);
 
   const reply = useRef<HTMLTextAreaElement>(null);
+
+  const locked = useRef(false);
 
   const keys = useRef(new Map<string, string>());
 
@@ -714,27 +1061,26 @@ const AskCard = ({
     [],
   );
 
-  const endpoint = { ...origin(), session: ask.row.id };
+  const { call } = ask;
 
-  const keyFor = (said: string) => {
-    const known = keys.current.get(said);
+  const source = rows.get(ask.row.id);
 
-    if (known !== undefined) {
-      return known;
-    }
+  const hasSource = source !== undefined && !Ui.guards.deleted(source.ui);
 
-    const made = crypto.randomUUID();
+  const closed = stale || moved !== undefined || call === undefined;
 
-    keys.current.set(said, made);
-
-    return made;
-  };
+  const closedReason =
+    moved ?? (stale ? "This question is no longer waiting." : "Reply in the thread.");
 
   const send = async (said: string, chosen?: string) => {
-    if (busy || said.trim() === "") {
+    if (locked.current || closed || call === undefined || said.trim() === "") {
       return;
     }
 
+    const key = keys.current.get(said) ?? crypto.randomUUID();
+
+    keys.current.set(said, key);
+    locked.current = true;
     setBusy(true);
     setPicked(chosen);
     setFailed(undefined);
@@ -747,15 +1093,8 @@ const AskCard = ({
           });
 
     try {
-      if (ask.call === undefined) {
-        await Promise.all([submit(endpoint, said, keyFor(said)), beat]);
-        onDone(ask);
-
-        return;
-      }
-
       const [result] = await Promise.all([
-        answerAsk(endpoint, { call: ask.call, text: said }, keyFor(said)),
+        answerAsk({ ...origin(), session: ask.row.id }, { call, text: said }, key),
         beat,
       ]);
 
@@ -763,145 +1102,132 @@ const AskCard = ({
         onDone(ask);
       } else {
         setPicked(undefined);
-        setMoved({ key: askKey(ask), error: result.error, text: said });
+        setMoved(result.error);
+        setText((draft) => draft || said);
       }
     } catch (error_) {
       setPicked(undefined);
       setFailed(String(error_));
     } finally {
+      locked.current = false;
       setBusy(false);
     }
   };
 
-  const sendAsMessage = async () => {
-    if (moved === undefined) {
-      return;
-    }
-
-    setBusy(true);
-
+  const copy = async () => {
     try {
-      await submit(endpoint, moved.text, keyFor(`message:${moved.text}`));
-      onDone(ask);
-    } catch (error_) {
-      setFailed(String(error_));
-    } finally {
-      setBusy(false);
+      await navigator.clipboard.writeText(text);
+      setCopied(true);
+    } catch {
+      reply.current?.select();
     }
   };
 
-  const open = () => void navigate({ to: "/s/$sessionId", params: { sessionId: ask.row.id } });
+  const open = () =>
+    void navigate({ to: "/s/$sessionId", params: { sessionId: ask.row.id }, search: { call } });
 
-  const onKey = useEffectEvent((event: KeyboardEvent) => {
-    if (place === "home" || event.metaKey || event.ctrlKey || event.altKey || editing()) {
+  const onKey = (event: ReactKeyboardEvent<HTMLElement>) => {
+    if (
+      place === "home" ||
+      event.repeat ||
+      event.metaKey ||
+      event.ctrlKey ||
+      event.altKey ||
+      editing()
+    ) {
       return;
     }
 
     const option = ask.options[OPTION_KEYS.indexOf(event.key)];
 
-    if (option !== undefined) {
+    if (!closed && option !== undefined) {
       event.preventDefault();
       void send(option.label, option.label);
-
-      return;
-    }
-
-    if (event.key === "r") {
+    } else if (event.key === "r" && !closed) {
       event.preventDefault();
       reply.current?.focus();
-    }
-
-    if (event.key === "l") {
+    } else if (event.key === "l" && !closed && !busy) {
       event.preventDefault();
       onLater(ask);
-    }
-
-    if (event.key === "o") {
+    } else if (event.key === "o" && hasSource) {
       event.preventDefault();
       open();
     }
-  });
+  };
 
   useEffect(() => {
-    window.addEventListener("keydown", onKey);
+    if (place === "desk") {
+      card.current?.focus({ preventScroll: true });
+    }
+  }, [place]);
 
-    return () => window.removeEventListener("keydown", onKey);
-  }, []);
+  const options = closed
+    ? []
+    : ask.options.map((option, index) => {
+        const chosen = picked === option.label;
+
+        return (
+          <button
+            key={option.label}
+            type="button"
+            className="desk-option pressable"
+            data-picked={chosen ? "true" : undefined}
+            disabled={busy}
+            onClick={() => void send(option.label, option.label)}
+          >
+            <span className="desk-option-text">
+              <span>{option.label}</span>
+              {option.detail === undefined ? null : <small>{option.detail}</small>}
+            </span>
+            {chosen ? (
+              <span className="desk-option-check" aria-hidden="true">
+                <Icon name="check" size={12} />
+              </span>
+            ) : place === "desk" && index < OPTION_KEYS.length ? (
+              <kbd>{OPTION_KEYS[index]}</kbd>
+            ) : null}
+          </button>
+        );
+      });
 
   return (
-    <article className="desk-card" data-busy={busy || undefined} aria-label={ask.question}>
-      <Crumb ask={ask} now={now} position={position} total={total} />
-      <p className="desk-question">{ask.question}</p>
+    <article
+      ref={card}
+      tabIndex={place === "desk" ? -1 : undefined}
+      onKeyDown={onKey}
+      className="desk-card"
+      data-busy={busy || undefined}
+      aria-label={ask.question}
+    >
+      {place === "home" ? (
+        <>
+          <Crumb ask={ask} now={now} position={position} total={total} />
+          <p className="desk-question">{ask.question}</p>
+        </>
+      ) : null}
       {ask.why === undefined ? null : <p className="desk-why">{ask.why}</p>}
       {ask.html === undefined ? null : (
         <DeskHtml session={ask.row.id} rev={ask.html} title={ask.question} />
       )}
       {ask.visual === undefined ? null : (
-        <Visual
-          session={ask.row.id}
-          rev={ask.visual}
-          actions={ask.options.map((option) => (
-            <button
-              key={option.label}
-              type="button"
-              className="desk-option pressable"
-              disabled={busy}
-              onClick={() => void send(option.label)}
-            >
-              <span className="desk-option-text">
-                <span>{option.label}</span>
-                {option.detail === undefined ? null : <small>{option.detail}</small>}
-              </span>
-            </button>
-          ))}
-        />
+        <Visual session={ask.row.id} rev={ask.visual} actions={options} />
       )}
-      {ask.options.length === 0 ? null : (
+      {options.length === 0 ? null : (
         <div className="desk-options" data-picked={picked === undefined ? undefined : "true"}>
-          {ask.options.map((option, index) => {
-            const chosen = picked === option.label;
-
-            return (
-              <button
-                key={option.label}
-                type="button"
-                className="desk-option pressable"
-                data-picked={chosen ? "true" : undefined}
-                disabled={busy}
-                onClick={() => void send(option.label, option.label)}
-              >
-                <span className="desk-option-text">
-                  <span>{option.label}</span>
-                  {option.detail === undefined ? null : <small>{option.detail}</small>}
-                </span>
-                {chosen ? (
-                  <span className="desk-option-check" aria-hidden="true">
-                    <Icon name="check" size={12} />
-                  </span>
-                ) : place === "desk" && index < OPTION_KEYS.length ? (
-                  <kbd>{OPTION_KEYS[index]}</kbd>
-                ) : null}
-              </button>
-            );
-          })}
+          {options}
         </div>
       )}
-      {moved === undefined ? null : (
-        <div className="notice desk-moved">
-          <Icon name="alert" size={14} />
-          <span>{moved.error} Your answer was not sent.</span>
-          <button
-            type="button"
-            className="button pressable"
-            disabled={busy}
-            onClick={() => void sendAsMessage()}
-          >
-            Send as a message
-          </button>
+      {!closed ? null : (
+        <div className="notice desk-moved" data-tone="warning" role="status">
+          <span>
+            {hasSource ? closedReason : "This thread is no longer available."}
+            {moved === undefined ? "" : " Your answer was not sent."}
+            {text === "" ? "" : " You can copy your draft below."}
+          </span>
         </div>
       )}
       {failed === undefined ? null : (
-        <div className="notice" data-tone="error">
+        <div className="notice" data-tone="error" role="alert">
           <Icon name="alert" size={14} />
           <span>{failed}</span>
         </div>
@@ -913,51 +1239,84 @@ const AskCard = ({
           void send(text);
         }}
       >
-        <textarea
-          ref={reply}
-          value={text}
-          rows={2}
-          placeholder={`Reply to ${displayName(ask.row)}…`}
-          aria-label="Reply"
-          onChange={(event) => setText(event.target.value)}
-          onKeyDown={(event) => {
-            if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
-              event.preventDefault();
-              void send(text);
-            }
+        {!closed || text !== "" ? (
+          <textarea
+            ref={reply}
+            value={text}
+            rows={2}
+            placeholder={`Reply to ${displayName(ask.row)}…`}
+            aria-label="Reply"
+            readOnly={closed}
+            onChange={(event) => setText(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
+                event.preventDefault();
+                void send(text);
+              }
 
-            if (event.key === "Escape") {
-              event.currentTarget.blur();
-            }
-          }}
-        />
+              if (event.key === "Escape") {
+                card.current?.focus({ preventScroll: true });
+              }
+            }}
+          />
+        ) : null}
         <div className="desk-actions">
-          <button
-            type="submit"
-            className="button pressable"
-            data-primary
-            disabled={busy || text.trim() === ""}
-          >
-            {busy ? <Spinner /> : null}
-            Send to {displayName(ask.row)}
-          </button>
-          <button type="button" className="button pressable" onClick={() => onLater(ask)}>
-            Later
-          </button>
+          {closed ? (
+            <>
+              {replacement === undefined || onReplacement === undefined ? null : (
+                <button
+                  type="button"
+                  className="button pressable"
+                  data-primary
+                  onClick={() => onReplacement(replacement)}
+                >
+                  View new question
+                </button>
+              )}
+              {text === "" ? null : (
+                <button type="button" className="button pressable" onClick={() => void copy()}>
+                  {copied ? "Copied" : "Copy reply"}
+                </button>
+              )}
+            </>
+          ) : (
+            <>
+              <button
+                type="submit"
+                className="button pressable"
+                data-primary
+                disabled={busy || text.trim() === ""}
+              >
+                {busy ? <Spinner /> : null} Send reply
+              </button>
+              <button
+                type="button"
+                className="button pressable"
+                disabled={busy}
+                onClick={() => onLater(ask)}
+              >
+                Later
+              </button>
+            </>
+          )}
           <span className="desk-spacer" />
-          <button type="button" className="button pressable" onClick={open}>
-            Open chat
-            <Icon name="arrowRight" size={13} />
-          </button>
+          {hasSource ? (
+            <button type="button" className="button pressable" onClick={open}>
+              Open thread
+            </button>
+          ) : null}
         </div>
       </form>
-      {place === "home" ? null : (
-        <Rate
-          session={ask.row.id}
-          call={ask.call ?? `rev:${ask.row.rev}`}
-          rows={rows}
-          what="question"
-        />
+      {place === "home" || !hasSource ? null : (
+        <details className="desk-ask-feedback">
+          <summary>Feedback</summary>
+          <Rate
+            session={ask.row.id}
+            call={call ?? `rev:${ask.row.rev}`}
+            rows={rows}
+            what="question"
+          />
+        </details>
       )}
     </article>
   );
@@ -1600,7 +1959,11 @@ const BriefCard = ({
 
     if (event.key === "o") {
       event.preventDefault();
-      void navigate({ to: "/s/$sessionId", params: { sessionId: brief.session } });
+      void navigate({
+        to: "/s/$sessionId",
+        params: { sessionId: brief.session },
+        search: { call: callOf(brief) },
+      });
     }
   });
 
@@ -1625,6 +1988,7 @@ const BriefCard = ({
           <Link
             to="/s/$sessionId"
             params={{ sessionId: brief.session }}
+            search={{ call: callOf(brief) }}
             className="desk-brief-from"
           >
             {nameOf(rows, brief.session)}
@@ -1810,6 +2174,7 @@ const BriefCard = ({
           <Link
             to="/s/$sessionId"
             params={{ sessionId: brief.session }}
+            search={{ call: callOf(brief) }}
             className="button pressable"
           >
             Open

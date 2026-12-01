@@ -6,6 +6,7 @@ import {
   useNavigate,
 } from "@tanstack/react-router";
 import { Option, Schema } from "effect";
+import { Call } from "../protocol/desk.ts";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { BoxPage, NEW_BOX_PROMPT } from "./box.tsx";
@@ -65,15 +66,36 @@ const start = createRoute({
   component: StartPage,
 });
 
+const chatSearchOf = Schema.decodeUnknownOption(
+  Schema.Struct({
+    call: Schema.optional(Call),
+    panel: Schema.optional(Schema.Literals(["changes", "preview", "pr", "boxes"])),
+  }),
+);
+
+const deskSearchOf = Schema.decodeUnknownOption(
+  Schema.Struct({ item: Schema.optional(Schema.NonEmptyString.check(Schema.isMaxLength(512))) }),
+);
+
 const ChatPage = () => {
   const { sessionId } = chat.useParams();
+  const { call, panel } = chat.useSearch();
 
-  return <Chat key={sessionId} session={sessionId} />;
+  return (
+    <Chat
+      key={`${sessionId}:${call ?? ""}:${panel ?? ""}`}
+      session={sessionId}
+      sourceCall={call}
+      sourcePanel={panel}
+    />
+  );
 };
 
 const chat = createRoute({
   getParentRoute: () => root,
   path: "/s/$sessionId",
+  validateSearch: (search) =>
+    Option.getOrElse(chatSearchOf(search), () => ({ call: undefined, panel: undefined })),
   component: ChatPage,
 });
 
@@ -108,10 +130,17 @@ const settings = createRoute({
   component: Settings,
 });
 
+const DeskPage = () => {
+  const { item } = desk.useSearch();
+
+  return <Desk key={item ?? ""} item={item} />;
+};
+
 const desk = createRoute({
   getParentRoute: () => root,
   path: "/desk",
-  component: Desk,
+  validateSearch: (search) => Option.getOrElse(deskSearchOf(search), () => ({ item: undefined })),
+  component: DeskPage,
 });
 
 watchHandoff();

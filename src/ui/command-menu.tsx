@@ -1,11 +1,12 @@
 import { useNavigate } from "@tanstack/react-router";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
+import { blockersOf, needsReview } from "../protocol/desk.ts";
 import { captainsOf, displayName } from "../protocol/list.ts";
 import { Ui } from "../session/state.ts";
 import { Icon } from "./icon.tsx";
 import { glide } from "./motion.tsx";
-import { useSessions } from "./sessions.tsx";
+import { useDeskView, useSessions } from "./sessions.tsx";
 import { toggleTheme, useTheme } from "./theme.ts";
 
 type Command = {
@@ -49,7 +50,9 @@ export const CommandMenu = ({
   renderMark: (id: string) => ReactNode;
   formatAgo: (at: number) => string;
 }) => {
-  const { rows, boxes, projects } = useSessions();
+  const { rows, boxes, projects, desk } = useSessions();
+
+  const { view } = useDeskView(desk);
 
   const navigate = useNavigate();
 
@@ -82,6 +85,32 @@ export const CommandMenu = ({
         run: go(() => navigate({ to: "/desk" })),
       },
     ];
+
+    const attention: Array<Command> =
+      needle === ""
+        ? []
+        : [
+            ...blockersOf(rows).map((item) => ({
+              id: `desk:${item.id}`,
+              label: item.kind === "ask" ? item.ask.question : "Recovery needed",
+              detail: displayName(item.row),
+              section: "Desk items",
+              mark: renderMark(item.row.id),
+              run: go(() => navigate({ to: "/desk", search: { item: item.id } })),
+            })),
+            ...view.briefs.filter(needsReview).map((brief) => {
+              const row = rows.get(brief.session);
+
+              return {
+                id: `desk:${brief.id}`,
+                label: brief.title,
+                detail: row === undefined ? "Brief to review" : displayName(row),
+                section: "Desk items",
+                mark: <Icon name="list" size={14} />,
+                run: go(() => navigate({ to: "/desk", search: { item: brief.id } })),
+              };
+            }),
+          ];
 
     const actions: Array<Command> = [
       {
@@ -204,6 +233,7 @@ export const CommandMenu = ({
 
     return [
       ...destinations.filter(matches),
+      ...attention.filter(matches),
       ...captains,
       ...actions.filter(matches),
       ...running,
@@ -215,6 +245,7 @@ export const CommandMenu = ({
     rows,
     boxes,
     projects,
+    view.briefs,
     query,
     navigate,
     onClose,

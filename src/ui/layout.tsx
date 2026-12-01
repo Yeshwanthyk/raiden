@@ -22,7 +22,7 @@ import {
   settledRoots,
 } from "../protocol/list.ts";
 import type { Boxes, Group, Rows } from "../protocol/list.ts";
-import { asksOf } from "../protocol/desk.ts";
+import { blockersOf } from "../protocol/desk.ts";
 import { Ui } from "../session/state.ts";
 import { CaptainAvatar, CaptainIdentityMenu } from "./captain.tsx";
 import { CommandMenu } from "./command-menu.tsx";
@@ -810,11 +810,11 @@ export const Sidebar = ({
 
   const settled = settledRoots(sessions.rows);
 
-  const asks = asksOf(sessions.rows);
+  const blockers = blockersOf(sessions.rows);
 
-  const asking = asks.length;
+  const asking = blockers.length;
 
-  const [oldest] = asks;
+  const [oldest] = blockers;
 
   return (
     <aside className="sidebar" aria-label="Sessions">
@@ -851,13 +851,19 @@ export const Sidebar = ({
       >
         {sessions.loaded ? null : <Waking lost={sessions.connection === "reconnecting"} />}
         {oldest === undefined ? null : (
-          <Link to="/desk" className="sidebar-waiting mobile-only-block pressable">
+          <Link
+            to="/desk"
+            search={{ item: oldest.id }}
+            className="sidebar-waiting mobile-only-block pressable"
+          >
             <span className="sidebar-waiting-head">
               <span className="sidebar-tab-count">{asking}</span>
               <span>Waiting on you</span>
               <Icon name="chevronRight" size={14} />
             </span>
-            <span className="sidebar-waiting-question">{oldest.question}</span>
+            <span className="sidebar-waiting-question">
+              {oldest.kind === "ask" ? oldest.ask.question : "Recovery needed"}
+            </span>
             <span className="sidebar-waiting-from">{displayName(oldest.row)}</span>
           </Link>
         )}
