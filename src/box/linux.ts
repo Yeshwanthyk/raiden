@@ -1,0 +1,409 @@
+import { Option, Schema } from "effect";
+import kernelWasm from "unkernel/unkernel.wasm";
+import {
+  CowDisk,
+  DistroDisk,
+  ZeroBase,
+  bundledBoot,
+  createKernel,
+  decodeKwsparse,
+  gunzipIfNeeded,
+} from "unkernel/web";
+import type { BlockDevice, KernelInstance, OverlayStore, StoreIndex } from "unkernel/web";
+import type { BoxExecResult, BoxSqlResult } from "../protocol/box.ts";
+import { workersNetBackend } from "./linux-net.ts";
+
+export const ALPINE_KEY = "system/unkernel/alpine-3.24.4.erofs";
+
+export const ALPINE_URL =
+  "https://github.com/pithings/unkernel/releases/download/v0.3.0-261130-3ef745b/alpine.erofs";
+
+export const ALPINE_BYTES = 4_046_848;
+
+const BLOCK = 4096;
+
+const MEMORY_MIB = 48;
+
+const MAX_OUTPUT = 64_000;
+
+const SYNC_TIMEOUT = 5000;
+
+const encoder = new TextEncoder();
+
+const metaRowOf = Schema.decodeUnknownOption(Schema.Struct({ v: Schema.String }));
+
+const idxRowOf = Schema.decodeUnknownOption(Schema.Struct({ idx: Schema.Number }));
+
+const blockRowOf = Schema.decodeUnknownOption(
+  Schema.Struct({
+    idx: Schema.Number,
+    data: Schema.instanceOf(ArrayBuffer),
+  }),
+);
+
+const clip = (text: string) =>
+  text.length > MAX_OUTPUT ? `${text.slice(0, MAX_OUTPUT)}\n…(truncated)` : text;
+
+const bufferDisk = (bytes: Uint8Array) =>
+  ({
+    size: bytes.byteLength,
+    readOnly: true,
+    flags: 1,
+    read(off: number, views: Array<Uint8Array>) {
+      let pos = off;
+
+      for (const view of views) {
+        const end = Math.min(pos + view.byteLength, bytes.byteLength);
+
+        const count = Math.max(0, end - pos);
+
+        if (count > 0) {
+          view.set(bytes.subarray(pos, pos + count), 0);
+        }
+
+        if (count < view.byteLength) {
+          view.fill(0, count);
+        }
+
+        pos += view.byteLength;
+      }
+    },
+    write() {
+      throw new Error("read-only disk");
+    },
+  }) satisfies BlockDevice;
+
+const openSqlStore = (storage: DurableObjectStorage) => {
+  storage.sql.exec(
+    "CREATE TABLE IF NOT EXISTS _uk_blocks (idx INTEGER PRIMARY KEY, data BLOB NOT NULL) WITHOUT ROWID",
+  );
+  storage.sql.exec(
+    "CREATE TABLE IF NOT EXISTS _uk_meta (k TEXT PRIMARY KEY, v TEXT NOT NULL) WITHOUT ROWID",
+  );
+
+  const getMeta = (key: string) => {
+    const [row] = storage.sql
+      .exec("SELECT v FROM _uk_meta WHERE k = ?", key)
+      .toArray()
+      .flatMap((raw) => Option.toArray(metaRowOf(raw)));
+
+    return row?.v;
+  };
+
+  const setMeta = (key: string, value: string) => {
+    storage.sql.exec("INSERT OR REPLACE INTO _uk_meta (k, v) VALUES (?, ?)", key, value);
+  };
+
+  const clear = async () => {
+    storage.transactionSync(() => {
+      storage.sql.exec("DELETE FROM _uk_blocks");
+      storage.sql.exec("DELETE FROM _uk_meta");
+    });
+    await storage.sync();
+  };
+
+  const store = {
+    name: "do-sqlite:kwdata",
+    open: async (identity: string, opts?: { onMismatch?: "clear" | "refuse"; write?: boolean }) => {
+      const savedId = getMeta("identity");
+
+      const initialized = getMeta("initialized") === "1";
+
+      if (savedId !== undefined && savedId !== identity) {
+        if (opts?.onMismatch === "clear") {
+          await clear();
+
+          return {
+            keys: new Set<number>(),
+            initialized: false,
+            cleared: savedId,
+          } satisfies StoreIndex;
+        }
+
+        return { keys: new Set<number>(), initialized, mismatch: savedId } satisfies StoreIndex;
+      }
+
+      const keys = new Set<number>();
+
+      for (const raw of storage.sql.exec("SELECT idx FROM _uk_blocks").toArray()) {
+        const parsed = idxRowOf(raw);
+
+        if (Option.isSome(parsed)) {
+          keys.add(parsed.value.idx);
+        }
+      }
+
+      const genStr = getMeta("gen");
+
+      const uid = getMeta("uid");
+
+      const index: StoreIndex = {
+        keys,
+        initialized,
+        gen: genStr !== undefined ? Number(genStr) : 0,
+      };
+
+      if (uid !== undefined) {
+        index.uid = uid;
+      }
+
+      return index;
+    },
+    getBlocks: async (blocks: Array<number>) => {
+      const out = new Map<number, Uint8Array>();
+
+      for (let i = 0; i < blocks.length; i += 80) {
+        const chunk = blocks.slice(i, i + 80);
+
+        const placeholders = chunk.map(() => "?").join(",");
+
+        for (const raw of storage.sql
+          .exec(`SELECT idx, data FROM _uk_blocks WHERE idx IN (${placeholders})`, ...chunk)
+          .toArray()) {
+          const parsed = blockRowOf(raw);
+
+          if (Option.isSome(parsed)) {
+            out.set(parsed.value.idx, new Uint8Array(parsed.value.data));
+          }
+        }
+      }
+
+      return out;
+    },
+    save: async (
+      puts: Array<[number, Uint8Array]>,
+      dels: Array<number>,
+      meta?: { gen: number },
+    ) => {
+      storage.transactionSync(() => {
+        for (const [idx, buf] of puts) {
+          storage.sql.exec(
+            "INSERT OR REPLACE INTO _uk_blocks (idx, data) VALUES (?, ?)",
+            idx,
+            buf.byteLength === 0 ? new Uint8Array(0) : buf,
+          );
+        }
+
+        for (const idx of dels) {
+          storage.sql.exec("DELETE FROM _uk_blocks WHERE idx = ?", idx);
+        }
+
+        if (meta !== undefined) {
+          setMeta("gen", String(meta.gen));
+        }
+      });
+      await storage.sync();
+    },
+    clear,
+  } satisfies OverlayStore;
+
+  const seed = async (blocks: Array<[number, Uint8Array]>, identity: string) => {
+    const uid = crypto.randomUUID();
+
+    storage.transactionSync(() => {
+      storage.sql.exec("DELETE FROM _uk_blocks");
+      storage.sql.exec("DELETE FROM _uk_meta");
+
+      for (const [idx, buf] of blocks) {
+        storage.sql.exec("INSERT INTO _uk_blocks (idx, data) VALUES (?, ?)", idx, buf);
+      }
+
+      setMeta("identity", identity);
+      setMeta("uid", uid);
+      setMeta("gen", "0");
+      setMeta("initialized", "1");
+    });
+    await storage.sync();
+
+    return uid;
+  };
+
+  return { store, seed };
+};
+
+const openSqlDataDisk = async (storage: DurableObjectStorage, templateGz: Uint8Array) => {
+  const tpl = decodeKwsparse(await gunzipIfNeeded(templateGz));
+
+  if (tpl.blockSize !== BLOCK) {
+    throw new Error(`Unexpected kwsparse block size ${tpl.blockSize}.`);
+  }
+
+  const identity = `kwdata-v1 size=${tpl.size} bs=${BLOCK}`;
+
+  const { store, seed } = openSqlStore(storage);
+
+  const state = await store.open(identity, { onMismatch: "refuse" });
+
+  if (state.mismatch !== undefined) {
+    throw new Error(`Disk identity mismatch: ${state.mismatch}.`);
+  }
+
+  const disk = new CowDisk(new ZeroBase(tpl.size), { store });
+
+  if (!state.initialized) {
+    const blocks: Array<[number, Uint8Array]> = tpl.indices.map((block, index) => [
+      block,
+      tpl.block(index).slice(),
+    ]);
+
+    const uid = await seed(blocks, identity);
+
+    disk.adoptStore({ keys: new Set(tpl.indices), initialized: true, gen: 0, uid }, identity);
+  } else {
+    disk.adoptStore(state, identity);
+  }
+
+  disk.identity = identity;
+
+  return disk;
+};
+
+const loadAlpine = async (files: R2Bucket) => {
+  const cached = await files.get(ALPINE_KEY);
+
+  if (cached !== null) {
+    return new Uint8Array(await cached.arrayBuffer());
+  }
+
+  const response = await fetch(ALPINE_URL);
+
+  if (!response.ok) {
+    throw new Error(`Failed to fetch Alpine rootfs (${response.status}).`);
+  }
+
+  const bytes = new Uint8Array(await response.arrayBuffer());
+
+  if (bytes.byteLength !== ALPINE_BYTES) {
+    throw new Error(`Unexpected Alpine rootfs size (${bytes.byteLength}).`);
+  }
+
+  await files.put(ALPINE_KEY, bytes);
+
+  return bytes;
+};
+
+const jsonOf = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.MutableJson));
+
+const eventNameOf = Schema.decodeUnknownOption(
+  Schema.String.check(Schema.isPattern(/^[a-zA-Z0-9._:-]{1,64}$/u)),
+);
+
+export type LinuxHost = {
+  readonly storage: DurableObjectStorage;
+  readonly files: R2Bucket;
+  readonly querySql: (
+    sql: string,
+  ) =>
+    | { readonly ok: true; readonly result: BoxSqlResult }
+    | { readonly ok: false; readonly error: string };
+  readonly emit: (event: string, data: string) => Promise<void>;
+};
+
+export const bootLinuxVm = async (host: LinuxHost) => {
+  const bundled = bundledBoot(kernelWasm);
+
+  if (bundled.datadisk === undefined) {
+    throw new Error("unkernel.wasm is missing the unkernel.datadisk section.");
+  }
+
+  const alpine = await loadAlpine(host.files);
+
+  const distro = await DistroDisk.open(bufferDisk(alpine), { name: "alpine.erofs" });
+
+  const dataDisk = await openSqlDataDisk(host.storage, bundled.datadisk);
+
+  const vm: KernelInstance = await createKernel({
+    kernel: kernelWasm,
+    distro,
+    disks: [dataDisk],
+    net: workersNetBackend(),
+    memoryMiB: MEMORY_MIB,
+    jit: false,
+    cpus: 1,
+    commands: {
+      "box-sql": async (ctx) => {
+        const query = ctx.args.join(" ").trim();
+
+        if (query === "") {
+          const writer = ctx.stderr.getWriter();
+
+          await writer.write(encoder.encode("usage: box-sql <sql>\n"));
+          await writer.close();
+
+          return 2;
+        }
+
+        const answer = host.querySql(query);
+
+        if (!answer.ok) {
+          const writer = ctx.stderr.getWriter();
+
+          await writer.write(encoder.encode(`${answer.error}\n`));
+          await writer.close();
+
+          return 1;
+        }
+
+        return `${JSON.stringify(answer.result.rows, null, 2)}\n`;
+      },
+      "box-emit": async (ctx) => {
+        const name = eventNameOf(ctx.args[0] ?? "");
+
+        if (Option.isNone(name)) {
+          const writer = ctx.stderr.getWriter();
+
+          await writer.write(encoder.encode("usage: box-emit <event> [json]\n"));
+          await writer.close();
+
+          return 2;
+        }
+
+        const raw = ctx.args.slice(1).join(" ").trim();
+
+        const payload = raw === "" ? "{}" : raw;
+
+        if (payload.length > 4000 || Option.isNone(jsonOf(payload))) {
+          const writer = ctx.stderr.getWriter();
+
+          await writer.write(
+            encoder.encode("box-emit: payload must be valid JSON <= 4000 chars\n"),
+          );
+          await writer.close();
+
+          return 1;
+        }
+
+        await host.emit(name.value, payload);
+
+        return `emitted ${name.value}\n`;
+      },
+    },
+  });
+
+  return {
+    vm,
+    exec: async (command: string, cwd?: string) => {
+      const result = await vm.exec("sh", ["-c", command], cwd !== undefined ? { cwd } : undefined);
+
+      await vm.sync({ timeout: SYNC_TIMEOUT });
+
+      const combined =
+        result.stderr === ""
+          ? result.stdout
+          : result.stdout === ""
+            ? result.stderr
+            : `${result.stdout}${result.stdout.endsWith("\n") ? "" : "\n"}${result.stderr}`;
+
+      return {
+        exit: result.exitCode ?? -1,
+        output: clip(combined),
+      } satisfies BoxExecResult;
+    },
+    spawn: () => vm.spawn("/bin/sh", [], { pty: true, cols: 100, rows: 30 }),
+    sync: async () => vm.sync({ timeout: SYNC_TIMEOUT }),
+    stop: async () => {
+      await vm.sync({ timeout: SYNC_TIMEOUT }).catch(() => false);
+      await vm.stop({ code: 0, reason: "box stopped" });
+    },
+  };
+};

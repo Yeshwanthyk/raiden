@@ -318,27 +318,37 @@ const oldBox = {
 };
 
 const box = (id: string, name: string, repo: string, projects: ReadonlyArray<string>) =>
-  ({ ...oldBox, id, name, repo, guide: "", projects }) satisfies BoxRow;
+  ({ ...oldBox, id, name, kind: "container", repo, guide: "", projects }) satisfies BoxRow;
 
 describe("Boxes", () => {
   it("decodes a Box row and frame from before guide and projects existed", () => {
     const row = Schema.decodeUnknownOption(BoxRow)(oldBox);
 
-    expect(Option.getOrThrow(row)).toStrictEqual({ ...oldBox, guide: "", projects: [] });
+    expect(Option.getOrThrow(row)).toStrictEqual({
+      ...oldBox,
+      kind: "container",
+      guide: "",
+      projects: [],
+    });
 
     const frame = Option.getOrThrow(
       decodeListFrame(`{"_tag":"box","box":${JSON.stringify(oldBox)}}`),
     );
 
     expect(boxesFor(foldBoxes(new Map(), frame), "acme/one")).toStrictEqual([
-      { ...oldBox, guide: "", projects: [] },
+      { ...oldBox, kind: "container", guide: "", projects: [] },
     ]);
   });
 
   it("decodes a Box row with guide and projects, and refuses ones out of bounds", () => {
     const decode = Schema.decodeUnknownOption(BoxRow);
 
-    const held = { ...oldBox, guide: "g".repeat(2000), projects: ["acme/two"] };
+    const held = {
+      ...oldBox,
+      kind: "container",
+      guide: "g".repeat(2000),
+      projects: ["acme/two"],
+    };
 
     expect(Option.getOrThrow(decode(held))).toStrictEqual(held);
     expect(Option.isNone(decode({ ...held, guide: "g".repeat(2001) }))).toBe(true);

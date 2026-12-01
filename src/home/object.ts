@@ -202,7 +202,7 @@ const boxRowOf = Schema.decodeUnknownOption(
 );
 
 const BOXES =
-  "SELECT id, repo, name, description, setup, command, port, updated, guide, (SELECT json_group_array(repo) FROM (SELECT repo FROM box_projects WHERE box_id = boxes.id ORDER BY repo)) AS projects FROM boxes";
+  "SELECT id, repo, name, kind, description, setup, command, port, updated, guide, (SELECT json_group_array(repo) FROM (SELECT repo FROM box_projects WHERE box_id = boxes.id ORDER BY repo)) AS projects FROM boxes";
 
 const VISIBLE =
   "(repo = ? COLLATE NOCASE OR id IN (SELECT box_id FROM box_projects WHERE repo = ? COLLATE NOCASE))";
@@ -273,7 +273,7 @@ export class Home extends DurableObject<Env> {
       "CREATE TABLE IF NOT EXISTS creates (id TEXT PRIMARY KEY, key TEXT NOT NULL UNIQUE, body TEXT NOT NULL)",
     );
     ctx.storage.sql.exec(
-      "CREATE TABLE IF NOT EXISTS boxes (id TEXT PRIMARY KEY, repo TEXT NOT NULL, name TEXT NOT NULL, description TEXT NOT NULL, setup TEXT NOT NULL, command TEXT NOT NULL, port INTEGER NOT NULL, updated INTEGER NOT NULL, guide TEXT NOT NULL DEFAULT '', UNIQUE(repo, name))",
+      "CREATE TABLE IF NOT EXISTS boxes (id TEXT PRIMARY KEY, repo TEXT NOT NULL, name TEXT NOT NULL, kind TEXT NOT NULL DEFAULT 'container', description TEXT NOT NULL, setup TEXT NOT NULL, command TEXT NOT NULL, port INTEGER NOT NULL, updated INTEGER NOT NULL, guide TEXT NOT NULL DEFAULT '', UNIQUE(repo, name))",
     );
     ctx.storage.sql.exec(
       "CREATE TABLE IF NOT EXISTS box_projects (box_id TEXT NOT NULL, repo TEXT NOT NULL, PRIMARY KEY (box_id, repo))",
@@ -288,6 +288,10 @@ export class Home extends DurableObject<Env> {
 
     if (!boxCols.has("guide")) {
       ctx.storage.sql.exec("ALTER TABLE boxes ADD COLUMN guide TEXT NOT NULL DEFAULT ''");
+    }
+
+    if (!boxCols.has("kind")) {
+      ctx.storage.sql.exec("ALTER TABLE boxes ADD COLUMN kind TEXT NOT NULL DEFAULT 'container'");
     }
 
     ctx.storage.sql.exec(
@@ -544,6 +548,7 @@ export class Home extends DurableObject<Env> {
       id: `box_${crypto.randomUUID().replaceAll("-", "").slice(0, 16)}`,
       repo: this.#spelled(input.repo),
       name: input.name,
+      kind: input.kind ?? "container",
       description: input.description?.trim() ?? "",
       setup: input.setup?.trim() ?? "",
       command: input.command?.trim() ?? "",
@@ -561,10 +566,11 @@ export class Home extends DurableObject<Env> {
 
     this.ctx.storage.sql.exec("INSERT OR IGNORE INTO projects (repo) VALUES (?)", box.repo);
     this.ctx.storage.sql.exec(
-      "INSERT INTO boxes (id, repo, name, description, setup, command, port, updated, guide) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      "INSERT INTO boxes (id, repo, name, kind, description, setup, command, port, updated, guide) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
       box.id,
       box.repo,
       box.name,
+      box.kind,
       box.description,
       box.setup,
       box.command,

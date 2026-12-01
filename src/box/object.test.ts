@@ -1868,8 +1868,42 @@ describe("the project_boxes section", () => {
     };
 
     expect(boxRows([old, { id: "box_broken" }])).toStrictEqual([
-      { ...old, guide: "", projects: [] },
+      { ...old, kind: "container", guide: "", projects: [] },
     ]);
+  });
+
+  it("creates a linux Box, marks it in the prompt, blocks _uk_ SQL, and refuses box_serve", async () => {
+    const one = agentIn("acme/linux-box");
+
+    const made = await one.create({
+      name: "toolbox",
+      kind: "linux",
+      description: "Persistent Alpine toolbox",
+    });
+
+    expect(made.isError).toBe(false);
+
+    const section = (await one.section()) ?? "";
+
+    expect(section).toContain("toolbox");
+    expect(section).toContain("· linux");
+
+    const blocked = await one.sql("toolbox", "SELECT * FROM _uk_blocks");
+
+    expect(blocked.isError).toBe(true);
+
+    const listed = await env.Home.getByName("owner").boxesForRepo("acme/linux-box");
+
+    const toolbox = listed.find((each) => each.name === "toolbox");
+
+    expect(toolbox?.kind).toBe("linux");
+
+    const served = await env.Box.getByName(toolbox?.id ?? "").serve({
+      command: "python3 -m http.server",
+    });
+
+    expect(served.ok).toBe(false);
+    expect(served.detail).toContain("Linux Boxes do not run long-lived servers");
   });
 
   it("stays within its cap, keeps every Box it can by name, and says when it cuts", async () => {
