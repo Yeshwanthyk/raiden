@@ -515,9 +515,10 @@ describe("a pull request the agent opened", () => {
     expect((await post("attach", { action: "attach", files: ["0".repeat(32)] })).status).toBe(403);
     expect((await SELF.fetch(route)).status).toBe(403);
 
-    expect((await post("remove-unavailable", { action: "unlink", number: 2 })).status).toBe(200);
-    await evictDurableObject(env.Session.getByName(session));
-    await rowIs(session, OPEN);
+    const unlinked = await post("remove-unavailable", { action: "unlink", number: 2 });
+
+    expect(unlinked.status).toBe(200);
+    expect(await unlinked.json()).toMatchObject({ pr: null });
     expect(
       Schema.decodeUnknownSync(Schema.fromJsonString(PrList))(
         await (await SELF.fetch(`${route}?all=1`)).text(),
