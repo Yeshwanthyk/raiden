@@ -4,7 +4,7 @@ import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "reac
 import type { MouseEvent } from "react";
 import type { Tile } from "../files/media.ts";
 import type { Endpoint } from "../protocol/client.ts";
-import { attachToPr, fileUrl, pullRequests } from "../protocol/client.ts";
+import { attachToPr, fileUrl, prAction, pullRequests } from "../protocol/client.ts";
 import type { Row } from "../protocol/home.ts";
 import { displayName } from "../protocol/list.ts";
 import { PrEntry } from "../protocol/session.ts";
@@ -382,9 +382,39 @@ export const PrPanel = ({
     setTick((value) => value + 1);
   };
 
+  const [removed, setRemoved] = useState<number>();
+  const [busy, setBusy] = useState(false);
+  const [detail, setError] = useState<string>();
+  const keys = useRef(new Map<string, string>());
+
+  const change = async (action: "link" | "unlink", number: number) => {
+    const name = `${action}:${number}`;
+    const key = keys.current.get(name) ?? crypto.randomUUID();
+
+    keys.current.set(name, key);
+    setBusy(true);
+    setError(undefined);
+
+    try {
+      await prAction(endpoint, { action, number }, key);
+      keys.current.delete(name);
+      setRemoved(action === "unlink" ? number : undefined);
+      setSelected(action === "link" ? number : undefined);
+      refresh();
+    } catch (error) {
+      if (Predicate.hasProperty(error, "status")) {
+        keys.current.delete(name);
+      }
+
+      setError(String(error));
+    } finally {
+      setBusy(false);
+    }
+  };
+
   return (
     <section className="pr-panel" aria-label="Pull requests">
-      {crew.length > 0 || (list?.entries.length ?? 0) > 1 || loaded.state === "failed" ? (
+      {crew.length > 0 || active !== undefined || loaded.state === "failed" ? (
         <div className="pr-workstreams" data-detail={PrEntry.guards.available(active) || undefined}>
           <div className="pr-workstream">
             <span className="pr-workstream-name">This session</span>
@@ -403,12 +433,41 @@ export const PrPanel = ({
                 <EntryLabel entry={entry} />
               </button>
             ))}
+            {active === undefined ? null : (
+              <button
+                type="button"
+                className="button pressable"
+                disabled={busy}
+                title="Remove this session’s link without changing the pull request on GitHub"
+                onClick={() => void change("unlink", active.number)}
+              >
+                Unlink #{active.number}
+              </button>
+            )}
           </div>
           {crew.map((row) => (
             <ChildPulls key={row.id} endpoint={endpoint} row={row} tick={tick} />
           ))}
         </div>
       ) : null}
+      {removed === undefined ? null : (
+        <div className="notice pr-note" role="status">
+          Unlinked #{removed} from this session.{" "}
+          <button
+            type="button"
+            className="button pressable"
+            disabled={busy}
+            onClick={() => void change("link", removed)}
+          >
+            Undo
+          </button>
+        </div>
+      )}
+      {detail === undefined ? null : (
+        <div className="notice pr-note" data-tone="error" role="alert">
+          {detail}
+        </div>
+      )}
       {PrEntry.guards.available(active) ? (
         <PrDetail
           key={active.number}

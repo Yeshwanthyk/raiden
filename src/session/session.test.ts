@@ -14,6 +14,19 @@ import { ROOT } from "./root.ts";
 
 const ORIGIN = "https://raiden.test";
 
+const prRoute = (id: string) => `${ORIGIN}/api/sessions/${id}/pr`;
+
+const changeLink = async (id: string, action: "link" | "unlink") => {
+  const response = await SELF.fetch(prRoute(id), {
+    method: "POST",
+    headers: { "Idempotency-Key": `${action}-one` },
+    body: JSON.stringify({ action, number: 1 }),
+  });
+
+  expect(response.status).toBe(200);
+  await response.text();
+};
+
 const WAIT = { timeout: 4500 };
 
 const repoOf = (session: string) => `scripted/${session}`;
@@ -48,12 +61,17 @@ const hub = async (session: string, staged?: Schema.Json) =>
     return hubOf(await answer.text());
   });
 
-const listed = async (session: string, parent: string | null, kind: SessionKind) => {
+const listed = async (
+  session: string,
+  parent: string | null,
+  kind: SessionKind,
+  repo = repoOf(session),
+) => {
   await runInDurableObject(env.Home.getByName(OWNER), (_, state) => {
     state.storage.sql.exec(
       "INSERT INTO sessions (id, repo, prompt, title, rev, ui, updated, parent, kind) VALUES (?, ?, 'Seeded', ?, 0, ?, 0, ?, ?)",
       session,
-      repoOf(session),
+      repo,
       `Title ${session}`,
       JSON.stringify(Ui.cases.new.make({})),
       parent,
@@ -62,9 +80,17 @@ const listed = async (session: string, parent: string | null, kind: SessionKind)
   });
 };
 
-type Seeded = { readonly pr?: boolean; readonly parent?: string; readonly kind?: SessionKind };
+type Seeded = {
+  readonly repo?: string;
+  readonly pr?: boolean;
+  readonly parent?: string;
+  readonly kind?: SessionKind;
+};
 
-const seed = async (session: string, { pr = false, parent, kind = "session" }: Seeded = {}) => {
+const seed = async (
+  session: string,
+  { pr = false, parent, kind = "session", repo = repoOf(session) }: Seeded = {},
+) => {
   const stub = env.Session.getByName(session);
 
   const head = await seedCheckout(session);
@@ -73,13 +99,13 @@ const seed = async (session: string, { pr = false, parent, kind = "session" }: S
     ? [
         Event.cases.pr_linked.make({
           key: "seeded-pr",
-          pr: { number: 1, url: `https://github.com/${repoOf(session)}/pull/1`, head },
+          pr: { number: 1, url: `https://github.com/${repo}/pull/1`, head },
         }),
       ]
     : [];
 
   const events = [
-    Event.cases.created.make({ repo: repoOf(session), branch: branchOf(session), key: "seed" }),
+    Event.cases.created.make({ repo, branch: branchOf(session), key: "seed" }),
     Event.cases.cloned.make({ head, defaultBranch: "main" }),
     ...opened,
   ];
@@ -100,7 +126,7 @@ const seed = async (session: string, { pr = false, parent, kind = "session" }: S
       kind,
     );
   });
-  await listed(session, parent ?? null, kind);
+  await listed(session, parent ?? null, kind, repo);
 
   if (pr) {
     await hub(session, { open: { branch: branchOf(session), head } });
@@ -440,6 +466,28 @@ describe("a pull request the agent opened", () => {
     expect(answerOf(await (await SELF.fetch(route)).text()).pr?.number).toBe(2);
   });
 
+  it("leaves the same pull request linked to another session in the repository", async () => {
+    const captain = "pr-isolation";
+    const thread = "pr-isolation-thread";
+    const listOf = Schema.decodeUnknownSync(Schema.fromJsonString(PrList));
+
+    const read = async (id: string) =>
+      listOf(await (await SELF.fetch(`${prRoute(id)}?all=1`)).text());
+
+    await seed(captain, { pr: true, kind: "captain" });
+    await seed(thread, { repo: repoOf(captain), parent: captain, kind: "session" });
+    await changeLink(thread, "link");
+    const shared = await read(thread);
+    expect(shared.latest).toBe(1);
+    expect(await read(captain)).toStrictEqual(shared);
+    const before = await hub(captain);
+    await changeLink(thread, "unlink");
+    expect(await hub(captain)).toStrictEqual(before);
+    await evictDurableObject(env.Session.getByName(thread));
+    expect(await read(thread)).toStrictEqual({ latest: null, entries: [] });
+    expect(await read(captain)).toStrictEqual(shared);
+  });
+
   it("keeps the other statuses readable when one link fails its GitHub guard, without retargeting attachments", async () => {
     const session = "pr-unavailable";
     const route = `${ORIGIN}/api/sessions/${session}/pr`;
@@ -466,6 +514,34 @@ describe("a pull request the agent opened", () => {
     });
     expect((await post("attach", { action: "attach", files: ["0".repeat(32)] })).status).toBe(403);
     expect((await SELF.fetch(route)).status).toBe(403);
+
+    const unlinked = await post("remove-unavailable", { action: "unlink", number: 2 });
+
+    expect(unlinked.status).toBe(200);
+    expect(await unlinked.json()).toMatchObject({ pr: null });
+    expect(
+      Schema.decodeUnknownSync(Schema.fromJsonString(PrList))(
+        await (await SELF.fetch(`${route}?all=1`)).text(),
+      ),
+    ).toMatchObject({ latest: 1, entries: [{ number: 1 }] });
+    const attachment = await post("remaining", { action: "attach", files: ["0".repeat(32)] });
+    expect(attachment.status).toBe(404);
+    expect(await attachment.text()).toContain("is not a file in this session");
+  });
+
+  it("unlinks a PR by number through the agent tool", async () => {
+    const session = "tool-unlink";
+    await seed(session, { pr: true });
+    await say(session, "owner-1", 'call unlink_pr {"number":1}');
+    const [removed] = await settled(session, 1);
+    expect(removed).toMatchObject({
+      failed: false,
+      output: expect.stringContaining("Unlinked #1"),
+    });
+    const response = await SELF.fetch(`${ORIGIN}/api/sessions/${session}/pr`);
+    expect(
+      Schema.decodeUnknownSync(Schema.fromJsonString(PrAnswer))(await response.text()).pr,
+    ).toBeNull();
   });
 
   it("is linked by number, and the row shows it", async () => {

@@ -1167,7 +1167,8 @@ export const Chat = ({
     [isCaptain, sessions.rows, session],
   );
 
-  const hasPulls = prState.count > 0 || prCrew.length > 0 || prState.loaded.state === "failed";
+  const hasPulls =
+    panel === "pr" || prState.count > 0 || prCrew.length > 0 || prState.loaded.state === "failed";
 
   const media = useMemo(
     () =>

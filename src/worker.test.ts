@@ -19,6 +19,7 @@ const PATHS = [
   ["/", "GET"],
   ["/api/health", "GET"],
   ["/api/sessions/a/ping", "POST"],
+  ["/api/sessions/a/pr", "POST"],
   ["/api/sessions/a/live", "GET"],
 ] as const;
 
@@ -115,6 +116,7 @@ describe("Access", () => {
       { method: "GET", path: "/api/vault", headers: { "Sec-Fetch-Site": "same-site" } },
       { method: "GET", path: "/api/vault", headers: { "Sec-Fetch-Site": "cross-site" } },
       { method: "GET", path: "/api/vault", headers: { Origin: "https://preview.raiden.test" } },
+      { method: "POST", path: "/api/sessions/a/pr", headers: { "Sec-Fetch-Site": "same-site" } },
       { method: "POST", path: "/api/sessions/a/ship", headers: { "Sec-Fetch-Site": "same-site" } },
       {
         method: "GET",
