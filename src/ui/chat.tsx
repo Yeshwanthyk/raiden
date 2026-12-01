@@ -12,6 +12,7 @@ import {
 import type { ClipboardEvent, KeyboardEvent, ReactNode } from "react";
 import type { Endpoint } from "../protocol/client.ts";
 import {
+  answerAsk,
   deleteSession,
   forkSession,
   interrupt,
@@ -323,6 +324,7 @@ const Thread = ({
   unseen,
   hasEarlier,
   gaps,
+  sourceCall,
   loadHistory,
   onReadHistory,
   initialReached,
@@ -339,6 +341,7 @@ const Thread = ({
   unseen: number;
   hasEarlier: boolean;
   gaps: ReadonlyArray<HistoryGap>;
+  sourceCall: string | undefined;
   loadHistory: (gap?: HistoryGap) => Promise<void>;
   onReadHistory: () => void;
   initialReached: number | undefined;
@@ -359,12 +362,20 @@ const Thread = ({
   const [failed, setFailed] = useState<number>();
 
   const inner = useRef<HTMLDivElement>(null);
+  const focused = useRef<string>(undefined);
 
   const anchor = useRef<() => void>(undefined);
 
   const unseenIndex = model.lines.findIndex((line) => line.id === unseen);
 
-  const { from, hidden, step, next } = earlierOf(model.lines, unseenIndex, reached);
+  const sourceIndex =
+    sourceCall === undefined ? -1 : model.lines.findIndex((line) => line.tool?.call === sourceCall);
+
+  const { from, hidden, step, next } = earlierOf(
+    model.lines,
+    sourceIndex >= 0 ? sourceIndex : unseenIndex,
+    reached,
+  );
 
   const gapsAt = Map.groupBy(gaps, (gap) => model.lines.findIndex((line) => line.id >= gap.upTo));
 
@@ -387,6 +398,17 @@ const Thread = ({
       anchor.current = undefined;
     }
   }, [loading, reached]);
+
+  useEffect(() => {
+    if (sourceCall !== undefined && sourceIndex >= 0 && focused.current !== sourceCall) {
+      const spot = inner.current?.querySelector("[data-call]");
+
+      if (spot !== null && spot !== undefined) {
+        focused.current = sourceCall;
+        spot.scrollIntoView({ block: "center" });
+      }
+    }
+  }, [sourceCall, sourceIndex]);
 
   const holdPosition = () => {
     const scroller = inner.current?.parentElement;
@@ -465,6 +487,13 @@ const Thread = ({
 
   return (
     <div className="thread-inner" ref={inner}>
+      {sourceCall === undefined || sourceIndex >= 0 ? null : (
+        <p className="quiet" role="status">
+          {hasEarlier || gaps.length > 0
+            ? "This Desk item isn’t in the loaded history. Load earlier or missing history to find it."
+            : "This Desk item isn’t available in the transcript."}
+        </p>
+      )}
       {from === 0 ? (
         hasEarlier ? (
           pageButton()
@@ -524,7 +553,7 @@ const Thread = ({
                 data-arrived={entry > first || undefined}
                 data-live={block.lines.some((line) => line.tool?.running === true) || undefined}
               >
-                <WorkRows lines={block.lines} />
+                <WorkRows lines={block.lines} call={sourceCall} />
               </div>
             ) : null}
           </Fragment>
@@ -582,7 +611,7 @@ export const forkable = (row: Row) =>
   row.kind !== "subagent" &&
   (Ui.guards.ready(row.ui) || Ui.guards.settled(row.ui) || Ui.guards.waiting(row.ui));
 
-type Act = (action: string, run: (key: string) => ReturnType<typeof rerun>) => void;
+type Act = (action: string, run: (key: string) => Promise<void> | ReturnType<typeof rerun>) => void;
 
 const StatusPill = ({ row }: { row: Row }) =>
   Ui.match(row.ui, {
@@ -707,26 +736,41 @@ const Asked = ({
   row: Row;
   asked: typeof Ui.cases.waiting.Type;
   act: Act;
-}) => (
-  <div className="session-state" data-state="waiting" role="status">
-    <span className="asked-question">Waiting on you: {asked.question}</span>
-    {asked.options?.map(({ label, detail }) => (
-      <button
-        key={label}
-        type="button"
-        className="state-button asked-option pressable"
-        onClick={() =>
-          act(`answer ${row.rev} ${label}`, async (key) =>
-            submit({ base: window.location.origin, session: row.id, headers: {} }, label, key, []),
-          )
-        }
-      >
-        <span>{label}</span>
-        {detail === undefined ? null : <span className="asked-detail">{detail}</span>}
-      </button>
-    ))}
-  </div>
-);
+}) => {
+  const { call } = asked;
+
+  return (
+    <div className="session-state" data-state="waiting" role="status">
+      <span className="asked-question">Waiting on you: {asked.question}</span>
+      {asked.options?.map(({ label, detail }) => (
+        <button
+          key={label}
+          type="button"
+          className="state-button asked-option pressable"
+          disabled={call === undefined}
+          onClick={() => {
+            if (call !== undefined) {
+              act(`answer ${call} ${label}`, async (key) => {
+                const result = await answerAsk(
+                  { base: window.location.origin, session: row.id, headers: {} },
+                  { call, text: label, by: "chat" },
+                  key,
+                );
+
+                if (!result.sent) {
+                  throw new Error(`${result.error} Your answer was not sent.`);
+                }
+              });
+            }
+          }}
+        >
+          <span>{label}</span>
+          {detail === undefined ? null : <span className="asked-detail">{detail}</span>}
+        </button>
+      ))}
+    </div>
+  );
+};
 
 const stated = (ui: Ui) =>
   Ui.match(ui, {
@@ -818,7 +862,15 @@ const useUnseen = (session: string, row: Row | undefined, model: Option.Option<T
   return unseen ?? -1;
 };
 
-export const Chat = ({ session }: { session: string }) => {
+export const Chat = ({
+  session,
+  sourceCall,
+  sourcePanel,
+}: {
+  session: string;
+  sourceCall?: string | undefined;
+  sourcePanel?: Panel | undefined;
+}) => {
   const endpoint = useMemo(
     () => ({ base: window.location.origin, session, headers: {} }) satisfies Endpoint,
     [session],
@@ -923,7 +975,7 @@ export const Chat = ({ session }: { session: string }) => {
 
   const [note, setNote] = useState<string>();
 
-  const [panel, setPanel] = useState<Panel>();
+  const [panel, setPanel] = useState(sourcePanel);
 
   const [expanded, setExpanded] = useState(false);
 
@@ -933,7 +985,7 @@ export const Chat = ({ session }: { session: string }) => {
 
   const jump = usePresence(away);
 
-  const pinned = useRef(reading?.pinned ?? true);
+  const pinned = useRef(sourceCall !== undefined ? false : (reading?.pinned ?? true));
 
   const gliding = useRef(false);
 
@@ -1185,10 +1237,15 @@ export const Chat = ({ session }: { session: string }) => {
   }, []);
 
   useEffect(() => {
-    if (unseen >= 0 && reading === undefined && !readingActive.current) {
+    if (
+      unseen >= 0 &&
+      sourceCall === undefined &&
+      reading === undefined &&
+      !readingActive.current
+    ) {
       thread.current?.querySelector(".new-divider")?.scrollIntoView({ block: "nearest" });
     }
-  }, [unseen, reading]);
+  }, [unseen, reading, sourceCall]);
 
   const onScroll = () => {
     const element = thread.current;
@@ -1394,6 +1451,7 @@ export const Chat = ({ session }: { session: string }) => {
                   parent={parentRow}
                   unseen={unseen}
                   hasEarlier={history?.items[0]?.kind === "earlier"}
+                  sourceCall={sourceCall}
                   gaps={history?.items.filter((item) => item.kind === "gap") ?? []}
                   loadHistory={loadHistory}
                   initialReached={reached}

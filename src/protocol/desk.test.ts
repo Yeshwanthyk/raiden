@@ -4,6 +4,7 @@ import {
   askKey,
   asksOf,
   audit,
+  blockersOf,
   guidanceText,
   progressOf,
   queueOf,
@@ -40,6 +41,9 @@ const row = (
 const waiting = (question: string, call: string) =>
   Ui.cases.waiting.make({ question, call, options: [{ label: "Yes" }, { label: "No" }] });
 
+const failed = (cause: typeof Ui.cases.error.Type.cause) =>
+  Ui.cases.error.make({ cause, detail: "Interrupted" });
+
 const rowsOf = (rows: ReadonlyArray<Row>) => rows.reduce(merge, new Map<string, Row>());
 
 describe("asksOf", () => {
@@ -68,6 +72,25 @@ describe("asksOf", () => {
     const other = row("other", "session", "cap", waiting("Which DB?", "c-3"), NOW - 5);
 
     expect(asksOf(rowsOf([captain, thread, kid, other]))).toHaveLength(3);
+  });
+});
+
+describe("blockersOf", () => {
+  it("counts owner questions and recoverable failures, not work for the parent or settled crews", () => {
+    const rows = rowsOf([
+      row("question", "session", null, waiting("Ship?", "ship"), NOW - 10),
+      row("clone", "session", "question", failed("clone"), NOW - 4),
+      row("root", "session", null, failed("run"), NOW - 2),
+      row("crew", "subagent", "question", failed("run"), NOW - 1),
+      row("rest", "captain", null, Ui.cases.settled.make({}), NOW - 2, true),
+      row("child", "session", "rest", failed("sign_in"), NOW),
+    ]);
+
+    expect(blockersOf(rows).map(({ id, kind }) => [id, kind])).toEqual([
+      ["question:ship", "ask"],
+      ["clone:failure:1", "failure"],
+      ["root:failure:1", "failure"],
+    ]);
   });
 });
 

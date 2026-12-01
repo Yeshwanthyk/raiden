@@ -307,6 +307,54 @@ describe("asking the owner", () => {
     ]);
   });
 
+  it("refuses a Chat option for a replaced question without posting it as a message", async () => {
+    const session = "chat-option-replaced";
+
+    await seed(session, null);
+    await say(session, "m1", ASK);
+    await shows(session, WAITING, 1);
+
+    const first = (await shown(session)).ui;
+    const call = Ui.guards.waiting(first) ? first.call : undefined;
+
+    expect(call).toBeDefined();
+    await say(session, "m2", ASK);
+    await shows(session, WAITING, 2);
+
+    const current = (await shown(session)).ui;
+    const nextCall = Ui.guards.waiting(current) ? current.call : undefined;
+
+    expect(nextCall).toBeDefined();
+    expect(nextCall).not.toBe(call);
+
+    const choose = async (question: string | undefined, text: string) => {
+      const response = await SELF.fetch(`${ORIGIN}/api/sessions/${session}/answer`, {
+        method: "POST",
+        headers: { "content-type": "application/json", "idempotency-key": `chat-${text}` },
+        body: JSON.stringify({ call: question, text, by: "chat" }),
+      });
+
+      return { status: response.status, body: await response.json() };
+    };
+
+    expect(await choose(call, "Green")).toMatchObject({ status: 409, body: { moved: "newer" } });
+    expect((await shown(session)).ui).toEqual(current);
+    const lines = await shows(session, WAITING, 2);
+    expect(lines.filter(({ role }) => role === "user").map(({ text }) => text)).toEqual([ASK, ASK]);
+
+    expect(await choose(nextCall, "Blue")).toMatchObject({ status: 202, body: { accepted: true } });
+    await shows(session, SETTLED, 3);
+
+    const events = await runInDurableObject(env.Home.getByName(OWNER), (_, state) =>
+      state.storage.sql
+        .exec("SELECT kind, call, by FROM desk_events WHERE session = ? ORDER BY seq", session)
+        .toArray(),
+    );
+
+    expect(events).toContainEqual({ kind: "stale", call, by: null });
+    expect(events).toContainEqual({ kind: "answered", call: nextCall, by: "chat" });
+  });
+
   it("puts a child's question for the owner on the Desk", async () => {
     await seed("boss", null);
     await seed("boss-child", "boss");

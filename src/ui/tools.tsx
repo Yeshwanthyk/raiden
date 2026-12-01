@@ -163,8 +163,10 @@ const Mark = ({ running }: { running: boolean }) => (
 
 const failedOf = (tool: Tool) => tool.failed || (tool.exit !== undefined && tool.exit !== 0);
 
-const ToolRow = ({ line, tool }: { line: Line; tool: Tool }) => {
-  const [open, setOpen] = useState(false);
+const ToolRow = ({ line, tool, focused }: { line: Line; tool: Tool; focused?: boolean }) => {
+  const [toggle, setToggle] = useState<boolean>();
+
+  const open = toggle ?? focused ?? false;
 
   const command = COMMANDS.has(tool.name);
 
@@ -211,6 +213,7 @@ const ToolRow = ({ line, tool }: { line: Line; tool: Tool }) => {
     <div
       className="tool"
       data-tool={tool.name}
+      data-call={focused ? tool.call : undefined}
       data-running={tool.running || undefined}
       data-failed={failed || undefined}
     >
@@ -220,7 +223,7 @@ const ToolRow = ({ line, tool }: { line: Line; tool: Tool }) => {
         aria-expanded={expandable ? open : undefined}
         aria-label={expandable ? label : undefined}
         disabled={!expandable}
-        onClick={() => setOpen((value) => !value)}
+        onClick={() => setToggle(!open)}
         title={line.text}
       >
         <Mark running={tool.running} />
@@ -327,7 +330,13 @@ const runsOf = (lines: ReadonlyArray<Line>) => {
   return runs;
 };
 
-export const WorkRows = ({ lines }: { lines: ReadonlyArray<Line> }) =>
+export const WorkRows = ({
+  lines,
+  call,
+}: {
+  lines: ReadonlyArray<Line>;
+  call?: string | undefined;
+}) =>
   runsOf(lines).map(({ calls }) => {
     const [first, ...rest] = calls;
 
@@ -335,8 +344,10 @@ export const WorkRows = ({ lines }: { lines: ReadonlyArray<Line> }) =>
       return null;
     }
 
-    return rest.length === 0 ? (
-      <ToolRow key={first.tool.call} line={first.line} tool={first.tool} />
+    return rest.length === 0 || calls.some(({ tool }) => tool.call === call) ? (
+      calls.map(({ line, tool }) => (
+        <ToolRow key={tool.call} line={line} tool={tool} focused={tool.call === call} />
+      ))
     ) : (
       <ExploreGroup key={first.tool.call} calls={calls} />
     );

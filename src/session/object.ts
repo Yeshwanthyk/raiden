@@ -2771,7 +2771,7 @@ export class Session extends DurableObject<Env> {
       return refuse('The body must be {"call", "text", "files"?} with text.', 400);
     }
 
-    const { call, text, files = [] } = body.value;
+    const { call, text, files = [], by = "desk" } = body.value;
 
     const key = `${this.#parent() === null ? "" : SEND}${DESK}${call}`;
 
@@ -2844,7 +2844,7 @@ export class Session extends DurableObject<Env> {
       .finally(() => this.#follow(key));
 
     if (submitted.accepted) {
-      await this.#answeredBy(call, key, "desk");
+      await this.#answeredBy(call, key, by);
     }
 
     return Response.json(
