@@ -16,6 +16,7 @@ import type {
   BoxEvent,
   BoxExecResult,
   BoxFetchResult,
+  BoxKind,
   BoxServeResult,
   BoxSqlResult,
   BoxStatus,
@@ -51,6 +52,7 @@ import { APP_INDEX, appFile, appResponse, BOX_CALL_PATH, BOX_SQL_PATH } from "./
 import { CALL_DEADLINE, listCalls, readApi, runCall } from "./calls.ts";
 import { openFollowers } from "./followers.ts";
 import { arm, comeBack, IDLE_MS, losesFiles, navigates, shared } from "./idle.ts";
+import { bootLinuxVm } from "./linux.ts";
 
 export { IDLE_MS };
 
@@ -82,15 +84,21 @@ const MAX_FETCH_BODY = 256_000;
 
 const NAVIGATION = new Set(["document", "iframe"]);
 
-const FORBIDDEN_SQL = /\b(?:_box_|_vfs_|vfs_|computer_)/iu;
+const FORBIDDEN_SQL = /\b(?:_box_|_uk_|_vfs_|vfs_|computer_)/iu;
 
-const INTERNAL_TABLE = /^(?:_box_|_vfs_|vfs_|computer_|sqlite_|__|_cf_)/u;
+const INTERNAL_TABLE = /^(?:_box_|_uk_|_vfs_|vfs_|computer_|sqlite_|__|_cf_)/u;
 
 const PREVIEW_LINK = /\/preview-link\/(\d{1,5})$/u;
 
 const FOLLOWER = /\/followers\/([A-Za-z0-9_-]{1,64})$/u;
 
 const STOP_PORT = /\/stop\/(\d{1,5})$/u;
+
+const ttyMessageOf = Schema.decodeUnknownOption(
+  Schema.Union([Schema.String, Schema.instanceOf(ArrayBuffer)]),
+);
+
+const isString = Schema.is(Schema.String);
 
 const execBodyOf = Schema.decodeUnknownOption(Schema.fromJsonString(BoxExecBody));
 
@@ -189,6 +197,12 @@ export class Box extends withWorkspaceContainer(class extends DurableObject<Env>
 
   #restarting = new Map<number, Promise<BoxServeResult>>();
 
+  #linux: Awaited<ReturnType<typeof bootLinuxVm>> | undefined;
+
+  #bootingLinux: Promise<Awaited<ReturnType<typeof bootLinuxVm>>> | undefined;
+
+  #boxKind: BoxKind | undefined;
+
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     this.#deleted =
@@ -214,6 +228,78 @@ export class Box extends withWorkspaceContainer(class extends DurableObject<Env>
         fetchPort: async (port, request) => this.getWorkspaceContainer().fetchPort(port, request),
       }),
     );
+  }
+
+  async #resolveKind() {
+    if (this.#boxKind !== undefined) {
+      return this.#boxKind;
+    }
+
+    const stored = this.ctx.storage.kv.get("boxKind");
+
+    if (stored === "linux" || stored === "container") {
+      this.#boxKind = stored;
+
+      return stored;
+    }
+
+    const saved = await this.env.Home.getByName(OWNER).boxById(this.ctx.id.name ?? "");
+
+    const resolved: BoxKind = saved?.kind === "linux" ? "linux" : "container";
+
+    if (saved !== undefined) {
+      this.ctx.storage.kv.put("boxKind", resolved);
+      this.#boxKind = resolved;
+    }
+
+    return resolved;
+  }
+
+  async #ensureLinux() {
+    if (this.#linux !== undefined) {
+      return this.#linux;
+    }
+
+    if (this.#bootingLinux !== undefined) {
+      return this.#bootingLinux;
+    }
+
+    this.#bootingLinux = bootLinuxVm({
+      storage: this.ctx.storage,
+      files: this.env.FILES,
+      querySql: (sql) => this.querySql(sql),
+      emit: async (event, data) => {
+        if (this.#followers.record([{ event, data }], null, Date.now())) {
+          await arm(this.ctx.storage, Date.now() + HAND_AGAIN);
+          this.ctx.waitUntil(this.#hand());
+        }
+      },
+    });
+
+    try {
+      const booted = await this.#bootingLinux;
+
+      this.#linux = booted;
+      void booted.vm.exited.then(() => {
+        if (this.#linux === booted) {
+          this.#linux = undefined;
+        }
+      });
+
+      return booted;
+    } finally {
+      this.#bootingLinux = undefined;
+    }
+  }
+
+  async #stopLinux() {
+    const running = this.#linux;
+
+    this.#linux = undefined;
+
+    if (running !== undefined) {
+      await running.stop().catch(() => undefined);
+    }
   }
 
   #gone() {
@@ -440,7 +526,7 @@ export class Box extends withWorkspaceContainer(class extends DurableObject<Env>
 
     return {
       id: this.ctx.id.name ?? "",
-      running: this.ctx.container?.running ?? false,
+      running: this.#linux !== undefined || (this.ctx.container?.running ?? false),
       servers: this.#servers(),
       tables: this.#tables(),
       unsavedFilesLost: this.#filesLost() || undefined,
@@ -571,6 +657,24 @@ export class Box extends withWorkspaceContainer(class extends DurableObject<Env>
   }
 
   async #exec(command: string, cwd?: string) {
+    if ((await this.#resolveKind()) === "linux") {
+      return this.#chain(async () => {
+        if (this.#gone()) {
+          return { ok: false, error: DELETED } as const;
+        }
+
+        const linux = await this.#ensureLinux();
+
+        const result = await linux.exec(command, cwd);
+
+        if (this.#gone()) {
+          return { ok: false, error: DELETED } as const;
+        }
+
+        return { ok: true, result } as const;
+      });
+    }
+
     const box = Option.getOrUndefined(this.#box);
 
     if (box === undefined) {
@@ -660,6 +764,13 @@ export class Box extends withWorkspaceContainer(class extends DurableObject<Env>
   }
 
   async #serve(input: BoxServeBody) {
+    if ((await this.#resolveKind()) === "linux") {
+      return {
+        ok: false,
+        detail: "Linux Boxes do not run long-lived servers; use a container Box for box_serve.",
+      } satisfies BoxServeResult;
+    }
+
     const box = Option.getOrUndefined(this.#box);
 
     if (box === undefined) {
@@ -983,6 +1094,7 @@ export class Box extends withWorkspaceContainer(class extends DurableObject<Env>
     const container = this.ctx.container;
 
     this.#killServers();
+    await this.#stopLinux();
 
     if (container?.running === true) {
       await container.destroy();
@@ -1024,6 +1136,7 @@ export class Box extends withWorkspaceContainer(class extends DurableObject<Env>
       this.#stopped(port, server.run.id);
     }
 
+    await this.#stopLinux();
     await this.ctx.container?.destroy().catch(() => undefined);
 
     return this.status();
@@ -1326,6 +1439,59 @@ export class Box extends withWorkspaceContainer(class extends DurableObject<Env>
           { onNone: () => ({}), onSome: (server) => ({ server }) },
         ),
       });
+    }
+
+    if (url.pathname.endsWith("/tty") && request.headers.get("Upgrade") === "websocket") {
+      if ((await this.#resolveKind()) !== "linux") {
+        return refuse("Interactive /tty is only available on linux Boxes.", 409);
+      }
+
+      const linux = await this.#ensureLinux();
+
+      const pair = new WebSocketPair();
+
+      const client = pair[0];
+
+      const server = pair[1];
+
+      server.accept();
+
+      const proc = await linux.spawn();
+
+      server.addEventListener("message", (event) => {
+        const frame = ttyMessageOf(event.data);
+
+        if (Option.isSome(frame)) {
+          void proc.write(isString(frame.value) ? frame.value : new Uint8Array(frame.value));
+        }
+      });
+
+      server.addEventListener("close", () => {
+        void proc.kill("HUP");
+      });
+
+      void (async () => {
+        const reader = proc.output.getReader();
+
+        try {
+          for (;;) {
+            const { value, done } = await reader.read();
+
+            if (done) {
+              break;
+            }
+
+            if (value !== undefined) {
+              server.send(value);
+            }
+          }
+        } finally {
+          await linux.sync().catch(() => false);
+          server.close();
+        }
+      })();
+
+      return new Response(null, { status: 101, webSocket: client });
     }
 
     if (url.pathname.endsWith("/sandbox") && request.method === "POST") {

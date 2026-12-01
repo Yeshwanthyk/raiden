@@ -3,6 +3,7 @@ import { NodeRuntime, NodeServices } from "@effect/platform-node";
 import { Console, Effect, Predicate } from "effect";
 import { CliError, Command } from "effect/cli";
 import { failure } from "./client.ts";
+import { box } from "./box.ts";
 import type { CliFailure } from "./client.ts";
 import { bold, dim, json, red } from "./common.ts";
 import { destroy, init } from "./init.ts";
@@ -53,6 +54,7 @@ ${bold("Sessions")}
   diff <id>                 Show the session's current git diff
   retry <id>                Retry a failed clone
   sandbox <id> [stop|restart]  Inspect, sleep (stop), or restart the session's container
+  box <tty|exec> <id> [cmd] Attach to a linux Box TTY or run a command in a Box
   preview <id> <port>       Mint a one-time preview URL for a container port
   interrupt <id>            Abort the current running turn
   settle <id…> / unsettle <id…>  Archive sessions from default ls, or bring them back
@@ -180,6 +182,12 @@ Shows whether the session's container sandbox is awake and lists its dev servers
 Pass stop to put the container to sleep, or restart to recycle it.`,
   ],
   [
+    "box",
+    `Usage: raiden box tty <box_id>
+       raiden box exec <box_id> <command>
+Attach an interactive terminal to a linux Box over WebSocket, or run a shell command in a Box.`,
+  ],
+  [
     "preview",
     `Usage: raiden preview <id> <port>
 Mints and prints a one-time preview URL for a dev server running on <port>.`,
@@ -231,6 +239,7 @@ const root = Command.make("raiden").pipe(
     diff,
     retry,
     sandbox,
+    box,
     preview,
     interrupt,
     settle,

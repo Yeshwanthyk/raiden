@@ -12,10 +12,15 @@ export const BOX_GUIDE_CHARS = 2000;
 
 export const BoxGuide = Schema.String.check(Schema.isMaxLength(BOX_GUIDE_CHARS));
 
+export const BoxKind = Schema.Literals(["container", "linux"]);
+
+export type BoxKind = typeof BoxKind.Type;
+
 export const BoxRow = Schema.Struct({
   id: BoxId,
   repo: Schema.String,
   name: BoxName,
+  kind: BoxKind.pipe(Schema.withDecodingDefaultKey(Effect.succeed("container" as const))),
   description: Schema.String,
   setup: Schema.String,
   command: Schema.String,
@@ -30,6 +35,7 @@ export type BoxRow = typeof BoxRow.Type;
 export const CreateBoxBody = Schema.Struct({
   repo: Repo,
   name: BoxName,
+  kind: Schema.optional(BoxKind),
   description: Schema.optional(Schema.String.check(Schema.isMaxLength(240))),
   setup: Schema.optional(Schema.String.check(Schema.isMaxLength(500))),
   command: Schema.optional(Schema.String.check(Schema.isMaxLength(500))),

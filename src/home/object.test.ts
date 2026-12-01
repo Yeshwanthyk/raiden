@@ -1317,6 +1317,7 @@ describe("shared Boxes", () => {
       id: "box_legacy",
       repo: "acme/old",
       name: "board",
+      kind: "container",
       description: "Old board",
       setup: "",
       command: "",

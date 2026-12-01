@@ -1,6 +1,6 @@
 import { Link } from "@tanstack/react-router";
 import { Option, Predicate, Result, Schema, Struct } from "effect";
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import type { Dispatch, ReactNode, SetStateAction } from "react";
 import { BOX_GUIDE_CHARS } from "../protocol/box.ts";
 import type {
@@ -456,6 +456,215 @@ export const UnsavedNotice = ({ status }: { status: BoxStatus | undefined }) =>
     </div>
   ) : null;
 
+const MAX_TERM_CHARS = 32_000;
+
+const TERM_STATUS = {
+  closed: "Interactive Alpine shell over WebSocket.",
+  connecting: "Connecting…",
+  open: "Connected to /api/boxes/…/tty",
+} as const;
+
+const ttyFrameOf = Schema.decodeUnknownOption(
+  Schema.Union([Schema.String, Schema.instanceOf(ArrayBuffer), Schema.instanceOf(Blob)]),
+);
+
+const isArrayBuffer = Schema.is(Schema.instanceOf(ArrayBuffer));
+
+const stripAnsi = (input: string) => {
+  let out = "";
+
+  let index = 0;
+
+  while (index < input.length) {
+    if (input.charCodeAt(index) === 27 && input[index + 1] === "[") {
+      index += 2;
+
+      while (index < input.length) {
+        const code = input.charCodeAt(index);
+
+        index += 1;
+
+        if (code >= 64 && code <= 126) {
+          break;
+        }
+      }
+
+      continue;
+    }
+
+    out += input[index] ?? "";
+    index += 1;
+  }
+
+  return out;
+};
+
+const appendTerm = (held: string, chunk: string) => {
+  const next = held + stripAnsi(chunk).replaceAll("\r\n", "\n");
+
+  return next.length > MAX_TERM_CHARS ? next.slice(next.length - MAX_TERM_CHARS) : next;
+};
+
+export const LinuxTerminal = ({ boxId }: { boxId: string }) => {
+  const [state, setState] = useState<"closed" | "connecting" | "open">("closed");
+
+  const [transcript, setTranscript] = useState("");
+
+  const [line, setLine] = useState("");
+
+  const [failure, setFailure] = useState<string>();
+
+  const socketRef = useRef<WebSocket | null>(null);
+
+  const outputRef = useRef<HTMLPreElement | null>(null);
+
+  useEffect(() => {
+    const pre = outputRef.current;
+
+    if (pre !== null) {
+      pre.scrollTop = pre.scrollHeight;
+    }
+  }, [transcript]);
+
+  useEffect(
+    () => () => {
+      socketRef.current?.close();
+      socketRef.current = null;
+    },
+    [boxId],
+  );
+
+  const disconnect = () => {
+    socketRef.current?.close();
+    socketRef.current = null;
+    setState("closed");
+  };
+
+  const connect = () => {
+    disconnect();
+    setFailure(undefined);
+    setState("connecting");
+
+    const url = new URL(`/api/boxes/${boxId}/tty`, window.location.href);
+
+    url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
+
+    const decoder = new TextDecoder();
+
+    const socket = new WebSocket(url.toString());
+
+    socket.binaryType = "arraybuffer";
+    socketRef.current = socket;
+
+    socket.addEventListener("open", () => {
+      setState("open");
+    });
+
+    socket.addEventListener("message", (event) => {
+      const frame = ttyFrameOf(event.data);
+
+      if (Option.isNone(frame)) {
+        return;
+      }
+
+      if (Predicate.isString(frame.value)) {
+        const text = frame.value;
+
+        setTranscript((held) => appendTerm(held, text));
+      } else if (isArrayBuffer(frame.value)) {
+        const text = decoder.decode(new Uint8Array(frame.value), { stream: true });
+
+        setTranscript((held) => appendTerm(held, text));
+      } else {
+        void frame.value.arrayBuffer().then((buf) => {
+          const text = decoder.decode(new Uint8Array(buf), { stream: true });
+
+          setTranscript((held) => appendTerm(held, text));
+        });
+      }
+    });
+
+    socket.addEventListener("close", () => {
+      if (socketRef.current === socket) {
+        socketRef.current = null;
+        setState("closed");
+      }
+    });
+
+    socket.addEventListener("error", () => {
+      setFailure("Terminal connection failed.");
+    });
+  };
+
+  const sendLine = () => {
+    const socket = socketRef.current;
+
+    if (socket === null || socket.readyState !== WebSocket.OPEN) {
+      return;
+    }
+
+    socket.send(`${line}\n`);
+    setLine("");
+  };
+
+  const sendInterrupt = () => {
+    const socket = socketRef.current;
+
+    if (socket !== null && socket.readyState === WebSocket.OPEN) {
+      socket.send("\u0003");
+    }
+  };
+
+  return (
+    <div className="board-form">
+      <div className="box-form-foot">
+        <span className="quiet">{TERM_STATUS[state]}</span>
+        {state === "closed" ? (
+          <button type="button" className="button pressable" data-primary="true" onClick={connect}>
+            <Icon name="terminal" size={12} />
+            <span>Open terminal</span>
+          </button>
+        ) : (
+          <div className="box-form-foot">
+            <button type="button" className="button pressable" onClick={sendInterrupt}>
+              <span>Ctrl-C</span>
+            </button>
+            <button type="button" className="button pressable" onClick={disconnect}>
+              <span>Disconnect</span>
+            </button>
+          </div>
+        )}
+      </div>
+      <Failure message={failure} />
+      {transcript === "" && state === "closed" ? null : (
+        <pre ref={outputRef} className="kv-value box-output">
+          {transcript === "" ? "Waiting for shell…" : transcript}
+        </pre>
+      )}
+      {state === "open" ? (
+        <form
+          className="board-form"
+          onSubmit={(event) => {
+            event.preventDefault();
+            sendLine();
+          }}
+        >
+          <input
+            className="mono"
+            value={line}
+            aria-label="Terminal input"
+            placeholder="Type a shell command and press Enter"
+            autoCapitalize="off"
+            autoCorrect="off"
+            spellCheck={false}
+            onChange={(event) => setLine(event.target.value)}
+          />
+        </form>
+      ) : null}
+    </div>
+  );
+};
+
 export const CommandsPanel = ({
   boxId,
   box,
@@ -544,7 +753,11 @@ export const CommandsPanel = ({
           onChange={(event) => setCommand(event.target.value)}
         />
         <div className="box-form-foot">
-          <span className="quiet">Starts this Box’s container.</span>
+          <span className="quiet">
+            {box?.kind === "linux"
+              ? "Runs in this Box’s persistent Alpine Linux VM."
+              : "Starts this Box’s container."}
+          </span>
           <button
             type="submit"
             className="button pressable"
@@ -558,18 +771,27 @@ export const CommandsPanel = ({
       </form>
       <Failure message={exec.failure} />
       {output === undefined ? null : <pre className="kv-value box-output">{output}</pre>}
-      <h3 className="box-panel-heading">Container server</h3>
-      <ServerControls
-        box={box}
-        status={status}
-        busy={serve.busy}
-        onStart={() => {
-          if (box !== undefined) {
-            void start(box);
-          }
-        }}
-        onSettings={onSettings}
-      />
+      {box?.kind === "linux" ? (
+        <>
+          <h3 className="box-panel-heading">Linux terminal</h3>
+          <LinuxTerminal boxId={boxId} />
+        </>
+      ) : (
+        <>
+          <h3 className="box-panel-heading">Container server</h3>
+          <ServerControls
+            box={box}
+            status={status}
+            busy={serve.busy}
+            onStart={() => {
+              if (box !== undefined) {
+                void start(box);
+              }
+            }}
+            onSettings={onSettings}
+          />
+        </>
+      )}
       <Failure message={serve.failure ?? statusFailure} />
       {note === undefined ? null : <div className="notice">{note}</div>}
       {status?.servers.map((server) => (

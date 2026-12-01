@@ -49,6 +49,7 @@ const BOX = {
   id: "box_board",
   repo: "acme/docs-site",
   name: "board",
+  kind: "container",
   description: "Where we track docs work",
   setup: "pnpm install",
   command: "npx vite --port 5173",
