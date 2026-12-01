@@ -777,7 +777,7 @@ describe("session scenarios", () => {
       cmd(prAction, "refuse:no_pr", answered),
       cmd(link("l1"), "append", answered),
       cmd(link("l1"), "duplicate", answered),
-      cmd(link("l2"), "duplicate", answered),
+      cmd(link("l2"), "append", answered),
       cmd(prAction, "go", answered),
       cmd(pull("p1"), "append", edited),
       cmd(link("l3", 35), "refuse:locked", changed),
@@ -795,7 +795,9 @@ describe("session scenarios", () => {
     const { state } = play(ready, [
       cmd(link("l1"), "append"),
       cmd(link("l2", 35), "append"),
+      cmd(link("again"), "append"),
       cmd(unlink, "append"),
+      cmd(link("again"), "duplicate"),
     ]);
     expect(Phase.guards.ready(state.phase) && state.phase.prs).toEqual([linkedPr(35)]);
     const relinked = play(state, [cmd(link("l3"), "append"), cmd(unlink, "duplicate")]).state;
@@ -979,7 +981,6 @@ describe("out-of-phase events change nothing", () => {
     ["pr_linked while committing", pulling, linked("l9")],
     ["pr_linked while pushing", pullPushing, linked("l9")],
     ["pr_linked before clone", initial, linked("l9")],
-    ["pr_linked for the linked PR", fold(ready, linked("l1")), linked("l2")],
     [
       "pr_linked replayed after a relink",
       fold(fold(ready, linked("l1")), linked("l2", 35)),

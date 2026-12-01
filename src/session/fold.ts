@@ -227,7 +227,7 @@ export const fold: (state: State, event: Event) => State = (state, event) => {
         (ready) => {
           const prs = linkInto(ready.prs, pr);
 
-          return pulling(ready) || prs === ready.prs || state.keys.includes(key)
+          return pulling(ready) || state.keys.includes(key)
             ? undefined
             : { ...ready, prs };
         },
@@ -449,9 +449,7 @@ export const decide: (state: State, observed: Observed, command: Command) => Dec
         return refuse("locked");
       }
 
-      return linkInto(phase.prs, link.pr) === phase.prs
-        ? duplicate
-        : append(Event.cases.pr_linked.make({ key: link.key, pr: link.pr }));
+      return append(Event.cases.pr_linked.make({ key: link.key, pr: link.pr }));
     },
     unlink_pr: (unlink) => {
       if (seen(unlink.key)) {
