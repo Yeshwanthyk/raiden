@@ -9,7 +9,7 @@ import {
   useRef,
   useState,
 } from "react";
-import type { ClipboardEvent, KeyboardEvent, ReactNode } from "react";
+import type { ClipboardEvent, KeyboardEvent, ReactNode, RefObject } from "react";
 import type { Endpoint } from "../protocol/client.ts";
 import {
   answerAsk,
@@ -57,7 +57,7 @@ import { markSeen, markSeenLine, seenLine, seenRev, useSessions } from "./sessio
 import { shareText } from "./share.ts";
 import { runs, StopButton } from "./stop.tsx";
 import type { Picked } from "./tiles.tsx";
-import { Lightbox, Strip, Tiles, useAttachments } from "./tiles.tsx";
+import { composerFor, Lightbox, Strip, Tiles, useAttachments } from "./tiles.tsx";
 import { briefOf, WorkRows } from "./tools.tsx";
 import { firstUnseen, workedLabel, workedOf } from "./turns.ts";
 
@@ -862,6 +862,156 @@ const useUnseen = (session: string, row: Row | undefined, model: Option.Option<T
   return unseen ?? -1;
 };
 
+const SessionComposer = ({
+  endpoint,
+  inputRef,
+  placeholder,
+  note,
+  onNote,
+  children,
+  status,
+  modelPicker,
+  stopButton,
+}: {
+  endpoint: Endpoint;
+  inputRef: RefObject<HTMLTextAreaElement | null>;
+  placeholder: string;
+  note: string | undefined;
+  onNote: (message: string | undefined) => void;
+  children: ReactNode;
+  status: ReactNode;
+  modelPicker: ReactNode;
+  stopButton: ReactNode;
+}) => {
+  const attachments = useAttachments(endpoint);
+  const trouble = note ?? attachments.note ?? attachments.failure;
+  const empty = attachments.text.trim() === "" && attachments.held.length === 0;
+  const sendable = attachments.ready && !empty;
+
+  const attach = (picked: ReadonlyArray<Picked>) => {
+    onNote(attachments.add(picked));
+  };
+
+  const onPaste = (event: ClipboardEvent<HTMLTextAreaElement>) => {
+    const pasted = Array.from(event.clipboardData.files);
+
+    if (pasted.length > 0) {
+      event.preventDefault();
+      attach(pasted.map((file) => ({ blob: file, name: file.name || "Pasted image" })));
+    }
+  };
+
+  const send = async () => {
+    const submission = attachments.begin();
+
+    if (submission === undefined) {
+      return;
+    }
+
+    onNote(undefined);
+
+    try {
+      await submit(endpoint, submission.text, submission.key, submission.files);
+      submission.finish();
+    } catch (error) {
+      submission.finish(String(error));
+    }
+  };
+
+  const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+      event.preventDefault();
+      void send();
+    }
+  };
+
+  return (
+    <>
+      <Reveal open={trouble !== undefined}>
+        <div className="composer-note" data-tone="error" role="alert">
+          <Icon name="alert" size={13} />
+          <span>{trouble}</span>
+        </div>
+      </Reveal>
+      {children}
+      <div className="composer-tray">
+        {status}
+        <form
+          className="composer"
+          data-open="true"
+          onDragOver={(event) => {
+            if (event.dataTransfer.types.includes("Files")) {
+              event.preventDefault();
+            }
+          }}
+          onDrop={(event) => {
+            const dropped = Array.from(event.dataTransfer.files);
+
+            if (dropped.length > 0) {
+              event.preventDefault();
+              attach(dropped.map((file) => ({ blob: file, name: file.name })));
+            }
+          }}
+          onSubmit={(event) => {
+            event.preventDefault();
+            void send();
+          }}
+        >
+          <Strip held={attachments.held} onRemove={attachments.remove} />
+          <textarea
+            ref={inputRef}
+            aria-label="Message"
+            placeholder={placeholder}
+            rows={1}
+            value={attachments.text}
+            onChange={(event) => attachments.setText(event.target.value)}
+            onKeyDown={onKeyDown}
+            onPaste={onPaste}
+          />
+          <div className="composer-bar">
+            <label
+              className="composer-tool icon-button pressable"
+              aria-label="Attach"
+              title="Attach image or video"
+            >
+              <Icon name="paperclip" size={18} />
+              <input
+                type="file"
+                accept="image/*,video/*"
+                multiple
+                hidden
+                onChange={(event) => {
+                  attach(
+                    Array.from(event.target.files ?? [], (file) => ({
+                      blob: file,
+                      name: file.name,
+                    })),
+                  );
+                  event.target.value = "";
+                }}
+              />
+            </label>
+            <div className="composer-spacer" />
+            {modelPicker}
+            {empty && stopButton ? (
+              stopButton
+            ) : (
+              <button
+                className="send-button pressable"
+                type="submit"
+                disabled={!sendable}
+                aria-label="Send"
+              >
+                <Icon name="arrowUp" size={16} />
+              </button>
+            )}
+          </div>
+        </form>
+      </div>
+    </>
+  );
+};
+
 export const Chat = ({
   session,
   sourceCall,
@@ -967,9 +1117,7 @@ export const Chat = ({
     }
   }, [session, seen]);
 
-  const attachments = useAttachments(endpoint);
-
-  const { text: draft, setText: setDraft } = attachments;
+  const draft = composerFor(endpoint);
 
   const [stopping, setStopping] = useState(false);
 
@@ -1040,7 +1188,7 @@ export const Chat = ({
     setStoredPreviewNotes({ session, items });
 
   const addPreviewToChat = (message: string) => {
-    setDraft((current) => mergeDraft(current, message));
+    draft.setText((current) => mergeDraft(current, message));
     setPreviewNotes([]);
 
     if (typeof window !== "undefined" && window.matchMedia("(max-width: 900px)").matches) {
@@ -1099,30 +1247,15 @@ export const Chat = ({
 
   const [opened, setOpened] = useState<string>();
 
-  const attach = (picked: ReadonlyArray<Picked>) => {
-    setNote(attachments.add(picked));
-  };
-
-  const onPaste = (event: ClipboardEvent<HTMLTextAreaElement>) => {
-    const pasted = Array.from(event.clipboardData.files);
-
-    if (pasted.length > 0) {
-      event.preventDefault();
-      attach(pasted.map((file) => ({ blob: file, name: file.name || "Pasted image" })));
-    }
-  };
-
   const composer = useRef<HTMLTextAreaElement>(null);
 
   const takeBack = (back: ReadonlyArray<HandedBack>) => {
-    setDraft((now) =>
+    draft.setText((now) =>
       [...back.map(({ text }) => text), now].filter((part) => part.trim() !== "").join("\n\n"),
     );
-    attachments.restore(back.flatMap(({ files }) => files));
+    draft.restore(back.flatMap(({ files }) => files));
     composer.current?.focus();
   };
-
-  const sendable = attachments.ready && (draft.trim() !== "" || attachments.held.length > 0);
 
   const thread = useRef<HTMLDivElement>(null);
 
@@ -1136,11 +1269,6 @@ export const Chat = ({
   const queued = Option.match(model, { onNone: () => [], onSome: (value) => value.queued });
 
   const showsTurn = Option.exists(model, ({ busy }) => busy);
-
-  const stoppable =
-    draft.trim() === "" &&
-    attachments.held.length === 0 &&
-    (stopping || (row !== undefined && runs(row.ui, showsTurn)));
 
   const settled = Option.match(model, {
     onNone: () => 0,
@@ -1272,23 +1400,6 @@ export const Chat = ({
     gliding.current = false;
   };
 
-  const send = async () => {
-    const submission = attachments.begin();
-
-    if (submission === undefined) {
-      return;
-    }
-
-    setNote(undefined);
-
-    try {
-      await submit(endpoint, submission.text, submission.key, submission.files);
-      submission.finish();
-    } catch (error) {
-      submission.finish(String(error));
-    }
-  };
-
   const stop = async () => {
     setStopping(true);
     setNote(undefined);
@@ -1306,16 +1417,7 @@ export const Chat = ({
     }
   };
 
-  const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
-      event.preventDefault();
-      void send();
-    }
-  };
-
   const title = row === undefined ? session : displayName(row);
-
-  const trouble = note ?? attachments.note ?? attachments.failure;
 
   const openPanel = (next: Panel | undefined) => {
     const update = () => {
@@ -1351,7 +1453,7 @@ export const Chat = ({
           void navigate({ to: "/s/$sessionId", params: { sessionId: id } });
         }}
         onSettle={managed === undefined || busySettle ? undefined : () => void toggleSettle()}
-        onAdd={(text) => setDraft((current) => mergeDraft(current, text))}
+        onAdd={(text) => draft.setText((current) => mergeDraft(current, text))}
         onInsert={() => {
           readingActive.current = false;
         }}
@@ -1494,101 +1596,36 @@ export const Chat = ({
                 </button>
               ) : null}
             </div>
-            <Reveal open={trouble !== undefined}>
-              <div className="composer-note" data-tone="error" role="alert">
-                <Icon name="alert" size={13} />
-                <span>{trouble}</span>
-              </div>
-            </Reveal>
-            <LostLogin view={view} />
-            <Reveal open={queued.length > 0}>
-              <QueueTray
-                endpoint={endpoint}
-                queued={queued}
-                onTake={(item) => takeBack([item])}
-                onError={setNote}
-              />
-            </Reveal>
-            <div className="composer-tray">
-              <Reveal open={row !== undefined && stated(row.ui)}>
-                {row === undefined ? null : <State row={row} act={act} />}
-              </Reveal>
-              <form
-                className="composer"
-                data-open="true"
-                onDragOver={(event) => {
-                  if (event.dataTransfer.types.includes("Files")) {
-                    event.preventDefault();
-                  }
-                }}
-                onDrop={(event) => {
-                  const dropped = Array.from(event.dataTransfer.files);
-
-                  if (dropped.length > 0) {
-                    event.preventDefault();
-                    attach(dropped.map((file) => ({ blob: file, name: file.name })));
-                  }
-                }}
-                onSubmit={(event) => {
-                  event.preventDefault();
-                  void send();
-                }}
-              >
-                <Strip held={attachments.held} onRemove={attachments.remove} />
-                <textarea
-                  ref={composer}
-                  aria-label="Message"
-                  placeholder={
-                    Option.exists(model, (value) => value.lines.length > 0)
-                      ? "Reply"
-                      : "Ask anything…"
-                  }
-                  rows={1}
-                  value={draft}
-                  onChange={(event) => setDraft(event.target.value)}
-                  onKeyDown={onKeyDown}
-                  onPaste={onPaste}
+            <SessionComposer
+              endpoint={endpoint}
+              inputRef={composer}
+              placeholder={
+                Option.exists(model, (value) => value.lines.length > 0) ? "Reply" : "Ask anything…"
+              }
+              note={note}
+              onNote={setNote}
+              status={
+                <Reveal open={row !== undefined && stated(row.ui)}>
+                  {row === undefined ? null : <State row={row} act={act} />}
+                </Reveal>
+              }
+              modelPicker={<ModelPicker endpoint={endpoint} view={view} onError={setNote} />}
+              stopButton={
+                stopping || (row !== undefined && runs(row.ui, showsTurn)) ? (
+                  <StopButton busy={stopping} onStop={() => void stop()} />
+                ) : null
+              }
+            >
+              <LostLogin view={view} />
+              <Reveal open={queued.length > 0}>
+                <QueueTray
+                  endpoint={endpoint}
+                  queued={queued}
+                  onTake={(item) => takeBack([item])}
+                  onError={setNote}
                 />
-                <div className="composer-bar">
-                  <label
-                    className="composer-tool icon-button pressable"
-                    aria-label="Attach"
-                    title="Attach image or video"
-                  >
-                    <Icon name="paperclip" size={18} />
-                    <input
-                      type="file"
-                      accept="image/*,video/*"
-                      multiple
-                      hidden
-                      onChange={(event) => {
-                        attach(
-                          Array.from(event.target.files ?? [], (file) => ({
-                            blob: file,
-                            name: file.name,
-                          })),
-                        );
-                        event.target.value = "";
-                      }}
-                    />
-                  </label>
-                  <div className="composer-spacer" />
-                  <ModelPicker endpoint={endpoint} view={view} onError={setNote} />
-                  {stoppable ? (
-                    <StopButton busy={stopping} onStop={() => void stop()} />
-                  ) : (
-                    <button
-                      className="send-button pressable"
-                      type="submit"
-                      disabled={!sendable}
-                      aria-label="Send"
-                    >
-                      <Icon name="arrowUp" size={16} />
-                    </button>
-                  )}
-                </div>
-              </form>
-            </div>
+              </Reveal>
+            </SessionComposer>
           </div>
         </div>
         {panel === undefined ? null : (
