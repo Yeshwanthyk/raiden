@@ -515,12 +515,7 @@ describe("a pull request the agent opened", () => {
     expect((await post("attach", { action: "attach", files: ["0".repeat(32)] })).status).toBe(403);
     expect((await SELF.fetch(route)).status).toBe(403);
 
-    await say(session, "owner-1", 'call unlink_pr {"number":2}');
-    const [removed] = await settled(session, 1);
-    expect(removed).toMatchObject({
-      failed: false,
-      output: expect.stringContaining("Unlinked #2"),
-    });
+    expect((await post("remove-unavailable", { action: "unlink", number: 2 })).status).toBe(200);
     await evictDurableObject(env.Session.getByName(session));
     await rowIs(session, OPEN);
     expect(
@@ -531,6 +526,21 @@ describe("a pull request the agent opened", () => {
     const attachment = await post("remaining", { action: "attach", files: ["0".repeat(32)] });
     expect(attachment.status).toBe(404);
     expect(await attachment.text()).toContain("is not a file in this session");
+  });
+
+  it("unlinks a PR by number through the agent tool", async () => {
+    const session = "tool-unlink";
+    await seed(session, { pr: true });
+    await say(session, "owner-1", 'call unlink_pr {"number":1}');
+    const [removed] = await settled(session, 1);
+    expect(removed).toMatchObject({
+      failed: false,
+      output: expect.stringContaining("Unlinked #1"),
+    });
+    const response = await SELF.fetch(`${ORIGIN}/api/sessions/${session}/pr`);
+    expect(
+      Schema.decodeUnknownSync(Schema.fromJsonString(PrAnswer))(await response.text()).pr,
+    ).toBeNull();
   });
 
   it("is linked by number, and the row shows it", async () => {
