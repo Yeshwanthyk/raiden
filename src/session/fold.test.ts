@@ -792,6 +792,7 @@ describe("session scenarios", () => {
   it("replays an unlink once, preserving newer links and a later relink", () => {
     const unlink = Command.cases.unlink_pr.make({ key: "u1", number: 34 });
     const removed = Event.cases.pr_unlinked.make({ key: "u1", number: 34 });
+
     const { state } = play(ready, [
       cmd(link("l1"), "append"),
       cmd(link("l2", 35), "append"),
@@ -799,6 +800,7 @@ describe("session scenarios", () => {
       cmd(unlink, "append"),
       cmd(link("again"), "duplicate"),
     ]);
+
     expect(Phase.guards.ready(state.phase) && state.phase.prs).toEqual([linkedPr(35)]);
     const relinked = play(state, [cmd(link("l3"), "append"), cmd(unlink, "duplicate")]).state;
     expect(fold(relinked, removed)).toBe(relinked);

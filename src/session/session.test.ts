@@ -195,7 +195,7 @@ const settled = async (session: string, users: number) =>
   vi.waitFor(async () => {
     const now = await look(session);
 
-    expect({ busy: now.busy, users: now.users }, JSON.stringify(now)).toStrictEqual({ busy: false, users });
+    expect({ busy: now.busy, users: now.users }).toStrictEqual({ busy: false, users });
 
     return now.tools;
   }, WAIT);

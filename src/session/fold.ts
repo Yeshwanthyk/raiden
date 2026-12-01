@@ -227,9 +227,7 @@ export const fold: (state: State, event: Event) => State = (state, event) => {
         (ready) => {
           const prs = linkInto(ready.prs, pr);
 
-          return pulling(ready) || state.keys.includes(key)
-            ? undefined
-            : { ...ready, prs };
+          return pulling(ready) || state.keys.includes(key) ? undefined : { ...ready, prs };
         },
         key,
       ),
@@ -238,6 +236,7 @@ export const fold: (state: State, event: Event) => State = (state, event) => {
         state,
         (ready) => {
           const prs = ready.prs.filter((pr) => pr.number !== number);
+
           return pulling(ready) || state.keys.includes(key) || prs.length === ready.prs.length
             ? undefined
             : { ...ready, prs };
