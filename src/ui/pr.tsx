@@ -384,7 +384,7 @@ export const PrPanel = ({
 
   const [removed, setRemoved] = useState<number>();
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string>();
+  const [detail, setError] = useState<string>();
   const keys = useRef(new Map<string, string>());
 
   const change = async (action: "link" | "unlink", number: number) => {
@@ -394,18 +394,19 @@ export const PrPanel = ({
     keys.current.set(name, key);
     setBusy(true);
     setError(undefined);
+
     try {
       await prAction(endpoint, { action, number }, key);
       keys.current.delete(name);
       setRemoved(action === "unlink" ? number : undefined);
       setSelected(action === "link" ? number : undefined);
       refresh();
-    } catch (cause) {
-      if (Predicate.hasProperty(cause, "status")) {
+    } catch (error) {
+      if (Predicate.hasProperty(error, "status")) {
         keys.current.delete(name);
       }
 
-      setError(String(cause));
+      setError(String(error));
     } finally {
       setBusy(false);
     }
@@ -462,9 +463,9 @@ export const PrPanel = ({
           </button>
         </div>
       )}
-      {error === undefined ? null : (
+      {detail === undefined ? null : (
         <div className="notice pr-note" data-tone="error" role="alert">
-          {error}
+          {detail}
         </div>
       )}
       {PrEntry.guards.available(active) ? (

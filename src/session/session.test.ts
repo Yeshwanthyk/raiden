@@ -14,6 +14,19 @@ import { ROOT } from "./root.ts";
 
 const ORIGIN = "https://raiden.test";
 
+const prRoute = (id: string) => `${ORIGIN}/api/sessions/${id}/pr`;
+
+const changeLink = async (id: string, action: "link" | "unlink") => {
+  const response = await SELF.fetch(prRoute(id), {
+    method: "POST",
+    headers: { "Idempotency-Key": `${action}-one` },
+    body: JSON.stringify({ action, number: 1 }),
+  });
+
+  expect(response.status).toBe(200);
+  await response.text();
+};
+
 const WAIT = { timeout: 4500 };
 
 const repoOf = (session: string) => `scripted/${session}`;
@@ -456,29 +469,19 @@ describe("a pull request the agent opened", () => {
   it("leaves the same pull request linked to another session in the repository", async () => {
     const captain = "pr-isolation";
     const thread = "pr-isolation-thread";
-    const route = (id: string) => `${ORIGIN}/api/sessions/${id}/pr`;
     const listOf = Schema.decodeUnknownSync(Schema.fromJsonString(PrList));
-    const read = async (id: string) =>
-      listOf(await (await SELF.fetch(`${route(id)}?all=1`)).text());
-    const change = async (id: string, action: "link" | "unlink") => {
-      const response = await SELF.fetch(route(id), {
-        method: "POST",
-        headers: { "Idempotency-Key": `${action}-one` },
-        body: JSON.stringify({ action, number: 1 }),
-      });
 
-      expect(response.status).toBe(200);
-      await response.text();
-    };
+    const read = async (id: string) =>
+      listOf(await (await SELF.fetch(`${prRoute(id)}?all=1`)).text());
 
     await seed(captain, { pr: true, kind: "captain" });
-    await seed(thread, { repo: repoOf(captain), parent: captain, kind: "thread" });
-    await change(thread, "link");
+    await seed(thread, { repo: repoOf(captain), parent: captain, kind: "session" });
+    await changeLink(thread, "link");
     const shared = await read(thread);
     expect(shared.latest).toBe(1);
     expect(await read(captain)).toStrictEqual(shared);
     const before = await hub(captain);
-    await change(thread, "unlink");
+    await changeLink(thread, "unlink");
     expect(await hub(captain)).toStrictEqual(before);
     await evictDurableObject(env.Session.getByName(thread));
     expect(await read(thread)).toStrictEqual({ latest: null, entries: [] });
