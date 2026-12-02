@@ -73,8 +73,10 @@ export const quoteReading = (quote: string, note: string) =>
 export const settleNotice = (settled: boolean | undefined) =>
   settled === true ? "Unsettled" : "Settled";
 
+const passage = (element: HTMLElement) => element.dataset.readingHistory === undefined;
+
 const STOPS =
-  ".answer p, .answer h1, .answer h2, .answer h3, .answer h4, .answer li, .answer pre, .answer table, .answer figure, .user-message, .worklog > .tool > .tool-row:not(:disabled), .worklog > .tool:has(> .tool-row:disabled)";
+  "button[data-reading-history]:not(:disabled), .answer p, .answer h1, .answer h2, .answer h3, .answer h4, .answer li, .answer pre, .answer table, .answer figure, .user-message, .worklog > .tool > .tool-row:not(:disabled), .worklog > .tool:has(> .tool-row:disabled)";
 
 export const Reading = ({
   host,
@@ -154,9 +156,14 @@ export const Reading = ({
       dirty = true;
     });
 
-    observer.observe(root.querySelector(".thread") ?? root, { childList: true, subtree: true });
+    observer.observe(root.querySelector(".thread") ?? root, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ["disabled"],
+    });
 
-    const focus = (element: HTMLElement | undefined) => {
+    const focus = (element: HTMLElement | undefined, scroll = true) => {
       if (element === undefined) {
         return;
       }
@@ -164,7 +171,11 @@ export const Reading = ({
       selected.current?.removeAttribute("data-reading");
       selected.current = element;
       element.dataset.reading = "true";
-      element.tabIndex = -1;
+
+      if (!element.matches("button[data-reading-history]")) {
+        element.tabIndex = -1;
+      }
+
       const key = keys.get(element);
 
       if (key !== undefined) {
@@ -179,7 +190,37 @@ export const Reading = ({
 
       onRead();
       element.focus({ preventScroll: true });
-      element.scrollIntoView({ block: "nearest", behavior: "instant" });
+
+      if (scroll) {
+        element.scrollIntoView({ block: "nearest", behavior: "instant" });
+      }
+    };
+
+    const refresh = () => {
+      if (dirty) {
+        stops = [...root.querySelectorAll<HTMLElement>(STOPS)].filter(
+          (element) =>
+            element.getClientRects().length > 0 &&
+            (element.closest("pre, table, figure, li") === element ||
+              element.closest("pre, table, figure, li") === null),
+        );
+        indices = new Map(stops.map((element, index) => [element, index]));
+        const counts = new Map<string, number>();
+        keys = new Map(
+          stops.map((element, index) => {
+            const line =
+              element.dataset.readingHistory ??
+              element.closest<HTMLElement>("[data-reading-line]")?.dataset.readingLine ??
+              `mounted-${index}`;
+
+            const paragraph = counts.get(line) ?? 0;
+            counts.set(line, paragraph + 1);
+
+            return [element, `${line}:${paragraph}`];
+          }),
+        );
+        dirty = false;
+      }
     };
 
     const keydown = (event: globalThis.KeyboardEvent) => {
@@ -279,32 +320,29 @@ export const Reading = ({
         return;
       }
 
+      const historyButton = target.closest<HTMLButtonElement>("button[data-reading-history]");
+
+      if (event.key === "Enter" && historyButton !== null) {
+        event.preventDefault();
+
+        if (!event.repeat && !historyButton.disabled) {
+          refresh();
+          const at = stops.indexOf(historyButton);
+
+          if (at >= 0) {
+            focus(stops.slice(at + 1).find(passage) ?? stops.slice(0, at).findLast(passage), false);
+          }
+
+          historyButton.click();
+        }
+
+        return;
+      }
+
       if (event.key === "j" || event.key === "k" || event.key === "Escape") {
         event.preventDefault();
 
-        if (dirty) {
-          stops = [...root.querySelectorAll<HTMLElement>(STOPS)].filter(
-            (element) =>
-              element.getClientRects().length > 0 &&
-              (element.closest("pre, table, figure, li") === element ||
-                element.closest("pre, table, figure, li") === null),
-          );
-          indices = new Map(stops.map((element, index) => [element, index]));
-          const counts = new Map<string, number>();
-          keys = new Map(
-            stops.map((element, index) => {
-              const line =
-                element.closest<HTMLElement>("[data-reading-line]")?.dataset.readingLine ??
-                `mounted-${index}`;
-
-              const paragraph = counts.get(line) ?? 0;
-              counts.set(line, paragraph + 1);
-
-              return [element, `${line}:${paragraph}`];
-            }),
-          );
-          dirty = false;
-        }
+        refresh();
 
         const remembered =
           selected.current === null
@@ -375,7 +413,7 @@ export const Reading = ({
       {hint === 0 && notice === undefined ? null : (
         <div className="reading-help" role="status" aria-label="Reading shortcuts">
           {notice ??
-            "j/k move · Esc stop · i compose · c annotate · s settle · l Crew · J/K Captains · gd Desk · gh Home"}
+            "j/k move · Enter show/load history · Esc stop · i compose · c annotate · s settle · l Crew · J/K Captains · gd Desk · gh Home"}
         </div>
       )}
       {quote === undefined ? null : (

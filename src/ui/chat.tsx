@@ -419,10 +419,16 @@ const Thread = ({
 
     const edge = scroller.getBoundingClientRect().top;
 
-    const shown = Array.from(inner.current?.children ?? []).find(
-      (child) =>
-        !child.classList.contains("earlier") && child.getBoundingClientRect().bottom > edge,
-    );
+    const children = Array.from(inner.current?.children ?? []);
+
+    const shown =
+      children.find(
+        (child) => child.contains(document.activeElement) && !child.classList.contains("earlier"),
+      ) ??
+      children.find(
+        (child) =>
+          !child.classList.contains("earlier") && child.getBoundingClientRect().bottom > edge,
+      );
 
     if (shown !== undefined) {
       const top = shown.getBoundingClientRect().top + scroller.scrollTop;
@@ -470,6 +476,7 @@ const Thread = ({
         type="button"
         className="earlier pressable"
         disabled={loading !== undefined}
+        data-reading-history={`history-${page}`}
         key={page}
         onClick={() => void fetchPage(gap)}
       >
@@ -502,6 +509,7 @@ const Thread = ({
         <button
           type="button"
           className="earlier pressable"
+          data-reading-history="history-fold"
           aria-expanded={false}
           onClick={() => {
             holdPosition();
@@ -550,6 +558,7 @@ const Thread = ({
             {block.kind === "work" ? (
               <div
                 className="worklog"
+                data-reading-line={entry}
                 data-arrived={entry > first || undefined}
                 data-live={block.lines.some((line) => line.tool?.running === true) || undefined}
               >

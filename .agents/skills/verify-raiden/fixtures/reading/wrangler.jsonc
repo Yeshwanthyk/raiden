@@ -1,0 +1,6 @@
+{
+  "name": "reading-fixture",
+  "main": "worker.mjs",
+  "compatibility_date": "2026-10-01",
+  "assets": { "not_found_handling": "single-page-application", "run_worker_first": ["/api/*"] },
+}
