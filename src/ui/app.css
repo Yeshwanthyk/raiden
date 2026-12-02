@@ -1087,6 +1087,22 @@ kbd {
   border-radius: 14px;
 }
 
+.captain-row > .captain-avatar {
+  grid-row: span 2;
+  align-self: start;
+}
+
+.captain-row > .captain-sub {
+  grid-column: 2 / -1;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.captain-row > .captain-side {
+  grid-template-rows: auto;
+  grid-auto-flow: row;
+}
+
 .captain-row .title {
   min-width: 0;
   font-size: inherit;

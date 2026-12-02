@@ -1,3 +1,5 @@
+import { createAI } from "agents/models/pi-ai";
+import { generateSubtitle } from "./subtitle.ts";
 import { DurableObject } from "cloudflare:workers";
 import { keyOf as fileKey } from "../files/store.ts";
 import { Effect, Layer, Option, Result, Schema } from "effect";
@@ -210,6 +212,28 @@ const VISIBLE =
 const RESPELLED =
   "SELECT later.repo FROM projects later JOIN projects first ON first.repo = later.repo COLLATE NOCASE AND first.rowid < later.rowid";
 
+const working = (ui: Ui) =>
+  Ui.guards.new(ui) ||
+  Ui.guards.cloning(ui) ||
+  Ui.guards.running_turn(ui) ||
+  Ui.guards.running_command(ui) ||
+  Ui.guards.shipping(ui) ||
+  Ui.guards.resuming(ui);
+
+export const writeActivity = (
+  sql: SqlStorage,
+  id: string,
+  generation: number,
+  activity: string | null,
+) =>
+  sql.exec(
+    "UPDATE sessions SET activity = ? WHERE id = ? AND EXISTS (SELECT 1 FROM activity_clock WHERE id = ? AND generation = ?)",
+    activity,
+    id,
+    id,
+    generation,
+  ).rowsWritten > 0;
+
 const respell = (sql: SqlStorage) => {
   for (const table of ["sessions", "boxes", "box_projects"]) {
     sql.exec(
@@ -248,6 +272,8 @@ const BOX_PATH = /^\/api\/boxes\/(box_[A-Za-z0-9_-]{1,56})$/u;
 const network: Fetch = async (input, init) => fetch(input, init);
 
 export class Home extends DurableObject<Env> {
+  #ai = createAI({ binding: this.env.AI });
+
   #vault = openVault(this.ctx.storage.sql);
 
   #edge = openEdge(Layer.empty);
@@ -325,6 +351,14 @@ export class Home extends DurableObject<Env> {
       ctx.storage.sql.exec("ALTER TABLE sessions ADD COLUMN runner TEXT");
     }
 
+    ctx.storage.sql.exec(
+      "CREATE TABLE IF NOT EXISTS activity_clock (id TEXT PRIMARY KEY, generation INTEGER NOT NULL, fact TEXT NOT NULL)",
+    );
+
+    if (!cols.has("activity")) {
+      ctx.storage.sql.exec("ALTER TABLE sessions ADD COLUMN activity TEXT");
+    }
+
     if (!cols.has("summary")) {
       ctx.storage.sql.exec("ALTER TABLE sessions ADD COLUMN summary TEXT");
     }
@@ -357,7 +391,7 @@ export class Home extends DurableObject<Env> {
 
   #write(row: Row) {
     this.ctx.storage.sql.exec(
-      "INSERT OR REPLACE INTO sessions (id, repo, prompt, title, rev, ui, updated, parent, kind, settled, forkedFrom, runner, summary, avatar, spend) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      "INSERT OR REPLACE INTO sessions (id, repo, prompt, title, rev, ui, updated, parent, kind, settled, forkedFrom, runner, activity, summary, avatar, spend) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
       row.id,
       row.repo,
       row.prompt,
@@ -370,6 +404,7 @@ export class Home extends DurableObject<Env> {
       row.settled === true ? 1 : 0,
       row.forkedFrom ?? null,
       row.runner ?? null,
+      row.activity ?? null,
       row.summary ?? null,
       row.avatar ?? null,
       (row.spend ?? null) === null ? null : JSON.stringify(row.spend),
@@ -388,6 +423,86 @@ export class Home extends DurableObject<Env> {
     this.#broadcastFrame(JSON.stringify(ListFrame.cases.row.make({ row })));
   }
 
+  #refreshActivity(source: Row) {
+    const parent = source.parent ? this.#row(source.parent) : undefined;
+
+    const captain =
+      source.kind === "captain"
+        ? source
+        : parent?.kind === "captain"
+          ? parent
+          : parent?.parent
+            ? this.#row(parent.parent)
+            : undefined;
+
+    if (captain?.kind !== "captain" || Ui.guards.deleted(captain.ui) || captain.settled === true) {
+      return;
+    }
+
+    const active = [
+      ...this.crew(captain.id).toSorted((a, b) => a.id.localeCompare(b.id)),
+      captain,
+    ].filter((each) => !each.settled && working(each.ui));
+
+    const track = this.#desk.activeTrack(active.map((each) => each.id));
+    const step = track?.steps.find((each) => each.state === "now");
+    const [work] = active;
+
+    const fact = track
+      ? `${track.title}${step ? `: ${step.label}` : ""}`
+      : work === undefined
+        ? null
+        : work.kind === "captain" || !work.title
+          ? "Working on the current request"
+          : `Working on ${work.title}`;
+
+    const activity = fact !== null && fact.length > 120 && step ? step.label : fact;
+    const key = JSON.stringify([track?.id ?? work?.id ?? null, activity]);
+
+    const [next] = this.ctx.storage.sql
+      .exec<{ generation: number }>(
+        "INSERT INTO activity_clock (id, generation, fact) VALUES (?, 1, ?) ON CONFLICT(id) DO UPDATE SET generation = generation + 1, fact = excluded.fact WHERE fact != excluded.fact RETURNING generation",
+        captain.id,
+        key,
+      )
+      .toArray();
+
+    if (!next) {
+      return;
+    }
+
+    const { generation } = next;
+    this.#applyActivity(captain.id, generation, activity);
+
+    if (
+      this.env.SUBTITLE_MODEL &&
+      activity !== null &&
+      (track || (work?.title && work.kind !== "captain"))
+    ) {
+      this.ctx.waitUntil(
+        generateSubtitle(this.#ai, activity, this.env.SUBTITLE_MODEL)
+          .then((line) => {
+            if (line) {
+              this.#applyActivity(captain.id, generation, line);
+            }
+          })
+          .catch(() => undefined),
+      );
+    }
+  }
+
+  #applyActivity(id: string, generation: number, activity: string | null) {
+    const row = this.#row(id);
+
+    if (row === undefined || Ui.guards.deleted(row.ui) || row.settled === true) {
+      return;
+    }
+
+    if (writeActivity(this.ctx.storage.sql, id, generation, activity)) {
+      this.#broadcast({ ...row, activity });
+    }
+  }
+
   #deskChanged() {
     this.#broadcastFrame(JSON.stringify(ListFrame.cases.desk.make({})));
   }
@@ -402,6 +517,7 @@ export class Home extends DurableObject<Env> {
     const tracking = this.#desk.track(session, call, posted, Date.now());
 
     if (tracking === "tracked") {
+      this.#refreshActivity(row);
       this.#deskChanged();
     }
 
@@ -480,6 +596,13 @@ export class Home extends DurableObject<Env> {
     const dismissed = this.#desk.dismiss(body.value.id, Date.now());
 
     if (dismissed) {
+      const [session] = body.value.id.split("/");
+      const source = session ? this.#row(session) : undefined;
+
+      if (source) {
+        this.#refreshActivity(source);
+      }
+
       this.#deskChanged();
     }
 
@@ -779,6 +902,10 @@ export class Home extends DurableObject<Env> {
       );
       this.#write(row);
       this.#broadcast(row);
+
+      if (row.parent || row.kind === "captain") {
+        this.#refreshActivity(row);
+      }
     } else if (stored?.id !== id || stored.key !== key.value || stored.body !== hash) {
       return answer(new Conflict({ id }));
     }
@@ -942,6 +1069,7 @@ export class Home extends DurableObject<Env> {
       );
       this.#write(row);
       this.#broadcast(row);
+      this.#refreshActivity(row);
     } else if (
       stored?.id !== childId ||
       stored.key !== key ||
@@ -1061,6 +1189,13 @@ export class Home extends DurableObject<Env> {
 
       this.#write(row);
       this.#broadcast(row);
+
+      if (
+        working(row.ui) !== working(stored.ui) ||
+        (!row.activity && row.kind === "captain" && Ui.guards.running_turn(row.ui))
+      ) {
+        this.#refreshActivity(row);
+      }
     }
 
     return { known: true, titled: stored.title !== null, resting: this.resting(id) };
@@ -1456,6 +1591,10 @@ export class Home extends DurableObject<Env> {
     this.#write(row);
     this.#broadcast(row);
 
+    if (row.parent && row.title !== stored.title && working(row.ui)) {
+      this.#refreshActivity(row);
+    }
+
     return Response.json(row);
   }
 
@@ -1503,6 +1642,10 @@ export class Home extends DurableObject<Env> {
 
     if (written > 0 && row !== undefined) {
       this.#broadcast(row);
+
+      if (row.parent && working(row.ui)) {
+        this.#refreshActivity(row);
+      }
     }
 
     return written > 0;
@@ -1544,12 +1687,25 @@ export class Home extends DurableObject<Env> {
   }
 
   #putAway(stored: Row, settled: boolean) {
-    const row = { ...stored, settled } satisfies Row;
+    const row = {
+      ...stored,
+      settled,
+      activity: settled && stored.kind === "captain" ? null : stored.activity,
+    } satisfies Row;
 
     this.#write(row);
     this.#broadcast(row);
 
+    this.#refreshActivity(row);
+
     if (settled) {
+      if (row.kind === "captain") {
+        this.ctx.storage.sql.exec(
+          "UPDATE activity_clock SET generation = generation + 1, fact = '' WHERE id = ?",
+          row.id,
+        );
+      }
+
       const at = Date.now();
 
       const withdrawn = this.#crew(row.id)
@@ -1583,6 +1739,10 @@ export class Home extends DurableObject<Env> {
       let changed = false;
 
       for (const each of ids) {
+        this.ctx.storage.sql.exec(
+          "UPDATE activity_clock SET generation = generation + 1, fact = '' WHERE id = ?",
+          each,
+        );
         this.ctx.storage.sql.exec("DELETE FROM sessions WHERE id = ?", each);
         this.ctx.storage.sql.exec("DELETE FROM creates WHERE id = ?", each);
         changed = this.#desk.remove(each) || changed;
@@ -1590,6 +1750,10 @@ export class Home extends DurableObject<Env> {
 
       return changed;
     });
+
+    if (stored.kind !== "captain") {
+      this.#refreshActivity(stored);
+    }
 
     for (const each of ids) {
       this.#broadcastFrame(JSON.stringify(ListFrame.cases.removed.make({ id: each })));

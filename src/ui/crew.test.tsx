@@ -8,7 +8,7 @@ import { Ui } from "../session/state.ts";
 import { avatarOf } from "./captain.tsx";
 import { asksOf, forkable, Said } from "./chat.tsx";
 import { headlineOf, leadOf, reportOf, rosterOf } from "./crew.tsx";
-import { markOf, needsOwner } from "./layout.tsx";
+import { CaptainDetails, markOf, needsOwner } from "./layout.tsx";
 import { firstUnseen, workedLabel, workedOf } from "./turns.ts";
 
 const NOW = 1_800_000_000_000;
@@ -27,6 +27,45 @@ const row = (id: string, kind: SessionKind, parent: string | null, age: number) 
     kind,
     parent,
   }) satisfies Row;
+
+const mergedCaptain = {
+  ...row("captain", "captain", null, HOUR),
+  summary: "Merged #70",
+  ui: Ui.cases.pr_open.make({ number: 70, merged: true }),
+};
+
+const newerWork = {
+  ...row("thread", "session", "captain", 0),
+  title: "Verify that the complete current sidebar subtitle stays readable",
+  ui: Ui.cases.running_turn.make({}),
+};
+
+describe("captain sidebar details", () => {
+  it("shows newer work and its working badge instead of the old merged pull request", () => {
+    const html = renderToStaticMarkup(
+      <CaptainDetails row={mergedCaptain} crew={[newerWork]} now={NOW} />,
+    );
+
+    expect(html).toContain(newerWork.title);
+    expect(html).toContain("Working");
+    expect(html).not.toContain("Merged #70");
+  });
+
+  it("prefers Home activity and falls back to the merge when idle", () => {
+    expect(
+      renderToStaticMarkup(
+        <CaptainDetails
+          row={{ ...mergedCaptain, activity: "Testing the sidebar" }}
+          crew={[newerWork]}
+          now={NOW}
+        />,
+      ),
+    ).toContain("Testing the sidebar");
+    expect(
+      renderToStaticMarkup(<CaptainDetails row={mergedCaptain} crew={[]} now={NOW} />),
+    ).toContain("Merged #70");
+  });
+});
 
 const line = (id: number, role: Line["role"], at?: number) =>
   ({ id, role, text: "text", files: [], at }) satisfies Line;

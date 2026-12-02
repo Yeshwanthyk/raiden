@@ -331,8 +331,16 @@ const SessionRow = ({
   );
 };
 
-const subtitleOf = (row: Row, crew: ReadonlyArray<Row>, now: number) => {
-  const topic = captainSubtitle(row, crew) || "No messages yet";
+const subtitleOf = (row: Row, crew: ReadonlyArray<Row>, now: number, latest: Row | undefined) => {
+  const current =
+    row.activity?.trim() ||
+    (latest === undefined
+      ? undefined
+      : latest.activity?.trim() ||
+        (latest.id === row.id ? undefined : displayName(latest)) ||
+        "Working");
+
+  const topic = current || captainSubtitle(row, crew) || "No messages yet";
 
   return Ui.match(row.ui, {
     new: () => (orphaned(row, now) ? "Not started" : topic),
@@ -344,12 +352,61 @@ const subtitleOf = (row: Row, crew: ReadonlyArray<Row>, now: number) => {
     waiting: ({ question }) => `Waiting on you: ${question}`,
     shipping: () => "Handing off",
     pr_open: ({ number, merged }) =>
-      merged === true ? `Merged #${number}` : `Pull request #${number}`,
+      current || (merged === true ? `Merged #${number}` : `Pull request #${number}`),
     pulled: (pulled) => `Pulled to ${pulled.machine}`,
     resuming: () => "Resuming",
     error: (error) => FAILURES[error.cause],
     deleted: () => topic,
   });
+};
+
+export const CaptainDetails = ({
+  row,
+  crew,
+  now,
+}: {
+  row: Row;
+  crew: ReadonlyArray<Row>;
+  now: number;
+}) => {
+  const [latest] = [row, ...crew]
+    .filter((each) => each.settled !== true && markOf(each, true, now) === "working")
+    .toSorted((a, b) => b.updated - a.updated);
+
+  const subtitle = subtitleOf(row, crew, now, latest);
+
+  return (
+    <>
+      <span className="captain-text">
+        <span className="captain-name">
+          <span
+            className="title"
+            data-untitled={row.title === null || undefined}
+            title={displayName(row)}
+          >
+            {displayName(row)}
+          </span>
+        </span>
+      </span>
+      <span className="captain-side">
+        <span className="captain-age tabular">{ago(row.updated, now)}</span>
+        <span className="captain-signals">
+          {latest !== undefined ? (
+            <span className="captain-working">
+              <DotGrid size={10} tone="working" /> Working
+            </span>
+          ) : null}
+        </span>
+      </span>
+      <span
+        className="captain-sub"
+        data-failed={markOf(row, true, now) === "failed" || undefined}
+        title={subtitle}
+      >
+        {subtitle}
+      </span>
+    </>
+  );
 };
 
 const CaptainRow = ({
@@ -367,8 +424,6 @@ const CaptainRow = ({
   travels: boolean;
   onPick: () => void;
 }) => {
-  const active = [row, ...crew].filter((each) => each.settled !== true);
-
   const mark = sidebarMark(row, crew, current, now);
 
   const flash = useFlash(mark);
@@ -421,34 +476,7 @@ const CaptainRow = ({
           {...rowData(row, mark)}
         >
           <CaptainAvatar id={row.id} avatar={row.avatar} travels={travels} />
-          <span className="captain-text">
-            <span className="captain-name">
-              <span
-                className="title"
-                data-untitled={row.title === null || undefined}
-                title={displayName(row)}
-              >
-                {displayName(row)}
-              </span>
-            </span>
-            <span
-              className="captain-sub"
-              data-failed={mark === "failed" || undefined}
-              title={subtitleOf(row, crew, now)}
-            >
-              {subtitleOf(row, crew, now)}
-            </span>
-          </span>
-          <span className="captain-side">
-            <span className="captain-age tabular">{ago(row.updated, now)}</span>
-            <span className="captain-signals">
-              {active.some((each) => markOf(each, each.id === current, now) === "working") ? (
-                <span className="captain-working">
-                  <DotGrid size={10} tone="working" /> Working
-                </span>
-              ) : null}
-            </span>
-          </span>
+          <CaptainDetails row={row} crew={crew} now={now} />
         </Link>
         <div className="captain-branch-edit">
           <CaptainIdentityMenu

@@ -10,7 +10,7 @@ import type { Listing, Refused, Row, ScanAnswer } from "../protocol/home.ts";
 import { DEFAULT_MODEL } from "../providers/contract.ts";
 import { Event, Ui } from "../session/state.ts";
 import { captainName } from "../protocol/list.ts";
-import { digest, LIST_READ_ONLY, OWNER } from "./object.ts";
+import { digest, LIST_READ_ONLY, OWNER, writeActivity } from "./object.ts";
 
 const ORIGIN = "https://raiden.test";
 
@@ -405,6 +405,78 @@ describe("Home", () => {
       ).status,
     ).toBe(400);
     expect(await (await SELF.fetch(url)).json()).toStrictEqual(prefs);
+  });
+
+  it("updates only the owning Captain on a milestone, not a replay or tool transition", async () => {
+    const captain = "activity-lead";
+    const thread = "activity-thread";
+    await place(captain, { kind: "captain", title: "Lead" });
+    await place("activity-other", { kind: "captain" });
+    await spawn(captain, thread, "session");
+    await spawn(thread, "activity-worker", "subagent");
+    const worker = "activity-worker";
+    const running = Ui.cases.running_turn.make({});
+    const settled = Ui.cases.settled.make({});
+    await home().publish(captain, {
+      rev: 89,
+      ui: Ui.cases.pr_open.make({ number: 70, merged: true }),
+    });
+    await home().publish(thread, { rev: 90, ui: running });
+    await home().publish(worker, { rev: 90, ui: running });
+    expect((await rowIn(captain))?.activity).toBe("Working on Title activity-thread");
+    await home().publish(thread, { rev: 91, ui: Ui.cases.pr_open.make({ number: 1 }) });
+    await home().publish(thread, { rev: 89, ui: running });
+    expect(await rowIn(captain)).toMatchObject({
+      title: "Lead",
+      activity: "Working on Title activity-worker",
+    });
+    await home().publish(worker, { rev: 91, ui: settled }, "Private transcript");
+    expect((await rowIn(captain))?.activity).toBeNull();
+    expect((await rowIn("activity-other"))?.activity ?? "").not.toContain("activity-worker");
+    expect((await rowIn(thread))?.activity).toBeNull();
+  });
+
+  it("rejects a late wording even after the same milestone recurs", async () => {
+    const id = "activity-aba";
+    await place(id, { kind: "captain" });
+
+    const post = (rev: number, title: string) =>
+      home().track(id, `call-${rev}`, { key: "ship", rev, title });
+
+    await home().publish(id, { rev: 99, ui: Ui.cases.running_turn.make({}) });
+    await post(1, "Map the route");
+
+    const generation = await runInDurableObject(
+      home(),
+      (_, state) =>
+        state.storage.sql
+          .exec<{ generation: number }>("SELECT generation FROM activity_clock WHERE id = ?", id)
+          .one().generation,
+    );
+
+    await home().track(id, "note-only", {
+      key: "ship",
+      rev: 2,
+      title: "Map the route",
+      note: "Private notes",
+    });
+    expect(
+      await runInDurableObject(
+        home(),
+        (_, state) =>
+          state.storage.sql
+            .exec<{ generation: number }>("SELECT generation FROM activity_clock WHERE id = ?", id)
+            .one().generation,
+      ),
+    ).toBe(generation);
+    await post(3, "Set sail");
+    await post(4, "Map the route");
+    expect(
+      await runInDurableObject(home(), (_, state) =>
+        writeActivity(state.storage.sql, id, generation, "Obsolete wording"),
+      ),
+    ).toBe(false);
+    expect((await rowIn(id))?.activity).toBe("Map the route");
   });
 
   it("keeps the first settled Captain summary separate from the title", async () => {

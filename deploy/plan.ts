@@ -316,7 +316,7 @@ export const deployConfig = (
           { pattern: `${appHost(name, preview)}/*`, zone_name: preview.zone },
           { pattern: previewRoute(preview), zone_name: preview.zone },
         ],
-  vars: varsOf(built, preview),
+  vars: { SUBTITLE_MODEL: "@cf/ibm-granite/granite-4.0-h-micro", ...varsOf(built, preview) },
   r2_buckets: [{ binding: "FILES", bucket_name: names(name).bucket }],
   containers:
     images?.flatMap(({ classes, image }) =>
