@@ -14,6 +14,7 @@ import type { Endpoint } from "../protocol/client.ts";
 import {
   answerAsk,
   deleteSession,
+  fileUrl,
   forkSession,
   interrupt,
   rerun,
@@ -251,11 +252,15 @@ export const Said = ({
   endpoint: Endpoint;
   rows: Rows;
   parent: Row | undefined;
-  onOpen: (src: string) => void;
+  onOpen: (key: string) => void;
 }) => {
   const tiles =
     line.files.length === 0 ? null : (
-      <Tiles endpoint={endpoint} files={line.files} onOpen={onOpen} />
+      <Tiles
+        endpoint={endpoint}
+        files={line.files}
+        onOpen={(index) => onOpen(`${line.id}:${index}`)}
+      />
     );
 
   if (line.role === "user" && line.origin === "parent") {
@@ -347,7 +352,7 @@ const Thread = ({
   initialReached: number | undefined;
   rememberHistory: (line: number) => void;
   summary: PatchSummary | undefined;
-  onOpen: (src: string) => void;
+  onOpen: (key: string) => void;
   onChanges: () => void;
   onRetry: () => void;
 }) => {
@@ -1307,14 +1312,20 @@ export const Chat = ({
   const hasPulls =
     panel === "pr" || prState.count > 0 || prCrew.length > 0 || prState.loaded.state === "failed";
 
-  const media = useMemo(
+  const gallery = useMemo(
     () =>
       Option.match(model, {
         onNone: () => [],
-        onSome: (value) => value.lines.flatMap((line) => line.files),
+        onSome: (value) =>
+          value.lines.flatMap((line) =>
+            line.files.map((tile, index) => ({ key: `${line.id}:${index}`, tile })),
+          ),
       }),
     [model],
   );
+
+  const index = gallery.findIndex((item) => item.key === opened);
+  const current = gallery[index];
 
   const serving =
     (sandbox.status?.servers.length ?? 0) > 0 ||
@@ -1737,7 +1748,7 @@ export const Chat = ({
                 <PrPanel
                   endpoint={endpoint}
                   loaded={prState.loaded}
-                  media={media}
+                  media={gallery.map((item) => item.tile)}
                   now={now}
                   onRefresh={prState.refresh}
                   crew={prCrew}
@@ -1830,7 +1841,16 @@ export const Chat = ({
           </>
         }
       />
-      {opened === undefined ? null : <Lightbox src={opened} onClose={() => setOpened(undefined)} />}
+      {current === undefined ? null : (
+        <Lightbox
+          src={fileUrl(endpoint, current.tile.file)}
+          name={current.tile.name}
+          video={current.tile.kind === "video"}
+          previous={gallery[index - 1] && (() => setOpened(gallery[index - 1]?.key))}
+          next={gallery[index + 1] && (() => setOpened(gallery[index + 1]?.key))}
+          onClose={() => setOpened(undefined)}
+        />
+      )}
     </main>
   );
 };

@@ -23,10 +23,10 @@ export const Tiles = ({
 }: {
   endpoint: Endpoint;
   files: ReadonlyArray<Tile>;
-  onOpen: (src: string) => void;
+  onOpen: (index: number) => void;
 }) => (
   <div className="attachments">
-    {files.map((tile) => {
+    {files.map((tile, index) => {
       const src = fileUrl(endpoint, tile.file);
 
       return (
@@ -38,12 +38,20 @@ export const Tiles = ({
               type="button"
               className="attachment-open"
               aria-label={`Open ${tile.name}`}
-              onClick={() => onOpen(src)}
+              onClick={() => onOpen(index)}
             >
               <img src={src} alt={tile.name} loading="lazy" />
             </button>
           )}
-          <figcaption>{tile.name}</figcaption>
+          <figcaption>
+            {tile.kind === "video" ? (
+              <button type="button" onClick={() => onOpen(index)} aria-label={`Open ${tile.name}`}>
+                {tile.name}
+              </button>
+            ) : (
+              tile.name
+            )}
+          </figcaption>
         </figure>
       );
     })}
@@ -61,13 +69,28 @@ const LIGHTBOX_CLOSE_MS = 180;
 
 export const Lightbox = ({
   src,
+  name,
+  video,
+  previous,
+  next,
   from,
   onClose,
 }: {
   src: string;
+  name?: string;
+  video?: boolean;
+  previous?: (() => void) | undefined;
+  next?: (() => void) | undefined;
   from?: OriginRect | undefined;
   onClose: () => void;
 }) => {
+  const dialogRef = useRef<HTMLDialogElement>(null);
+  useLayoutEffect(() => {
+    const dialog = dialogRef.current;
+    dialog?.showModal();
+
+    return () => dialog?.close();
+  }, []);
   const imgRef = useRef<HTMLImageElement>(null);
 
   const [closing, setClosing] = useState(false);
@@ -128,20 +151,12 @@ export const Lightbox = ({
     );
   }, [from]);
 
-  useEffect(() => {
-    const onKey = (event: globalThis.KeyboardEvent) => {
-      if (event.key === "Escape") {
-        finishClose();
-      }
-    };
-
-    window.addEventListener("keydown", onKey);
-
-    return () => window.removeEventListener("keydown", onKey);
-  }, [finishClose]);
-
-  const onPointerDown = (event: PointerEvent<HTMLDivElement>) => {
-    if (event.button !== 0 || closing) {
+  const onPointerDown = (event: PointerEvent<HTMLDialogElement>) => {
+    if (
+      event.button !== 0 ||
+      closing ||
+      (event.target !== event.currentTarget && event.target !== imgRef.current)
+    ) {
       return;
     }
 
@@ -153,7 +168,7 @@ export const Lightbox = ({
     };
   };
 
-  const onPointerMove = (event: PointerEvent<HTMLDivElement>) => {
+  const onPointerMove = (event: PointerEvent<HTMLDialogElement>) => {
     const active = gesture.current;
 
     if (active === undefined || active.id !== event.pointerId) {
@@ -173,7 +188,7 @@ export const Lightbox = ({
     }
   };
 
-  const onPointerUp = (event: PointerEvent<HTMLDivElement>) => {
+  const onPointerUp = (event: PointerEvent<HTMLDialogElement>) => {
     const active = gesture.current;
 
     if (active === undefined || active.id !== event.pointerId) {
@@ -206,9 +221,35 @@ export const Lightbox = ({
   const backdropAlpha = closing ? 0 : Math.max(0.15, 0.92 * (1 - progress * 0.85));
 
   return (
-    <div
+    <dialog
+      ref={dialogRef}
+      onCancel={(event) => {
+        event.preventDefault();
+        finishClose();
+      }}
+      onKeyDown={(event) => {
+        if (
+          closing ||
+          event.target === event.currentTarget.querySelector("video") ||
+          event.altKey ||
+          event.metaKey ||
+          event.ctrlKey
+        ) {
+          return;
+        }
+
+        const move = new Map([
+          ["ArrowLeft", previous],
+          ["ArrowRight", next],
+        ]).get(event.key);
+
+        if (move !== undefined) {
+          event.preventDefault();
+          move();
+        }
+      }}
+      aria-label="Media viewer"
       className="lightbox"
-      role="dialog"
       aria-modal="true"
       data-closing={closing ? "true" : undefined}
       data-dragging={dragging ? "true" : undefined}
@@ -222,16 +263,36 @@ export const Lightbox = ({
         setDragY(0);
       }}
     >
-      <img
-        ref={imgRef}
-        src={src}
-        alt=""
-        draggable={false}
-        style={{
-          transform: `translate3d(0, ${dragY}px, 0) scale(${scale})`,
-        }}
-      />
-    </div>
+      {video ? (
+        <video key={src} aria-label={name} controls playsInline src={src} />
+      ) : (
+        <img
+          ref={imgRef}
+          src={src}
+          alt={name ?? ""}
+          draggable={false}
+          style={{
+            transform: `translate3d(0, ${dragY}px, 0) scale(${scale})`,
+          }}
+        />
+      )}
+      <div className="lightbox-controls">
+        {name === undefined ? null : (
+          <>
+            <button type="button" aria-disabled={!previous} onClick={previous}>
+              Previous
+            </button>
+            <span aria-live="polite">{name}</span>
+            <button type="button" aria-disabled={!next} onClick={next}>
+              Next
+            </button>
+          </>
+        )}
+        <button type="button" onClick={finishClose}>
+          Close
+        </button>
+      </div>
+    </dialog>
   );
 };
 
