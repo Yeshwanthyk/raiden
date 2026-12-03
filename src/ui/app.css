@@ -10566,3 +10566,30 @@ button.diff-line:active:not(:disabled) {
     min-height: 44px;
   }
 }
+
+.skill-menu {
+  position: absolute;
+  bottom: calc(100% + 6px);
+  left: 0;
+  z-index: 2;
+  display: grid;
+  min-width: min(16rem, 100%);
+  max-height: min(16rem, 35vh);
+  overflow: auto;
+  padding: 4px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--well);
+  box-shadow: var(--shadow);
+}
+
+.skill-menu button {
+  text-align: left;
+  padding: 6px 12px;
+  border-radius: 8px;
+}
+
+.skill-menu button:hover,
+.skill-menu button[aria-selected="true"] {
+  background: var(--tray);
+}
