@@ -4,6 +4,18 @@ const PART_BYTES = 1_000_000;
 
 const SLICE_PARTS = 8;
 
+const Sparse = Schema.fromJsonString(Schema.Array(Schema.String));
+
+const sparseOf = Schema.decodeUnknownOption(Sparse);
+
+const sparseText = Schema.encodeSync(Sparse);
+
+export const decodeSparse = (raw: string | null) =>
+  raw === null ? null : Option.getOrNull(sparseOf(raw));
+
+export const encodeSparse = (paths: ReadonlyArray<string> | null | undefined) =>
+  paths === null || paths === undefined || paths.length === 0 ? null : sparseText([...paths]);
+
 const Row = Schema.Struct({
   repo: Schema.String,
   origin: Schema.String,
@@ -17,6 +29,7 @@ const Row = Schema.Struct({
   changes: Schema.Number,
   full: Schema.Number,
   agents: Schema.NullOr(Schema.String),
+  sparse: Schema.NullOr(Schema.String),
 });
 
 export type Saved = typeof Row.Type;
@@ -35,8 +48,20 @@ export const openSaves = (storage: DurableObjectStorage) => {
   const { sql } = storage;
 
   sql.exec(
-    "CREATE TABLE IF NOT EXISTS checkout (slot INTEGER PRIMARY KEY CHECK (slot = 0), repo TEXT NOT NULL, origin TEXT NOT NULL, default_branch TEXT NOT NULL, stale INTEGER NOT NULL, note TEXT, gen INTEGER NOT NULL, head TEXT NOT NULL, base TEXT NOT NULL, branch TEXT NOT NULL, changes INTEGER NOT NULL, full INTEGER NOT NULL, agents TEXT)",
+    "CREATE TABLE IF NOT EXISTS checkout (slot INTEGER PRIMARY KEY CHECK (slot = 0), repo TEXT NOT NULL, origin TEXT NOT NULL, default_branch TEXT NOT NULL, stale INTEGER NOT NULL, note TEXT, gen INTEGER NOT NULL, head TEXT NOT NULL, base TEXT NOT NULL, branch TEXT NOT NULL, changes INTEGER NOT NULL, full INTEGER NOT NULL, agents TEXT, sparse TEXT)",
   );
+
+  const cols = new Set(
+    sql
+      .exec("PRAGMA table_info(checkout)")
+      .toArray()
+      .map((column) => String(column["name"])),
+  );
+
+  if (!cols.has("sparse")) {
+    sql.exec("ALTER TABLE checkout ADD COLUMN sparse TEXT");
+  }
+
   sql.exec(
     "CREATE TABLE IF NOT EXISTS save_part (gen INTEGER NOT NULL, kind TEXT NOT NULL, n INTEGER NOT NULL, bytes BLOB NOT NULL, PRIMARY KEY (gen, kind, n))",
   );
@@ -44,7 +69,7 @@ export const openSaves = (storage: DurableObjectStorage) => {
   const row = () => {
     const [found] = sql
       .exec(
-        "SELECT repo, origin, default_branch AS defaultBranch, stale, note, gen, head, base, branch, changes, full, agents FROM checkout WHERE slot = 0",
+        "SELECT repo, origin, default_branch AS defaultBranch, stale, note, gen, head, base, branch, changes, full, agents, sparse FROM checkout WHERE slot = 0",
       )
       .toArray()
       .flatMap((raw) => Option.toArray(rowOf(raw)));
@@ -129,7 +154,7 @@ export const openSaves = (storage: DurableObjectStorage) => {
 
   const put = (next: Omit<Saved, "stale" | "note">) => {
     sql.exec(
-      "INSERT OR REPLACE INTO checkout (slot, repo, origin, default_branch, stale, note, gen, head, base, branch, changes, full, agents) VALUES (0, ?, ?, ?, 0, NULL, ?, ?, ?, ?, ?, ?, ?)",
+      "INSERT OR REPLACE INTO checkout (slot, repo, origin, default_branch, stale, note, gen, head, base, branch, changes, full, agents, sparse) VALUES (0, ?, ?, ?, 0, NULL, ?, ?, ?, ?, ?, ?, ?, ?)",
       next.repo,
       next.origin,
       next.defaultBranch,
@@ -140,6 +165,7 @@ export const openSaves = (storage: DurableObjectStorage) => {
       next.changes,
       next.full,
       next.agents,
+      next.sparse,
     );
     tidy(next.gen);
   };

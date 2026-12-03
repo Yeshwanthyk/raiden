@@ -109,7 +109,7 @@ import type { Legacy } from "./checkout.ts";
 import { Diff } from "./diff.ts";
 import { createExecTools, lockHost, PREVIEW_PORT, SAVED, ServeArgs, SETTLE } from "./exec.ts";
 import { openFiles } from "./files.ts";
-import { clone, commit, diff, inspect, push } from "./git.ts";
+import { clone, commit, diff, inspect, probeHead, push } from "./git.ts";
 import { openLegacy } from "./legacy.ts";
 import { openLog } from "./log.ts";
 import {
@@ -174,6 +174,7 @@ import { runnerBox } from "./runner.ts";
 import { IDLE_MS } from "../box/idle.ts";
 import { containerSandbox, NO_SANDBOX } from "./sandbox.ts";
 import type { Sandbox } from "./sandbox.ts";
+import { decodeSparse, encodeSparse } from "./save.ts";
 import type { Part, Saved } from "./save.ts";
 
 const MODEL = DEFAULT_MODEL.id;
@@ -335,6 +336,7 @@ const tierOf = Schema.decodeUnknownOption(
   Schema.Struct({
     parent: Schema.NullOr(Schema.String),
     kind: Schema.NullOr(SessionKind),
+    sparse: Schema.NullOr(Schema.String),
   }),
 );
 
@@ -617,6 +619,10 @@ export class Session extends DurableObject<Env> {
       ctx.storage.sql.exec("ALTER TABLE meta ADD COLUMN kind TEXT");
     }
 
+    if (!metaCols.has("sparse")) {
+      ctx.storage.sql.exec("ALTER TABLE meta ADD COLUMN sparse TEXT");
+    }
+
     const runner = this.#runner();
 
     if (runner !== null) {
@@ -665,6 +671,7 @@ export class Session extends DurableObject<Env> {
             task.kind,
             task.model,
             { text: sent.text, files: sent.files },
+            task.sparse,
           );
 
           results.push({ ...answer, title: task.title });
@@ -1224,7 +1231,7 @@ export class Session extends DurableObject<Env> {
 
   #tier() {
     const [row] = this.ctx.storage.sql
-      .exec("SELECT parent, kind FROM meta WHERE slot = 0")
+      .exec("SELECT parent, kind, sparse FROM meta WHERE slot = 0")
       .toArray()
       .flatMap((raw) => Option.toArray(tierOf(raw)));
 
@@ -1241,12 +1248,30 @@ export class Session extends DurableObject<Env> {
     return kindOf(tier?.kind ?? null, tier?.parent ?? null);
   }
 
+  #sparse() {
+    return decodeSparse(this.#tier()?.sparse ?? null);
+  }
+
   #crew() {
     const kind = this.#kind();
 
-    return kind === "session"
-      ? `${CREW.session} ${this.#parent() === null ? ALONE : THREAD}`
-      : CREW[kind];
+    const base =
+      kind === "session"
+        ? `${CREW.session} ${this.#parent() === null ? ALONE : THREAD}`
+        : CREW[kind];
+
+    const sparse = this.#sparse();
+
+    if (sparse === null) {
+      return base;
+    }
+
+    const scope =
+      sparse.length === 1 && sparse[0] === "."
+        ? "root files only"
+        : `root files and ${sparse.join(", ")}`;
+
+    return `${base} This checkout is sparse (${scope}). If you need files outside it, run git sparse-checkout add <dir> or git sparse-checkout disable.`;
   }
 
   #origin() {
@@ -1481,6 +1506,7 @@ export class Session extends DurableObject<Env> {
     runner?: string,
     kind?: SessionKind,
     files: ReadonlyArray<string> = [],
+    sparse?: ReadonlyArray<string>,
   ) {
     await this.#lifecycle.start();
 
@@ -1488,12 +1514,15 @@ export class Session extends DurableObject<Env> {
 
     const runnerName = runner === undefined || runner === "" ? null : runner;
 
-    if (parentId !== null || runnerName !== null || kind !== undefined) {
+    const sparseText = encodeSparse(sparse);
+
+    if (parentId !== null || runnerName !== null || kind !== undefined || sparseText !== null) {
       this.ctx.storage.sql.exec(
-        "INSERT INTO meta (slot, parent, runner, kind) VALUES (0, ?, ?, ?) ON CONFLICT (slot) DO UPDATE SET parent = excluded.parent, runner = excluded.runner, kind = coalesce(excluded.kind, meta.kind)",
+        "INSERT INTO meta (slot, parent, runner, kind, sparse) VALUES (0, ?, ?, ?, ?) ON CONFLICT (slot) DO UPDATE SET parent = excluded.parent, runner = excluded.runner, kind = coalesce(excluded.kind, meta.kind), sparse = coalesce(excluded.sparse, meta.sparse)",
         parentId,
         runnerName,
         kind ?? null,
+        sparseText,
       );
 
       if (
@@ -2301,16 +2330,40 @@ export class Session extends DurableObject<Env> {
     const [job] = owed(state);
 
     if (job === "clone" && Phase.guards.cloning(phase)) {
-      const cloned = await clone(this.#checkout, phase.repo, phase.branch);
+      const sparse = this.#sparse();
 
-      this.#log.append(
-        [
-          cloned.ok
-            ? Event.cases.cloned.make({ head: cloned.head, defaultBranch: cloned.defaultBranch })
-            : Event.cases.clone_failed.make({ reason: cloned.reason, retryable: true }),
-        ],
-        "clone",
-      );
+      const started = Date.now();
+
+      const probed =
+        this.#kind() === "captain" ? await probeHead(this.#proxy(), phase.repo) : undefined;
+
+      if (probed !== undefined) {
+        this.#checkout.deferred(
+          phase.repo,
+          phase.branch,
+          probed.head,
+          probed.defaultBranch,
+          Date.now() - started,
+          probed.agents,
+          sparse,
+        );
+        this.#log.append(
+          [Event.cases.cloned.make({ head: probed.head, defaultBranch: probed.defaultBranch })],
+          "clone",
+        );
+      } else {
+        const cloned = await clone(this.#checkout, phase.repo, phase.branch, sparse);
+
+        this.#log.append(
+          [
+            cloned.ok
+              ? Event.cases.cloned.make({ head: cloned.head, defaultBranch: cloned.defaultBranch })
+              : Event.cases.clone_failed.make({ reason: cloned.reason, retryable: true }),
+          ],
+          "clone",
+        );
+      }
+
       await this.#inspect();
     } else if (job === "drain" && Phase.guards.ready(phase) && phase.prompt !== undefined) {
       const { operationId, text, files = [] } = phase.prompt;

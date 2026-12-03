@@ -84,6 +84,7 @@ export type SubagentHost = {
         readonly prompt: string;
         readonly kind: SpawnKind;
         readonly model: ModelChoice;
+        readonly sparse?: ReadonlyArray<string> | undefined;
       }
     >,
   ) => Promise<ReadonlyArray<Spawned>>;
@@ -198,6 +199,34 @@ const Files = Schema.optional(
   Schema.Array(Schema.String.check(Schema.isPattern(FILE))).check(Schema.isMaxLength(MAX_FILES)),
 );
 
+const MAX_SPARSE = 32;
+
+const SparsePath = Schema.String.check(
+  Schema.isNonEmpty(),
+  Schema.isMaxLength(256),
+  Schema.isPattern(/^(?!.*(?:^|\/)\.\.(?:\/|$))[^\0\r\n]+$/u),
+);
+
+const Sparse = Schema.optional(Schema.Array(SparsePath).check(Schema.isMaxLength(MAX_SPARSE)));
+
+const cleanSparse = (paths: ReadonlyArray<string> | undefined) => {
+  if (paths === undefined || paths.length === 0) {
+    return undefined;
+  }
+
+  const seen = new Set<string>();
+
+  for (const raw of paths) {
+    const trimmed = raw.trim().replace(PREFIX, "").replace(/^\/+/u, "").replace(/\/+$/u, "");
+
+    if (trimmed !== "") {
+      seen.add(trimmed);
+    }
+  }
+
+  return seen.size === 0 ? undefined : [...seen];
+};
+
 const SpawnTask = Schema.Struct({
   title: Schema.String.check(Schema.isMaxLength(80)),
   prompt: Schema.String.check(Schema.isNonEmpty(), Schema.isMaxLength(20_000)),
@@ -206,6 +235,7 @@ const SpawnTask = Schema.Struct({
   effort: Schema.optional(Effort),
   words: Words,
   files: Files,
+  sparse: Sparse,
 });
 
 const SpawnArgs = Schema.Struct({
@@ -216,6 +246,7 @@ const SpawnArgs = Schema.Struct({
   effort: Schema.optional(Effort),
   words: Words,
   files: Files,
+  sparse: Sparse,
   tasks: Schema.optional(Schema.Array(SpawnTask).check(Schema.isMaxLength(MAX_BATCH))),
 });
 
@@ -322,6 +353,7 @@ export const runSpawn = async (
               effort: params.effort,
               words: params.words,
               files: params.files,
+              sparse: params.sparse,
             },
           ]
         : [];
@@ -350,6 +382,7 @@ export const runSpawn = async (
       ),
       words: task.words ?? params.words ?? WORDS[kind],
       files: task.files ?? params.files ?? [],
+      sparse: cleanSparse(task.sparse ?? params.sparse),
     };
   });
 
@@ -619,6 +652,14 @@ const FILES_PROPERTY = {
   description: "Ids of files in this session to send along.",
 } as const;
 
+const SPARSE_PROPERTY = {
+  type: "array",
+  items: { type: "string" },
+  maxItems: MAX_SPARSE,
+  description:
+    "Directories to check out sparsely (cone mode; root files are always included). Pass ['.'] for root files only, or e.g. ['src/session', 'docs'] for a scoped scout/worker. Omit for a full checkout.",
+} as const;
+
 const CREW_ID = {
   type: "string",
   description: "Id of a Thread or Subagent below you, as subagent_status lists it.",
@@ -639,6 +680,7 @@ export const createSubagentTools = (host: SubagentHost) => {
         },
         words: { ...WORDS_PROPERTY, description: WORDS_SPAWN },
         files: FILES_PROPERTY,
+        sparse: SPARSE_PROPERTY,
         kind: {
           type: "string",
           enum: SpawnAs.literals,
@@ -669,6 +711,10 @@ export const createSubagentTools = (host: SubagentHost) => {
               effort: { type: "string", enum: Effort.literals },
               words: { ...WORDS_PROPERTY, description: "Overrides the call's words." },
               files: FILES_PROPERTY,
+              sparse: {
+                ...SPARSE_PROPERTY,
+                description: "Overrides the call's sparse directories.",
+              },
             },
             required: ["title", "prompt"],
             additionalProperties: false,
