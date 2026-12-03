@@ -2154,6 +2154,7 @@ const skillSteps = async (
     if (!containers) {
       skip("instructions-obeyed", NEEDS_CONTAINER);
       skip("skill-loaded", NEEDS_CONTAINER);
+      skip("chat-skill-picker", NEEDS_CONTAINER);
 
       return;
     }
@@ -2214,6 +2215,49 @@ const skillSteps = async (
         };
       } finally {
         view.close();
+      }
+    });
+    await check("chat-skill-picker", async () => {
+      if (!loaded) return { ok: false, detail: { error: "no synced skill to pick" } };
+
+      const context = await browser.newContext({ extraHTTPHeaders: headers });
+      try {
+        await context.addCookies([...cookies]);
+        const page = await context.newPage();
+        await page.goto(`${base}/s/${session}-skill`);
+        const draft = page.getByLabel("Message", { exact: true });
+        const prefix = "Please use ";
+        const suffix = " for this task";
+        const choice = page.getByRole("option", { name: new RegExp(loaded, "iu") }).first();
+        await draft.fill(`${prefix}$${loaded}`);
+        await choice.waitFor();
+        await draft.press("Escape");
+        await choice.waitFor({ state: "hidden" });
+        const dismissed = await draft.inputValue();
+        const inserted = [];
+        for (const mode of ["keyboard", "click"]) {
+          await draft.fill(prefix + suffix);
+          await draft.press("Home");
+          for (const _ of prefix) await draft.press("ArrowRight");
+          await draft.pressSequentially(`$${loaded.slice(0, -1)}`);
+          await choice.waitFor();
+          if (mode === "keyboard") {
+            await page.screenshot({ path: join(evidence, "chat-skill-picker.png") });
+            await draft.press("Enter");
+          } else {
+            await choice.click();
+          }
+          await choice.waitFor({ state: "hidden" });
+          inserted.push(await draft.inputValue());
+        }
+        return {
+          ok:
+            dismissed === `${prefix}$${loaded}` &&
+            inserted.every((text) => text === `${prefix}$${loaded}${suffix}`),
+          detail: { dismissed, inserted, screenshot: "chat-skill-picker.png" },
+        };
+      } finally {
+        await context.close();
       }
     });
   } finally {
