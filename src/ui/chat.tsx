@@ -4,6 +4,7 @@ import {
   Fragment,
   useCallback,
   useEffect,
+  useId,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -19,6 +20,7 @@ import {
   rerun,
   retryClone,
   settle,
+  skillsStatus,
   submit,
 } from "../protocol/client.ts";
 import type { Line, Transcript } from "../protocol/conversation.ts";
@@ -29,6 +31,7 @@ import { captainsOf, crewOf, crewSpend, displayName, threadsOf } from "../protoc
 import type { Rows } from "../protocol/list.ts";
 import { SETUP } from "../protocol/session.ts";
 import type { HandedBack } from "../protocol/session.ts";
+import { REPO_SETUP } from "../protocol/skills.ts";
 import { Ui } from "../session/state.ts";
 import { CaptainAvatar, CaptainIdentityMenu, TierBadge } from "./captain.tsx";
 import { CaptainChanges, Changes, useChanges, useCrewChanges } from "./changes.tsx";
@@ -55,6 +58,7 @@ import type { PatchSummary } from "./review.ts";
 import { SetupRow, useSandbox } from "./sandbox.tsx";
 import { markSeen, markSeenLine, seenLine, seenRev, useSessions } from "./sessions.tsx";
 import { shareText } from "./share.ts";
+import { skillCompletion, skillPrefix } from "./skill-completion.ts";
 import { runs, StopButton } from "./stop.tsx";
 import type { Picked } from "./tiles.tsx";
 import { composerFor, Lightbox, Strip, Tiles, useAttachments } from "./tiles.tsx";
@@ -872,6 +876,7 @@ const useUnseen = (session: string, row: Row | undefined, model: Option.Option<T
 };
 
 const SessionComposer = ({
+  skills,
   endpoint,
   inputRef,
   placeholder,
@@ -891,6 +896,7 @@ const SessionComposer = ({
   status: ReactNode;
   modelPicker: ReactNode;
   stopButton: ReactNode;
+  skills: ReadonlyArray<string>;
 }) => {
   const attachments = useAttachments(endpoint);
   const trouble = note ?? attachments.note ?? attachments.failure;
@@ -927,7 +933,73 @@ const SessionComposer = ({
     }
   };
 
+  const list = useId();
+  const [caret, setCaret] = useState(-1);
+  const [index, setIndex] = useState(0);
+  const [dismissed, setDismissed] = useState(false);
+
+  const prefix = skillPrefix(attachments.text, caret);
+
+  const matches =
+    dismissed || prefix === undefined
+      ? []
+      : skills.filter((skill) => skill.toLowerCase().startsWith(prefix.toLowerCase()));
+
+  const active = Math.min(index, matches.length - 1);
+  const selected = matches[active];
+
+  useEffect(() => {
+    if (selected !== undefined) {
+      document.getElementById(`${list}-${active}`)?.scrollIntoView({ block: "nearest" });
+    }
+  }, [active, list, selected]);
+
+  const pick = (name: string) => {
+    const input = inputRef.current;
+
+    const edit = skillCompletion(attachments.text, caret, name);
+
+    if (
+      input === null ||
+      edit === undefined ||
+      input.selectionStart !== caret ||
+      input.selectionEnd !== caret
+    ) {
+      return;
+    }
+
+    input.setRangeText(edit.replacement, edit.start, edit.end, "end");
+    attachments.setText(input.value);
+    setDismissed(true);
+    input.focus();
+  };
+
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (
+      selected !== undefined &&
+      !event.nativeEvent.isComposing &&
+      !event.shiftKey &&
+      !event.ctrlKey &&
+      !event.metaKey &&
+      !event.altKey &&
+      ["ArrowDown", "ArrowUp", "Tab", "Enter", "Escape"].includes(event.key)
+    ) {
+      event.preventDefault();
+      event.stopPropagation();
+
+      if (event.key === "Escape") {
+        setDismissed(true);
+      } else if (event.key === "ArrowDown") {
+        setIndex((active + 1) % matches.length);
+      } else if (event.key === "ArrowUp") {
+        setIndex((active + matches.length - 1) % matches.length);
+      } else {
+        pick(selected);
+      }
+
+      return;
+    }
+
     if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
       event.preventDefault();
       void send();
@@ -973,10 +1045,44 @@ const SessionComposer = ({
             placeholder={placeholder}
             rows={1}
             value={attachments.text}
-            onChange={(event) => attachments.setText(event.target.value)}
+            aria-autocomplete="list"
+            aria-controls={selected === undefined ? undefined : list}
+            aria-activedescendant={selected === undefined ? undefined : `${list}-${active}`}
+            onBlur={() => setDismissed(true)}
+            onSelect={({ currentTarget }) =>
+              setCaret(
+                currentTarget.selectionStart === currentTarget.selectionEnd
+                  ? currentTarget.selectionStart
+                  : -1,
+              )
+            }
+            onChange={({ currentTarget }) => {
+              attachments.setText(currentTarget.value);
+              setCaret(currentTarget.selectionStart);
+              setDismissed(false);
+              setIndex(0);
+            }}
             onKeyDown={onKeyDown}
             onPaste={onPaste}
           />
+          {selected !== undefined && (
+            <div className="skill-menu" id={list} role="listbox" aria-label="Skills">
+              {matches.map((skill, position) => (
+                <button
+                  type="button"
+                  tabIndex={-1}
+                  role="option"
+                  key={skill}
+                  id={`${list}-${position}`}
+                  aria-selected={position === active}
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={() => pick(skill)}
+                >
+                  ${skill}
+                </button>
+              ))}
+            </div>
+          )}
           <div className="composer-bar">
             <label
               className="composer-tool icon-button pressable"
@@ -1125,6 +1231,25 @@ export const Chat = ({
       markSeen(session, seen);
     }
   }, [session, seen]);
+
+  const [skills, setSkills] = useState<ReadonlyArray<string>>([REPO_SETUP]);
+
+  useEffect(() => {
+    let current = true;
+
+    void skillsStatus(endpoint).then(
+      (status) => {
+        if (current) {
+          setSkills([...new Set([REPO_SETUP, ...status.skills.map((skill) => skill.name)])]);
+        }
+      },
+      () => undefined,
+    );
+
+    return () => {
+      current = false;
+    };
+  }, [endpoint]);
 
   const draft = composerFor(endpoint);
 
@@ -1606,6 +1731,7 @@ export const Chat = ({
               ) : null}
             </div>
             <SessionComposer
+              skills={skills}
               endpoint={endpoint}
               inputRef={composer}
               placeholder={

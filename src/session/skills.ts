@@ -3,10 +3,9 @@ import { Option, Result, Schema } from "effect";
 import { Base64 } from "effect/encoding";
 import { bundleKey } from "../home/skills.ts";
 import type { Live } from "../home/skills.ts";
-import { Bundle, INSTRUCTIONS_BYTES } from "../protocol/skills.ts";
+import { Bundle, INSTRUCTIONS_BYTES, REPO_SETUP } from "../protocol/skills.ts";
 import type { Edit, Files } from "./files.ts";
 import { ROOT } from "./root.ts";
-import { REPO_SETUP } from "./setup.ts";
 import MANUAL from "./skills/repo-setup.md?raw";
 
 export const SKILLS_DIR = ".raiden/skills";
