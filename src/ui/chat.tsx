@@ -39,6 +39,7 @@ import { HtmlRender } from "./html-render.tsx";
 import { markOf, SidebarButton, StatusMark, useNow } from "./layout.tsx";
 import { useLive } from "./live.ts";
 import type { HistoryGap } from "./live.ts";
+import { skillEdit, skillMatches, skillToken } from "./skill-picker.ts";
 import { Reading } from "./reading.tsx";
 import { Markdown } from "./markdown.tsx";
 import { LostLogin, ModelPicker } from "./model-picker.tsx";
@@ -935,15 +936,8 @@ const SessionComposer = ({
   const [index, setIndex] = useState(0);
   const [dismissed, setDismissed] = useState(false);
 
-  const prefix =
-    caret < 0
-      ? undefined
-      : /(?:^|\s)\$([a-z0-9][a-z0-9._-]*|)$/iu.exec(attachments.text.slice(0, caret))?.[1];
-
-  const matches =
-    dismissed || prefix === undefined
-      ? []
-      : (skills ?? []).filter((skill) => skill.toLowerCase().startsWith(prefix.toLowerCase()));
+  const token = skillToken(attachments.text, caret);
+  const matches = dismissed || token === undefined ? [] : skillMatches(skills ?? [], token.query);
 
   const active = Math.min(index, matches.length - 1);
   const selected = matches[active];
@@ -957,19 +951,17 @@ const SessionComposer = ({
   const pick = (name: string) => {
     const input = inputRef.current;
 
-    if (
-      input === null ||
-      prefix === undefined ||
-      input.selectionStart !== caret ||
-      input.selectionEnd !== caret
-    ) {
+    if (input === null || input.selectionStart !== caret || input.selectionEnd !== caret) {
       return;
     }
 
-    const suffix = input.value.slice(caret);
-    const end = caret + (/^[a-z0-9._-]*/iu.exec(suffix)?.[0].length ?? 0);
-    const gap = /\s/u.test(input.value.charAt(end)) ? "" : " ";
-    input.setRangeText(`$${name}${gap}`, caret - prefix.length - 1, end, "end");
+    const edit = skillEdit(input.value, caret, name);
+
+    if (edit === undefined) {
+      return;
+    }
+
+    input.setRangeText(edit.replacement, edit.start, edit.end, "end");
     attachments.setText(input.value);
     setDismissed(true);
     input.focus();
