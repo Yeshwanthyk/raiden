@@ -1,5 +1,6 @@
 set -eo pipefail
 root=$1 repo=$2 branch=$3 base=$4
+shift 4
 mkdir -p "$root"
 cd "$root"
 find . -mindepth 1 -maxdepth 1 -exec rm -rf {} +
@@ -25,6 +26,12 @@ if [ -s "$bundle" ]; then
   head=$(git rev-parse 'refs/raiden/save^')
 else
   head=$base
+fi
+if [ "$#" -gt 0 ]; then
+  git sparse-checkout init --cone
+  if [ "$#" -gt 1 ] || [ "$1" != "." ]; then
+    git sparse-checkout set --skip-checks -- "$@"
+  fi
 fi
 if [ "$branch" = - ]; then
   git checkout -q --detach "$head"

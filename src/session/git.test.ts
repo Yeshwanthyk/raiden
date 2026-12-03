@@ -1,8 +1,9 @@
+import { Option } from "effect";
 import { describe, expect, it } from "vitest";
 import { inCheckout, seedCheckout } from "../../tools/sandbox/seed.ts";
 import type { Opened } from "../../tools/sandbox/seed.ts";
 import { Diff } from "./diff.ts";
-import { clone, commit, diff, inspect, push, unshipped } from "./git.ts";
+import { clone, commit, diff, inspect, parseHead, push, unshipped } from "./git.ts";
 import { filesIn } from "./read.ts";
 import { MAX_UNTRACKED } from "./tree.ts";
 
@@ -50,6 +51,8 @@ const MANY = Array.from({ length: MAX_UNTRACKED + 50 }, (_, at) => `out/${at}`);
 const full = async ({ run }: Opened) =>
   run(`mkdir -p /workspace/out && cd /workspace/out && touch $(seq 1 ${MANY.length})`);
 
+const pkt = (line: string) => `${(line.length + 4).toString(16).padStart(4, "0")}${line}`;
+
 describe("a clone", () => {
   it("keeps git's own reason when the repository refuses it", async () => {
     const seen = await inCheckout("clone-refused", async ({ checkout }) => [
@@ -67,6 +70,71 @@ describe("a clone", () => {
       { ok: false, reason: "scripted/empty-repo has no default branch to start from." },
       "unreadable",
     ]);
+  });
+
+  it("parses HEAD and default branch from smart-HTTP info/refs", () => {
+    const sha = "a".repeat(40);
+
+    const body = `${pkt("# service=git-upload-pack\n")}0000${pkt(`${sha} HEAD\0multi_ack symref=HEAD:refs/heads/main agent=git/2.47\n`)}0000`;
+
+    expect(parseHead(body)).toStrictEqual({ head: sha, defaultBranch: "main" });
+    expect(parseHead(`${pkt("# service=git-upload-pack\n")}00000000`)).toBeUndefined();
+    expect(parseHead("not-a-pkt-line")).toBeUndefined();
+  });
+
+  it("clones sparsely, preserves scope across wake, and records timings", async () => {
+    const seen = await inCheckout("clone-sparse", async ({ checkout, run }) => {
+      const cloned = await clone(checkout, "scripted/repo", "raiden/sparse", ["."]);
+
+      const first = checkout.timings().lastClone;
+
+      const root = await run("ls -1 /workspace");
+
+      await checkout.destroy();
+      await checkout.wake();
+
+      const woke = checkout.timings().lastWake;
+
+      const after = await run("ls -1 /workspace");
+
+      return { cloned, first, woke, root, after };
+    });
+
+    expect(seen.cloned.ok).toBe(true);
+    expect(seen.first?.mode).toBe("sparse");
+    expect(seen.first?.paths).toBe(1);
+    expect(seen.woke?.sparse).toBe(true);
+    expect(seen.root).toContain("README.md");
+    expect(seen.after).toBe(seen.root);
+  });
+
+  it("defers container startup until first wake with no false restart notice", async () => {
+    const head = await seedCheckout("clone-lazy-seed");
+
+    const seen = await inCheckout("clone-lazy", async ({ checkout, run }) => {
+      checkout.deferred("scripted/clone-lazy-seed", "raiden/lazy", head, "main", 42, "# Agents\n");
+
+      const beforeRunning = checkout.sandbox.running();
+
+      const cloneTiming = checkout.timings().lastClone;
+
+      const agents = checkout.saved()?.agents;
+
+      await checkout.wake();
+
+      const notice = checkout.notice();
+
+      const branch = await run("git -C /workspace rev-parse --abbrev-ref HEAD");
+
+      return { beforeRunning, cloneTiming, agents, notice, branch };
+    });
+
+    expect(seen.beforeRunning).toBe(false);
+    expect(seen.cloneTiming?.mode).toBe("lazy");
+    expect(seen.cloneTiming?.ms).toBe(42);
+    expect(seen.agents).toBe("# Agents\n");
+    expect(Option.isNone(seen.notice)).toBe(true);
+    expect(seen.branch).toBe("raiden/lazy");
   });
 });
 
