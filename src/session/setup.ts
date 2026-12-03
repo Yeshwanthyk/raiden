@@ -1,11 +1,10 @@
 import type { PromptSection } from "@earendil-works/pi-durable";
 import { Option } from "effect";
 import type { Setup } from "../protocol/session.ts";
+import { REPO_SETUP } from "../protocol/skills.ts";
 import { ROOT } from "./root.ts";
 
 export const PREVIEW_SCRIPT = ".agents/preview";
-
-export const REPO_SETUP = "repo-setup";
 
 const CONTRACT = [
   `Before the first container or serve call in a sandbox, raiden sets the repository up: it runs .agents/setup from ${ROOT} with RAIDEN=1, or a strict install from the lockfile when there is no .agents/setup. It runs again after the sandbox restarted or after .agents/setup, a lockfile, a Node version file or .gitmodules changed. Do not run installs yourself first.`,
