@@ -25,7 +25,7 @@ const to = (state: State, phase: Phase, key?: string) =>
     phase,
   }) satisfies State;
 
-const answeredIn = ({ keys, phase }: State) => ({ keys, phase }) satisfies State;
+const answeredIn = ({ asking: _asking, ...rest }: State) => rest satisfies State;
 
 const inReady = (state: State, update: (ready: Ready) => Phase | undefined, key?: string) => {
   if (!Phase.guards.ready(state.phase)) {
