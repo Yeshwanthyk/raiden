@@ -6,6 +6,7 @@ import {
   BoxCallBody,
   BoxExecBody,
   BoxFetchBody,
+  BoxLinuxFlush,
   BoxServeBody,
   BoxSqlBody,
 } from "../protocol/box.ts";
@@ -17,6 +18,8 @@ import type {
   BoxExecResult,
   BoxFetchResult,
   BoxKind,
+  BoxLinuxExit,
+  BoxLinuxStatus,
   BoxServeResult,
   BoxSqlResult,
   BoxStatus,
@@ -74,6 +77,8 @@ const CROWDED = "This Box already has as many followers as it takes.";
 
 const FILES_LOST = "unsavedFilesLost";
 
+const LINUX_LAST_FLUSH = "linuxLastFlush";
+
 const BOOTSTRAP_TIMEOUT = 120_000;
 
 const POLL_INTERVAL = 350;
@@ -113,6 +118,8 @@ const callBodyOf = Schema.decodeUnknownOption(Schema.fromJsonString(BoxCallBody)
 const tableRowOf = Schema.decodeUnknownOption(Schema.Struct({ name: Schema.String }));
 
 const jsonRowOf = Schema.decodeUnknownOption(Schema.Record(Schema.String, Schema.MutableJson));
+
+const linuxFlushOf = Schema.decodeUnknownOption(BoxLinuxFlush);
 
 const refuse = (message: string, status: number) => Response.json({ error: message }, { status });
 
@@ -203,6 +210,16 @@ export class Box extends withWorkspaceContainer(class extends DurableObject<Env>
 
   #boxKind: BoxKind | undefined;
 
+  #linuxGeneration = 0;
+
+  #linuxInstanceId: string | undefined;
+
+  #linuxBootedAt: number | undefined;
+
+  #linuxLastExit: BoxLinuxExit | undefined;
+
+  #linuxLastFlush: BoxLinuxFlush | undefined;
+
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     this.#deleted =
@@ -255,6 +272,36 @@ export class Box extends withWorkspaceContainer(class extends DurableObject<Env>
     return resolved;
   }
 
+  #recordLinuxFlush(flush: BoxLinuxFlush) {
+    this.#linuxLastFlush = flush;
+
+    if (!this.#gone()) {
+      this.ctx.storage.kv.put(LINUX_LAST_FLUSH, flush);
+    }
+  }
+
+  #linuxStatus() {
+    if (
+      this.#boxKind !== "linux" &&
+      this.ctx.storage.kv.get("boxKind") !== "linux" &&
+      this.#linuxGeneration === 0
+    ) {
+      return undefined;
+    }
+
+    const lastFlush =
+      this.#linuxLastFlush ??
+      Option.getOrUndefined(linuxFlushOf(this.ctx.storage.kv.get(LINUX_LAST_FLUSH)));
+
+    return {
+      generation: this.#linuxGeneration,
+      instanceId: this.#linuxInstanceId,
+      bootedAt: this.#linuxBootedAt,
+      lastExit: this.#linuxLastExit,
+      lastFlush,
+    } satisfies BoxLinuxStatus;
+  }
+
   async #ensureLinux() {
     if (this.#linux !== undefined) {
       return this.#linux;
@@ -280,7 +327,17 @@ export class Box extends withWorkspaceContainer(class extends DurableObject<Env>
       const booted = await this.#bootingLinux;
 
       this.#linux = booted;
-      void booted.vm.exited.then(() => {
+      this.#linuxGeneration += 1;
+      this.#linuxInstanceId = booted.instanceId;
+      this.#linuxBootedAt = booted.bootedAt;
+      void booted.vm.exited.then((result) => {
+        this.#linuxLastExit = {
+          code: result.code,
+          kind: result.kind,
+          reason: result.reason,
+          at: Date.now(),
+        };
+
         if (this.#linux === booted) {
           this.#linux = undefined;
         }
@@ -298,7 +355,17 @@ export class Box extends withWorkspaceContainer(class extends DurableObject<Env>
     this.#linux = undefined;
 
     if (running !== undefined) {
-      await running.stop().catch(() => undefined);
+      const stopped = await running.stop().catch(() => undefined);
+
+      if (stopped !== undefined) {
+        this.#recordLinuxFlush(stopped.flush);
+        this.#linuxLastExit = {
+          code: stopped.exit.code,
+          kind: stopped.exit.kind,
+          reason: stopped.exit.reason,
+          at: Date.now(),
+        };
+      }
     }
   }
 
@@ -530,6 +597,7 @@ export class Box extends withWorkspaceContainer(class extends DurableObject<Env>
       servers: this.#servers(),
       tables: this.#tables(),
       unsavedFilesLost: this.#filesLost() || undefined,
+      linux: this.#linuxStatus(),
     } satisfies BoxStatus;
   }
 
@@ -648,30 +716,51 @@ export class Box extends withWorkspaceContainer(class extends DurableObject<Env>
     return { ok: true, output: answer.output } as const;
   }
 
-  async exec(command: string, cwd?: string) {
+  async exec(command: string, cwd?: string, timeoutMs?: number) {
     if (this.#gone()) {
       return { ok: false, error: DELETED } as const;
     }
 
-    return this.#working(async () => this.#exec(command, cwd));
+    return this.#working(async () => this.#exec(command, cwd, timeoutMs));
   }
 
-  async #exec(command: string, cwd?: string) {
+  async #exec(command: string, cwd?: string, timeoutMs?: number) {
+    const deadline = timeoutMs ?? DEADLINE;
+
     if ((await this.#resolveKind()) === "linux") {
       return this.#chain(async () => {
         if (this.#gone()) {
           return { ok: false, error: DELETED } as const;
         }
 
-        const linux = await this.#ensureLinux();
+        try {
+          const linux = await this.#ensureLinux();
 
-        const result = await linux.exec(command, cwd);
+          const outcome = await linux.exec(command, cwd, deadline);
 
-        if (this.#gone()) {
-          return { ok: false, error: DELETED } as const;
+          this.#recordLinuxFlush(outcome.flush);
+
+          if (outcome.reset && this.#linux === linux) {
+            this.#linux = undefined;
+          }
+
+          if (this.#gone()) {
+            return { ok: false, error: DELETED } as const;
+          }
+
+          return outcome.ok
+            ? ({ ok: true, result: outcome.result } as const)
+            : ({ ok: false, error: outcome.error } as const);
+        } catch (error) {
+          if (this.#gone()) {
+            return { ok: false, error: DELETED } as const;
+          }
+
+          return {
+            ok: false,
+            error: error instanceof Error ? error.message : String(error),
+          } as const;
         }
-
-        return { ok: true, result } as const;
       });
     }
 
@@ -694,7 +783,7 @@ export class Box extends withWorkspaceContainer(class extends DurableObject<Env>
           return { ok: false, error: "Workspace sync to Box container timed out." } as const;
         }
 
-        const run = await box.exec(command, { cwd: directory(cwd), timeoutMs: DEADLINE });
+        const run = await box.exec(command, { cwd: directory(cwd), timeoutMs: deadline });
 
         const result = await drainRun(run);
 
@@ -1362,7 +1451,7 @@ export class Box extends withWorkspaceContainer(class extends DurableObject<Env>
         return refuse("Invalid exec body.", 400);
       }
 
-      const answer = await this.exec(body.value.command, body.value.cwd);
+      const answer = await this.exec(body.value.command, body.value.cwd, body.value.timeoutMs);
 
       return answer.ok ? Response.json(answer.result) : refuse(answer.error, 409);
     }
@@ -1486,7 +1575,9 @@ export class Box extends withWorkspaceContainer(class extends DurableObject<Env>
             }
           }
         } finally {
-          await linux.sync().catch(() => false);
+          const flush = await linux.sync();
+
+          this.#recordLinuxFlush(flush);
           server.close();
         }
       })();
