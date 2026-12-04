@@ -89,6 +89,7 @@ const SUITES = new Set([
 
 const { values } = parseArgs({
   options: {
+    help: { type: "boolean", short: "h", default: false },
     stage: { type: "string" },
     only: { type: "string" },
     url: { type: "string" },
@@ -96,6 +97,25 @@ const { values } = parseArgs({
     "no-tail": { type: "boolean", default: false },
   },
 });
+
+if (values.help) {
+  console.log(
+    [
+      "Usage: pnpm verify [options]",
+      "",
+      "Options:",
+      "  --stage <dev>     Verify a deployed stage (refuses prod)",
+      "  --only <suites>   Comma-separated subset of suites",
+      "  --url <origin>    Override target origin",
+      "  --no-redeploy     Skip redeploy step on --stage",
+      "  --no-tail         Skip wrangler tail on --stage",
+      "  -h, --help        Show this help",
+      "",
+      `Suites: ${[...SUITES].join(", ")}`,
+    ].join("\n"),
+  );
+  process.exit(0);
+}
 
 const selected = new Set(
   (values.only ?? "")
