@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" />
+  <title>Session inbox</title>
+  <style>
+    body {
+      display: flex;
+      gap: 3rem;
+      margin: 3rem;
+      font: 16px system-ui;
+      color: #16273b;
+    }
+    aside {
+      border-right: 1px solid #bbb;
+      padding-right: 2rem;
+    }
+    nav button {
+      display: block;
+      margin: 0.6rem 0;
+    }
+    button,
+    input {
+      font: inherit;
+    }
+    main {
+      max-width: 50rem;
+    }
+  </style>
+  <aside>
+    <h1>Sessions</h1>
+    <label>Filter sessions <input id="filter" type="search" /></label>
+    <nav></nav>
+  </aside>
+  <main>
+    <h2></h2>
+    <ol aria-label="Messages"></ol>
+    <form>
+      <label>Follow-up <input required id="draft" /></label> <button>Send</button>
+    </form>
+  </main>
+  <script>
+    const threads = new Map([
+      ["Build logs", ["The release build passed."]],
+      ["Preview outage", ["Preview did not start after the deploy."]],
+      ["Docs cleanup", ["Which examples are stale?"]],
+    ]);
+    const q = (s) => document.querySelector(s);
+    let active = "Build logs";
+    function renderThread() {
+      q("h2").textContent = active;
+      q("ol").replaceChildren(
+        ...threads.get(active).map((text) => {
+          const li = document.createElement("li");
+          li.textContent = text;
+          return li;
+        }),
+      );
+      q("#draft").value = "";
+    }
+    function renderList() {
+      q("nav").replaceChildren();
+      for (const title of threads.keys()) {
+        if (!title.toLowerCase().includes(q("#filter").value.toLowerCase())) continue;
+        const b = document.createElement("button");
+        b.textContent = title;
+        b.onclick = () => {
+          active = title;
+          renderThread();
+        };
+        q("nav").append(b);
+      }
+    }
+    q("#filter").oninput = renderList;
+    q("form").onsubmit = (e) => {
+      e.preventDefault();
+      threads.get(active).push(q("#draft").value);
+      renderThread();
+    };
+    renderList();
+    renderThread();
+  </script>
+</html>
