@@ -52,3 +52,29 @@ Five alternating Chromium/Tinybrowser pairs on one Linux vCPU, two navigations p
 | Second navigation in same tab | 532 (516–582) |    708 (687–751) |
 
 All 20 inbox drives passed. These timings describe this driver and workload only; no profiling or engine-wide speed claim. The smaller install is useful for experimenting with trusted, simple documents, but neither the measured interaction times nor the real UI result justify changing the existing verifier.
+
+## What about agent-browser?
+
+**Use agent-browser for exploratory checks when a shell is the interface. Keep Playwright as the regression verifier.** [Vercel Labs agent-browser v0.45.0](https://github.com/vercel-labs/agent-browser/tree/f0a98351ec920bd826b22c98dacf8414f04b9832) (Apache-2.0) is a driver, not a competing rendering engine. Its native CLI talks to a session daemon over successive shell commands; the daemon drives Chromium over CDP. `snapshot -i` gives an agent named controls and refs to act on. Take a fresh snapshot after a state change; a successful click alone proves nothing about the resulting data. Our assertions still read message contents and count reading lines. No LLM was in the loop.
+
+Use the same disposable Linux checkout, Playwright install and loopback Vite fixture above. From a second shell:
+
+```sh
+eval/browser/agent-browser/install.sh
+export AGENT_BROWSER_EXECUTABLE_PATH="$HOME/.cache/ms-playwright/chromium_headless_shell-1255/chrome-headless-shell-linux64/chrome-headless-shell"
+"$AGENT_BROWSER_EXECUTABLE_PATH" --version
+node eval/browser/agent-browser/run.mjs
+RAIDEN_READING_ORIGIN=http://127.0.0.1:5180 node --test .agents/skills/verify-raiden/scripts/reading-history.test.mjs
+```
+
+The installer uses its own npm lock under `work/agent-browser`; it neither installs a global tool nor downloads a second Chrome. We explicitly selected the same headless-shell executable as Playwright (159.0.8154.6), not agent-browser's default Chrome discovery. Each run starts with a temporary home and named session, uses only fixed loopback fixture URLs, and closes the daemon in `finally`. Inbox data is in-page only; the reading fixture feeds synthetic history over a real WebSocket. No accounts or live services. Stop Vite before [running the built-UI comparison](production-reading.md).
+
+| Native CLI drive                                                                      | Result | CLI calls | Interactive snapshots | Snapshot stdout (UTF-8 bytes) |
+| ------------------------------------------------------------------------------------- | ------ | --------: | --------------------: | ----------------------------: |
+| Filter inbox, submit via Enter, switch away and back; assert both exact message lists | Pass   |        18 |                     6 |                         1,554 |
+| Real reading UI: click fold ref, require additional lines                             | Pass   |        10 |                     1 |                         1,213 |
+| Reload real UI: press `k` to focus fold without expanding; Enter reveals more lines   | Pass   |        33 |                     1 |                         1,213 |
+
+Counts are from one Vite run, per task, including opens, waits, assertions that call the CLI, screenshots, and the deliberate bad-ref click in each reading drive. Excludes the final `close`; counts are neither model turns nor tokens. Each unknown ref returned status 1 and `Unknown ref: e999999`. Screenshots are written under `work/browser/agent-*.png` and checked for 800×600 dimensions, not treated as visual approval. The reading drives also passed against the **production-built local UI** (1,204 and 1,210 snapshot bytes respectively). Tinybrowser still left the root empty there; its failure was not confined to the Vite development server.
+
+**Coverage limits:** Playwright's existing Chromium suite additionally passed folded, earlier-history, and gap/retry keyboard boundaries. The CLI probe covers only the fold, not retry, scroll anchoring, or the rest of the app. No conclusion about untrusted browsing, production latency, memory savings, model success rates or total tokens. We do not compare CLI wall time to the earlier engine timings: they exclude launch, whereas this workflow spawns commands, takes snapshots and performs different assertions. Same engine does not imply identical launch settings, focus state or pixels.
