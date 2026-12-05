@@ -43,6 +43,7 @@
       "workers_dev": false,
       "preview_urls": false,
       "vars": {
+        "SUBTITLE_MODEL": "@cf/ibm-granite/granite-4.0-h-micro",
         "RAIDEN_STAGE": "dev",
         "PREVIEW_SUFFIX": "-raiden-dev-preview.yeshyendamuri.dev",
       },
@@ -101,6 +102,7 @@
     },
     "prod": {
       "name": "raiden",
+      "vars": { "SUBTITLE_MODEL": "@cf/ibm-granite/granite-4.0-h-micro" },
       "version_metadata": { "binding": "CF_VERSION_METADATA" },
       "ai": { "binding": "AI", "remote": true },
       "browser": { "binding": "BROWSER", "remote": true },

@@ -193,6 +193,14 @@ describe("captainSubtitle", () => {
     prompt: "## Fix   the list\nthen ship",
   };
 
+  it("accepts and clears Home activity at the same session revision", () => {
+    const held = merge(new Map(), captain);
+    const updated = merge(held, { ...captain, activity: "Testing the sidebar" });
+    expect(updated.get(captain.id)?.activity).toBe("Testing the sidebar");
+    expect(merge(updated, captain)).toBe(updated);
+    expect(merge(updated, { ...captain, activity: null }).get(captain.id)?.activity).toBeNull();
+  });
+
   it("prefers the summary", () => {
     expect(captainSubtitle({ ...captain, summary: "  Shipped it  " }, rows)).toBe("Shipped it");
   });

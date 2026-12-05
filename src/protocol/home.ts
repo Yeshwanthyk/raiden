@@ -66,6 +66,7 @@ export const Row = Schema.Struct({
   repo: Schema.String,
   prompt: Schema.String,
   title: Schema.NullOr(Schema.String),
+  activity: Schema.optional(Schema.NullOr(Schema.String)),
   summary: Schema.optional(Schema.NullOr(Schema.String)),
   avatar: Schema.optional(Schema.NullOr(Avatar)),
   spend: Schema.optional(Schema.NullOr(Spend)),

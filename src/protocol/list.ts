@@ -11,6 +11,7 @@ export type Boxes = ReadonlyMap<string, BoxRow>;
 const sameIdentity = (held: Row, next: Row) =>
   held.title === next.title &&
   (held.summary ?? null) === next.summary &&
+  (held.activity ?? null) === next.activity &&
   (held.avatar ?? null) === next.avatar;
 
 export const merge = (rows: Rows, row: Row) => {
@@ -25,6 +26,7 @@ export const merge = (rows: Rows, row: Row) => {
     ...row,
     title: row.title ?? held?.title ?? null,
     summary: row.summary ?? held?.summary ?? null,
+    activity: row.activity === undefined ? (held?.activity ?? null) : row.activity,
     avatar: row.avatar === undefined ? (held?.avatar ?? null) : row.avatar,
     parent: row.parent ?? held?.parent ?? null,
     kind: row.kind ?? held?.kind ?? "session",
@@ -228,7 +230,7 @@ export const openCrewOf = (rows: Rows, rootId: string) =>
     .flatMap((child) => [child, ...below(rows, child.id).filter(unsettled)]);
 
 export const captainSubtitle = (row: Row, crew: ReadonlyArray<Row>) => {
-  const summary = row.summary?.trim() ?? "";
+  const summary = row.activity?.trim() || row.summary?.trim() || "";
 
   if (summary !== "") {
     return summary;

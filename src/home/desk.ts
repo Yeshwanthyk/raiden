@@ -147,6 +147,14 @@ export const openDesk = (sql: SqlStorage) => {
   };
 
   return {
+    activeTrack: (sessions: ReadonlyArray<string>) =>
+      sql
+        .exec(
+          "SELECT session || '/' || key AS id, * FROM desk_tracks WHERE session IN (SELECT value FROM json_each(?)) AND status = 'working' AND dismissed = 0 ORDER BY at DESC, rowid DESC LIMIT 1",
+          JSON.stringify(sessions),
+        )
+        .toArray()
+        .flatMap((raw) => Option.toArray(trackOf(raw)))[0],
     asked: (session: string, call: string, question: string, at: number) => {
       if (has(session, call, ["asked"])) {
         return false;

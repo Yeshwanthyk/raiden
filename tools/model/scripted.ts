@@ -159,6 +159,31 @@ const unscripted = ({ url, method }: Call) =>
 export const scripted = async (call: Call) => {
   const url = new URL(call.url);
 
+  if (
+    url.origin === "https://api.cloudflare.com" &&
+    [
+      "/client/v4/accounts/subtitle-test/ai/run/@cf/ibm-granite/granite-4.0-h-micro",
+      "/client/v4/accounts/subtitle-test/ai/run/@cf/thinkingmachines/inkling-2-small",
+    ].includes(url.pathname)
+  ) {
+    const asked = Option.getOrThrow(askedOf(new TextDecoder().decode(call.body)));
+    const text = textOf(asked.messages.find((message) => message.role === "user")?.content ?? "");
+
+    const chunk = {
+      choices: [
+        {
+          index: 0,
+          delta: { content: url.pathname.endsWith("inkling-2-small") ? "Alternate model" : text },
+          finish_reason: text === "Clipped" ? "length" : "stop",
+        },
+      ],
+    };
+
+    return new Response(`data: ${JSON.stringify(chunk)}\n\ndata: [DONE]\n\n`, {
+      headers: { "content-type": "text/event-stream" },
+    });
+  }
+
   if (url.host === RELEASE_HOST) {
     return release(url.pathname);
   }
