@@ -63,6 +63,9 @@ export type UpdateBoxBody = typeof UpdateBoxBody.Type;
 export const BoxExecBody = Schema.Struct({
   command: Schema.String.check(Schema.isNonEmpty(), Schema.isMaxLength(10_000)),
   cwd: Schema.optional(Schema.String.check(Schema.isMaxLength(256))),
+  timeoutMs: Schema.optional(
+    Schema.Number.check(Schema.isInt(), Schema.isBetween({ minimum: 100, maximum: 600_000 })),
+  ),
 });
 
 export type BoxExecBody = typeof BoxExecBody.Type;
@@ -173,12 +176,40 @@ export type BoxFollower = typeof BoxFollower.Type;
 
 export const BoxFollowers = Schema.Array(BoxFollower);
 
+export const BoxLinuxExit = Schema.Struct({
+  code: Schema.Number,
+  kind: Schema.String,
+  reason: Schema.String,
+  at: Schema.Number,
+});
+
+export type BoxLinuxExit = typeof BoxLinuxExit.Type;
+
+export const BoxLinuxFlush = Schema.Struct({
+  outcome: Schema.Literals(["ok", "unconfirmed", "error", "skipped"]),
+  at: Schema.Number,
+  detail: Schema.optional(Schema.String),
+});
+
+export type BoxLinuxFlush = typeof BoxLinuxFlush.Type;
+
+export const BoxLinuxStatus = Schema.Struct({
+  generation: Schema.Number,
+  instanceId: Schema.optional(Schema.String),
+  bootedAt: Schema.optional(Schema.Number),
+  lastExit: Schema.optional(BoxLinuxExit),
+  lastFlush: Schema.optional(BoxLinuxFlush),
+});
+
+export type BoxLinuxStatus = typeof BoxLinuxStatus.Type;
+
 export const BoxStatus = Schema.Struct({
   id: Schema.String,
   running: Schema.Boolean,
   servers: Schema.Array(Server),
   tables: Schema.Array(Schema.String),
   unsavedFilesLost: Schema.optional(Schema.Boolean),
+  linux: Schema.optional(BoxLinuxStatus),
 });
 
 export type BoxStatus = typeof BoxStatus.Type;

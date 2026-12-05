@@ -1,12 +1,17 @@
 import { Effect, Option, Schema } from "effect";
 import { Argument, Command } from "effect/cli";
-import { BoxExecResult } from "../src/protocol/box.ts";
+import { BoxExecResult, BoxStatus } from "../src/protocol/box.ts";
 import { failure, served } from "./client.ts";
 import { connect, output } from "./common.ts";
 
-const HINT = "raiden box tty <box_id> | raiden box exec <box_id> <command>";
+const HINT =
+  "raiden box tty <box_id> | raiden box exec <box_id> <command> | raiden box status <box_id>";
 
 const execResultOf = Schema.decodeUnknownOption(Schema.fromJsonString(BoxExecResult));
+
+const statusOf = Schema.decodeUnknownOption(Schema.fromJsonString(BoxStatus));
+
+const jsonOf = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Json));
 
 const wsFrameOf = Schema.decodeUnknownOption(
   Schema.Union([Schema.String, Schema.instanceOf(ArrayBuffer), Schema.instanceOf(Blob)]),
@@ -92,7 +97,7 @@ const runTty = (base: string, headers: Readonly<Record<string, string>>, id: str
 export const box = Command.make(
   "box",
   {
-    action: Argument.Literals("action", ["tty", "exec"]),
+    action: Argument.Literals("action", ["tty", "exec", "status"]),
     id: Argument.String("id"),
     command: Argument.String("command").pipe(Argument.optional),
   },
@@ -104,6 +109,28 @@ export const box = Command.make(
         yield* runTty(from.base, from.headers, id);
 
         return;
+      }
+
+      if (action === "status") {
+        const response = yield* served(HINT, async () =>
+          fetch(new URL(`/api/boxes/${id}/status`, from.base), { headers: { ...from.headers } }),
+        );
+
+        const text = yield* served(HINT, async () => response.text());
+
+        if (!response.ok) {
+          return yield* failure("box_status", text || `HTTP ${response.status}`, HINT);
+        }
+
+        const parsed = statusOf(text);
+
+        const raw = jsonOf(text);
+
+        if (Option.isNone(parsed) || Option.isNone(raw)) {
+          return yield* failure("box_status", "Unexpected status response from Box.", HINT);
+        }
+
+        return yield* output(raw.value, JSON.stringify(parsed.value, null, 2));
       }
 
       const cmd = Option.getOrUndefined(command);

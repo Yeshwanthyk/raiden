@@ -1,4 +1,5 @@
 import { Option, Schema } from "effect";
+import { Hex } from "effect/encoding";
 import kernelWasm from "unkernel/unkernel.wasm";
 import {
   CowDisk,
@@ -10,7 +11,7 @@ import {
   gunzipIfNeeded,
 } from "unkernel/web";
 import type { BlockDevice, KernelInstance, OverlayStore, StoreIndex } from "unkernel/web";
-import type { BoxExecResult, BoxSqlResult } from "../protocol/box.ts";
+import type { BoxExecResult, BoxLinuxFlush, BoxSqlResult } from "../protocol/box.ts";
 import { workersNetBackend } from "./linux-net.ts";
 
 export const ALPINE_KEY = "system/unkernel/alpine-3.24.4.erofs";
@@ -20,13 +21,20 @@ export const ALPINE_URL =
 
 export const ALPINE_BYTES = 4_046_848;
 
+export const ALPINE_SHA256 =
+  "sha256:b7f5c84d35dbcb999a8b59e57928fc3411e5f153d7cbf8422dd8efee60da15af";
+
 const BLOCK = 4096;
 
 const MEMORY_MIB = 48;
 
 const MAX_OUTPUT = 64_000;
 
-const SYNC_TIMEOUT = 5000;
+export const SYNC_TIMEOUT = 5000;
+
+export const DEFAULT_EXEC_TIMEOUT = 600_000;
+
+export const CANCEL_GRACE = 1000;
 
 const encoder = new TextEncoder();
 
@@ -258,11 +266,25 @@ const openSqlDataDisk = async (storage: DurableObjectStorage, templateGz: Uint8A
   return disk;
 };
 
-const loadAlpine = async (files: R2Bucket) => {
+const sha256 = async (bytes: Uint8Array<ArrayBuffer>) =>
+  `sha256:${Hex.encode(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)))}`;
+
+const verifyAlpine = async (bytes: Uint8Array<ArrayBuffer>) =>
+  bytes.byteLength === ALPINE_BYTES && (await sha256(bytes)) === ALPINE_SHA256;
+
+export const loadAlpine = async (files: R2Bucket) => {
   const cached = await files.get(ALPINE_KEY);
 
   if (cached !== null) {
-    return new Uint8Array(await cached.arrayBuffer());
+    const bytes = new Uint8Array(await cached.arrayBuffer());
+
+    if (!(await verifyAlpine(bytes))) {
+      await files.delete(ALPINE_KEY).catch(() => undefined);
+
+      throw new Error("Cached Alpine rootfs failed SHA-256 verification; removed from cache.");
+    }
+
+    return bytes;
   }
 
   const response = await fetch(ALPINE_URL);
@@ -275,6 +297,10 @@ const loadAlpine = async (files: R2Bucket) => {
 
   if (bytes.byteLength !== ALPINE_BYTES) {
     throw new Error(`Unexpected Alpine rootfs size (${bytes.byteLength}).`);
+  }
+
+  if ((await sha256(bytes)) !== ALPINE_SHA256) {
+    throw new Error("Downloaded Alpine rootfs failed SHA-256 verification.");
   }
 
   await files.put(ALPINE_KEY, bytes);
@@ -299,18 +325,146 @@ export type LinuxHost = {
   readonly emit: (event: string, data: string) => Promise<void>;
 };
 
+export type LinuxExecOutcome =
+  | {
+      readonly ok: true;
+      readonly result: BoxExecResult;
+      readonly flush: BoxLinuxFlush;
+    }
+  | {
+      readonly ok: false;
+      readonly error: string;
+      readonly flush: BoxLinuxFlush;
+      readonly reset: boolean;
+    };
+
+export const flushVm = async (vm: Pick<KernelInstance, "sync">, timeoutMs = SYNC_TIMEOUT) => {
+  try {
+    const confirmed = await vm.sync({ timeout: timeoutMs });
+
+    return confirmed
+      ? ({ outcome: "ok", at: Date.now() } satisfies BoxLinuxFlush)
+      : ({
+          outcome: "unconfirmed",
+          at: Date.now(),
+          detail: `vm.sync did not confirm within ${timeoutMs} ms`,
+        } satisfies BoxLinuxFlush);
+  } catch (error) {
+    return {
+      outcome: "error",
+      at: Date.now(),
+      detail: error instanceof Error ? error.message : String(error),
+    } satisfies BoxLinuxFlush;
+  }
+};
+
+const runLinuxExec = async (
+  vm: KernelInstance,
+  command: string,
+  cwd?: string,
+  timeoutMs = DEFAULT_EXEC_TIMEOUT,
+) => {
+  const signal = AbortSignal.timeout(timeoutMs);
+
+  const running = vm.exec("sh", ["-c", command], cwd !== undefined ? { cwd, signal } : { signal });
+
+  const cancelled = new Promise<"aborted">((resolve) => {
+    const finish = () => {
+      AbortSignal.timeout(CANCEL_GRACE).addEventListener("abort", () => resolve("aborted"), {
+        once: true,
+      });
+    };
+
+    if (signal.aborted) {
+      finish();
+    } else {
+      signal.addEventListener("abort", finish, { once: true });
+    }
+  });
+
+  try {
+    const settled = await Promise.race([running, cancelled]);
+
+    if (settled === "aborted" || signal.aborted) {
+      void running.catch(() => undefined);
+      await vm.stop({ code: 124, reason: "exec timed out" }).catch(() => undefined);
+
+      return {
+        ok: false,
+        error: `Command timed out after ${timeoutMs} ms; guest process was killed and Linux VM was reset. Previously saved files survive; unflushed writes from this command may be lost.`,
+        flush: { outcome: "skipped", at: Date.now(), detail: "exec timed out" },
+        reset: true,
+      } satisfies LinuxExecOutcome;
+    }
+
+    const combined =
+      settled.stderr === ""
+        ? settled.stdout
+        : settled.stdout === ""
+          ? settled.stderr
+          : `${settled.stdout}${settled.stdout.endsWith("\n") ? "" : "\n"}${settled.stderr}`;
+
+    const exit = settled.exitCode ?? -1;
+
+    const output = clip(combined);
+
+    const flush = await flushVm(vm);
+
+    if (flush.outcome !== "ok") {
+      const tail = output === "" ? "" : `\n${output}`;
+
+      return {
+        ok: false,
+        error: `Command finished (exit ${exit}), but disk save was not confirmed (${flush.detail}); side effects may have occurred and changes may not survive a VM restart. Do not assume rollback.${tail}`,
+        flush,
+        reset: false,
+      } satisfies LinuxExecOutcome;
+    }
+
+    return {
+      ok: true,
+      result: { exit, output } satisfies BoxExecResult,
+      flush,
+    } satisfies LinuxExecOutcome;
+  } catch (error) {
+    if (signal.aborted) {
+      await vm.stop({ code: 124, reason: "exec timed out" }).catch(() => undefined);
+
+      return {
+        ok: false,
+        error: `Command timed out after ${timeoutMs} ms; guest process was killed and Linux VM was reset. Previously saved files survive; unflushed writes from this command may be lost.`,
+        flush: { outcome: "skipped", at: Date.now(), detail: "exec timed out" },
+        reset: true,
+      } satisfies LinuxExecOutcome;
+    }
+
+    const detail = error instanceof Error ? error.message : String(error);
+
+    return {
+      ok: false,
+      error: detail,
+      flush: { outcome: "skipped", at: Date.now(), detail },
+      reset: false,
+    } satisfies LinuxExecOutcome;
+  }
+};
+
 export const bootLinuxVm = async (host: LinuxHost) => {
+  const alpine = await loadAlpine(host.files);
+
   const bundled = bundledBoot(kernelWasm);
 
   if (bundled.datadisk === undefined) {
     throw new Error("unkernel.wasm is missing the unkernel.datadisk section.");
   }
 
-  const alpine = await loadAlpine(host.files);
-
   const distro = await DistroDisk.open(bufferDisk(alpine), { name: "alpine.erofs" });
 
   const dataDisk = await openSqlDataDisk(host.storage, bundled.datadisk);
+
+  const instanceId = crypto.randomUUID();
+
+  const bootedAt = Date.now();
 
   const vm: KernelInstance = await createKernel({
     kernel: kernelWasm,
@@ -381,29 +535,19 @@ export const bootLinuxVm = async (host: LinuxHost) => {
   });
 
   return {
+    instanceId,
+    bootedAt,
     vm,
-    exec: async (command: string, cwd?: string) => {
-      const result = await vm.exec("sh", ["-c", command], cwd !== undefined ? { cwd } : undefined);
-
-      await vm.sync({ timeout: SYNC_TIMEOUT });
-
-      const combined =
-        result.stderr === ""
-          ? result.stdout
-          : result.stdout === ""
-            ? result.stderr
-            : `${result.stdout}${result.stdout.endsWith("\n") ? "" : "\n"}${result.stderr}`;
-
-      return {
-        exit: result.exitCode ?? -1,
-        output: clip(combined),
-      } satisfies BoxExecResult;
-    },
+    exec: async (command: string, cwd?: string, timeoutMs = DEFAULT_EXEC_TIMEOUT) =>
+      runLinuxExec(vm, command, cwd, timeoutMs),
     spawn: () => vm.spawn("/bin/sh", [], { pty: true, cols: 100, rows: 30 }),
-    sync: async () => vm.sync({ timeout: SYNC_TIMEOUT }),
-    stop: async () => {
-      await vm.sync({ timeout: SYNC_TIMEOUT }).catch(() => false);
-      await vm.stop({ code: 0, reason: "box stopped" });
+    sync: async () => flushVm(vm, SYNC_TIMEOUT),
+    stop: async (reason = "box stopped") => {
+      const flush = await flushVm(vm, SYNC_TIMEOUT);
+
+      const exit = await vm.stop({ code: 0, reason });
+
+      return { flush, exit };
     },
   };
 };
