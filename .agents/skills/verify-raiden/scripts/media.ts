@@ -243,6 +243,32 @@ export const mediaSteps = async (media: Media) => {
         },
       };
     });
+    await check("conversation-media-order", async () => {
+      const shot = page.locator(SHOT).last();
+      const pasted = page.locator(PASTED).last();
+      const clip = page.locator(CLIP).last();
+      await pasted.click();
+      const viewer = page.getByRole("dialog", { name: "Media viewer" });
+      await viewer.getByRole("button", { name: "Previous" }).click();
+      const first =
+        (await viewer.locator("img").getAttribute("src")) === (await shot.getAttribute("src"));
+      const atStart = await viewer.getByRole("button", { name: "Previous" }).isDisabled();
+      await page.keyboard.press("ArrowRight");
+      const middle =
+        (await viewer.locator("img").getAttribute("src")) === (await pasted.getAttribute("src"));
+      await viewer.getByRole("button", { name: "Next" }).click();
+      const last =
+        (await viewer.locator("video").getAttribute("src")) === (await clip.getAttribute("src"));
+      const atEnd = await viewer.getByRole("button", { name: "Next" }).isDisabled();
+      await page.keyboard.press("ArrowLeft");
+      await viewer.locator("img").waitFor();
+      await page.keyboard.press("Escape");
+      await viewer.waitFor({ state: "detached" });
+      return {
+        ok: first && middle && last && atStart && atEnd,
+        detail: { first, middle, last, atStart, atEnd },
+      };
+    });
   } finally {
     await browser.close();
   }

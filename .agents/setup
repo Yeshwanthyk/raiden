@@ -2,7 +2,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-node_version="$(tr -d '[:space:]' < .nvmrc)"
+node_version="$(tr -d '[:space:]v' < .nvmrc)"
 if [[ "$(node --version 2> /dev/null || true)" != "v${node_version}" ]]; then
   case "$(uname -m)" in
     x86_64) arch=x64 ;;

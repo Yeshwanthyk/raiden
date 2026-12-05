@@ -89,6 +89,7 @@ const SUITES = new Set([
 
 const { values } = parseArgs({
   options: {
+    help: { type: "boolean", short: "h", default: false },
     stage: { type: "string" },
     only: { type: "string" },
     url: { type: "string" },
@@ -96,6 +97,25 @@ const { values } = parseArgs({
     "no-tail": { type: "boolean", default: false },
   },
 });
+
+if (values.help) {
+  console.log(
+    [
+      "Usage: pnpm verify [options]",
+      "",
+      "Options:",
+      "  --stage <dev>     Verify a deployed stage (refuses prod)",
+      "  --only <suites>   Comma-separated subset of suites",
+      "  --url <origin>    Override target origin",
+      "  --no-redeploy     Skip redeploy step on --stage",
+      "  --no-tail         Skip wrangler tail on --stage",
+      "  -h, --help        Show this help",
+      "",
+      `Suites: ${[...SUITES].join(", ")}`,
+    ].join("\n"),
+  );
+  process.exit(0);
+}
 
 const selected = new Set(
   (values.only ?? "")
@@ -2149,6 +2169,56 @@ const skillSteps = async (
           screenshot: "settings-skills.png",
         },
       };
+    });
+
+    await check("chat-skill-picker", async () => {
+      if (!loaded) return { ok: false, detail: { error: "no synced skill to pick" } };
+
+      const context = await browser.newContext({ extraHTTPHeaders: headers });
+      try {
+        await context.addCookies([...cookies]);
+        const page = await context.newPage();
+        const id = `${session}-picker`;
+        await createSession(
+          origin,
+          { id, repo: fixture, text: "Check the composer" },
+          `verify-${id}`,
+        );
+        await page.goto(`${base}/s/${id}`);
+        const draft = page.getByLabel("Message", { exact: true });
+        const prefix = "Please use ";
+        const suffix = " for this task";
+        const choice = page.getByRole("option", { name: `$${loaded}`, exact: true }).first();
+        await draft.fill(`${prefix}$${loaded}`);
+        await choice.waitFor();
+        await draft.press("Escape");
+        await choice.waitFor({ state: "hidden" });
+        const dismissed = await draft.inputValue();
+        const inserted = [];
+        for (const mode of ["keyboard", "click"]) {
+          await draft.fill(prefix + suffix);
+          await draft.press("Home");
+          for (const _ of prefix) await draft.press("ArrowRight");
+          await draft.pressSequentially(`$${loaded}`);
+          await choice.waitFor();
+          if (mode === "keyboard") {
+            await page.screenshot({ path: join(evidence, "chat-skill-picker.png") });
+            await draft.press("Enter");
+          } else {
+            await choice.click();
+          }
+          await choice.waitFor({ state: "hidden" });
+          inserted.push(await draft.inputValue());
+        }
+        return {
+          ok:
+            dismissed === `${prefix}$${loaded}` &&
+            inserted.every((text) => text === `${prefix}$${loaded}${suffix}`),
+          detail: { dismissed, inserted, screenshot: "chat-skill-picker.png" },
+        };
+      } finally {
+        await context.close();
+      }
     });
 
     if (!containers) {

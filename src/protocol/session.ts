@@ -122,6 +122,25 @@ export const SessionDebug = Schema.Struct({
     Schema.Struct({
       lastExit: Schema.NullOr(Schema.Struct({ exec: Schema.String, at: Schema.Number })),
       lastSave: Schema.NullOr(Schema.Struct({ at: Schema.Number, bundleBytes: Schema.Number })),
+      lastClone: Schema.optionalKey(
+        Schema.NullOr(
+          Schema.Struct({
+            at: Schema.Number,
+            ms: Schema.Number,
+            mode: Schema.Literals(["lazy", "sparse", "full"]),
+            paths: Schema.Number,
+          }),
+        ),
+      ),
+      lastWake: Schema.optionalKey(
+        Schema.NullOr(
+          Schema.Struct({
+            at: Schema.Number,
+            ms: Schema.Number,
+            sparse: Schema.Boolean,
+          }),
+        ),
+      ),
     }),
   ),
 });

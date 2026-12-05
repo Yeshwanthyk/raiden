@@ -1,6 +1,8 @@
 import { Schema } from "effect";
 import { Repo } from "./repo.ts";
 
+export const REPO_SETUP = "repo-setup";
+
 export const INSTRUCTIONS_BYTES = 32 * 1024;
 
 export const DEFAULT_SOURCE = {

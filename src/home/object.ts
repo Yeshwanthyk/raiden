@@ -1026,6 +1026,7 @@ export class Home extends DurableObject<Env> {
     childKind: ChildKind = "subagent",
     model?: ModelChoice,
     brief: { readonly text: string; readonly files: ReadonlyArray<string> } = { text, files: [] },
+    sparse?: ReadonlyArray<string>,
   ) {
     const parent = this.#row(parentId);
 
@@ -1088,6 +1089,7 @@ export class Home extends DurableObject<Env> {
       this.#row(childId)?.runner ?? undefined,
       childKind,
       brief.files,
+      sparse,
     );
 
     return { ok: true, id: childId, accepted: receipt.accepted } as const;

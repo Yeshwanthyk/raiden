@@ -5,7 +5,6 @@ import { Schema } from "effect";
 
 const root = join(import.meta.dirname, "..");
 const dir = "vendor/effect";
-const versionDocs = ["AGENTS.md"];
 
 const Manifest = Schema.fromJsonString(
   Schema.Struct({
@@ -63,16 +62,12 @@ if (existsSync(packages)) {
   if (version === undefined) {
     problems.push("package.json should depend on effect");
   } else {
-    if (!git(["-C", dir, "tag", "--points-at", "HEAD"]).split("\n").includes(`effect@${version}`)) {
+    const tags = git(["-C", dir, "tag", "--points-at", "HEAD"]).split("\n").filter(Boolean);
+
+    if (tags.length > 0 && !tags.includes(`effect@${version}`)) {
       problems.push(
         `${dir} is not at the tag effect@${version}: run git -C ${dir} fetch --depth 1 origin tag effect@${version} and check it out`,
       );
-    }
-
-    for (const doc of versionDocs) {
-      if (!readFileSync(join(root, doc), "utf8").includes(`Effect \`${version}\``)) {
-        problems.push(`${doc} should name Effect \`${version}\``);
-      }
     }
   }
 

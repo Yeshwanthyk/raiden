@@ -1,7 +1,7 @@
 import { persist } from "./checkout.ts";
 import type { Checkout } from "./checkout.ts";
 import { Diff } from "./diff.ts";
-import { GIT_HOST, ROOT } from "./root.ts";
+import { API_HOST, GIT_HOST, ROOT } from "./root.ts";
 import { isScriptFailed, said } from "./sandbox.ts";
 import type { ShipFailure } from "./state.ts";
 import { MAX_UNTRACKED } from "./tree.ts";
@@ -34,12 +34,113 @@ const reasonIn = (text: string) =>
     .filter((line) => line !== "")
     .join("\n");
 
-export const clone = async (checkout: Checkout, repo: string, branch: string) => {
+const HEAD_REF = /^([0-9a-f]{40}|[0-9a-f]{64}) HEAD\0([^\n]*)/u;
+
+const SYMREF = /(?:^| )symref=HEAD:refs\/heads\/(\S+)/u;
+
+const MAX_AGENTS_BYTES = 262_144;
+
+export const parseHead = (body: string) => {
+  let offset = 0;
+
+  while (offset + 4 <= body.length) {
+    const size = body.slice(offset, offset + 4);
+
+    if (!/^[0-9a-f]{4}$/u.test(size)) {
+      return undefined;
+    }
+
+    const length = Number.parseInt(size, 16);
+
+    if (length === 0) {
+      offset += 4;
+      continue;
+    }
+
+    if (length < 4 || offset + length > body.length) {
+      return undefined;
+    }
+
+    const line = body.slice(offset + 4, offset + length);
+
+    offset += length;
+
+    const match = HEAD_REF.exec(line);
+
+    if (match !== null) {
+      const head = match[1];
+
+      const symref = SYMREF.exec(match[2] ?? "");
+
+      const defaultBranch = symref?.[1];
+
+      return head !== undefined && defaultBranch !== undefined
+        ? ({ head, defaultBranch } as const)
+        : undefined;
+    }
+  }
+
+  return undefined;
+};
+
+export const probeHead = async (
+  proxy: { readonly fetch: (request: Request) => Promise<Response> },
+  repo: string,
+) => {
+  try {
+    const refs = await proxy.fetch(
+      new Request(`http://${GIT_HOST}/${repo}.git/info/refs?service=git-upload-pack`),
+    );
+
+    if (!refs.ok) {
+      return undefined;
+    }
+
+    const parsed = parseHead(await refs.text());
+
+    if (parsed === undefined) {
+      return undefined;
+    }
+
+    let agents: string | null = null;
+
+    try {
+      const file = await proxy.fetch(
+        new Request(`https://${API_HOST}/repos/${repo}/contents/AGENTS.md`, {
+          headers: { accept: "application/vnd.github.raw+json" },
+        }),
+      );
+
+      if (file.ok) {
+        const text = await file.text();
+
+        agents = text.length > MAX_AGENTS_BYTES ? text.slice(0, MAX_AGENTS_BYTES) : text;
+      }
+    } catch {
+      agents = null;
+    }
+
+    return { ...parsed, agents } as const;
+  } catch {
+    return undefined;
+  }
+};
+
+export const clone = async (
+  checkout: Checkout,
+  repo: string,
+  branch: string,
+  sparse?: ReadonlyArray<string> | null,
+) => {
+  const started = Date.now();
+
   try {
     await checkout.sandbox.start();
 
+    const paths = sparse ?? [];
+
     const answer = await persist(
-      async () => said(checkout.sandbox, "clone", [ROOT, repo, branch]),
+      async () => said(checkout.sandbox, "clone", [ROOT, repo, branch, ...paths]),
       lasting,
     );
 
@@ -49,7 +150,7 @@ export const clone = async (checkout: Checkout, repo: string, branch: string) =>
       return { ok: false, reason: `The clone of ${repo} said nothing.` } as const;
     }
 
-    checkout.cloned(repo, branch, head, defaultBranch);
+    checkout.cloned(repo, branch, head, defaultBranch, sparse, Date.now() - started);
     checkout.touch();
     await checkout.save().catch(() => undefined);
 

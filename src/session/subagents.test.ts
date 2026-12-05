@@ -79,6 +79,7 @@ const makeHost = (tier: SessionKind = "session", refusing = "", crew?: ReadonlyA
     readonly model: ModelChoice;
     readonly words: number;
     readonly files: ReadonlyArray<string>;
+    readonly sparse?: ReadonlyArray<string> | undefined;
   }> = [];
 
   const sent: Array<
@@ -618,5 +619,32 @@ describe("reading tools", () => {
     expect(missing.isError).toBe(true);
     expect((await runRead(host, { id: "sub_gone" })).isError).toBe(true);
     expect((await runRead(host, { id: "sub_0", before: -1 })).isError).toBe(true);
+  });
+
+  it("forwards normalized sparse paths and rejects parent traversal", async () => {
+    const { host, spawned } = makeHost("captain");
+
+    const ok = await runSpawn(
+      host,
+      {
+        sparse: ["./src/session/", "/workspace/docs"],
+        tasks: [
+          { title: "One", prompt: "Inspect session" },
+          { title: "Two", prompt: "Root only", sparse: ["."] },
+        ],
+      },
+      "call_sparse",
+    );
+
+    expect(ok.isError).toBe(false);
+    expect(spawned.map((item) => item.sparse)).toStrictEqual([["src/session", "docs"], ["."]]);
+
+    const bad = await runSpawn(
+      host,
+      { title: "Escape", prompt: "Nope", sparse: ["../secret"] },
+      "call_bad_sparse",
+    );
+
+    expect(bad.isError).toBe(true);
   });
 });

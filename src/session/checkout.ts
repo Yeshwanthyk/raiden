@@ -4,7 +4,7 @@ import type { Old } from "./legacy.ts";
 import { ROOT } from "./root.ts";
 import { bash, finished, isScriptFailed, node, said } from "./sandbox.ts";
 import type { Sandbox } from "./sandbox.ts";
-import { openSaves } from "./save.ts";
+import { decodeSparse, encodeSparse, openSaves } from "./save.ts";
 import type { Part, Saved, Saves } from "./save.ts";
 import { MAX_UNTRACKED } from "./tree.ts";
 
@@ -193,6 +193,16 @@ export const openCheckout = (host: CheckoutHost) => {
 
   let lastSave: { readonly at: number; readonly bundleBytes: number } | null = null;
 
+  let lastClone: {
+    readonly at: number;
+    readonly ms: number;
+    readonly mode: "lazy" | "sparse" | "full";
+    readonly paths: number;
+  } | null = null;
+
+  let lastWake: { readonly at: number; readonly ms: number; readonly sparse: boolean } | null =
+    null;
+
   const touch = () => {
     writes += 1;
     saves.stale();
@@ -265,15 +275,24 @@ export const openCheckout = (host: CheckoutHost) => {
   };
 
   const restore = async (row: Saved) => {
+    const started = Date.now();
+
+    const sparse = decodeSparse(row.sparse);
+
     await persist(
       async () =>
-        said(sandbox, "wake", [ROOT, row.repo, row.branch, row.origin], {
+        said(sandbox, "wake", [ROOT, row.repo, row.branch, row.origin, ...(sparse ?? [])], {
           stdin: streamOf(saves.parts(row.gen, "bundle")),
         }),
       () => !sandbox.running(),
     );
-    notice = Option.some(row.stale === 1 ? RESTARTED_LATE : RESTARTED);
+
+    if (row.stale === 1 || row.gen > 1) {
+      notice = Option.some(row.stale === 1 ? RESTARTED_LATE : RESTARTED);
+    }
+
     saves.woke();
+    lastWake = { at: Date.now(), ms: Date.now() - started, sparse: sparse !== null };
   };
 
   const upgrade = async (old: Legacy) => {
@@ -296,6 +315,7 @@ export const openCheckout = (host: CheckoutHost) => {
       changes: 0,
       full: 0,
       agents: null,
+      sparse: null,
     });
     touch();
     await save();
@@ -421,7 +441,7 @@ export const openCheckout = (host: CheckoutHost) => {
     commandExited: (exec: string) => {
       lastExit = { exec, at: Date.now() };
     },
-    timings: () => ({ lastExit, lastSave }),
+    timings: () => ({ lastExit, lastSave, lastClone, lastWake }),
     wake,
     touch,
     land,
@@ -463,7 +483,16 @@ export const openCheckout = (host: CheckoutHost) => {
       return said;
     },
     unsaved: () => Option.fromNullishOr(saves.row()?.note),
-    cloned: (repo: string, branch: string, head: string, defaultBranch: string) => {
+    cloned: (
+      repo: string,
+      branch: string,
+      head: string,
+      defaultBranch: string,
+      sparse?: ReadonlyArray<string> | null,
+      ms?: number,
+    ) => {
+      const encoded = encodeSparse(sparse);
+
       saves.put({
         repo,
         branch,
@@ -474,9 +503,39 @@ export const openCheckout = (host: CheckoutHost) => {
         changes: 0,
         full: 0,
         agents: null,
+        sparse: encoded,
       });
       ready = true;
       epoch += 1;
+      lastClone = {
+        at: Date.now(),
+        ms: ms ?? 0,
+        mode: encoded === null ? "full" : "sparse",
+        paths: sparse?.length ?? 0,
+      };
+    },
+    deferred: (
+      repo: string,
+      branch: string,
+      head: string,
+      defaultBranch: string,
+      ms: number,
+      agents: string | null = null,
+      sparse?: ReadonlyArray<string> | null,
+    ) => {
+      saves.put({
+        repo,
+        branch,
+        defaultBranch,
+        head,
+        origin: head,
+        base: head,
+        changes: 0,
+        full: 0,
+        agents,
+        sparse: encodeSparse(sparse),
+      });
+      lastClone = { at: Date.now(), ms, mode: "lazy", paths: sparse?.length ?? 0 };
     },
     slice: (gen: number, kind: Part, from: number) =>
       saves.row()?.gen === gen ? saves.slice(gen, kind, from) : undefined,
