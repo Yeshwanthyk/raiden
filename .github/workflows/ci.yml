@@ -32,6 +32,7 @@ jobs:
       - name: Fetch the recorded Effect release tag
         run: git -C vendor/effect fetch --depth 1 origin "tag" "effect@$(node -p 'require("./package.json").dependencies.effect')"
       - run: pnpm check:static
+      - run: pnpm test:rules
       - if: github.event_name == 'pull_request'
         run: pnpm test:affected HEAD^1
       - if: github.event_name != 'pull_request'
