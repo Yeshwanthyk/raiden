@@ -24,11 +24,12 @@
     "verify:smoke": "pnpm -s verify --only smoke",
     "verify:dev": "pnpm -s verify --stage dev",
     "eval": "node --experimental-strip-types --no-warnings eval/main.ts",
+    "formal": "bash formal/run.sh",
     "test": "vitest run --project unit --project contract",
     "test:rules": "vitest run --project lint-rules",
     "test:affected": "bash scripts/test-affected.sh",
     "check:static": "pnpm -s fmt:check && pnpm -s lint && pnpm -s typecheck:projects",
-    "check": "pnpm -s check:static && pnpm -s test"
+    "check": "pnpm -s check:static && pnpm -s test:rules && pnpm -s test"
   },
   "dependencies": {
     "@cloudflare/computer": "0.11.4",

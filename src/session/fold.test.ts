@@ -1424,3 +1424,20 @@ describe("session spend", () => {
     expect(spendOf({ models: {}, tools: {} })).toBeNull();
   });
 });
+
+describe("answered field preservation", () => {
+  it("clears only asking without whitelisting other State fields", () => {
+    const asked = fold(
+      ready,
+      Event.cases.asked.make({ call: "q-keep", asked: { question: "Ship?" } }),
+    );
+
+    const extra = Object.assign({}, asked, { preserved: "yes" });
+    const cleared = fold(extra, Event.cases.answered.make({ call: "q-keep" }));
+
+    expect(cleared.asking).toBeUndefined();
+    expect(cleared.keys).toEqual(asked.keys);
+    expect(cleared.phase).toEqual(asked.phase);
+    expect(Object.entries(cleared)).toContainEqual(["preserved", "yes"]);
+  });
+});

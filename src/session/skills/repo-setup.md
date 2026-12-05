@@ -16,27 +16,4 @@ raiden runs `.agents/setup` from `/workspace` before the first container or serv
 7. When it fails, read its output, look into it with `setup: "skip"`, fix the cause and run it again. Never loosen a strict install to get past an error.
 8. Report what ran, what you did not prove, and any missing secret. Offer to open a pull request with the files.
 
-The pinned Node from `.nvmrc`, checked against Node's published checksums:
-
-```bash
-node_version="$(tr -d '[:space:]v' < .nvmrc)"
-if [[ "$(node --version 2> /dev/null || true)" != "v${node_version}" ]]; then
-  case "$(uname -m)" in
-    x86_64) arch=x64 ;;
-    aarch64 | arm64) arch=arm64 ;;
-    *) echo "No Node build for $(uname -m)" >&2; exit 1 ;;
-  esac
-  archive="node-v${node_version}-linux-${arch}.tar.gz"
-  dist="https://nodejs.org/dist/v${node_version}"
-  tmp="$(mktemp -d)"
-  trap 'rm -rf "$tmp"' EXIT
-  curl -fsSL "${dist}/${archive}" -o "${tmp}/${archive}"
-  curl -fsSL "${dist}/SHASUMS256.txt" -o "${tmp}/SHASUMS256.txt"
-  (cd "$tmp" && grep "  ${archive}\$" SHASUMS256.txt | sha256sum --check --strict --quiet)
-  mkdir -p "/opt/node-v${node_version}"
-  tar -xzf "${tmp}/${archive}" -C "/opt/node-v${node_version}" --strip-components=1
-  for bin in node npm npx corepack; do
-    ln -sfn "/opt/node-v${node_version}/bin/${bin}" "/usr/local/bin/${bin}"
-  done
-fi
-```
+For a pinned Node version in `.nvmrc`, download the matching Linux tarball, verify it against `SHASUMS256.txt`, unpack under `/opt/node-v<version>`, and symlink `node`, `npm`, `npx`, and `corepack` into `/usr/local/bin`.

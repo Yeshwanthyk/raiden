@@ -1,5 +1,7 @@
+import cloudflare from "@cloudflare/oxlint-config";
 import { RuleTester } from "oxlint/plugins-dev";
-import { describe, it } from "vitest";
+import { describe, expect, it } from "vitest";
+import oxlintConfig from "../../../oxlint.config.ts";
 import plugin from "./index.ts";
 
 RuleTester.describe = describe;
@@ -8,8 +10,14 @@ RuleTester.it = it;
 
 const tester = new RuleTester({ languageOptions: { parserOptions: { lang: "ts" } } });
 const { rules } = plugin;
+const testedRules: Array<string> = [];
 
-tester.run("no-comments", rules["no-comments"], {
+const runRule = (name: keyof typeof rules, cases: Parameters<RuleTester["run"]>[2]) => {
+  testedRules.push(name);
+  tester.run(name, rules[name], cases);
+};
+
+runRule("no-comments", {
   valid: [
     "#!/usr/bin/env node\nexport const x = 1;",
     "// SPDX-License-Identifier: MIT\nexport const x = 1;",
@@ -34,7 +42,7 @@ tester.run("no-comments", rules["no-comments"], {
   ],
 });
 
-tester.run("no-effect-run", rules["no-effect-run"], {
+runRule("no-effect-run", {
   valid: ["export const program = Effect.succeed(1).pipe(Effect.map((n) => n + 1));"],
   invalid: [
     { code: "Effect.runPromise(program);", errors: 1 },
@@ -44,12 +52,12 @@ tester.run("no-effect-run", rules["no-effect-run"], {
   ],
 });
 
-tester.run("no-json-parse", rules["no-json-parse"], {
+runRule("no-json-parse", {
   valid: ["const decode = Schema.decodeUnknownSync(Schema.fromJsonString(Body));"],
   invalid: [{ code: "const body: unknown = JSON.parse(text);", errors: 1 }],
 });
 
-tester.run("no-type-assertion", rules["no-type-assertion"], {
+runRule("no-type-assertion", {
   valid: ["const kinds = ['a', 'b'] as const;", "const n: number = 1;"],
   invalid: [
     { code: "const body = value as Body;", errors: 1 },
@@ -58,7 +66,7 @@ tester.run("no-type-assertion", rules["no-type-assertion"], {
   ],
 });
 
-tester.run("no-throw-in-generator", rules["no-throw-in-generator"], {
+runRule("no-throw-in-generator", {
   valid: [
     "Effect.gen(function* () { return yield* new Missing(); });",
     "function check(ok: boolean) { if (!ok) throw new Error('bad'); }",
@@ -71,7 +79,7 @@ tester.run("no-throw-in-generator", rules["no-throw-in-generator"], {
   ],
 });
 
-tester.run("no-proxy-token", rules["no-proxy-token"], {
+runRule("no-proxy-token", {
   valid: [
     "const login = await home.repo(id);",
     "const { repo } = await home.tokenless(id);",
@@ -89,7 +97,7 @@ tester.run("no-proxy-token", rules["no-proxy-token"], {
   ],
 });
 
-tester.run("pure-fold", rules["pure-fold"], {
+runRule("pure-fold", {
   valid: [
     "const due = event.at + 30_000;",
     "const when = new Date(event.at).toISOString();",
@@ -114,4 +122,20 @@ tester.run("pure-fold", rules["pure-fold"], {
     { code: "globalThis.fetch('https://example.com');", errors: 1 },
     { code: "const now = new globalThis.Date();", errors: 1 },
   ],
+});
+
+describe("raiden lint policy", () => {
+  it("tests every exported raiden rule with failing fixtures", () => {
+    expect([...testedRules].toSorted()).toEqual(Object.keys(rules).toSorted());
+  });
+
+  it("keeps oxlint overrides pinned to the approved list", () => {
+    const custom = (oxlintConfig.overrides ?? []).slice((cloudflare.overrides ?? []).length);
+
+    expect(custom).toEqual([
+      { files: ["scripts/**"], rules: { "no-console": "off" } },
+      { files: ["src/**/fold.ts"], rules: { "raiden/pure-fold": "error" } },
+      { files: ["src/session/**"], rules: { "raiden/no-proxy-token": "error" } },
+    ]);
+  });
 });
