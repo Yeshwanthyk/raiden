@@ -38,7 +38,12 @@ const apply = (appearance: Appearance) => {
     return;
   }
 
-  document.documentElement.dataset.theme = resolve(appearance);
+  const theme = resolve(appearance);
+
+  document.documentElement.dataset.theme = theme;
+  document
+    .querySelector('meta[name="theme-color"]')
+    ?.setAttribute("content", theme === "dark" ? "#161615" : "#fbfbfa");
 };
 
 let current: Appearance = readAppearance();

@@ -1,0 +1,25 @@
+== graph Respond from Desk
+view: states
+tone done: Sent
+tone wait: Waiting
+tone kept: Draft kept
+[*] -> feed
+feed: Desk
+answer: Answer the question {wait}
+reply: Reply to a post {wait}
+sent: Answer sent {done}
+posted: Reply sent {done}
+moved: Question changed {kept}
+blocked: Answer the question first {kept}
+wrong: Message sent to the wrong question
+  fails: OnlyCurrent
+feed -> answer: choose or type
+feed -> reply: reply or pick an action
+answer -> sent: still open
+answer -> moved: answered or replaced
+reply -> posted: no question
+reply -> blocked: question arrives
+choice: feed > answer => sent | Button or text | Only the question you saw gets your answer.
+later: feed > answer => moved | Another tab | Keep the old draft if another tab answered or the question changed.
+message: feed > reply => posted | Reply | Send the message and leave the post on Desk.
+race: feed > reply => blocked | New question | A reply cannot stand in for an answer.

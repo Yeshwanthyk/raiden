@@ -321,6 +321,13 @@ describe("displayName", () => {
 });
 
 describe("avatarOf", () => {
+  it("keeps existing defaults and gives Amber the retired slot", () => {
+    expect(avatarOf("captain-0").portrait).toBe("owl");
+    expect(avatarOf("captain-6").portrait).toBe("amber");
+    expect(avatarOf("captain-7").portrait).toBe("mecha");
+    expect(avatarOf("captain-8").portrait).toBe("panda");
+  });
+
   it("gives one Captain the same avatar every time and tells Captains apart", () => {
     const ids = Array.from({ length: 64 }, (_, index) => `captain-${index}`);
 

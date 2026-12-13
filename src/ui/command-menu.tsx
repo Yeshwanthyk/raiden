@@ -1,7 +1,8 @@
 import { useNavigate } from "@tanstack/react-router";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
-import { blockersOf, needsReview } from "../protocol/desk.ts";
+import type { FeedItem } from "../protocol/desk.ts";
+import { feedOf } from "../protocol/desk.ts";
 import { captainsOf, displayName } from "../protocol/list.ts";
 import { Ui } from "../session/state.ts";
 import { Icon } from "./icon.tsx";
@@ -16,6 +17,22 @@ type Command = {
   readonly section: string;
   readonly run: () => void;
   readonly mark?: ReactNode;
+};
+
+const deskLabel = (item: FeedItem) => {
+  if (item.kind === "ask") {
+    return item.ask.question;
+  }
+
+  if (item.kind === "failure") {
+    return item.detail;
+  }
+
+  if (item.kind === "brief") {
+    return item.brief.title;
+  }
+
+  return item.kind === "track" ? item.track.title : item.row.summary || "Working";
 };
 
 const isWorking = (ui: Ui) =>
@@ -79,7 +96,7 @@ export const CommandMenu = ({
       {
         id: "desk",
         label: "Desk",
-        detail: "Work waiting on you",
+        detail: "Questions, reviews and updates",
         section: "Go to",
         mark: <Icon name="list" size={14} />,
         run: go(() => navigate({ to: "/desk" })),
@@ -89,28 +106,18 @@ export const CommandMenu = ({
     const attention: Array<Command> =
       needle === ""
         ? []
-        : [
-            ...blockersOf(rows).map((item) => ({
-              id: `desk:${item.id}`,
-              label: item.kind === "ask" ? item.ask.question : "Recovery needed",
-              detail: displayName(item.row),
-              section: "Desk items",
-              mark: renderMark(item.row.id),
-              run: go(() => navigate({ to: "/desk", search: { item: item.id } })),
-            })),
-            ...view.briefs.filter(needsReview).map((brief) => {
-              const row = rows.get(brief.session);
+        : feedOf(rows, view).map((item) => {
+            const row = item.kind === "brief" ? rows.get(item.brief.session) : item.row;
 
-              return {
-                id: `desk:${brief.id}`,
-                label: brief.title,
-                detail: row === undefined ? "Brief to review" : displayName(row),
-                section: "Desk items",
-                mark: <Icon name="list" size={14} />,
-                run: go(() => navigate({ to: "/desk", search: { item: brief.id } })),
-              };
-            }),
-          ];
+            return {
+              id: `desk:${item.id}`,
+              label: deskLabel(item),
+              detail: row === undefined ? "Desk" : displayName(row),
+              section: "Desk items",
+              mark: row === undefined ? <Icon name="list" size={14} /> : renderMark(row.id),
+              run: go(() => navigate({ to: "/desk", search: { item: item.id } })),
+            };
+          });
 
     const actions: Array<Command> = [
       {
@@ -245,7 +252,7 @@ export const CommandMenu = ({
     rows,
     boxes,
     projects,
-    view.briefs,
+    view,
     query,
     navigate,
     onClose,

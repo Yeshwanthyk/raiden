@@ -1,3 +1,4 @@
+import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import { Ui } from "../session/state.ts";
 import {
@@ -5,13 +6,14 @@ import {
   asksOf,
   audit,
   blockersOf,
+  feedOf,
   guidanceText,
   progressOf,
   queueOf,
   trackShown,
   workingOf,
 } from "./desk.ts";
-import type { DeskEvent, Track } from "./desk.ts";
+import type { Brief, DeskEvent, Track } from "./desk.ts";
 import type { Row, SessionKind } from "./home.ts";
 import { merge } from "./list.ts";
 
@@ -145,6 +147,150 @@ const track = (session: string, key: string, status: Track["status"], at: number
     at,
     dismissed: false,
   }) satisfies Track;
+
+const brief = (tone: Brief["tone"], at: number) =>
+  ({
+    id: `a:${tone}`,
+    session: "a",
+    title: tone,
+    body: "Details",
+    tone,
+    at,
+    files: [],
+    actions: [],
+    html: null,
+    visual: null,
+    dismissed: false,
+  }) satisfies Brief;
+
+const priority = (post: Brief) =>
+  post.tone === "review" || post.tone === "risk" ? post.at : NOW - post.at;
+
+describe("feedOf", () => {
+  const rows = rowsOf([
+    row("a", "session", null, waiting("Proceed?", "ask"), NOW - 40),
+    row("b", "session", null, failed("clone"), NOW - 30),
+    row("c", "session", null, Ui.cases.running_turn.make({}), NOW - 20),
+    row("d", "session", null, Ui.cases.running_turn.make({}), NOW - 10),
+  ]);
+
+  const view = {
+    events: [],
+    briefs: [
+      brief("risk", NOW - 3),
+      brief("progress", NOW),
+      brief("review", NOW - 50),
+      brief("done", NOW - 16),
+    ],
+    tracks: [track("c", "build", "working", NOW - 6), track("a", "check", "done", NOW - 24)],
+  };
+
+  it("keeps blockers and reviews ahead of one timeline of updates, tracks and untracked work", () => {
+    expect(feedOf(rows, view).map((item) => item.id)).toEqual([
+      "a:ask",
+      "b:failure:1",
+      "a:review",
+      "a:risk",
+      "a:progress",
+      "c/build",
+      "row:d",
+      "a:done",
+      "a/check",
+    ]);
+  });
+
+  it("omits dismissed posts and shows running work again when its track disappears", () => {
+    const hidden = {
+      ...view,
+      briefs: view.briefs.map((post) => ({ ...post, dismissed: true })),
+      tracks: view.tracks.map((post) => ({ ...post, dismissed: true })),
+    };
+
+    expect(feedOf(rows, hidden).map((item) => item.id)).toEqual([
+      "a:ask",
+      "b:failure:1",
+      "row:d",
+      "row:c",
+    ]);
+  });
+
+  it("keeps every visible post exactly once and preserves priority through Later, dismiss and reload", () => {
+    const move = fc.constantFrom("a:ask", "a:review", "a:risk", "reload", "dismiss", "undo");
+
+    fc.assert(
+      fc.property(fc.array(move, { maxLength: 32 }), (steps) => {
+        let pending = ["a:ask", "b:failure:1", "a:review", "a:risk"];
+        let later: Array<string> = [];
+        let hidden = false;
+
+        for (const step of steps) {
+          if (step === "reload") {
+            pending = ["a:ask", "b:failure:1", "a:review", "a:risk"];
+            later = [];
+          } else if (step === "dismiss" || step === "undo") {
+            hidden = step === "dismiss";
+          } else {
+            pending = [...pending.filter((id) => id !== step), step];
+            later = [...later.filter((id) => id !== step), step];
+          }
+
+          const briefs = view.briefs.map((post) => ({
+            ...post,
+            dismissed: hidden && post.tone === "review",
+          }));
+
+          const items = feedOf(rows, { ...view, briefs }, later);
+
+          expect(items.map((item) => item.id)).toEqual([
+            ...pending.filter((id) => !hidden || id !== "a:review"),
+            "a:progress",
+            "c/build",
+            "row:d",
+            "a:done",
+            "a/check",
+          ]);
+        }
+      }),
+      { numRuns: 250 },
+    );
+  });
+
+  it("orders independently arriving posts by time inside their priority, including ties", () => {
+    const entry = fc.record({
+      tone: fc.constantFrom<Brief["tone"]>("review", "progress", "done", "risk"),
+      at: fc.integer({ min: 0, max: 6 }),
+      dismissed: fc.boolean(),
+    });
+
+    fc.assert(
+      fc.property(fc.array(entry, { maxLength: 60 }), (entries) => {
+        const briefs = entries.map(({ tone, at, dismissed }, i) => ({
+          ...brief(tone, at),
+          id: `a:${i}`,
+          dismissed,
+        }));
+
+        const visible = briefs.filter((post) => !post.dismissed);
+
+        expect(
+          feedOf(new Map(), { briefs, tracks: [], events: [] }).map((item) => item.id),
+        ).toEqual(visible.toSorted((a, b) => priority(a) - priority(b)).map((post) => post.id));
+      }),
+      { numRuns: 250 },
+    );
+  });
+
+  it("moves deferred questions and reviews behind other decisions for this visit only", () => {
+    const later = ["a:review", "a:old", "a:ask"];
+
+    expect(
+      feedOf(rows, view, later)
+        .slice(0, 4)
+        .map((item) => item.id),
+    ).toEqual(["b:failure:1", "a:risk", "a:review", "a:ask"]);
+    expect(feedOf(rows, view)[0]?.id).toBe("a:ask");
+  });
+});
 
 describe("trackShown", () => {
   const open = track("s", "build", "working", NOW);

@@ -12,7 +12,7 @@ export const SessionKind = Schema.Literals(["session", "captain", "subagent"]);
 
 export type SessionKind = typeof SessionKind.Type;
 
-export const PORTRAITS = [
+const PORTRAIT_SLOTS = [
   "cyan",
   "amber",
   "emerald",
@@ -25,11 +25,15 @@ export const PORTRAITS = [
   "ronin",
   "tiger",
   "falcon",
-  "capy",
+  null,
   "witch",
   "panda",
   "mecha",
 ] as const;
+
+export const PORTRAITS = PORTRAIT_SLOTS.filter((portrait) => portrait !== null);
+
+export const portraitAt = (hash: number) => PORTRAIT_SLOTS[hash % PORTRAIT_SLOTS.length] ?? "amber";
 
 export const Avatar = Schema.Literals(PORTRAITS);
 

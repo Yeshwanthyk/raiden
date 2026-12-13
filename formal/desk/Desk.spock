@@ -1,0 +1,80 @@
+type Tab;
+const GUARD: Bool;
+type Page = | Feed | Answer | Reply | Sent | Posted | Moved | Blocked
+
+struct State {
+    ui: Map<Tab, Page>,
+    pending: Int,
+    seen: Map<Tab, Int>,
+    replaced: Bool,
+    wrong: Bool,
+}
+
+impl State {
+    action init() -> State {
+        State {
+            ui: { t -> Feed for t: Tab },
+            pending: 1,
+            seen: { t -> 0 for t: Tab },
+            replaced: false,
+            wrong: false,
+        }
+    }
+
+    action read(self, t: Tab) -> State {
+        require self.ui[t] == Feed;
+        Self {
+            ..self,
+            ui: self.ui.update(t, if self.pending == 0 { Reply } else { Answer }),
+            seen: self.seen.update(t, self.pending),
+        }
+    }
+
+    action ask(self) -> State {
+        require !self.replaced;
+        Self { ..self, replaced: true, pending: 2 }
+    }
+
+    action send(self, t: Tab) -> State {
+        require self.ui[t] == Answer || self.ui[t] == Reply;
+        let current = self.seen[t] == self.pending;
+        let post = self.seen[t] == 0;
+        let ok = current || (post && !GUARD);
+        let page = if post {
+            if ok { Posted } else { Blocked }
+        } else {
+            if ok { Sent } else { Moved }
+        };
+        Self {
+            ..self,
+            ui: self.ui.update(t, page),
+            pending: if ok { 0 } else { self.pending },
+            wrong: self.wrong || (ok && !current),
+        }
+    }
+
+    action next(self) -> State {
+        any { self.ask(), any t: Tab { any { self.read(t), self.send(t) } } }
+    }
+
+    fn finished(self) -> Bool {
+        all t: Tab { self.ui[t] == Sent || self.ui[t] == Posted || self.ui[t] == Moved || self.ui[t] == Blocked }
+    }
+
+    fn only_current(self) -> Bool { !self.wrong }
+}
+
+model fixed {
+    type Tab = {t1, t2};
+    const GUARD = true;
+    init = State::init;
+    next = State::next;
+    invariants = [State::only_current];
+    terminal = State::finished;
+}
+
+model before {
+    ..fixed;
+    const GUARD = false;
+    expect = invariant(State::only_current);
+}

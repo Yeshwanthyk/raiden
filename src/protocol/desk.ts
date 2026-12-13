@@ -399,6 +399,36 @@ export const progressOf = (tracks: ReadonlyArray<Track>, rows: Rows) => {
   ] satisfies ReadonlyArray<Progress>;
 };
 
+export const feedOf = (
+  rows: Rows,
+  view: DeskView,
+  later: ReadonlyArray<string> = [],
+  blockers: ReadonlyArray<Blocker> = blockersOf(rows),
+) => {
+  const briefs = view.briefs
+    .filter((brief) => !brief.dismissed)
+    .map((brief) => ({ kind: "brief", id: brief.id, at: brief.at, brief }) as const);
+
+  const reviews = briefs.filter(({ brief }) => needsReview(brief)).toSorted((a, b) => a.at - b.at);
+  const rank = new Map(later.map((id, index) => [id, index + 1]));
+
+  const pending = [...blockers, ...reviews].toSorted(
+    (a, b) => (rank.get(a.id) ?? 0) - (rank.get(b.id) ?? 0),
+  );
+
+  const progress = progressOf(view.tracks, rows).map((entry) =>
+    entry.kind === "track"
+      ? { ...entry, id: entry.track.id, at: entry.track.at }
+      : { ...entry, id: `row:${entry.row.id}`, at: entry.row.updated },
+  );
+
+  const recent = [...briefs.filter(({ brief }) => !needsReview(brief)), ...progress];
+
+  return [...pending, ...recent.toSorted((a, b) => b.at - a.at)];
+};
+
+export type FeedItem = ReturnType<typeof feedOf>[number];
+
 const middle = (values: ReadonlyArray<number>, at: number) => {
   const sorted = values.toSorted((a, b) => a - b);
 

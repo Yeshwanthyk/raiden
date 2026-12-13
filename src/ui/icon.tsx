@@ -96,6 +96,27 @@ export const Icon = ({
   );
 };
 
+const AMBER_CYCLES = {
+  idle: 2200,
+  working: 780,
+  done: 1050,
+  celebrate: 820,
+  sleeping: 2800,
+} as const;
+
+export const Amber = ({ pose }: { pose: keyof typeof AMBER_CYCLES }) => (
+  <span className="amber" data-pose={pose} aria-hidden="true">
+    <img
+      key={pose}
+      src={`/sprites/${pose}.webp`}
+      width={384}
+      height={64}
+      alt=""
+      style={{ animationDuration: `${AMBER_CYCLES[pose]}ms` }}
+    />
+  </span>
+);
+
 const DOTS = [2, 6, 10] as const;
 
 export const DotGrid = ({

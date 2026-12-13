@@ -37,7 +37,7 @@ import { Ui } from "../session/state.ts";
 import { CaptainAvatar, CaptainIdentityMenu, TierBadge } from "./captain.tsx";
 import { CaptainChanges, Changes, useChanges, useCrewChanges } from "./changes.tsx";
 import { BoxEvents, CrewBar, CrewMenu, CrewEvent, childReports, reportOf } from "./crew.tsx";
-import { DotGrid, Icon } from "./icon.tsx";
+import { Amber, DotGrid, Icon } from "./icon.tsx";
 import { HtmlRender } from "./html-render.tsx";
 import { markOf, SidebarButton, StatusMark, useNow } from "./layout.tsx";
 import { useLive } from "./live.ts";
@@ -587,7 +587,7 @@ const Thread = ({
         <div className="turn-activity">
           {showWorking ? (
             <div className="live" role="status">
-              <DotGrid size={13} tone="working" />
+              <Amber pose="working" />
               <span>Working</span>
             </div>
           ) : null}
@@ -648,13 +648,13 @@ const StatusPill = ({ row }: { row: Row }) =>
     ready: () => null,
     running_turn: () => (
       <span className="pill" data-status="working">
-        <DotGrid size={11} tone="working" />
+        <Amber pose="working" />
         <span>Working</span>
       </span>
     ),
     running_command: (running) => (
       <span className="pill" data-status="working" title={running.command}>
-        <DotGrid size={11} tone="working" />
+        <Amber pose="working" />
         <span className="pill-text">Running {briefOf(running.command)}</span>
       </span>
     ),
@@ -687,6 +687,7 @@ const StatusPill = ({ row }: { row: Row }) =>
     ),
     pulled: (pulled) => (
       <span className="pill" data-status="asleep">
+        <Amber pose="sleeping" />
         Pulled · {pulled.machine}
       </span>
     ),
@@ -829,7 +830,7 @@ const State = ({ row, act }: { row: Row; act: Act }) =>
     ),
     pr_open: (open) => (
       <div className="session-state" data-state="pr_open" data-merged={open.merged}>
-        <Icon name={open.merged === true ? "check" : "branch"} size={13} />
+        <Amber pose={open.merged === true ? "celebrate" : "done"} />
         <span>
           <a
             href={`https://github.com/${row.repo}/pull/${open.number}`}
