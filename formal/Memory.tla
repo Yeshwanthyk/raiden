@@ -4,11 +4,11 @@
 \*
 \* `phase` is the chart variable: where the session's memory lifecycle stands.
 \*
-\* Library assumptions (pi-durable 1.6.0, checked by code inspection):
+\* Library assumptions (pi-durable 1.10.0, checked by code inspection):
 \*   A1 pi-durable never deletes committed entries; edits are appended as
 \*      omit/replace records and applied by deriveContext.
 \*   A2 CompactionTask calls beforeCompact in `select`; returning undefined
-\*      falls back to native summarization, while returning { decline: true }
+\*      falls back to native summarization, while returning { kind: "decline" }
 \*      skips compaction.
 \*   A3 Background compaction writes go through admission and can settle stale.
 \*   A4 Session.beginFork imports remapped EntryIds into a fresh DO.

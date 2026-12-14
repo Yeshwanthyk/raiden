@@ -4224,6 +4224,8 @@ button.diff-line:active:not(:disabled) {
   z-index: 20;
   min-width: 18.5rem;
   max-height: 60dvh;
+  height: 60dvh;
+  scroll-padding-block: 44px;
   overflow-y: auto;
   padding: 4px;
   border-radius: var(--radius-lg);
@@ -4236,6 +4238,7 @@ button.diff-line:active:not(:disabled) {
 }
 
 .model-menu[data-below="true"] {
+  height: auto;
   top: calc(100% + 8px);
   bottom: auto;
   max-height: clamp(14rem, 28dvh, 20rem);
@@ -4243,6 +4246,7 @@ button.diff-line:active:not(:disabled) {
 }
 
 .new-session .composer-bar .model-menu {
+  height: auto;
   top: calc(100% + 8px);
   bottom: auto;
   max-height: min(60dvh, 26rem);
@@ -4251,6 +4255,30 @@ button.diff-line:active:not(:disabled) {
 
 :root[data-theme="dark"] .model-menu {
   background: var(--raised);
+}
+
+.model-menu .model-search {
+  position: sticky;
+  top: -4px;
+  z-index: 1;
+  margin: -4px -4px 4px;
+  padding: 0 12px;
+  background: inherit;
+}
+
+.model-menu .model-search input {
+  min-width: 0;
+  height: 40px;
+}
+
+.model-group {
+  background: inherit;
+}
+
+.model-group .model-group-name {
+  position: sticky;
+  top: 37px;
+  background: inherit;
 }
 
 .model-group + .model-group {

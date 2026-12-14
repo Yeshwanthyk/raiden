@@ -122,7 +122,8 @@ describe("session memory extension e2e (DO SQLite + PiHarness)", () => {
 
       const warmResult = runBeforeCompact(store, Number(placed.e4));
 
-      expect(warmResult).toBeDefined();
+      expect(warmResult?.kind).toBe("summary");
+      expect(runBeforeCompact(store, Number(placed.e4))).toEqual(warmResult);
       expect(warmResult?.summary ?? "").toContain(`[#${placed.e1}]`);
       expect(warmResult?.summary ?? "").toContain(`[#${placed.e3}]`);
       expect(warmResult?.summary ?? "").not.toContain(`[#${placed.e4}]`);

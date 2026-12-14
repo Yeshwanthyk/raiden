@@ -137,7 +137,7 @@ export const runBeforeCompact = (
     });
 
     if (checked.ok) {
-      return { summary: cached.body };
+      return { kind: "summary", summary: cached.body } as const;
     }
   }
 
@@ -156,7 +156,7 @@ export const runBeforeCompact = (
 
   store.putCheckpoint(scopeStartId, firstKeptId, built.body, built.tokens, now());
 
-  return { summary: built.body };
+  return { kind: "summary", summary: built.body } as const;
 };
 
 export const createMemoryExtension = (host: MemoryExtensionHost) => {

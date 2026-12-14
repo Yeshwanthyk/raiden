@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { gzipSync } from "node:zlib";
 import { rolldown } from "rolldown";
 import { assemble, BASE, cachedLayer, fetched, layerOf, open, pulled, tar, utf8 } from "../oci.ts";
+import code from "./code.json" with { type: "json" };
 
 const REPOSITORY = "raiden/claude";
 
@@ -11,10 +12,7 @@ const SLIM = {
   manifest: "sha256:9ae0ccefe9959b44ae8325ba2099ec77d670e8edfce3770d364d425fc1df7d87",
 };
 
-const CLAUDE_CODE = {
-  url: "https://registry.npmjs.org/@anthropic-ai/claude-agent-sdk-linux-x64/-/claude-agent-sdk-linux-x64-0.3.332.tgz",
-  digest: "sha256:e56d25934eb652425f593f784b949c9d6ae0817b9b0cb1b495acbfa934fb99ee",
-};
+const CLAUDE_URL = `https://registry.npmjs.org/@anthropic-ai/claude-agent-sdk-linux-x64/-/claude-agent-sdk-linux-x64-${code.version}.tgz`;
 
 const MAX_BINARY_BYTES = 512 * 1024 * 1024;
 
@@ -38,8 +36,8 @@ const bridgeLayer = async () => {
 };
 
 const claudeLayer = async () =>
-  cachedLayer(["claude-layer-v1", CLAUDE_CODE.digest], async () => {
-    const archive = await fetched(CLAUDE_CODE.url, {}, "claude", CLAUDE_CODE.digest);
+  cachedLayer(["claude-layer-v1", code.digest], async () => {
+    const archive = await fetched(CLAUDE_URL, {}, "claude", code.digest);
 
     const binary = new Uint8Array(
       execFileSync("tar", ["-xOzf", "-", "package/claude"], {
