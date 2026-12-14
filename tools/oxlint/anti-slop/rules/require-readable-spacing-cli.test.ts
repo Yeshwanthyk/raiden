@@ -8,9 +8,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
+const oxlint = fileURLToPath(new URL("bin/oxlint", import.meta.resolve("oxlint/package.json")));
 
 function runSpacingLint(config: string, ...args: string[]) {
-  const result = spawnSync("pnpm", ["exec", "oxlint", "--config", config, ...args], {
+  const result = spawnSync(process.execPath, [oxlint, "--config", config, ...args], {
     encoding: "utf8",
   });
   return { status: result.status, output: `${result.stdout ?? ""}\n${result.stderr ?? ""}` };

@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import { describe, expect, it } from "@effect/vitest";
 import { Arbitrary, Schema } from "effect";
 import { decide, fold, invariants, keep, owed, publish, reconcile, spendOf, view } from "./fold.ts";
@@ -1192,78 +1193,77 @@ const asks = (step: Step) =>
 
 const stays = (before: State, step: Step, after: State) => {
   if (before.asking !== undefined && !answers(step, before.asking.call) && !asks(step)) {
-    expect(after.asking).toEqual(before.asking);
+    assert.deepEqual(after.asking, before.asking);
   }
 };
 
 const check = (state: State, observed: Observed) => {
-  expect(invariants(state)).toEqual([]);
-  view(state, observed);
-  expect(owed(state).length === 0).toBe(settled(state));
+  assert.deepEqual(invariants(state), []);
+  const offered = view(state, observed);
+  assert.equal(owed(state).length === 0, settled(state));
+
+  const woken = fold(state, woke(true));
 
   for (const outcome of ["pulled", "lost"] as const) {
-    const woken = fold(state, woke(true));
     const after = reconcile(woken, outcome).reduce(fold, woken);
 
-    expect(invariants(after)).toEqual([]);
+    assert.deepEqual(invariants(after), []);
 
     if (Phase.guards.ready(after.phase)) {
-      expect(after.phase.recovering).toBe(false);
-      expect(after.phase.lock).toEqual(Lock.cases.free.make({}));
+      assert.equal(after.phase.recovering, false);
+      assert.deepEqual(after.phase.lock, Lock.cases.free.make({}));
     }
   }
 
   if (Phase.guards.ready(state.phase) && !Lock.guards.free(state.phase.lock)) {
-    expect(label(decide(state, observed, write))).toBe("wait");
-    expect(label(decide(state, observed, exec("z")))).toBe("wait");
-    expect(label(decide(state, idle, pull("p9")))).toBe(blockedPull(state.phase));
-    expect(label(decide(state, idle, fork("f9")))).toBe(blockedPull(state.phase));
+    assert.equal(label(decide(state, observed, write)), "wait");
+    assert.equal(label(decide(state, observed, exec("z"))), "wait");
+    assert.equal(label(decide(state, idle, pull("p9"))), blockedPull(state.phase));
+    assert.equal(label(decide(state, idle, fork("f9"))), blockedPull(state.phase));
   }
 
   if (Phase.guards.ready(state.phase) && Lock.guards.exec(state.phase.lock)) {
-    expect(label(decide(state, observed, serve))).toBe("wait");
-    expect(label(decide(state, observed, preview))).toBe("wait");
-    expect(label(decide(state, observed, restart))).toBe("refuse:locked");
+    assert.equal(label(decide(state, observed, serve)), "wait");
+    assert.equal(label(decide(state, observed, preview)), "wait");
+    assert.equal(label(decide(state, observed, restart)), "refuse:locked");
   }
 
   if (
     Phase.guards.ready(state.phase) &&
     (Lock.guards.commit(state.phase.lock) || Ship.guards.pushing(state.phase.ship))
   ) {
-    expect(label(decide(state, observed, submit("m9")))).toBe("refuse:locked");
-    expect(label(decide(state, idle, pull("p9")))).toBe(blockedPull(state.phase));
+    assert.equal(label(decide(state, observed, submit("m9"))), "refuse:locked");
+    assert.equal(label(decide(state, idle, pull("p9"))), blockedPull(state.phase));
   }
 
   if (Phase.guards.ready(state.phase) && state.phase.prompt !== undefined) {
-    expect(label(decide(state, idle, pull("p9")))).toBe("refuse:busy");
+    assert.equal(label(decide(state, idle, pull("p9"))), "refuse:busy");
   }
 
   if (Phase.guards.ready(state.phase) && state.phase.turns.length > 0) {
-    expect(label(decide(state, idle, pull("p9")))).toMatch(/^refuse:(busy|locked)$/u);
+    assert.match(label(decide(state, idle, pull("p9"))), /^refuse:(busy|locked)$/u);
   }
 
-  const offered = view(state, observed);
-
   if (state.asking === undefined) {
-    expect(offered._tag).not.toBe("waiting");
+    assert.notEqual(offered._tag, "waiting");
   } else {
-    expect(["ready", "settled", "pr_open"]).not.toContain(offered._tag);
+    assert.ok(!["ready", "settled", "pr_open"].includes(offered._tag));
   }
 
   if (Phase.guards.pulled(state.phase)) {
-    expect(label(decide(state, observed, submit("m9")))).toBe("refuse:pulled");
-    expect(label(decide(state, observed, write))).toBe("refuse:pulled");
-    expect(label(decide(state, observed, fork("f9")))).toBe("refuse:pulled");
-    expect(view(state, observed)._tag).toBe("pulled");
+    assert.equal(label(decide(state, observed, submit("m9"))), "refuse:pulled");
+    assert.equal(label(decide(state, observed, write)), "refuse:pulled");
+    assert.equal(label(decide(state, observed, fork("f9"))), "refuse:pulled");
+    assert.equal(offered._tag, "pulled");
   }
 
   if (Phase.guards.pulled(state.phase) && state.phase.importing !== undefined) {
-    expect(label(decide(state, observed, reclaim("t9")))).toBe("refuse:locked");
+    assert.equal(label(decide(state, observed, reclaim("t9"))), "refuse:locked");
   }
 
   if (Phase.guards.deleted(state.phase)) {
     for (const command of everyCommand) {
-      expect(label(decide(state, observed, command))).toBe("refuse:deleted");
+      assert.equal(label(decide(state, observed, command)), "refuse:deleted");
     }
   }
 };
@@ -1288,15 +1288,15 @@ it.prop(
         stays(before, step, state);
 
         if (result.decision === "append") {
-          expect(state).not.toEqual(before);
+          assert.notDeepEqual(state, before);
         }
 
         if ("command" in step && result.decision === "append") {
-          expect(label(decide(state, step.observed, step.command))).not.toBe("append");
+          assert.notEqual(label(decide(state, step.observed, step.command)), "append");
         }
 
         if (result.decision === "duplicate" || result.decision?.startsWith("refuse") === true) {
-          expect(state).toEqual(before);
+          assert.deepEqual(state, before);
         }
       }
     }
