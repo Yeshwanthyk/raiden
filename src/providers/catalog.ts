@@ -19,7 +19,7 @@ const VENDORS = {
   anthropic: {
     name: "Anthropic",
     credential: "Anthropic API key",
-    provider: anthropicProvider,
+    provider: () => anthropicProvider(),
     test: "claude-haiku-4-5",
     timeoutMs: 20_000,
     mistaken: (key: string) =>

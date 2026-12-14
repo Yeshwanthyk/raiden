@@ -4,7 +4,7 @@ import { DEFAULT_SOURCE, INSTRUCTIONS_BYTES } from "../protocol/skills.ts";
 import type { SkillsStatus } from "../protocol/skills.ts";
 import type { ModelChoice, ModelsStatus } from "../providers/contract.ts";
 import { DEFAULT_MODEL, Login } from "../providers/contract.ts";
-import { roomAbove } from "./model-picker.tsx";
+import { matchingModels, roomAbove } from "./model-picker.tsx";
 import {
   ago,
   defaultDetail,
@@ -119,6 +119,22 @@ describe("default models", () => {
 });
 
 const chip = (top: number) => ({ top, bottom: top + 36 });
+
+describe("model search", () => {
+  it("matches a provider and version together without hiding the other provider's copy", () => {
+    const [astra] = matchingModels(" 6.3 CHATGPT ");
+
+    expect(astra?.models.map(({ id }) => id)).toContain("gpt-6.3-astra");
+    expect(matchingModels("opencode go glm-5.4").map(({ provider }) => provider)).toEqual([
+      "opencode-go",
+    ]);
+    expect(matchingModels("opus-5-5").map(({ provider }) => provider)).toEqual([
+      "anthropic",
+      "claude",
+    ]);
+    expect(matchingModels("unknown-model")).toEqual([]);
+  });
+});
 
 describe("default model menu placement", () => {
   it("opens below while the menu fits there", () => {

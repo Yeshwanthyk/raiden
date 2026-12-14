@@ -13,7 +13,16 @@ import { afterRenew, ChatGptFailed, loginOf, poll, REACH_TIMEOUT_MS, renew } fro
 import type { ChatGptLogin, Fetch } from "./chatgpt.ts";
 import { Egress } from "./egress.ts";
 import { waitForContainer } from "./readiness.ts";
-import { Effort, effortFor, Login, modelNamed, offered, OFFER } from "./contract.ts";
+import {
+  DEFAULT_MODEL,
+  Effort,
+  effortFor,
+  Login,
+  modelNamed,
+  offered,
+  OFFER,
+  Provider,
+} from "./contract.ts";
 import type { ModelChoice, ModelsStatus } from "./contract.ts";
 
 const ORIGIN = "https://raiden.test";
@@ -146,6 +155,28 @@ describe("models", () => {
       ok: false,
       reason: "Unknown model: chatgpt/gpt-1",
     });
+  });
+
+  it("keeps the default available and includes current choices across providers", () => {
+    expect(offered(DEFAULT_MODEL.provider, DEFAULT_MODEL.id)).toBe(true);
+    expect(OFFER.map(({ provider }) => provider).toSorted()).toEqual(Provider.literals.toSorted());
+    expect(modelNamed("gpt-6.3-astra")).toEqual({
+      ok: true,
+      choice: { provider: "chatgpt", model: "gpt-6.3-astra" },
+    });
+    expect(offered("opencode-go", "glm-5.4")).toBe(true);
+    expect(offered("opencode-go", "kimi-k3.1-pro")).toBe(true);
+    expect(offered("cloudflare", "@cf/zai-org/glm-5.3-flash")).toBe(false);
+
+    for (const { models } of OFFER) {
+      expect(models.length).toBeGreaterThan(0);
+      expect(new Set(models.map(({ id }) => id)).size).toBe(models.length);
+
+      for (const { id, efforts } of models) {
+        expect(id).not.toMatch(/-(?:\d{8}|\d{4}-\d{2}-\d{2})$/u);
+        expect(efforts.length).toBeGreaterThan(0);
+      }
+    }
   });
 
   it("offers only models its provider catalogs carry", () => {

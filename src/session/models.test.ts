@@ -25,6 +25,21 @@ describe("the models an agent is told about", () => {
     expect(text).toContain("- cloudflare/@cf/zai-org/glm-5.3: low, high, max");
   });
 
+  it("offers current models to signed-in agents with their supported efforts", () => {
+    const active = modelsText(
+      { provider: "chatgpt", model: "gpt-6.3-astra" },
+      {
+        ...STATUS,
+        chatgpt: Login.cases.active.make({}),
+        "opencode-go": "active",
+      },
+    );
+
+    expect(active).toContain("- chatgpt/gpt-6.3-astra: low, medium, high, xhigh, max");
+    expect(active).toContain("- opencode-go/glm-5.4: low, high, max");
+    expect(active).not.toContain("- anthropic/");
+  });
+
   it("leaves out a provider that isn't signed in, and says so", () => {
     expect(text).not.toContain("- chatgpt/");
     expect(text).not.toContain("- anthropic/");

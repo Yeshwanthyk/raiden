@@ -102,6 +102,20 @@ const Efforts = ({
   );
 };
 
+export const matchingModels = (query: string) => {
+  const terms = query.trim().toLowerCase().split(/\s+/u);
+
+  return OFFER.flatMap(({ provider, name, models }) => {
+    const matches = models.filter(({ id }) => {
+      const text = `${name} ${provider}/${id}`.toLowerCase();
+
+      return terms.every((term) => text.includes(term));
+    });
+
+    return matches.length === 0 ? [] : [{ provider, name, models: matches }];
+  });
+};
+
 export const ModelMenu = ({
   value,
   saving,
@@ -128,6 +142,10 @@ export const ModelMenu = ({
   const menuRef = useRef<HTMLDivElement>(null);
 
   const trigger = useRef<HTMLButtonElement>(null);
+
+  const [query, setQuery] = useState("");
+
+  const groups = matchingModels(query);
 
   const dismiss = () => {
     setOpen(false);
@@ -181,6 +199,7 @@ export const ModelMenu = ({
         onClick={() => {
           if (!open) {
             setRoom(undefined);
+            setQuery("");
           }
 
           setOpen(!open);
@@ -205,8 +224,28 @@ export const ModelMenu = ({
               return;
             }
 
+            if (event.target === event.currentTarget.querySelector("input")) {
+              if (event.key === "Enter") {
+                event.preventDefault();
+
+                if (!event.nativeEvent.isComposing && query.trim() !== "") {
+                  event.currentTarget
+                    .querySelector<HTMLButtonElement>(".model-option[data-model]:enabled")
+                    ?.click();
+                }
+
+                return;
+              }
+
+              if (event.key !== "ArrowDown" && event.key !== "ArrowUp") {
+                return;
+              }
+            }
+
             const items = [
-              ...event.currentTarget.querySelectorAll<HTMLElement>("button:enabled, a[href]"),
+              ...event.currentTarget.querySelectorAll<HTMLElement>(
+                "input, button:enabled, a[href]",
+              ),
             ];
 
             const index = items.findIndex((item) => item.matches(":focus"));
@@ -230,7 +269,28 @@ export const ModelMenu = ({
           style={room === undefined ? undefined : { maxHeight: `min(60dvh, ${room}px)` }}
           {...menu}
         >
-          {inherit === undefined ? null : (
+          <div className="command-input model-search">
+            <Icon name="search" size={14} />
+            <input
+              type="search"
+              aria-label="Search models and providers"
+              placeholder="Search models and providers"
+              value={query}
+              onChange={(event) => {
+                setQuery(event.target.value);
+
+                if (menuRef.current !== null) {
+                  menuRef.current.scrollTop = 0;
+                }
+              }}
+            />
+          </div>
+          {groups.length === 0 ? (
+            <div className="model-group-name" role="status">
+              No matching models
+            </div>
+          ) : null}
+          {inherit === undefined || query !== "" ? null : (
             <button
               type="button"
               role="menuitemradio"
@@ -244,7 +304,7 @@ export const ModelMenu = ({
               <Icon name="check" size={13} className="model-check" /> Inherit from parent
             </button>
           )}
-          {OFFER.map((group) => {
+          {groups.map((group) => {
             const locked = status !== undefined && !unlocked(status, group.provider);
 
             return (
@@ -285,7 +345,7 @@ export const ModelMenu = ({
               </div>
             );
           })}
-          {inherit?.selected ? null : <Efforts value={value} onChoose={onChoose} />}
+          {inherit?.selected || query !== "" ? null : <Efforts value={value} onChoose={onChoose} />}
         </div>
       ) : null}
     </div>

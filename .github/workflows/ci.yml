@@ -29,6 +29,9 @@ jobs:
           node-version-file: .nvmrc
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      - name: Refresh provider releases and model choices
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        run: pnpm providers:refresh
       - name: Fetch the recorded Effect release tag
         run: git -C vendor/effect fetch --depth 1 origin "tag" "effect@$(node -p 'require("./package.json").dependencies.effect')"
       - run: pnpm check:static
@@ -42,6 +45,19 @@ jobs:
       - run: pnpm verify:smoke
         env:
           RAIDEN_OFFLINE: "1"
+
+      - name: Save the tested provider versions
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        uses: actions/upload-artifact@v4
+        with:
+          name: tested-providers
+          overwrite: true
+          if-no-files-found: error
+          path: |
+            package.json
+            pnpm-lock.yaml
+            src/providers/models.ts
+            deploy/claude/code.json
 
   deploy:
     if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
@@ -63,6 +79,10 @@ jobs:
         with:
           node-version-file: .nvmrc
           cache: pnpm
+      - name: Restore the tested provider versions
+        uses: actions/download-artifact@v4
+        with:
+          name: tested-providers
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
         env:
@@ -71,7 +91,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: work/image-cache
-          key: ${{ runner.os }}-images-v1-${{ hashFiles('.nvmrc', 'deploy/oci.ts', 'deploy/image.ts', 'deploy/claude/image.ts') }}
+          key: ${{ runner.os }}-images-v1-${{ hashFiles('.nvmrc', 'deploy/oci.ts', 'deploy/image.ts', 'deploy/claude/image.ts', 'deploy/claude/code.json') }}
           restore-keys: |
             ${{ runner.os }}-images-v1-
       - name: Publish the dev Worker and verify its rollout

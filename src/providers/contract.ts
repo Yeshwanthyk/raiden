@@ -1,4 +1,5 @@
 import { Option, Schema } from "effect";
+import { catalog } from "./models.ts";
 
 export const WORKERS_AI = "cloudflare";
 
@@ -21,58 +22,11 @@ export type Effort = typeof Effort.Type;
 const EVERY = Effort.literals;
 
 export const OFFER = [
-  {
-    provider: WORKERS_AI,
-    name: "Workers AI",
-    models: [
-      { id: "@cf/deepseek-ai/deepseek-v4.1-flash-1017", efforts: ["high", "max"] },
-      { id: "@cf/zai-org/glm-5.3", efforts: ["low", "high", "max"] },
-      { id: "@cf/qwen/qwen3.8-27b", efforts: ["low", "medium", "xhigh"] },
-      { id: "@cf/openai/gpt-oss-120b", efforts: ["low", "medium", "high"] },
-    ],
-  },
-  {
-    provider: "chatgpt",
-    name: "ChatGPT",
-    models: [
-      { id: "gpt-6.2-astra", efforts: EVERY },
-      { id: "gpt-6.2-sol", efforts: EVERY },
-      { id: "gpt-6-astra", efforts: EVERY },
-      { id: "gpt-6.1-sol", efforts: EVERY },
-      { id: "gpt-6-luna", efforts: EVERY },
-    ],
-  },
-  {
-    provider: "opencode-go",
-    name: "OpenCode Go",
-    models: [
-      { id: "deepseek-v4.1-flash", efforts: ["low", "high", "max"] },
-      { id: "kimi-k3", efforts: ["max"] },
-      { id: "glm-5.3", efforts: ["low", "high", "max"] },
-    ],
-  },
-  {
-    provider: "anthropic",
-    name: "Anthropic",
-    models: [
-      { id: "claude-fable-5-2", efforts: EVERY },
-      { id: "claude-opus-5-5", efforts: EVERY },
-      { id: "claude-sonnet-5-5", efforts: EVERY },
-      { id: "claude-haiku-5-5", efforts: EVERY },
-      { id: "claude-haiku-4-5", efforts: ["low", "medium", "high"] },
-    ],
-  },
-  {
-    provider: "claude",
-    name: "Claude",
-    models: [
-      { id: "claude-fable-5-2", efforts: EVERY },
-      { id: "claude-opus-5-5", efforts: EVERY },
-      { id: "claude-sonnet-5-5", efforts: EVERY },
-      { id: "claude-haiku-5-5", efforts: EVERY },
-      { id: "claude-haiku-4-5", efforts: ["low", "medium", "high"] },
-    ],
-  },
+  { provider: WORKERS_AI, name: "Workers AI", models: catalog.cloudflare },
+  { provider: "chatgpt", name: "ChatGPT", models: catalog.chatgpt },
+  { provider: "opencode-go", name: "OpenCode Go", models: catalog.go },
+  { provider: "anthropic", name: "Anthropic", models: catalog.anthropic },
+  { provider: "claude", name: "Claude", models: catalog.anthropic },
 ] as const satisfies ReadonlyArray<{
   provider: Provider;
   name: string;
@@ -85,7 +39,10 @@ export const nameOf = (provider: Provider) =>
 export const lockedOut = (provider: Provider) =>
   `${nameOf(provider)} isn't signed in. Add it in Settings first.`;
 
-export const DEFAULT_MODEL = { provider: WORKERS_AI, id: OFFER[0].models[0].id } as const;
+export const DEFAULT_MODEL = {
+  provider: WORKERS_AI,
+  id: "@cf/deepseek-ai/deepseek-v4.1-flash-1017",
+} as const;
 
 export const DEFAULT_EFFORT = "medium" satisfies Effort;
 
