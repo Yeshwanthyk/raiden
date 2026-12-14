@@ -8809,16 +8809,157 @@ button.diff-line:active:not(:disabled) {
   flex-wrap: wrap;
 }
 
-.desk-crews {
-  margin-top: 12px;
-  font-size: 14px;
+.desk-menu {
+  margin-left: -10px;
 }
 
-.desk-crews summary {
-  color: var(--muted);
-  font-weight: 580;
-  cursor: pointer;
-  padding: 8px 0;
+.desk-panel.visual-viewer {
+  height: fit-content;
+  border-radius: var(--radius-xl);
+  width: min(42rem, calc(100vw - 24px));
+  max-height: min(80dvh, 48rem);
+}
+
+.desk-panel .visual-viewer-body {
+  padding: 18px;
+  container-type: inline-size;
+}
+
+.desk-panel .desk-board {
+  padding: 0;
+}
+
+.desk-panel .desk-list {
+  border: 0;
+  border-radius: 0;
+}
+
+.desk-panel .desk-event {
+  padding-inline: 0;
+}
+
+.desk-panel .desk-crew {
+  gap: 18px;
+}
+
+.desk-panel .desk-idle-list {
+  padding: 0;
+}
+
+.desk-panel .desk-idle-chip {
+  min-height: 36px;
+  align-items: center;
+}
+
+@container (max-width: 440px) {
+  .desk-panel .desk-tiles {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .desk-panel .desk-tile {
+    padding: 9px;
+  }
+
+  .desk-panel .desk-event {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    gap: 4px 8px;
+    padding: 10px 0;
+  }
+
+  .desk-panel .desk-event-kind {
+    width: auto;
+  }
+
+  .desk-panel .desk-event-who {
+    max-width: none;
+  }
+
+  .desk-panel .desk-event-text {
+    grid-column: 1 / -1;
+    grid-row: 2;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  .desk-panel .desk-ago {
+    grid-column: 3;
+    grid-row: 1;
+  }
+}
+
+.desk-track-toggle[aria-expanded="true"] > svg {
+  rotate: 180deg;
+}
+
+.desk-post .desk-option[aria-busy] {
+  position: relative;
+  color: var(--signal);
+  border-color: currentColor;
+}
+
+.desk-post .desk-option[aria-busy] .desk-option-text {
+  opacity: 0;
+}
+
+.desk-post .desk-option[aria-busy] .spinner {
+  position: absolute;
+  inset: 0;
+  margin: auto;
+}
+
+.desk-post .desk-reply textarea:focus {
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--signal) 12%, transparent);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .desk-track-toggle > svg,
+  .post-actions > button,
+  .post-actions > button .icon,
+  .desk-post .desk-option {
+    transition:
+      color var(--fast) var(--ease-out),
+      background-color var(--fast) var(--ease-out),
+      rotate var(--standard) var(--ease-out),
+      scale var(--fast) var(--ease-out);
+  }
+
+  .post-actions > button:enabled:active,
+  .desk-post .desk-option:enabled:active {
+    scale: 0.96;
+  }
+
+  .desk-post .desk-reply {
+    animation: desk-compose 180ms var(--ease-out);
+  }
+
+  .desk-post .desk-reply textarea {
+    transition:
+      box-shadow 180ms var(--ease-out),
+      border-color 180ms var(--ease-out);
+  }
+
+  .post-actions > [data-sent] path {
+    stroke-dasharray: 16;
+    animation: desk-check 270ms var(--ease-out);
+  }
+
+  .desk-caught-up .amber {
+    animation: rise 260ms var(--ease-out);
+  }
+}
+
+@keyframes desk-check {
+  from {
+    stroke-dashoffset: 16;
+  }
+}
+
+@keyframes desk-compose {
+  from {
+    opacity: 0;
+    transform: translateY(-5px);
+  }
 }
 
 .desk-board > .desk-moved {
@@ -9434,7 +9575,7 @@ button.diff-line:active:not(:disabled) {
   height: 2px;
   background: var(--done);
   transform-origin: left center;
-  animation: brief-undo-drain 4500ms linear forwards;
+  animation: brief-undo-drain linear forwards;
 }
 @keyframes brief-undo-drain {
   from {
@@ -9934,7 +10075,7 @@ button.diff-line:active:not(:disabled) {
 
 .desk-tiles {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 8px;
 }
 
