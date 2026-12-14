@@ -9,6 +9,7 @@ import { CLOUDFLARE_WORKERS_AI_MODELS } from "@earendil-works/pi-ai/providers/cl
 import { OPENAI_CODEX_MODELS } from "@earendil-works/pi-ai/providers/openai-codex.models";
 import { OPENCODE_GO_MODELS } from "@earendil-works/pi-ai/providers/opencode-go.models";
 import { Schema } from "effect";
+import { claudeImage } from "./claude/image.ts";
 import { sha } from "./oci.ts";
 import code from "./claude/code.json" with { type: "json" };
 import manifest from "../package.json" with { type: "json" };
@@ -47,7 +48,11 @@ const models = {
 
 const version = manifest.devDependencies["@anthropic-ai/claude-agent-sdk"];
 
-if (version !== code.version) {
+const refreshCode = () => {
+  if (version === code.version) {
+    return code;
+  }
+
   const dir = mkdtempSync(join(tmpdir(), "raiden-claude-"));
 
   try {
@@ -64,11 +69,24 @@ if (version !== code.version) {
       readFileSync(join(dir, `anthropic-ai-claude-agent-sdk-linux-x64-${version}.tgz`)),
     );
 
-    writeFileSync("deploy/claude/code.json", JSON.stringify({ version, digest }, null, 2) + "\n");
+    return { version, digest };
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+};
+
+const next = refreshCode();
+const { reference } = await claudeImage(next);
+const config = readFileSync("wrangler.jsonc", "utf8");
+const pin = /^([ \t]*"image":\s*)"registry\.cloudflare\.com\/raiden\/claude@sha256:[a-f0-9]{64}"/mu;
+
+if (!pin.test(config)) {
+  throw new Error("Missing Claude image pin in wrangler.jsonc");
 }
+
+writeFileSync("wrangler.jsonc", config.replace(pin, `$1"${reference}"`));
+
+writeFileSync("deploy/claude/code.json", JSON.stringify(next, null, 2) + "\n");
 
 const file = "src/providers/models.ts";
 
