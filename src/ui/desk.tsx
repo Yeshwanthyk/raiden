@@ -1,5 +1,5 @@
 import { Link, useNavigate } from "@tanstack/react-router";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type {
   ComponentProps,
   ReactNode,
@@ -44,7 +44,8 @@ import { Amber, Icon, Spinner } from "./icon.tsx";
 import { ago, markOf, SidebarButton, ViewSwitch, useLayout, useNow } from "./layout.tsx";
 import { DeskHtml } from "./html-render.tsx";
 import { Markdown } from "./markdown.tsx";
-import { still } from "./motion.tsx";
+import { GLIDE, Reveal, still } from "./motion.tsx";
+import { usePopover } from "./popover.ts";
 import { PAGE, useDeskView, useSessions } from "./sessions.tsx";
 import { Lightbox } from "./tiles.tsx";
 import { Visual } from "./visual.tsx";
@@ -125,6 +126,7 @@ export const Desk = ({ item }: { item: string | undefined }) => {
         >
           <Icon name="search" size={17} />
         </button>
+        <DeskMenu rows={sessions.rows} events={view.events} now={now} />
       </header>
       <main className="desk" data-scroll>
         {error === undefined ? null : (
@@ -150,6 +152,101 @@ export const Desk = ({ item }: { item: string | undefined }) => {
         <ViewSwitch asking={blockers.length} />
       </footer>
     </div>
+  );
+};
+
+const DeskMenu = ({ rows, events, now }: ComponentProps<typeof AuditBoard>) => {
+  const { open, setOpen, rootRef, mounted, menu } = usePopover();
+  const trigger = useRef<HTMLButtonElement>(null);
+  const dialog = useRef<HTMLDialogElement>(null);
+  const [panel, setPanel] = useState<"Captains" | "History">();
+
+  useLayoutEffect(() => {
+    if (panel) {
+      trigger.current?.focus({ preventScroll: true });
+      dialog.current?.showModal();
+    }
+  }, [panel]);
+
+  const show = (name: NonNullable<typeof panel>) => {
+    setOpen(false);
+    setPanel(name);
+  };
+
+  return (
+    <>
+      <div
+        className="popover desk-menu"
+        ref={rootRef}
+        onKeyDown={(event) => {
+          if (event.key === "Escape" && open) {
+            trigger.current?.focus();
+          }
+        }}
+        onBlur={(event) => {
+          if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) {
+            setOpen(false);
+          }
+        }}
+      >
+        <button
+          type="button"
+          className="icon-button pressable"
+          ref={trigger}
+          aria-label="More Desk options"
+          aria-expanded={open}
+          onClick={() => setOpen(!open)}
+        >
+          <Icon name="more" size={18} />
+        </button>
+        {mounted ? (
+          <div className="popover-menu" data-align="end" {...menu}>
+            {captainsOf(rows).length > 0 ? (
+              <button type="button" className="popover-item" onClick={() => show("Captains")}>
+                <Icon name="people" /> Captains
+              </button>
+            ) : null}
+            <button type="button" className="popover-item" onClick={() => show("History")}>
+              <Icon name="chart" /> History
+            </button>
+          </div>
+        ) : null}
+      </div>
+      {panel ? (
+        <dialog
+          ref={dialog}
+          className="visual-viewer desk-panel"
+          aria-label={panel}
+          onKeyDown={(event) => event.stopPropagation()}
+          onClose={() => setPanel(undefined)}
+          onClick={(event) => {
+            if (event.target === event.currentTarget) {
+              dialog.current?.close();
+            }
+          }}
+        >
+          <div className="visual-viewer-head">
+            <h2>{panel}</h2>
+            <span className="desk-spacer" />
+            <button
+              type="button"
+              className="icon-button pressable"
+              aria-label="Close"
+              onClick={() => dialog.current?.close()}
+            >
+              <Icon name="x" />
+            </button>
+          </div>
+          <div className="visual-viewer-body">
+            {panel === "History" ? (
+              <AuditBoard rows={rows} events={events} now={now} />
+            ) : (
+              <CaptainStrip rows={rows} asks={asksOf(rows)} now={now} />
+            )}
+          </div>
+        </dialog>
+      ) : null}
+    </>
   );
 };
 
@@ -497,7 +594,7 @@ const FailurePost = ({
                 <Icon name={expanded ? "chevronUp" : "chevronDown"} size={13} />
               </button>
             </div>
-            {expanded ? (
+            <Reveal open={expanded}>
               <div className="post-threads">
                 {entries.map(({ id, row }) => (
                   <div key={id} className="post-actions">
@@ -514,7 +611,7 @@ const FailurePost = ({
                   </div>
                 ))}
               </div>
-            ) : null}
+            </Reveal>
           </>
         )}
       </div>
@@ -623,7 +720,6 @@ const DeskBoard = ({
   const [later, setLater] = useState<ReadonlyArray<string>>([]);
   const [sent, setSent] = useState<ReadonlySet<string>>(new Set());
   const [limit, setLimit] = useState(15);
-  const [history, setHistory] = useState(false);
 
   const dismissal = useDismissal(onDismissed);
 
@@ -660,13 +756,35 @@ const DeskBoard = ({
     originRow !== undefined && !Ui.guards.deleted(originRow.ui) ? originRow : undefined;
 
   const focus = useRef<HTMLDivElement>(null);
-  const restore = useRef<number>(undefined);
+  const restore = useRef<{ index: number } | { id: string }>(undefined);
+  const positions = useRef(new Map<HTMLElement, number>());
+
+  const remember = () => {
+    if (still() || !focus.current) {
+      return;
+    }
+
+    for (const post of focus.current.querySelectorAll<HTMLElement>(".desk-post")) {
+      positions.current.set(post, post.offsetTop);
+    }
+  };
+
+  const undo = () => {
+    remember();
+
+    if (dismissal.undo) {
+      restore.current = { id: dismissal.undo.id };
+    }
+
+    dismissal.cancel();
+  };
 
   const advance = (id: string) => {
+    remember();
     const active = focus.current?.querySelector<HTMLElement>("[data-item]:focus-within");
 
     if (active?.dataset.item === id) {
-      restore.current = groups.findIndex(({ first }) => first.id === id);
+      restore.current = { index: groups.findIndex(({ first }) => first.id === id) };
     }
 
     setSelection((current) => (current === id ? undefined : current));
@@ -677,22 +795,60 @@ const DeskBoard = ({
     setLater((ids) => [...ids.filter((each) => each !== id), id]);
   };
 
-  useEffect(() => {
-    if (restore.current === undefined) {
+  useLayoutEffect(() => {
+    const target = restore.current;
+    const before = positions.current;
+
+    if (!focus.current || (target === undefined && before.size === 0)) {
       return;
     }
 
-    const posts = focus.current?.querySelectorAll<HTMLElement>(".desk-post");
-    const post = posts?.[Math.min(restore.current, posts.length - 1)];
-
-    const next = post?.matches(".brief-sheet")
-      ? post
-      : (post?.querySelector<HTMLElement>("button, a") ??
-        focus.current?.querySelector<HTMLElement>(".desk-caught-up"));
-
     restore.current = undefined;
-    next?.focus({ preventScroll: true });
-    next?.scrollIntoView({ block: "nearest" });
+    const posts = [...focus.current.querySelectorAll<HTMLElement>(".desk-post")];
+
+    if (target !== undefined) {
+      const post =
+        "index" in target
+          ? posts[Math.min(target.index, posts.length - 1)]
+          : posts.find((element) => element.dataset.item === target.id);
+
+      if ("id" in target && !still()) {
+        post?.animate(
+          [
+            { opacity: 0, translate: "10px 0" },
+            { opacity: 1, translate: "none" },
+          ],
+          GLIDE,
+        );
+      }
+
+      const next = post?.matches(".brief-sheet")
+        ? post
+        : (post?.querySelector<HTMLElement>("button:enabled, a") ??
+          focus.current.querySelector<HTMLElement>(".desk-caught-up"));
+
+      next?.focus({ preventScroll: true });
+      next?.scrollIntoView({ block: "nearest" });
+    }
+
+    if (before.size > 0 && !still()) {
+      for (const element of posts) {
+        const top = before.get(element);
+
+        if (top === undefined) {
+          continue;
+        }
+
+        const dy = top - element.offsetTop;
+
+        if (dy !== 0) {
+          const distance = Math.sign(dy) * Math.min(Math.abs(dy), 48);
+          element.animate([{ translate: `0 ${distance}px` }, { translate: "none" }], GLIDE);
+        }
+      }
+    }
+
+    before.clear();
   }, [later, sent, view, dismissal.hidden]);
 
   useEffect(() => {
@@ -880,23 +1036,19 @@ const DeskBoard = ({
           More posts
         </button>
       ) : null}
-      {captainsOf(rows).length > 0 ? (
-        <details className="desk-crews">
-          <summary>Captains</summary>
-          <CaptainStrip rows={rows} asks={asksOf(rows)} now={now} />
-        </details>
-      ) : null}
-      <details className="desk-crews" onToggle={(event) => setHistory(event.currentTarget.open)}>
-        <summary>History</summary>
-        {history ? <AuditBoard rows={rows} events={view.events} now={now} /> : null}
-      </details>
       {dismissal.undo ? (
         <div className="brief-undo" role="status" key={dismissal.undo.id}>
-          <span className="brief-undo-text">Dismissed “{dismissal.undo.title}”</span>
-          <button type="button" className="brief-undo-action pressable" onClick={dismissal.cancel}>
+          <span className="brief-undo-text">
+            {needsReview(dismissal.undo) ? "Reviewed" : "Dismissed"} “{dismissal.undo.title}”
+          </span>
+          <button type="button" className="brief-undo-action pressable" onClick={undo}>
             Undo
           </button>
-          <span className="brief-undo-bar" aria-hidden="true" />
+          <span
+            className="brief-undo-bar"
+            aria-hidden="true"
+            style={{ animationDuration: `${UNDO_MS}ms` }}
+          />
         </div>
       ) : null}
     </div>
@@ -996,7 +1148,9 @@ const AskCard = ({
 
   const [text, setText] = useState("");
 
-  const [busy, setBusy] = useState(false);
+  const [sending, setSending] = useState<{ choice: string | undefined }>();
+
+  const busy = sending !== undefined;
 
   const [failed, setFailed] = useState<string>();
 
@@ -1036,7 +1190,7 @@ const AskCard = ({
 
     keys.current.set(said, key);
     locked.current = true;
-    setBusy(true);
+    setSending({ choice: expanded ? undefined : said });
     setFailed(undefined);
 
     try {
@@ -1056,7 +1210,7 @@ const AskCard = ({
       setFailed(String(error));
     } finally {
       locked.current = false;
-      setBusy(false);
+      setSending(undefined);
     }
   };
 
@@ -1102,11 +1256,11 @@ const AskCard = ({
   };
 
   useEffect(() => {
-    if (place === "desk" && expanded) {
+    if (place === "desk" && expanded && sending?.choice === undefined) {
       const target = !closed ? reply.current : card.current;
       target?.focus({ preventScroll: true });
     }
-  }, [place, expanded, closed]);
+  }, [place, expanded, closed, sending?.choice]);
 
   const options = closed
     ? []
@@ -1116,29 +1270,34 @@ const AskCard = ({
           type="button"
           className="desk-option pressable"
           disabled={busy}
+          aria-busy={sending?.choice === option.label || undefined}
           onClick={() => void send(option.label)}
         >
           <span className="desk-option-text">
             <span>{option.label}</span>
             {option.detail === undefined ? null : <small>{option.detail}</small>}
           </span>
-          {place === "desk" && expanded && index < OPTION_KEYS.length ? (
+          {sending?.choice === option.label ? <Spinner /> : null}
+          {place === "desk" &&
+          expanded &&
+          sending?.choice === undefined &&
+          index < OPTION_KEYS.length ? (
             <kbd>{OPTION_KEYS[index]}</kbd>
           ) : null}
         </button>
       ));
 
-  if (!expanded) {
+  if (!expanded || sending?.choice !== undefined) {
     return (
       <>
         {options.length === 0 ? null : <div className="desk-options">{options}</div>}
         <div className="post-actions">
-          <button type="button" onClick={onExpand}>
+          <button type="button" disabled={busy} onClick={onExpand}>
             <Icon name="chat" size={16} />{" "}
             {closed ? "View question" : text ? "Edit draft" : "Reply"}
           </button>
           {canSkip ? (
-            <button type="button" onClick={() => onLater(ask)}>
+            <button type="button" disabled={busy} onClick={() => onLater(ask)}>
               Later
             </button>
           ) : null}
@@ -1545,7 +1704,7 @@ const PostActions = ({
               onReplyChange?.(true);
             }}
           >
-            <Icon name="chat" size={16} />
+            <Icon name={sent && !draft ? "check" : "chat"} size={16} />
             {draft ? "Edit draft" : sent ? <span role="status">Replied</span> : "Reply"}
           </button>
         ) : null}
@@ -1969,13 +2128,13 @@ const TrackCard = ({
                 {done}/{track.steps.length}
               </span>
             )}
-            <Icon name={open ? "chevronUp" : "chevronDown"} size={14} />
+            <Icon name="chevronDown" size={14} />
           </button>
         ) : (
           <h3 className="post-title">{track.title}</h3>
         )}
         {!open && current ? <p className="post-detail">{current}</p> : null}
-        {open ? (
+        <Reveal open={open}>
           <div className="desk-track-body">
             {track.steps.length === 0 ? null : (
               <ol className="desk-steps">
@@ -1997,7 +2156,7 @@ const TrackCard = ({
             {track.note === null ? null : <p className="desk-track-note">{track.note}</p>}
             {track.visual === null ? null : <Visual session={track.session} rev={track.visual} />}
           </div>
-        ) : null}
+        </Reveal>
         <PostActions rows={rows} session={track.session} title={track.title} saving={saving}>
           {track.status === "working" ? null : (
             <>
@@ -2067,61 +2226,9 @@ const AuditBoard = ({
 
   return (
     <div className="desk-board">
-      <p className="desk-away">
-        <span className="desk-away-label">Desk history</span>
-        <span>
-          How the Desk is doing, from its append-only log. Marking something as noise teaches crews
-          in that repo.
-        </span>
-      </p>
-      <div className="desk-tiles">
-        <Tile label="asked" value={report.asked} sub={`${report.open} open`} />
-        <Tile
-          label="answered"
-          value={answered}
-          sub={`desk ${report.answered.desk} · chat ${report.answered.chat} · captain ${report.answered.captain}`}
-        />
-        <Tile
-          label="time to answer"
-          value={seconds(report.p50)}
-          sub={`p90 ${seconds(report.p90)}`}
-        />
-        <Tile label="withdrawn" value={report.withdrawn} sub={`${report.stale} late answers`} />
-        <Tile label="briefs" value={report.briefs} sub={`${report.dismissed} dismissed`} />
-        <Tile
-          label="signal"
-          value={rated === 0 ? "–" : `${Math.round((report.useful / rated) * 100)}%`}
-          sub={`${report.useful} useful · ${report.noise} noise`}
-        />
-      </div>
-      <section className="desk-section" aria-label="Marked as noise">
-        <div className="desk-section-head">
-          <h2>Marked as noise</h2>
-          <span className="desk-hint">crews read the latest of these each turn</span>
-        </div>
-        {report.noisy.length === 0 ? (
-          <p className="desk-empty">Nothing marked yet.</p>
-        ) : (
-          <div className="desk-list">
-            {report.noisy.map((event) => (
-              <div key={event.seq} className="desk-event">
-                <span className="desk-event-who">{nameOf(rows, event.session)}</span>
-                <span className="desk-event-text">
-                  {event.text === null || event.text === "" ? "no note" : event.text}
-                </span>
-                <span className="desk-ago">{ago(event.at, now)}</span>
-              </div>
-            ))}
-          </div>
-        )}
-      </section>
       <section className="desk-section" aria-label="Log">
-        <div className="desk-section-head">
-          <h2>Log</h2>
-          <span className="desk-hint">newest first</span>
-        </div>
         {events.length === 0 ? (
-          <p className="desk-empty">The log is empty.</p>
+          <p className="desk-empty">No activity yet.</p>
         ) : (
           <div className="desk-list desk-log">
             {events.slice(0, 80).map((event) => (
@@ -2152,6 +2259,45 @@ const AuditBoard = ({
           </div>
         )}
       </section>
+      {report.noisy.length === 0 ? null : (
+        <section className="desk-section" aria-label="Marked as noise">
+          <div className="desk-section-head">
+            <h2>Marked as noise</h2>
+            <span className="desk-hint">Crews use recent feedback</span>
+          </div>
+          <div className="desk-list">
+            {report.noisy.map((event) => (
+              <div key={event.seq} className="desk-event">
+                <span className="desk-event-who">{nameOf(rows, event.session)}</span>
+                <span className="desk-event-text">
+                  {event.text === null || event.text === "" ? "no note" : event.text}
+                </span>
+                <span className="desk-ago">{ago(event.at, now)}</span>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
+      <div className="desk-tiles">
+        <Tile label="asked" value={report.asked} sub={`${report.open} open`} />
+        <Tile
+          label="answered"
+          value={answered}
+          sub={`desk ${report.answered.desk} · chat ${report.answered.chat} · captain ${report.answered.captain}`}
+        />
+        <Tile
+          label="time to answer"
+          value={seconds(report.p50)}
+          sub={`p90 ${seconds(report.p90)}`}
+        />
+        <Tile label="withdrawn" value={report.withdrawn} sub={`${report.stale} late answers`} />
+        <Tile label="briefs" value={report.briefs} sub={`${report.dismissed} dismissed`} />
+        <Tile
+          label="signal"
+          value={rated === 0 ? "–" : `${Math.round((report.useful / rated) * 100)}%`}
+          sub={`${report.useful} useful · ${report.noise} noise`}
+        />
+      </div>
     </div>
   );
 };
