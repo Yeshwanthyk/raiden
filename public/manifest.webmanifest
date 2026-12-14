@@ -4,8 +4,8 @@
   "description": "Personal coding agent",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#161412",
-  "theme_color": "#161412",
+  "background_color": "#fbfbfa",
+  "theme_color": "#fbfbfa",
   "icons": [
     {
       "src": "/icon-192.png",

@@ -215,6 +215,8 @@ const TITLE_PROMPT =
 
 const TITLE_CHARS = 60;
 
+const QUESTION_WAITING = "This thread has a question waiting. Answer it before replying.";
+
 const INPUT_CHARS = 6000;
 
 const refusalNamed = Schema.decodeUnknownOption(Refusal);
@@ -2779,7 +2781,7 @@ export class Session extends DurableObject<Env> {
     socket.close(code, reason);
   }
 
-  async #submit(request: Request) {
+  async #submit(request: Request, fromDesk: boolean) {
     const key = keyOf(request.headers.get("Idempotency-Key"));
 
     if (Option.isNone(key)) {
@@ -2789,6 +2791,10 @@ export class Session extends DurableObject<Env> {
     const decision = this.#decide(Command.cases.submit.make({ key: key.value }));
 
     const open = this.#log.state().asking;
+
+    if (fromDesk && open !== undefined) {
+      return refuse(QUESTION_WAITING, 409);
+    }
 
     if (Decision.guards.refuse(decision)) {
       return refuse(decision.reason, 409);
@@ -2822,6 +2828,14 @@ export class Session extends DurableObject<Env> {
 
     await this.#mcp();
     await this.#held();
+
+    if (fromDesk && this.#log.state().asking !== undefined) {
+      if (Decision.guards.append(decision)) {
+        this.#endTurn(key.value);
+      }
+
+      return refuse(QUESTION_WAITING, 409);
+    }
 
     const submitted = await this.#harness
       .session()
@@ -3778,7 +3792,7 @@ export class Session extends DurableObject<Env> {
     }
 
     if (url.pathname.endsWith("/messages") && post) {
-      return this.#submit(request);
+      return this.#submit(request, url.searchParams.get("from") === "desk");
     }
 
     if (url.pathname.endsWith("/retry") && post) {

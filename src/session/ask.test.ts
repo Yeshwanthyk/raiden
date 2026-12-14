@@ -165,8 +165,8 @@ const release = async (id: string) => {
   });
 };
 
-const answer = async (key: string, sent: string, text: string) => {
-  const response = await SELF.fetch(`${ORIGIN}/api/sessions/desk/answer`, {
+const answer = async (key: string, sent: string, text: string, session = "desk") => {
+  const response = await SELF.fetch(`${ORIGIN}/api/sessions/${session}/answer`, {
     method: "POST",
     headers: { "content-type": "application/json", "idempotency-key": key },
     body: JSON.stringify({ call: sent, text }),
@@ -201,6 +201,46 @@ describe("asking the owner", () => {
     await working("asks", 2);
     await release("asks-2");
     await shows("asks", SETTLED, 2);
+  });
+
+  it("replies to a brief once without answering an intervening question", async () => {
+    const session = "brief-reply";
+
+    await seed(session, null);
+
+    const reply = async (key: string) => {
+      const response = await SELF.fetch(`${ORIGIN}/api/sessions/${session}/messages?from=desk`, {
+        method: "POST",
+        headers: { "content-type": "application/json", "idempotency-key": key },
+        body: JSON.stringify({ text: "Please check the phone layout." }),
+      });
+
+      return { status: response.status, body: await response.json() };
+    };
+
+    await say(session, "original", ASK);
+    await shows(session, WAITING, 1);
+
+    const { ui } = await shown(session);
+
+    const call = Ui.guards.waiting(ui) ? (ui.call ?? "") : "";
+
+    expect(await answer("other-tab", call, "Blue", session)).toMatchObject({
+      status: 202,
+      body: { accepted: true },
+    });
+    await shows(session, SETTLED, 2);
+    expect(await reply("first")).toMatchObject({ status: 202, body: { accepted: true } });
+    await shows(session, SETTLED, 3);
+    expect(await reply("first")).toMatchObject({ status: 202, body: { accepted: false } });
+    await say(session, "ask", ASK);
+    await shows(session, WAITING, 4);
+
+    const next = await shown(session);
+
+    expect(await reply("late")).toMatchObject({ status: 409 });
+    await shows(session, WAITING, 4);
+    expect(await shown(session)).toEqual(next);
   });
 
   it("waits through a child's report", async () => {

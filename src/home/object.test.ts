@@ -349,6 +349,18 @@ describe("Home", () => {
     expect(await rowIn("invalid-avatar")).toMatchObject({ avatar: null });
   });
 
+  it("keeps retired Capy sessions visible as Amber and rejects new Capy picks", async () => {
+    await seed("retired-portrait");
+    await runInDurableObject(home(), (_, state) => {
+      state.storage.sql.exec("UPDATE sessions SET avatar = 'capy' WHERE id = 'retired-portrait'");
+    });
+
+    expect(await rowIn("retired-portrait")).toMatchObject({ avatar: "amber" });
+    expect((await patchIdentity("retired-portrait", { avatar: "capy" })).status).toBe(400);
+    expect((await patchIdentity("retired-portrait", { avatar: "mecha" })).status).toBe(200);
+    expect(await rowIn("retired-portrait")).toMatchObject({ avatar: "mecha" });
+  });
+
   it("loads a row from before summary and avatar existed", async () => {
     const stub = env.Home.getByName("identity-legacy");
 

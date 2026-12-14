@@ -1,7 +1,7 @@
 import { useRef, useState } from "react";
 import type { KeyboardEvent } from "react";
 import { patchSessionIdentity } from "../protocol/client.ts";
-import { PORTRAITS } from "../protocol/home.ts";
+import { PORTRAITS, portraitAt } from "../protocol/home.ts";
 import type { Avatar, Row, SessionIdentity } from "../protocol/home.ts";
 import { displayName } from "../protocol/list.ts";
 import { Icon } from "./icon.tsx";
@@ -21,7 +21,7 @@ const hash = (text: string) => {
 };
 
 export const avatarOf = (id: string, avatar?: Portrait | null) => {
-  const portrait = avatar ?? PORTRAITS[hash(id) % PORTRAITS.length] ?? PORTRAITS[0];
+  const portrait = avatar ?? portraitAt(hash(id));
 
   return {
     portrait,
@@ -43,17 +43,14 @@ export const CaptainAvatar = ({
   const { portrait, src } = avatarOf(id, avatar);
 
   return (
-    <img
+    <span
       className="captain-avatar"
       data-portrait={portrait}
-      src={src}
-      width={size}
-      height={size}
-      alt=""
       aria-hidden="true"
-      decoding="async"
       style={travels ? { viewTransitionName: `captain-${id}` } : undefined}
-    />
+    >
+      <img src={src} width={size} height={size} alt="" decoding="async" />
+    </span>
   );
 };
 

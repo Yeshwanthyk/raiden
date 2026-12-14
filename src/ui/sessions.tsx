@@ -1,5 +1,5 @@
 import { Option } from "effect";
-import { createContext, useContext, useEffect, useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useState } from "react";
 import type { ReactNode } from "react";
 import type { Origin } from "../protocol/client.ts";
 import { decodeListFrame, deskView, listSessions, listUrl } from "../protocol/client.ts";
@@ -104,13 +104,14 @@ export const useDeskView = (seq: number) => {
 
   const [revision, setRevision] = useState(0);
 
-  const reviewed = (id: string) => {
+  const dismissed = useCallback((id: string) => {
     setView((current) => ({
       ...current,
       briefs: current.briefs.filter((brief) => brief.id !== id),
+      tracks: current.tracks.filter((track) => track.id !== id),
     }));
     setRevision((value) => value + 1);
-  };
+  }, []);
 
   useEffect(() => {
     let current = true;
@@ -137,7 +138,7 @@ export const useDeskView = (seq: number) => {
     };
   }, [seq, revision]);
 
-  return { view, error, reviewed, loading: view === EMPTY_DESK && error === undefined };
+  return { view, error, dismissed, loading: view === EMPTY_DESK && error === undefined };
 };
 
 const SEEN = "raiden:seen:";

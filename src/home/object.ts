@@ -94,7 +94,7 @@ const dbRowOf = Schema.decodeUnknownOption(
 
 const rowOf = (raw: Readonly<Record<string, SqlStorageValue>>) =>
   Option.map(
-    dbRowOf(raw),
+    dbRowOf(raw.avatar === "capy" ? { ...raw, avatar: "amber" } : raw),
     (row) =>
       ({
         ...row,

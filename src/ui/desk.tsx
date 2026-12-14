@@ -1,23 +1,37 @@
 import { Link, useNavigate } from "@tanstack/react-router";
-import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
-import type { KeyboardEvent as ReactKeyboardEvent, PointerEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type {
+  ComponentProps,
+  ReactNode,
+  KeyboardEvent as ReactKeyboardEvent,
+  PointerEvent,
+} from "react";
 import type { Origin } from "../protocol/client.ts";
 import {
   answerAsk,
-  deskView,
   dismissBrief,
   fileUrl,
+  replyFromDesk,
+  retryClone,
   sendFeedback,
-  submit,
 } from "../protocol/client.ts";
-import { askKey, asksOf, audit, blockersOf, progressOf, queueOf } from "../protocol/desk.ts";
+import {
+  askKey,
+  asksOf,
+  audit,
+  blockersOf,
+  chainOf,
+  needsReview,
+  feedOf,
+  queueOf,
+} from "../protocol/desk.ts";
 import type {
   Ask,
   Blocker,
   Brief,
   DeskEvent,
   DeskView,
-  Progress,
+  FeedItem,
   Shown,
   Track,
   Verdict,
@@ -25,14 +39,14 @@ import type {
 import type { Row } from "../protocol/home.ts";
 import { captainsOf, crewOf, displayName } from "../protocol/list.ts";
 import type { Rows } from "../protocol/list.ts";
+import { CaptainAvatar } from "./captain.tsx";
+import { Amber, Icon, Spinner } from "./icon.tsx";
+import { ago, markOf, SidebarButton, ViewSwitch, useLayout, useNow } from "./layout.tsx";
 import { DeskHtml } from "./html-render.tsx";
-import { Icon, Spinner } from "./icon.tsx";
-import { ago, markOf, SidebarButton, ViewSwitch, StatusMark, useNow } from "./layout.tsx";
 import { Markdown } from "./markdown.tsx";
-import { Reveal, still, Tick } from "./motion.tsx";
-import { PAGE, useSessions } from "./sessions.tsx";
+import { still } from "./motion.tsx";
+import { PAGE, useDeskView, useSessions } from "./sessions.tsx";
 import { Lightbox } from "./tiles.tsx";
-import type { OriginRect } from "./tiles.tsx";
 import { Visual } from "./visual.tsx";
 import { Ui } from "../session/state.ts";
 
@@ -40,13 +54,7 @@ const origin = () => PAGE satisfies Origin;
 
 const LAST_VISIT = "raiden:desk-visit";
 
-const PEEK = 2;
-
-const WAITING_PEEK = 3;
-
 const OPTION_KEYS: ReadonlyArray<string> = ["1", "2", "3", "4"];
-
-const EMPTY_VIEW: DeskView = { briefs: [], tracks: [], events: [] };
 
 const readVisit = () => {
   try {
@@ -68,73 +76,10 @@ const TIER = { captain: "Captain", session: "Thread", subagent: "Subagent" } as 
 
 const tierOf = (row: Row) => TIER[row.kind ?? "session"];
 
-const useDeskView = (seq: number) => {
-  const [view, setView] = useState(EMPTY_VIEW);
-
-  const [loaded, setLoaded] = useState(false);
-
-  const [error, setError] = useState<string>();
-
-  const [revision, setRevision] = useState(0);
-
-  const reviewed = (id: string) => {
-    setView((current) => ({
-      ...current,
-      briefs: current.briefs.filter((brief) => brief.id !== id),
-    }));
-    setRevision((value) => value + 1);
-  };
-
-  useEffect(() => {
-    let current = true;
-
-    const load = async () => {
-      try {
-        const next = await deskView(origin());
-
-        if (current) {
-          setView(next);
-          setLoaded(true);
-          setError(undefined);
-        }
-      } catch (error_) {
-        if (current) {
-          setLoaded(true);
-          setError(String(error_));
-        }
-      }
-    };
-
-    void load();
-
-    return () => {
-      current = false;
-    };
-  }, [seq, revision]);
-
-  return { view, error, loading: !loaded && error === undefined, reviewed };
-};
-
 const nameOf = (rows: Rows, session: string) => {
   const row = rows.get(session);
 
   return row === undefined ? session.slice(0, 8) : displayName(row);
-};
-
-const needsReview = (brief: Brief) => brief.tone === "review" || brief.tone === "risk";
-
-const callOf = (brief: Brief) => brief.id.slice(brief.session.length + 1);
-
-const failureLabel = (cause: Extract<Blocker, { kind: "failure" }>["cause"]) => {
-  const labels = {
-    clone: "Clone failed",
-    sign_in: "Sign-in needed",
-    run: "Run failed",
-    ship: "Hand-off failed",
-    blocked: "Work stopped",
-  };
-
-  return labels[cause];
 };
 
 export const Desk = ({ item }: { item: string | undefined }) => {
@@ -142,11 +87,11 @@ export const Desk = ({ item }: { item: string | undefined }) => {
 
   const now = useNow();
 
-  const { view, error, loading, reviewed } = useDeskView(sessions.desk);
+  const { view, error, loading, dismissed } = useDeskView(sessions.desk);
 
   const blockers = blockersOf(sessions.rows);
 
-  const [history, setHistory] = useState(false);
+  const { search } = useLayout();
 
   const [visit] = useState(readVisit);
 
@@ -173,11 +118,12 @@ export const Desk = ({ item }: { item: string | undefined }) => {
         </div>
         <button
           type="button"
-          className="button pressable desk-history-toggle"
-          aria-pressed={history}
-          onClick={() => setHistory((open) => !open)}
+          className="icon-button pressable"
+          aria-label="Search Desk and sessions"
+          title="Search Desk and sessions (⌘K)"
+          onClick={search}
         >
-          {history ? "Back to Desk" : "History"}
+          <Icon name="search" size={17} />
         </button>
       </header>
       <main className="desk" data-scroll>
@@ -188,12 +134,12 @@ export const Desk = ({ item }: { item: string | undefined }) => {
           </div>
         )}
         <DeskBoard
-          history={history}
           loading={loading}
+          unavailable={error !== undefined}
           rowsLoaded={sessions.loaded}
           item={item}
           blockers={blockers}
-          onReviewed={reviewed}
+          onDismissed={dismissed}
           rows={sessions.rows}
           view={view}
           visit={visit}
@@ -281,14 +227,7 @@ const CaptainStrip = ({
   const shown = all ? active : active.slice(0, CAPTAINS_SHOWN);
 
   return (
-    <section className="desk-section desk-crew" aria-label="Crew">
-      <div className="desk-section-head">
-        <h2>Crew</h2>
-        <span className="desk-hint">
-          {active.length > 0 ? `${active.length} active · ` : ""}
-          {captains.length} {captains.length === 1 ? "captain" : "captains"}
-        </span>
-      </div>
+    <div className="desk-crew">
       {shown.length === 0 ? null : (
         <div className="desk-captains">
           {shown.map((each) => (
@@ -302,8 +241,11 @@ const CaptainStrip = ({
         </button>
       )}
       {idle.length === 0 ? null : (
-        <div className="desk-idle-bar">
-          <span className="desk-idle-label">Idle</span>
+        <section className="desk-section desk-idle">
+          <div className="desk-section-head">
+            <h2>Idle captains</h2>
+            <span className="desk-hint">{idle.length}</span>
+          </div>
           <div className="desk-idle-list">
             {idle.map(({ captain, crew }) => (
               <Link
@@ -317,9 +259,9 @@ const CaptainStrip = ({
               </Link>
             ))}
           </div>
-        </div>
+        </section>
       )}
-    </section>
+    </div>
   );
 };
 
@@ -348,203 +290,342 @@ const useQueue = (rows: Rows) => {
   return { asks, queue, defer, done };
 };
 
-const UNDO_MS = 4500;
+const callOf = (brief: Brief) => brief.id.slice(brief.session.length + 1);
 
-type DeskItem =
-  | { readonly kind: "ask"; readonly id: string; readonly ask: Ask }
-  | { readonly kind: "brief"; readonly id: string; readonly brief: Brief };
+type Failure = Extract<Blocker, { kind: "failure" }>;
 
-const CaughtUp = ({ reserved }: { reserved: boolean }) => (
-  <div className="brief-caught-up" data-reserved={reserved || undefined} role="status">
-    <svg
-      className="brief-caught-mark"
-      viewBox="0 0 36 36"
-      width="36"
-      height="36"
-      aria-hidden="true"
-    >
-      <circle className="brief-caught-ring" cx="18" cy="18" r="15" />
-      <path className="brief-caught-check" d="M11.5 18.5l4.25 4.25L24.5 13.75" />
-    </svg>
-    <p className="brief-caught-title">All caught up</p>
-    <p className="brief-caught-sub">No briefs waiting on you.</p>
-  </div>
-);
+const failureLabel = (cause: Failure["cause"]) => {
+  const labels = {
+    clone: "Clone failed",
+    sign_in: "Sign-in needed",
+    run: "Run failed",
+    ship: "Hand-off failed",
+    blocked: "Work stopped",
+  };
 
-const DeskRow = ({
-  title,
-  subtitle,
-  mark,
+  return labels[cause];
+};
+
+const grouped = (entries: ReadonlyArray<FeedItem>) => {
+  const feed: Array<{ first: FeedItem; others: Array<Failure> }> = [];
+
+  for (const entry of entries) {
+    const last = feed.at(-1);
+
+    if (
+      entry.kind === "failure" &&
+      last?.first.kind === "failure" &&
+      last.first.cause === entry.cause &&
+      last.first.row.repo === entry.row.repo &&
+      last.first.detail === entry.detail
+    ) {
+      last.others.push(entry);
+    } else {
+      feed.push({ first: entry, others: [] });
+    }
+  }
+
+  return feed;
+};
+
+const Face = ({ rows, session }: { rows: Rows; session: string }) => {
+  const row = rows.get(session);
+
+  const owner = row === undefined ? undefined : chainOf(rows, row)[0];
+
+  return <CaptainAvatar id={owner?.id ?? session} avatar={owner?.avatar} size={40} />;
+};
+
+const Byline = ({
+  rows,
+  session,
+  call,
+  label,
   at,
   now,
-  open,
-  onPick,
 }: {
-  title: string;
-  subtitle: string;
-  mark: "waiting" | "failed" | "review" | "risk";
+  rows: Rows;
+  session: string;
+  call?: string | undefined;
+  label: string;
   at: number;
   now: number;
-  open?: boolean;
-  onPick: () => void;
-}) => (
-  <button
-    type="button"
-    className="desk-inbox-row pressable"
-    data-mark={mark}
-    aria-expanded={open}
-    onClick={onPick}
-  >
-    <span className="desk-inbox-copy">
-      <strong>{title}</strong>
-      <small>{subtitle}</small>
-    </span>
-    <span className="desk-ago">{ago(at, now)}</span>
-    <Icon name={open ? "chevronDown" : "chevronRight"} className="desk-inbox-arrow" size={14} />
-  </button>
+}) => {
+  const row = rows.get(session);
+  const name = nameOf(rows, session);
+
+  return (
+    <div className="post-byline">
+      {row === undefined || Ui.guards.deleted(row.ui) ? (
+        <strong>{name}</strong>
+      ) : (
+        <Link
+          className="post-source"
+          to="/s/$sessionId"
+          params={{ sessionId: session }}
+          search={{ call }}
+          title={[row.repo, ...chainOf(rows, row).map(displayName)].join(" / ")}
+        >
+          {name}
+        </Link>
+      )}
+      {row?.repo ? <span className="post-repo">{row.repo.split("/").at(-1)}</span> : null}
+      <span className="post-kind">{label}</span>
+      <time title={new Date(at).toLocaleString()} dateTime={new Date(at).toISOString()}>
+        {ago(at, now)}
+      </time>
+    </div>
+  );
+};
+
+const PostBody = ({
+  children,
+  ...source
+}: ComponentProps<typeof Byline> & { children: ReactNode }) => (
+  <>
+    <div className="post-faces">
+      <Face rows={source.rows} session={source.session} />
+    </div>
+    <div className="post-main">
+      <Byline {...source} />
+      {children}
+    </div>
+  </>
 );
 
+const RetryClone = ({ row }: { row: Row }) => {
+  const [busy, setBusy] = useState(false);
+
+  const [error, setError] = useState<string>();
+
+  const retryKey = useRef<string>(undefined);
+
+  const retry = async () => {
+    retryKey.current ??= crypto.randomUUID();
+    setBusy(true);
+    setError(undefined);
+
+    try {
+      await retryClone({ ...origin(), session: row.id }, retryKey.current);
+    } catch (error_) {
+      setError(String(error_));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <>
+      <button
+        type="button"
+        aria-label={`Retry clone for ${displayName(row)}`}
+        disabled={busy}
+        onClick={() => void retry()}
+      >
+        {busy ? <Spinner /> : <Icon name="refresh" size={15} />} Retry
+      </button>
+      {error === undefined ? null : (
+        <p className="desk-rate-error" role="alert">
+          {error}
+        </p>
+      )}
+    </>
+  );
+};
+
+const FailurePost = ({
+  first,
+  others,
+  rows,
+  now,
+  selected,
+}: {
+  first: Failure;
+  others: ReadonlyArray<Failure>;
+  rows: Rows;
+  now: number;
+  selected: string | undefined;
+}) => {
+  const entries = [first, ...others];
+
+  const [expanded, setExpanded] = useState(selected !== undefined);
+
+  return (
+    <article
+      className="desk-post"
+      data-tone="failure"
+      data-item={first.id}
+      data-desk-focus={selected !== undefined || undefined}
+    >
+      <div className="post-faces">
+        {entries.slice(0, 2).map(({ row }) => (
+          <Face key={row.id} rows={rows} session={row.id} />
+        ))}
+      </div>
+      <div className="post-main">
+        {others.length > 0 ? (
+          <div className="post-byline">
+            <strong>{first.row.repo.split("/").at(-1)}</strong>
+            <span className="post-kind">{failureLabel(first.cause)}</span>
+            <time title={new Date(first.row.updated).toLocaleString()}>
+              {ago(first.row.updated, now)}
+            </time>
+          </div>
+        ) : (
+          <Byline
+            rows={rows}
+            session={first.row.id}
+            label={failureLabel(first.cause)}
+            at={first.row.updated}
+            now={now}
+          />
+        )}
+        <p className="post-detail">{first.detail}</p>
+        {others.length === 0 ? (
+          <div className="post-actions">
+            {first.cause === "clone" ? <RetryClone row={first.row} /> : null}
+            <Link to="/s/$sessionId" params={{ sessionId: first.row.id }}>
+              Open thread <Icon name="arrowRight" size={14} />
+            </Link>
+          </div>
+        ) : (
+          <>
+            <div className="post-actions">
+              <button type="button" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
+                <Icon name="people" size={16} />
+                {entries.length} threads
+                <Icon name={expanded ? "chevronUp" : "chevronDown"} size={13} />
+              </button>
+            </div>
+            {expanded ? (
+              <div className="post-threads">
+                {entries.map(({ id, row }) => (
+                  <div key={id} className="post-actions">
+                    <Link
+                      to="/s/$sessionId"
+                      params={{ sessionId: row.id }}
+                      data-selected={selected === id || undefined}
+                    >
+                      <CaptainAvatar id={row.id} avatar={row.avatar} size={24} />
+                      <span>{displayName(row)}</span>
+                      <Icon name="arrowRight" size={14} />
+                    </Link>
+                    {first.cause === "clone" ? <RetryClone row={row} /> : null}
+                  </div>
+                ))}
+              </div>
+            ) : null}
+          </>
+        )}
+      </div>
+    </article>
+  );
+};
+
+const UNDO_MS = 4500;
+
+const useDismissal = (onDismissed: (id: string) => void) => {
+  const pending = useRef<{ brief: Brief; timer: ReturnType<typeof setTimeout> }>(undefined);
+  const [undo, setUndo] = useState<Brief>();
+  const [hidden, setHidden] = useState<ReadonlySet<string>>(new Set());
+  const [error, setError] = useState<string>();
+
+  const restore = useCallback((id: string) => {
+    setHidden((current) => {
+      const next = new Set(current);
+      next.delete(id);
+
+      return next;
+    });
+  }, []);
+
+  const flush = useCallback(() => {
+    const entry = pending.current;
+
+    if (entry === undefined) {
+      return;
+    }
+
+    pending.current = undefined;
+    clearTimeout(entry.timer);
+    setUndo(undefined);
+
+    const { id, title } = entry.brief;
+
+    void dismissBrief(origin(), id).then(
+      () => {
+        onDismissed(id);
+        restore(id);
+      },
+      () => {
+        restore(id);
+        setError(`Couldn’t dismiss “${title}”. Try again.`);
+      },
+    );
+  }, [onDismissed, restore]);
+
+  useEffect(() => {
+    window.addEventListener("pagehide", flush);
+
+    return () => {
+      window.removeEventListener("pagehide", flush);
+      flush();
+    };
+  }, [flush]);
+
+  const queue = (brief: Brief) => {
+    flush();
+    setError(undefined);
+    setHidden((current) => new Set(current).add(brief.id));
+    setUndo(brief);
+    pending.current = { brief, timer: setTimeout(flush, UNDO_MS) };
+  };
+
+  const cancel = () => {
+    const entry = pending.current;
+
+    if (entry !== undefined) {
+      clearTimeout(entry.timer);
+      pending.current = undefined;
+      restore(entry.brief.id);
+      setUndo(undefined);
+    }
+  };
+
+  return { queue, undo, cancel, hidden, error };
+};
+
 const DeskBoard = ({
-  history,
   loading,
+  unavailable,
   rowsLoaded,
   item,
   blockers,
-  onReviewed,
+  onDismissed,
   rows,
   view,
   visit,
   now,
 }: {
-  history: boolean;
   loading: boolean;
+  unavailable: boolean;
   rowsLoaded: boolean;
   item: string | undefined;
   blockers: ReadonlyArray<Blocker>;
-  onReviewed: (id: string) => void;
+  onDismissed: (id: string) => void;
   rows: Rows;
   view: DeskView;
   visit: number;
   now: number;
 }) => {
-  const { asks, done } = useQueue(rows);
-
   const [selection, setSelection] = useState(item);
-
   const [heldAsk, setHeldAsk] = useState<Extract<Blocker, { kind: "ask" }>>();
-
-  const [more, setMore] = useState(false);
-
   const [later, setLater] = useState<ReadonlyArray<string>>([]);
-
   const [sent, setSent] = useState<ReadonlySet<string>>(new Set());
+  const [limit, setLimit] = useState(15);
+  const [history, setHistory] = useState(false);
 
-  const [reviewedCount, setReviewedCount] = useState(0);
-
-  const [laterBriefs, setLaterBriefs] = useState<ReadonlyArray<string>>([]);
-
-  const [pendingDismiss, setPendingDismiss] = useState<Brief>();
-
-  const [returnedId, setReturnedId] = useState<string>();
-
-  const [dismissError, setDismissError] = useState<string>();
-
-  const focus = useRef<HTMLDivElement>(null);
-
-  const restoreBriefFocus = useRef(false);
-
-  const restoreWaitingFocus = useRef(false);
-
-  const pendingRef = useRef<{
-    readonly brief: Brief;
-    readonly timer: ReturnType<typeof setTimeout>;
-  }>(undefined);
-
-  const commitDismiss = useCallback(
-    (brief: Brief) => {
-      void dismissBrief(origin(), brief.id).then(
-        () => {
-          onReviewed(brief.id);
-        },
-        () => {
-          setDismissError("Couldn’t dismiss brief. Try again.");
-          setPendingDismiss((current) => (current?.id === brief.id ? undefined : current));
-        },
-      );
-    },
-    [onReviewed],
-  );
-
-  const flushPending = useCallback(() => {
-    const active = pendingRef.current;
-
-    if (active === undefined) {
-      return;
-    }
-
-    clearTimeout(active.timer);
-    pendingRef.current = undefined;
-    setPendingDismiss(undefined);
-    commitDismiss(active.brief);
-  }, [commitDismiss]);
-
-  useEffect(() => {
-    window.addEventListener("pagehide", flushPending);
-
-    return () => {
-      window.removeEventListener("pagehide", flushPending);
-      flushPending();
-    };
-  }, [flushPending]);
-
-  const rememberWaitingFocus = (id: string) => {
-    const active = focus.current?.querySelector(".desk-waiting .desk-card:focus-within");
-
-    restoreWaitingFocus.current =
-      active?.closest<HTMLElement>(".desk-inbox-item")?.dataset.item === id;
-  };
-
-  const rememberBriefFocus = () => {
-    restoreBriefFocus.current = Boolean(focus.current?.querySelector(".brief-stack:focus-within"));
-  };
-
-  const queueDismiss = useCallback(
-    (brief: Brief) => {
-      rememberBriefFocus();
-      flushPending();
-      setReviewedCount((count) => count + 1);
-      setDismissError(undefined);
-      setReturnedId(undefined);
-      setSelection((current) => (current === brief.id ? undefined : current));
-      setLaterBriefs((ids) => ids.filter((each) => each !== brief.id));
-      setPendingDismiss(brief);
-
-      const timer = setTimeout(() => {
-        if (pendingRef.current?.brief.id === brief.id) {
-          pendingRef.current = undefined;
-          setPendingDismiss(undefined);
-          commitDismiss(brief);
-        }
-      }, UNDO_MS);
-
-      pendingRef.current = { brief, timer };
-    },
-    [commitDismiss, flushPending],
-  );
-
-  const undoDismiss = useCallback(() => {
-    const active = pendingRef.current;
-
-    if (active === undefined) {
-      return;
-    }
-
-    clearTimeout(active.timer);
-    pendingRef.current = undefined;
-    setPendingDismiss(undefined);
-    setReviewedCount((count) => Math.max(0, count - 1));
-    setReturnedId(active.brief.id);
-  }, []);
+  const dismissal = useDismissal(onDismissed);
 
   const selected = blockers.find((entry) => entry.id === selection);
 
@@ -553,117 +634,90 @@ const DeskBoard = ({
   }
 
   const stale = selected === undefined && heldAsk?.id === selection ? heldAsk : undefined;
+  const waiting = blockers.filter(({ id }) => !sent.has(id));
 
-  const opened = selected ?? stale;
+  const feed = feedOf(
+    rows,
+    view,
+    later,
+    stale === undefined ? waiting : [stale, ...waiting],
+  ).filter(({ id }) => !dismissal.hidden.has(id));
 
-  const waiting = blockers
-    .filter(({ id }) => !sent.has(id) && !later.includes(id))
-    .concat(later.flatMap((id) => blockers.filter((entry) => entry.id === id && !sent.has(id))));
+  const groups = grouped(feed);
+  const missing = selection !== undefined && !feed.some(({ id }) => id === selection);
 
-  const listed = stale === undefined ? waiting : [stale, ...waiting];
-
-  const shown = more
-    ? listed
-    : listed.filter((entry, index) => index < WAITING_PEEK || entry.id === selection);
-
-  const canToggle = more ? listed.length > WAITING_PEEK : listed.length > shown.length;
-
-  const pending = view.briefs.filter(
-    (brief) => needsReview(brief) && brief.id !== pendingDismiss?.id,
+  const lastPending = feed.findLast(
+    (entry) =>
+      entry.kind === "ask" ||
+      entry.kind === "failure" ||
+      (entry.kind === "brief" && needsReview(entry.brief)),
   );
 
-  const deferredBriefs = [
-    ...pending.filter(({ id }) => id !== selection && !laterBriefs.includes(id)),
-    ...laterBriefs.flatMap((id) => pending.filter((brief) => brief.id === id && id !== selection)),
-  ];
-
-  const selectedBrief = pending.find((brief) => brief.id === selection);
-
-  const ordered = selectedBrief === undefined ? deferredBriefs : [selectedBrief, ...deferredBriefs];
-
-  const [brief, ...otherBriefs] = ordered;
-
-  const reviewItems: ReadonlyArray<DeskItem> = ordered.map(
-    (entry) => ({ kind: "brief", id: entry.id, brief: entry }) satisfies DeskItem,
-  );
-
-  const missing = selection !== undefined && opened === undefined && selectedBrief === undefined;
-
-  const originId = selection?.split(":", 1)[0];
-
+  const originId = selection?.replace(/^row:/u, "").split(/[:/]/u, 1)[0];
   const originRow = originId === undefined ? undefined : rows.get(originId);
 
   const retained =
     originRow !== undefined && !Ui.guards.deleted(originRow.ui) ? originRow : undefined;
 
-  const deferItem = useCallback((id: string) => {
-    rememberBriefFocus();
-    setReturnedId(undefined);
-    setLaterBriefs((ids) => [...ids.filter((each) => each !== id), id]);
-    setSelection(undefined);
-  }, []);
+  const focus = useRef<HTMLDivElement>(null);
+  const restore = useRef<number>(undefined);
 
-  const finishAsk = useCallback(
-    (ask: Ask) => {
-      const id = askKey(ask);
+  const advance = (id: string) => {
+    const active = focus.current?.querySelector<HTMLElement>("[data-item]:focus-within");
 
-      if (selection === id) {
-        rememberWaitingFocus(id);
-      }
+    if (active?.dataset.item === id) {
+      restore.current = groups.findIndex(({ first }) => first.id === id);
+    }
 
-      setSent((ids) => new Set(ids).add(id));
-      setSelection((current) => (current === id ? undefined : current));
-      done(ask);
-    },
-    [done, selection],
-  );
+    setSelection((current) => (current === id ? undefined : current));
+  };
+
+  const defer = (id: string) => {
+    advance(id);
+    setLater((ids) => [...ids.filter((each) => each !== id), id]);
+  };
 
   useEffect(() => {
-    if (restoreBriefFocus.current) {
-      restoreBriefFocus.current = false;
-
-      const next =
-        focus.current?.querySelector<HTMLElement>(".brief-stack") ??
-        focus.current?.querySelector<HTMLElement>(".desk-review-head h2");
-
-      next?.focus({ preventScroll: true });
+    if (restore.current === undefined) {
+      return;
     }
-  }, [brief?.id]);
+
+    const posts = focus.current?.querySelectorAll<HTMLElement>(".desk-post");
+    const post = posts?.[Math.min(restore.current, posts.length - 1)];
+
+    const next = post?.matches(".brief-sheet")
+      ? post
+      : (post?.querySelector<HTMLElement>("button, a") ??
+        focus.current?.querySelector<HTMLElement>(".desk-caught-up"));
+
+    restore.current = undefined;
+    next?.focus({ preventScroll: true });
+    next?.scrollIntoView({ block: "nearest" });
+  }, [later, sent, view, dismissal.hidden]);
 
   useEffect(() => {
-    if (restoreWaitingFocus.current && selection === undefined) {
-      restoreWaitingFocus.current = false;
-
-      const next =
-        focus.current?.querySelector<HTMLElement>(".desk-waiting .desk-inbox-row") ??
-        focus.current?.querySelector<HTMLElement>(".desk-waiting-head h2");
-
-      next?.focus({ preventScroll: true });
-      next?.scrollIntoView({ block: "nearest" });
+    if (selection !== undefined && !missing) {
+      focus.current
+        ?.querySelector<HTMLElement>("[data-desk-focus]")
+        ?.scrollIntoView({ block: "nearest" });
     }
+  }, [missing, selection]);
 
-    if (!history && item !== undefined && selection === item && !missing) {
-      focus.current?.querySelector("[data-desk-focus]")?.scrollIntoView({ block: "nearest" });
-    }
-  }, [history, item, selection, missing]);
+  const dismiss = (id: string) => {
+    advance(id);
+    onDismissed(id);
+  };
 
-  const deckTotal = reviewedCount + reviewItems.length;
-
-  const deckStep = Math.min(deckTotal, reviewedCount + 1);
-
-  const progress = progressOf(view.tracks, rows);
-
-  const updates = view.briefs.filter((entry) => !needsReview(entry));
-
-  const hasActivity = progress.length > 0 || captainsOf(rows).length > 0 || updates.length > 0;
-
-  if (history) {
-    return <AuditBoard rows={rows} events={view.events} now={now} />;
-  }
+  const empty = feed.length === 0;
 
   return (
-    <div className="desk-board" ref={focus}>
-      {missing && rowsLoaded && !loading ? (
+    <div className="desk-board desk-feed" ref={focus}>
+      {dismissal.error ? (
+        <div className="notice" data-tone="error" role="alert">
+          {dismissal.error}
+        </div>
+      ) : null}
+      {missing && !unavailable && rowsLoaded && !loading ? (
         <div className="notice desk-moved">
           <span role="status">This Desk item is no longer in the queue.</span>
           {retained === undefined ? (
@@ -679,250 +733,170 @@ const DeskBoard = ({
           )}
         </div>
       ) : null}
-      <section className="desk-section desk-waiting" aria-label="Waiting on you">
-        <div className="desk-section-head desk-waiting-head">
-          <h2 tabIndex={-1}>Waiting on you</h2>
-          {blockers.length === 0 ? null : <span className="desk-count">{blockers.length}</span>}
-        </div>
-        {shown.length === 0 ? (
-          <p className="desk-empty">
-            {rowsLoaded ? "Nothing is waiting on you." : "Loading sessions…"}
-          </p>
-        ) : (
-          <div className="desk-list desk-inbox">
-            {shown.map((entry) => {
-              const open = entry.id === selection;
-
-              return (
-                <div
-                  key={entry.id}
-                  className="desk-inbox-item"
-                  data-item={entry.id}
-                  data-desk-focus={open || undefined}
-                >
-                  <DeskRow
-                    title={entry.kind === "ask" ? entry.ask.question : failureLabel(entry.cause)}
-                    subtitle={
-                      entry.kind === "ask"
-                        ? entry.ask.chain.map(displayName).join(" / ")
-                        : displayName(entry.row)
-                    }
-                    mark={entry.kind === "ask" ? "waiting" : "failed"}
-                    at={entry.row.updated}
-                    now={now}
-                    open={open}
-                    onPick={() => setSelection(open ? undefined : entry.id)}
-                  />
-                  {!open ? null : entry.kind === "ask" ? (
-                    <AskCard
-                      ask={entry.ask}
-                      rows={rows}
-                      now={now}
-                      place="desk"
-                      stale={entry.id === stale?.id}
-                      replacement={
-                        blockers.find(
-                          (next) =>
-                            next.kind === "ask" &&
-                            next.row.id === entry.row.id &&
-                            next.id !== entry.id,
-                        )?.id
-                      }
-                      onReplacement={setSelection}
-                      onLater={(ask) => {
-                        const id = askKey(ask);
-
-                        rememberWaitingFocus(id);
-                        setLater((ids) => [...ids.filter((each) => each !== id), id]);
-                        setSelection(undefined);
-                      }}
-                      onDone={finishAsk}
-                    />
-                  ) : (
-                    <div className="desk-card">
-                      <p className="desk-why">{entry.detail}</p>
-                      <div>
-                        <Link
-                          to="/s/$sessionId"
-                          params={{ sessionId: entry.row.id }}
-                          className="button pressable"
-                        >
-                          Open thread
-                        </Link>
-                      </div>
-                    </div>
-                  )}
-                </div>
-              );
-            })}
-          </div>
-        )}
-        {!canToggle ? null : (
-          <button
-            type="button"
-            className="show-more"
-            aria-expanded={more}
-            onClick={() => setMore(!more)}
-          >
-            {more ? "Show fewer" : `Show ${listed.length - shown.length} more waiting`}
-          </button>
-        )}
-      </section>
-      <section
-        className="desk-section brief-review"
-        aria-label="Briefs to review"
-        data-desk-focus={selectedBrief !== undefined || undefined}
-      >
-        <div className="desk-section-head desk-review-head">
-          <h2 tabIndex={-1}>Briefs to review</h2>
-          {brief !== undefined && opened === undefined ? (
-            <span className="desk-keys desktop-only">
-              {brief.actions.length > 0 ? (
-                <>
-                  <kbd>1</kbd>–<kbd>{brief.actions.length}</kbd> pick ·{" "}
-                </>
-              ) : null}
-              <kbd>r</kbd> reply ·{" "}
-              {reviewItems.length > 1 ? (
-                <>
-                  <kbd>←</kbd> later ·{" "}
-                </>
-              ) : null}
-              <kbd>→</kbd> done · <kbd>o</kbd> open
-            </span>
-          ) : null}
-          {brief === undefined ? null : (
-            <span className="desk-hint">
-              {deckTotal > 1 ? (
-                <>
-                  <Tick value={deckStep} /> / {deckTotal}
-                </>
-              ) : (
-                <>
-                  <Tick value={reviewItems.length} /> left
-                </>
-              )}
-            </span>
-          )}
-        </div>
-        {brief !== undefined && opened === undefined && deckTotal > 1 ? (
-          <div className="brief-progress" aria-hidden="true">
-            <span
-              className="brief-progress-fill"
-              style={{ width: `${Math.round((reviewedCount / deckTotal) * 100)}%` }}
-            />
-          </div>
-        ) : null}
-        {dismissError === undefined ? null : (
-          <div className="notice" data-tone="error">
-            <Icon name="alert" size={14} />
-            <span>{dismissError}</span>
-          </div>
-        )}
-        {brief === undefined ? (
-          loading ? (
-            <p className="desk-empty" data-reserved="true" role="status">
-              Loading briefs…
-            </p>
+      {empty && !unavailable ? (
+        <div className="desk-caught-up" role="status" tabIndex={-1}>
+          {loading || !rowsLoaded ? (
+            <>
+              <Spinner /> Loading Desk…
+            </>
           ) : (
-            <CaughtUp reserved={reviewedCount > 0} />
-          )
-        ) : opened === undefined ? (
-          <BriefDeck
-            key={brief.id}
-            items={reviewItems}
-            rows={rows}
-            visit={visit}
-            now={now}
-            returned={brief.id === returnedId}
-            onLater={deferItem}
-            onReviewed={queueDismiss}
-            onAnswered={finishAsk}
-          />
-        ) : (
-          <div className="desk-list desk-inbox">
-            <DeskRow
-              title={brief.title}
-              subtitle={nameOf(rows, brief.session)}
-              mark={brief.tone === "risk" ? "risk" : "review"}
-              at={brief.at}
-              now={now}
-              onPick={() => setSelection(brief.id)}
-            />
-          </div>
-        )}
-        {pendingDismiss === undefined ? null : (
-          <div className="brief-undo" role="status" key={pendingDismiss.id}>
-            <span className="brief-undo-text">Dismissed “{pendingDismiss.title}”</span>
-            <button type="button" className="brief-undo-action pressable" onClick={undoDismiss}>
-              Undo
-            </button>
-            <span className="brief-undo-bar" aria-hidden="true" />
-          </div>
-        )}
-        {otherBriefs.length === 0 ? null : (
-          <details className="desk-browse">
-            <summary>
-              Browse briefs · {ordered.length}
-              <Icon name="chevronDown" size={13} />
-            </summary>
-            <div className="desk-list desk-inbox">
-              {otherBriefs.map((candidate) => (
-                <DeskRow
-                  key={candidate.id}
-                  title={candidate.title}
-                  subtitle={nameOf(rows, candidate.session)}
-                  mark={candidate.tone === "risk" ? "risk" : "review"}
-                  at={candidate.at}
-                  now={now}
-                  onPick={() => setSelection(candidate.id)}
-                />
-              ))}
-            </div>
-          </details>
-        )}
-      </section>
-      {hasActivity ? (
-        <div className="desk-activity">
-          {progress.length > 0 ? (
-            <section className="desk-section" aria-label="Work status">
-              <div className="desk-section-head">
-                <h2>Work status</h2>
-                <span className="desk-hint">{progress.length}</span>
-              </div>
-              <div className="desk-list">
-                {progress.map((each) => (
-                  <ProgressRow key={progressKey(each)} progress={each} rows={rows} now={now} />
-                ))}
-              </div>
-            </section>
-          ) : null}
-          <CaptainStrip rows={rows} asks={asks} now={now} />
-          {updates.length === 0 ? null : (
-            <section className="desk-section" aria-label="Updates">
-              <div className="desk-section-head">
-                <h2>Updates</h2>
-              </div>
-              <div className="desk-list">
-                {updates.map((update) => (
-                  <Link
-                    key={update.id}
-                    to="/s/$sessionId"
-                    params={{ sessionId: update.session }}
-                    search={{ call: callOf(update) }}
-                    className="desk-working pressable"
-                  >
-                    <span className="desk-working-name">{update.title}</span>
-                    <span className="desk-tier">
-                      {update.tone === "done" ? "Done" : "Progress"}
-                    </span>
-                    <span className="desk-working-sub">{nameOf(rows, update.session)}</span>
-                    <span className="desk-ago">{ago(update.at, now)}</span>
-                  </Link>
-                ))}
-              </div>
-            </section>
+            <>
+              <Amber pose="done" />
+              You’re all caught up.
+            </>
           )}
+        </div>
+      ) : null}
+      {groups
+        .filter(
+          ({ first, others }, index) =>
+            index < limit || first.id === selection || others.some(({ id }) => id === selection),
+        )
+        .map(({ first, others }) => {
+          if (first.kind === "brief") {
+            return (
+              <BriefPost
+                key={first.id}
+                brief={first.brief}
+                rows={rows}
+                now={now}
+                fresh={first.at > visit}
+                selected={first.id === selection}
+                canSkip={needsReview(first.brief) && first.id !== lastPending?.id}
+                onLater={defer}
+                onDismissed={() => {
+                  advance(first.id);
+                  dismissal.queue(first.brief);
+                }}
+              />
+            );
+          }
+
+          if (first.kind === "track") {
+            return (
+              <TrackCard
+                key={first.id}
+                track={first.track}
+                shown={first.shown}
+                rows={rows}
+                now={now}
+                selected={first.id === selection}
+                onDismissed={dismiss}
+              />
+            );
+          }
+
+          if (first.kind === "row") {
+            const { row, id } = first;
+
+            return (
+              <article
+                key={id}
+                className="desk-post"
+                data-item={id}
+                data-desk-focus={id === selection || undefined}
+              >
+                <PostBody rows={rows} session={row.id} label="Working" at={row.updated} now={now}>
+                  {row.summary ? <p className="post-detail">{row.summary}</p> : null}
+                  <PostActions rows={rows} session={row.id} />
+                </PostBody>
+              </article>
+            );
+          }
+
+          if (first.kind === "failure") {
+            const active = selection === first.id || others.some(({ id }) => id === selection);
+
+            return (
+              <FailurePost
+                key={first.id}
+                first={first}
+                others={others}
+                rows={rows}
+                now={now}
+                selected={active ? selection : undefined}
+              />
+            );
+          }
+
+          const { ask, id, row } = first;
+          const open = selection === id;
+          const toggle = () => setSelection(open ? undefined : id);
+
+          return (
+            <div
+              className="desk-post"
+              data-tone="ask"
+              key={id}
+              data-item={id}
+              data-desk-focus={open || undefined}
+            >
+              <PostBody
+                rows={rows}
+                session={row.id}
+                call={ask.call}
+                label="Question"
+                at={row.updated}
+                now={now}
+              >
+                <button
+                  type="button"
+                  className="post-question"
+                  aria-expanded={open}
+                  onClick={toggle}
+                >
+                  {ask.question}
+                </button>
+                {ask.why === undefined ? null : <p className="post-detail">{ask.why}</p>}
+                <AskCard
+                  ask={ask}
+                  rows={rows}
+                  now={now}
+                  place="desk"
+                  expanded={open}
+                  onExpand={() => setSelection(id)}
+                  canSkip={id !== lastPending?.id}
+                  stale={id === stale?.id}
+                  replacement={
+                    open
+                      ? blockers.find(
+                          (next) => next.kind === "ask" && next.row.id === row.id && next.id !== id,
+                        )?.id
+                      : undefined
+                  }
+                  onReplacement={setSelection}
+                  onLater={() => defer(id)}
+                  onDone={() => {
+                    advance(id);
+                    setSent((ids) => new Set(ids).add(id));
+                  }}
+                />
+              </PostBody>
+            </div>
+          );
+        })}
+      {groups.length > limit ? (
+        <button type="button" className="show-more" onClick={() => setLimit(limit + 15)}>
+          More posts
+        </button>
+      ) : null}
+      {captainsOf(rows).length > 0 ? (
+        <details className="desk-crews">
+          <summary>Captains</summary>
+          <CaptainStrip rows={rows} asks={asksOf(rows)} now={now} />
+        </details>
+      ) : null}
+      <details className="desk-crews" onToggle={(event) => setHistory(event.currentTarget.open)}>
+        <summary>History</summary>
+        {history ? <AuditBoard rows={rows} events={view.events} now={now} /> : null}
+      </details>
+      {dismissal.undo ? (
+        <div className="brief-undo" role="status" key={dismissal.undo.id}>
+          <span className="brief-undo-text">Dismissed “{dismissal.undo.title}”</span>
+          <button type="button" className="brief-undo-action pressable" onClick={dismissal.cancel}>
+            Undo
+          </button>
+          <span className="brief-undo-bar" aria-hidden="true" />
         </div>
       ) : null}
     </div>
@@ -950,8 +924,7 @@ export const Waiting = ({ rows, now }: { rows: Rows; now: number }) => {
         <h2 id="waiting-label">Waiting on you</h2>
         <span className="desk-count">{blockers.length}</span>
         <Link to="/desk" search={{ item }} className="waiting-all pressable">
-          Open Desk
-          <Icon name="arrowRight" size={12} />
+          Open Desk <Icon name="arrowRight" size={12} />
         </Link>
       </div>
       {top === undefined ? (
@@ -975,17 +948,7 @@ export const Waiting = ({ rows, now }: { rows: Rows; now: number }) => {
   );
 };
 
-const Crumb = ({
-  ask,
-  now,
-  position,
-  total,
-}: {
-  ask: Ask;
-  now: number;
-  position?: number | undefined;
-  total?: number | undefined;
-}) => (
+const Crumb = ({ ask, now }: { ask: Ask; now: number }) => (
   <div className="desk-crumb">
     {ask.chain.map((row, index) => (
       <span key={row.id} className="desk-crumb-step">
@@ -995,10 +958,7 @@ const Crumb = ({
     ))}
     <span className="desk-tier">{tierOf(ask.row)}</span>
     <span className="desk-spacer" />
-    <span className="desk-ago">
-      {ago(ask.row.updated, now)}
-      {position === undefined || total === undefined ? "" : ` · ${position} of ${total}`}
-    </span>
+    <span className="desk-ago">{ago(ask.row.updated, now)}</span>
   </div>
 );
 
@@ -1009,9 +969,10 @@ const AskCard = ({
   ask,
   rows,
   now,
-  position,
-  total,
   place,
+  expanded = true,
+  canSkip = true,
+  onExpand,
   stale = false,
   replacement,
   onReplacement,
@@ -1021,9 +982,10 @@ const AskCard = ({
   ask: Ask;
   rows: Rows;
   now: number;
-  position?: number;
-  total?: number;
   place: "desk" | "home";
+  expanded?: boolean;
+  canSkip?: boolean;
+  onExpand?: () => void;
   stale?: boolean;
   replacement?: string | undefined;
   onReplacement?: (id: string) => void;
@@ -1035,8 +997,6 @@ const AskCard = ({
   const [text, setText] = useState("");
 
   const [busy, setBusy] = useState(false);
-
-  const [picked, setPicked] = useState<string>();
 
   const [failed, setFailed] = useState<string>();
 
@@ -1052,15 +1012,6 @@ const AskCard = ({
 
   const keys = useRef(new Map<string, string>());
 
-  const confirmTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
-
-  useEffect(
-    () => () => {
-      clearTimeout(confirmTimer.current);
-    },
-    [],
-  );
-
   const { call } = ask;
 
   const source = rows.get(ask.row.id);
@@ -1072,9 +1023,13 @@ const AskCard = ({
   const closedReason =
     moved ?? (stale ? "This question is no longer waiting." : "Reply in the thread.");
 
-  const send = async (said: string, chosen?: string) => {
+  const send = async (said: string) => {
     if (locked.current || closed || call === undefined || said.trim() === "") {
       return;
+    }
+
+    if (!expanded) {
+      onExpand?.();
     }
 
     const key = keys.current.get(said) ?? crypto.randomUUID();
@@ -1082,32 +1037,23 @@ const AskCard = ({
     keys.current.set(said, key);
     locked.current = true;
     setBusy(true);
-    setPicked(chosen);
     setFailed(undefined);
 
-    const beat =
-      chosen === undefined || still()
-        ? Promise.resolve()
-        : new Promise<void>((resolve) => {
-            confirmTimer.current = setTimeout(resolve, 180);
-          });
-
     try {
-      const [result] = await Promise.all([
-        answerAsk({ ...origin(), session: ask.row.id }, { call, text: said }, key),
-        beat,
-      ]);
+      const result = await answerAsk(
+        { ...origin(), session: ask.row.id },
+        { call, text: said },
+        key,
+      );
 
       if (result.sent) {
         onDone(ask);
       } else {
-        setPicked(undefined);
         setMoved(result.error);
         setText((draft) => draft || said);
       }
-    } catch (error_) {
-      setPicked(undefined);
-      setFailed(String(error_));
+    } catch (error) {
+      setFailed(String(error));
     } finally {
       locked.current = false;
       setBusy(false);
@@ -1142,11 +1088,11 @@ const AskCard = ({
 
     if (!closed && option !== undefined) {
       event.preventDefault();
-      void send(option.label, option.label);
+      void send(option.label);
     } else if (event.key === "r" && !closed) {
       event.preventDefault();
       reply.current?.focus();
-    } else if (event.key === "l" && !closed && !busy) {
+    } else if (event.key === "l" && canSkip && !closed && !busy) {
       event.preventDefault();
       onLater(ask);
     } else if (event.key === "o" && hasSource) {
@@ -1156,39 +1102,50 @@ const AskCard = ({
   };
 
   useEffect(() => {
-    if (place === "desk") {
-      card.current?.focus({ preventScroll: true });
+    if (place === "desk" && expanded) {
+      const target = !closed ? reply.current : card.current;
+      target?.focus({ preventScroll: true });
     }
-  }, [place]);
+  }, [place, expanded, closed]);
 
   const options = closed
     ? []
-    : ask.options.map((option, index) => {
-        const chosen = picked === option.label;
+    : ask.options.map((option, index) => (
+        <button
+          key={option.label}
+          type="button"
+          className="desk-option pressable"
+          disabled={busy}
+          onClick={() => void send(option.label)}
+        >
+          <span className="desk-option-text">
+            <span>{option.label}</span>
+            {option.detail === undefined ? null : <small>{option.detail}</small>}
+          </span>
+          {place === "desk" && expanded && index < OPTION_KEYS.length ? (
+            <kbd>{OPTION_KEYS[index]}</kbd>
+          ) : null}
+        </button>
+      ));
 
-        return (
-          <button
-            key={option.label}
-            type="button"
-            className="desk-option pressable"
-            data-picked={chosen ? "true" : undefined}
-            disabled={busy}
-            onClick={() => void send(option.label, option.label)}
-          >
-            <span className="desk-option-text">
-              <span>{option.label}</span>
-              {option.detail === undefined ? null : <small>{option.detail}</small>}
-            </span>
-            {chosen ? (
-              <span className="desk-option-check" aria-hidden="true">
-                <Icon name="check" size={12} />
-              </span>
-            ) : place === "desk" && index < OPTION_KEYS.length ? (
-              <kbd>{OPTION_KEYS[index]}</kbd>
-            ) : null}
+  if (!expanded) {
+    return (
+      <>
+        {options.length === 0 ? null : <div className="desk-options">{options}</div>}
+        <div className="post-actions">
+          <button type="button" onClick={onExpand}>
+            <Icon name="chat" size={16} />{" "}
+            {closed ? "View question" : text ? "Edit draft" : "Reply"}
           </button>
-        );
-      });
+          {canSkip ? (
+            <button type="button" onClick={() => onLater(ask)}>
+              Later
+            </button>
+          ) : null}
+        </div>
+      </>
+    );
+  }
 
   return (
     <article
@@ -1201,22 +1158,18 @@ const AskCard = ({
     >
       {place === "home" ? (
         <>
-          <Crumb ask={ask} now={now} position={position} total={total} />
+          <Crumb ask={ask} now={now} />
           <p className="desk-question">{ask.question}</p>
         </>
       ) : null}
-      {ask.why === undefined ? null : <p className="desk-why">{ask.why}</p>}
+      {place === "desk" || ask.why === undefined ? null : <p className="desk-why">{ask.why}</p>}
       {ask.html === undefined ? null : (
         <DeskHtml session={ask.row.id} rev={ask.html} title={ask.question} />
       )}
       {ask.visual === undefined ? null : (
         <Visual session={ask.row.id} rev={ask.visual} actions={options} />
       )}
-      {options.length === 0 ? null : (
-        <div className="desk-options" data-picked={picked === undefined ? undefined : "true"}>
-          {options}
-        </div>
-      )}
+      {options.length === 0 ? null : <div className="desk-options">{options}</div>}
       {!closed ? null : (
         <div className="notice desk-moved" data-tone="warning" role="status">
           <span>
@@ -1246,7 +1199,7 @@ const AskCard = ({
             rows={2}
             placeholder={`Reply to ${displayName(ask.row)}…`}
             aria-label="Reply"
-            readOnly={closed}
+            readOnly={closed || busy}
             onChange={(event) => setText(event.target.value)}
             onKeyDown={(event) => {
               if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
@@ -1295,7 +1248,7 @@ const AskCard = ({
                 disabled={busy}
                 onClick={() => onLater(ask)}
               >
-                Later
+                {canSkip ? "Later" : "Cancel"}
               </button>
             </>
           )}
@@ -1358,14 +1311,7 @@ const Rate = ({
   if (rated !== undefined) {
     return (
       <p className="desk-rate" data-done>
-        <span className="desk-rate-mark" aria-hidden="true">
-          <Icon name="check" size={12} />
-        </span>
-        <span>
-          {rated === "useful"
-            ? "Marked useful."
-            : "Noted. Crews in this repo will see it next turn."}
-        </span>
+        {rated === "useful" ? "Marked useful." : "Noted. Crews in this repo will see it next turn."}
       </p>
     );
   }
@@ -1420,154 +1366,283 @@ const Rate = ({
   );
 };
 
-type Swipe = {
-  readonly x: number;
-  readonly y: number;
-  readonly rot: number;
-  readonly active: boolean;
-};
+type Swipe = { readonly x: number; readonly y: number; readonly active: boolean };
 
 type Leave = "done" | "later";
 
-type Exit = {
-  readonly kind: Leave;
-  readonly x: number;
-  readonly y: number;
-  readonly rot: number;
-  readonly ms: number;
-};
-
-const SWIPE_REST: Swipe = { x: 0, y: 0, rot: 0, active: false };
+const SWIPE_REST: Swipe = { x: 0, y: 0, active: false };
 
 const SWIPE_THRESHOLD = 100;
 
-const SWIPE_FLY_MS = 220;
+const SWIPE_FLY_MS = 210;
 
 const INTERACTIVE = "a, button, input, textarea, select, summary, details, iframe, pre, code";
 
-const tiltFor = (offset: number) => 0.034 * (1 - Math.max(-1, Math.min(1, offset)) * 1.25);
+const BRIEF_LABEL = { progress: "Update", done: "Done", risk: "Risk", review: "Review" } as const;
 
-const TUCK_OUT_MS = 165;
-
-const TUCK_IN_MS = 195;
-
-const BriefDeck = ({
-  items,
+const PostActions = ({
   rows,
-  visit,
-  now,
-  returned,
-  onLater,
-  onReviewed,
-  onAnswered,
+  session,
+  title,
+  actions = [],
+  saving = false,
+  onReplyChange,
+  children,
 }: {
-  items: ReadonlyArray<DeskItem>;
   rows: Rows;
-  visit: number;
-  now: number;
-  returned: boolean;
-  onLater: (id: string) => void;
-  onReviewed: (brief: Brief) => void;
-  onAnswered: (ask: Ask) => void;
+  session: string;
+  title?: string;
+  actions?: Brief["actions"];
+  saving?: boolean;
+  onReplyChange?: (open: boolean) => void;
+  children?: ReactNode;
 }) => {
-  const [top] = items;
+  const [replying, setReplying] = useState(false);
+  const [draft, setDraft] = useState("");
+  const [sending, setSending] = useState(false);
+  const [sendError, setSendError] = useState<string>();
+  const [sent, setSent] = useState(false);
 
-  const canSkip = items.length > 1;
+  const replyButton = useRef<HTMLButtonElement>(null);
+  const attempt = useRef<{ text: string; key: string }>(undefined);
+  const source = rows.get(session);
 
-  const canDismiss = top?.kind === "brief";
+  const canReply =
+    source !== undefined &&
+    !Ui.isAnyOf(["deleted", "new", "cloning"])(source.ui) &&
+    !(Ui.guards.error(source.ui) && source.ui.cause === "clone");
+
+  const closeReply = () => {
+    setReplying(false);
+    onReplyChange?.(false);
+    setSendError(undefined);
+    requestAnimationFrame(() => replyButton.current?.focus({ preventScroll: true }));
+  };
+
+  const send = async (said = draft) => {
+    const text = said.trim();
+
+    if (sending || !text || !canReply || Ui.guards.waiting(source.ui)) {
+      return;
+    }
+
+    const key = attempt.current?.text === text ? attempt.current.key : crypto.randomUUID();
+
+    attempt.current = { text, key };
+    onReplyChange?.(true);
+    setSending(true);
+    setSendError(undefined);
+
+    try {
+      await replyFromDesk({ ...origin(), session }, title ? `> ${title}\n\n${text}` : text, key);
+      attempt.current = undefined;
+      setDraft("");
+      setSent(true);
+      closeReply();
+    } catch (error) {
+      setDraft(text);
+      setReplying(true);
+      onReplyChange?.(true);
+      setSendError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setSending(false);
+    }
+  };
+
+  if (replying) {
+    return (
+      <form
+        className="desk-reply"
+        onSubmit={(event) => {
+          event.preventDefault();
+          void send();
+        }}
+      >
+        <textarea
+          autoFocus
+          aria-label="Reply"
+          placeholder={`Reply to ${nameOf(rows, session)}…`}
+          rows={2}
+          value={draft}
+          readOnly={sending}
+          onChange={(event) => setDraft(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.key === "Escape" && !sending) {
+              closeReply();
+            }
+
+            if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
+              event.preventDefault();
+              void send();
+            }
+          }}
+        />
+        {source && Ui.guards.waiting(source.ui) ? (
+          <span className="desk-rate-error" role="status">
+            Answer the open question before sending this reply.
+          </span>
+        ) : sendError === undefined ? null : (
+          <span role="alert" className="desk-rate-error">
+            {sendError}
+          </span>
+        )}
+        <div className="desk-actions">
+          <button
+            type="submit"
+            className="button pressable"
+            data-primary
+            disabled={!draft.trim() || sending || !canReply || Ui.guards.waiting(source.ui)}
+          >
+            {sending ? <Spinner /> : null}Send reply
+          </button>
+          <button
+            type="button"
+            className="button pressable"
+            disabled={sending}
+            onClick={closeReply}
+          >
+            Cancel
+          </button>
+        </div>
+      </form>
+    );
+  }
+
+  return (
+    <>
+      {canReply && !Ui.guards.waiting(source.ui) && !sent && !draft && actions.length > 0 ? (
+        <div className="desk-options">
+          {actions.map((action) => (
+            <button
+              key={action.label}
+              type="button"
+              className="desk-option pressable"
+              disabled={saving || sending}
+              onClick={() => void send(action.reply ?? action.label)}
+            >
+              <span className="desk-option-text">
+                <span>{action.label}</span>
+                {action.detail ? <small>{action.detail}</small> : null}
+              </span>
+            </button>
+          ))}
+        </div>
+      ) : null}
+      <div className="post-actions">
+        {source && Ui.guards.waiting(source.ui) ? (
+          <Link to="/desk" search={{ item: `${source.id}:${source.ui.call ?? source.rev}` }}>
+            <Icon name="chat" size={16} /> Answer question
+          </Link>
+        ) : canReply ? (
+          <button
+            ref={replyButton}
+            data-sent={(sent && !draft) || undefined}
+            title={sent ? "Reply again" : undefined}
+            type="button"
+            disabled={saving || sending}
+            onClick={() => {
+              setReplying(true);
+              onReplyChange?.(true);
+            }}
+          >
+            <Icon name="chat" size={16} />
+            {draft ? "Edit draft" : sent ? <span role="status">Replied</span> : "Reply"}
+          </button>
+        ) : null}
+        {sending ? <Spinner /> : children}
+      </div>
+    </>
+  );
+};
+
+const BriefPost = ({
+  brief,
+  rows,
+  now,
+  fresh,
+  selected,
+  canSkip,
+  onLater,
+  onDismissed,
+}: {
+  brief: Brief;
+  rows: Rows;
+  now: number;
+  fresh: boolean;
+  selected: boolean;
+  canSkip: boolean;
+  onLater: (id: string) => void;
+  onDismissed: (id: string) => void;
+}) => {
+  const review = needsReview(brief);
+  const [panel, setPanel] = useState<"reply" | "feedback">();
+  const replying = panel === "reply";
+  const feedback = panel === "feedback";
 
   const [drag, setDrag] = useState<Swipe>(SWIPE_REST);
 
-  const [exit, setExit] = useState<Exit>();
+  const [leaving, setLeaving] = useState<Leave>();
 
-  const [tucking, setTucking] = useState(false);
+  const saving = leaving !== undefined;
 
   const gesture = useRef<{
     id: number;
     x0: number;
     y0: number;
     t0: number;
-    tilt: number;
-    armed: Leave | undefined;
     locked: "none" | "x" | "y";
   }>(undefined);
 
   const leaveTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
 
-  const tuckTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
-
   useEffect(
     () => () => {
       clearTimeout(leaveTimer.current);
-      clearTimeout(tuckTimer.current);
     },
     [],
   );
 
-  const finish = (thrown?: Omit<Exit, "kind">) => {
-    if (top === undefined || top.kind !== "brief" || exit !== undefined) {
+  const finish = (swipe = false) => {
+    if (replying || saving) {
       return;
     }
-
-    if (still()) {
-      onReviewed(top.brief);
-
-      return;
-    }
-
-    const next: Exit = {
-      kind: "done",
-      x: thrown?.x ?? 520,
-      y: thrown?.y ?? 22,
-      rot: thrown?.rot ?? 12,
-      ms: thrown?.ms ?? SWIPE_FLY_MS,
-    };
 
     setDrag(SWIPE_REST);
-    setExit(next);
 
-    leaveTimer.current = setTimeout(() => {
-      onReviewed(top.brief);
-    }, next.ms);
+    if (swipe && !still()) {
+      setLeaving("done");
+      leaveTimer.current = setTimeout(() => onDismissed(brief.id), SWIPE_FLY_MS);
+    } else {
+      onDismissed(brief.id);
+    }
   };
 
-  const skip = (thrown?: Omit<Exit, "kind">) => {
-    if (top === undefined || !canSkip || exit !== undefined) {
+  const skip = (swipe = false) => {
+    if (replying || !canSkip || saving) {
       return;
     }
-
-    if (still()) {
-      onLater(top.id);
-
-      return;
-    }
-
-    const next: Exit = {
-      kind: "later",
-      x: thrown?.x ?? -320,
-      y: thrown?.y ?? 14,
-      rot: thrown?.rot ?? -8,
-      ms: TUCK_OUT_MS,
-    };
 
     setDrag(SWIPE_REST);
-    setExit(next);
 
-    tuckTimer.current = setTimeout(() => {
-      setTucking(true);
-    }, TUCK_OUT_MS);
+    if (!swipe || still()) {
+      onLater(brief.id);
 
-    leaveTimer.current = setTimeout(() => {
-      onLater(top.id);
-    }, TUCK_OUT_MS + TUCK_IN_MS);
-  };
-
-  const onKey = useEffectEvent((event: KeyboardEvent) => {
-    if (event.metaKey || event.ctrlKey || event.altKey || editing()) {
       return;
     }
 
-    if (event.key === "ArrowRight" && canDismiss) {
+    setLeaving("later");
+    leaveTimer.current = setTimeout(() => {
+      setLeaving(undefined);
+      onLater(brief.id);
+    }, SWIPE_FLY_MS);
+  };
+
+  const onKey = (event: ReactKeyboardEvent<HTMLElement>) => {
+    if (event.repeat || event.metaKey || event.ctrlKey || event.altKey || editing()) {
+      return;
+    }
+
+    if (event.key === "ArrowRight") {
       event.preventDefault();
       finish();
     }
@@ -1576,16 +1651,10 @@ const BriefDeck = ({
       event.preventDefault();
       skip();
     }
-  });
+  };
 
-  useEffect(() => {
-    window.addEventListener("keydown", onKey);
-
-    return () => window.removeEventListener("keydown", onKey);
-  }, []);
-
-  const onPointerDown = (event: PointerEvent<HTMLDivElement>) => {
-    if (event.button !== 0 || exit !== undefined) {
+  const onPointerDown = (event: PointerEvent<HTMLElement>) => {
+    if (replying || !event.isPrimary || event.button !== 0 || saving) {
       return;
     }
 
@@ -1597,23 +1666,16 @@ const BriefDeck = ({
       return;
     }
 
-    const rect = event.currentTarget.getBoundingClientRect();
-
-    const offset =
-      rect.height > 0 ? (event.clientY - (rect.top + rect.height / 2)) / (rect.height / 2) : 0;
-
     gesture.current = {
       id: event.pointerId,
       x0: event.clientX,
       y0: event.clientY,
       t0: performance.now(),
-      tilt: tiltFor(offset),
-      armed: undefined,
       locked: "none",
     };
   };
 
-  const onPointerMove = (event: PointerEvent<HTMLDivElement>) => {
+  const onPointerMove = (event: PointerEvent<HTMLElement>) => {
     const active = gesture.current;
 
     if (active === undefined || active.id !== event.pointerId) {
@@ -1639,25 +1701,13 @@ const BriefDeck = ({
     }
 
     if (active.locked === "x") {
-      const clamped = (!canSkip && dx < 0) || (!canDismiss && dx > 0) ? dx * 0.25 : dx;
+      const clamped = !canSkip && dx < 0 ? dx * 0.25 : dx;
 
-      const nextArmed: Leave | undefined =
-        canDismiss && clamped >= SWIPE_THRESHOLD
-          ? "done"
-          : canSkip && clamped <= -SWIPE_THRESHOLD
-            ? "later"
-            : undefined;
-
-      if (nextArmed !== undefined && active.armed !== nextArmed) {
-        navigator.vibrate?.(8);
-      }
-
-      active.armed = nextArmed;
-      setDrag({ x: clamped, y: dy * 0.14, rot: clamped * active.tilt, active: true });
+      setDrag({ x: clamped, y: dy * 0.12, active: true });
     }
   };
 
-  const endGesture = (event: PointerEvent<HTMLDivElement>, cancelled: boolean) => {
+  const endGesture = (event: PointerEvent<HTMLElement>, cancelled: boolean) => {
     const active = gesture.current;
 
     if (active === undefined || active.id !== event.pointerId) {
@@ -1677,33 +1727,17 @@ const BriefDeck = ({
     }
 
     const dx = event.clientX - active.x0;
-    const dy = event.clientY - active.y0;
     const elapsed = Math.max(1, performance.now() - active.t0);
     const vx = dx / elapsed;
-    const vy = dy / elapsed;
-    const width = Math.max(event.currentTarget.clientWidth, 380);
-    const speed = Math.min(2.2, Math.abs(vx));
-    const ms = Math.round(Math.max(150, 230 - speed * 45));
-    const throwY = dy * 0.14 + Math.max(-110, Math.min(130, vy * 160));
 
-    if (canDismiss && (dx >= SWIPE_THRESHOLD || (vx > 0.45 && dx > 42))) {
-      finish({
-        x: Math.max(width * 1.15, dx + Math.max(260, vx * 220)),
-        y: throwY,
-        rot: dx * active.tilt + 8,
-        ms,
-      });
+    if (dx >= SWIPE_THRESHOLD || (vx > 0.45 && dx > 42)) {
+      finish(true);
 
       return;
     }
 
     if (canSkip && (dx <= -SWIPE_THRESHOLD || (vx < -0.45 && dx < -42))) {
-      skip({
-        x: Math.min(-width * 0.72, dx - 90),
-        y: Math.max(-40, Math.min(40, throwY * 0.4)),
-        rot: Math.max(-12, dx * active.tilt - 4),
-        ms: TUCK_OUT_MS,
-      });
+      skip(true);
 
       return;
     }
@@ -1711,517 +1745,170 @@ const BriefDeck = ({
     setDrag(SWIPE_REST);
   };
 
-  const leaving = exit?.kind;
-
-  const lift = exit === undefined ? Math.min(1, Math.abs(drag.x) / 140) : 1;
-
-  const doneAlpha = !canDismiss
-    ? 0
-    : leaving === "done"
-      ? 1
-      : Math.min(1, Math.max(0, (drag.x - 24) / 76));
+  const doneAlpha = leaving === "done" ? 1 : Math.min(1, Math.max(0, (drag.x - 24) / 76));
 
   const laterAlpha = !canSkip
     ? 0
     : leaving === "later"
-      ? tucking
-        ? 0
-        : 1
+      ? 1
       : Math.min(1, Math.max(0, (-drag.x - 24) / 76));
 
-  const armedDone = canDismiss && (leaving === "done" || drag.x >= SWIPE_THRESHOLD);
-
-  const armedLater = canSkip && (leaving === "later" || drag.x <= -SWIPE_THRESHOLD);
-
-  const topTransform = tucking
-    ? "translate3d(0, 18px, 0) scaleX(0.95) rotate(0deg)"
-    : exit !== undefined
-      ? `translate3d(${exit.x}px, ${exit.y}px, 0) rotate(${exit.rot}deg)`
-      : drag.active || drag.x !== 0
-        ? `translate3d(${drag.x}px, ${drag.y}px, 0) rotate(${drag.rot}deg)`
-        : undefined;
+  const topTransform =
+    leaving === "done"
+      ? "translate3d(118%, 22px, 0) rotate(12deg)"
+      : leaving === "later"
+        ? "translate3d(-118%, 22px, 0) rotate(-12deg)"
+        : drag.active || drag.x !== 0
+          ? `translate3d(${drag.x}px, ${drag.y}px, 0) rotate(${drag.x * 0.032}deg)`
+          : undefined;
 
   return (
-    <div className="brief-stack" data-depth={Math.min(PEEK, items.length - 1)}>
-      {items.slice(0, PEEK + 1).map((item, depth) => {
-        const behindTransform =
-          depth > 0
-            ? `translateY(${(depth - lift) * 10}px) scaleX(${1 - (depth - lift) * 0.025})`
-            : undefined;
-
-        const renderItem = (entry: DeskItem, interactive: boolean) =>
-          entry.kind === "ask" ? (
-            <AskCard
-              ask={entry.ask}
-              rows={rows}
-              now={now}
-              position={1}
-              total={items.length}
-              place={interactive ? "desk" : "home"}
-              onLater={() => skip()}
-              onDone={onAnswered}
-            />
-          ) : (
-            <BriefCard
-              brief={entry.brief}
-              rows={rows}
-              fresh={entry.brief.at > visit}
-              now={now}
-              canSkip={interactive ? canSkip : items.length > 2}
-              saving={interactive && exit !== undefined}
-              failed={false}
-              interactive={interactive}
-              onLater={() => skip()}
-              onDone={() => finish()}
-            />
-          );
-
-        return (
-          <div
-            className="brief-sheet"
-            key={item.id}
-            data-depth={depth}
-            data-kind={item.kind}
-            data-dragging={depth === 0 && drag.active ? "true" : undefined}
-            data-leaving={depth === 0 && leaving === "done" ? "done" : undefined}
-            data-tuck-out={depth === 0 && leaving === "later" && !tucking ? "true" : undefined}
-            data-tucking={depth === 0 && tucking ? "true" : undefined}
-            data-promoted={depth === 1 && tucking ? "true" : undefined}
-            data-returned={depth === 0 && returned ? "true" : undefined}
-            data-swipe={
-              depth === 0 && doneAlpha > 0.25
-                ? "done"
-                : depth === 0 && laterAlpha > 0.25
-                  ? "later"
-                  : undefined
-            }
-            aria-hidden={depth > 0 || undefined}
-            style={
-              depth === 0
-                ? topTransform === undefined
-                  ? undefined
-                  : {
-                      transform: topTransform,
-                      transitionDuration: tucking
-                        ? `${TUCK_IN_MS}ms`
-                        : exit === undefined
-                          ? undefined
-                          : `${exit.ms}ms`,
-                    }
-                : behindTransform === undefined
-                  ? undefined
-                  : { transform: behindTransform }
-            }
-            onPointerDown={depth === 0 ? onPointerDown : undefined}
-            onPointerMove={depth === 0 ? onPointerMove : undefined}
-            onPointerUp={depth === 0 ? (event) => endGesture(event, false) : undefined}
-            onPointerCancel={depth === 0 ? (event) => endGesture(event, true) : undefined}
-          >
-            {depth === 0 ? (
-              <>
-                {doneAlpha > 0 ? (
-                  <span
-                    className="brief-stamp"
-                    data-kind="done"
-                    data-armed={armedDone ? "true" : undefined}
-                    aria-hidden="true"
-                    style={{ opacity: doneAlpha }}
-                  >
-                    <Icon name="check" size={14} /> Done
-                  </span>
-                ) : null}
-                {laterAlpha > 0 ? (
-                  <span
-                    className="brief-stamp"
-                    data-kind="later"
-                    data-armed={armedLater ? "true" : undefined}
-                    aria-hidden="true"
-                    style={{ opacity: laterAlpha }}
-                  >
-                    Later
-                  </span>
-                ) : null}
-                {renderItem(item, true)}
-              </>
-            ) : null}
-            {depth === 1 ? (
-              <div className="brief-peek" style={{ opacity: 0.42 + 0.58 * lift }}>
-                {renderItem(item, false)}
-              </div>
-            ) : null}
-          </div>
-        );
-      })}
-    </div>
-  );
-};
-
-const BriefCard = ({
-  brief,
-  rows,
-  fresh,
-  now,
-  canSkip,
-  saving,
-  failed,
-  interactive = true,
-  onLater,
-  onDone,
-}: {
-  brief: Brief;
-  rows: Rows;
-  fresh: boolean;
-  now: number;
-  canSkip: boolean;
-  saving: boolean;
-  failed: boolean;
-  interactive?: boolean;
-  onLater: () => void;
-  onDone: () => void;
-}) => {
-  const navigate = useNavigate();
-
-  const [opened, setOpened] = useState<{ readonly src: string; readonly from: OriginRect }>();
-
-  const [feedbackOpen, setFeedbackOpen] = useState(false);
-
-  const [replyOpen, setReplyOpen] = useState(false);
-
-  const [replyText, setReplyText] = useState("");
-
-  const [sending, setSending] = useState(false);
-
-  const [picked, setPicked] = useState<string>();
-
-  const [sendError, setSendError] = useState<string>();
-
-  const replyRef = useRef<HTMLTextAreaElement>(null);
-
-  const beatTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
-
-  useEffect(
-    () => () => {
-      clearTimeout(beatTimer.current);
-    },
-    [],
-  );
-
-  const endpoint = { ...origin(), session: brief.session };
-
-  const sendReply = async (said: string, chosen?: string) => {
-    if (sending || saving || said.trim() === "") {
-      return;
-    }
-
-    setSending(true);
-    setPicked(chosen);
-    setSendError(undefined);
-
-    const payload = `Re: ${brief.title}\n\n${said.trim()}`;
-
-    const beat =
-      chosen === undefined || still()
-        ? Promise.resolve()
-        : new Promise<void>((resolve) => {
-            beatTimer.current = setTimeout(resolve, 180);
-          });
-
-    try {
-      await Promise.all([submit(endpoint, payload, crypto.randomUUID()), beat]);
-      onDone();
-    } catch (error_) {
-      setPicked(undefined);
-      setSendError(String(error_));
-    } finally {
-      setSending(false);
-    }
-  };
-
-  const onKey = useEffectEvent((event: KeyboardEvent) => {
-    if (!interactive || event.metaKey || event.ctrlKey || event.altKey || editing()) {
-      return;
-    }
-
-    const action = brief.actions[OPTION_KEYS.indexOf(event.key)];
-
-    if (action !== undefined) {
-      event.preventDefault();
-      void sendReply(action.reply ?? action.label, action.label);
-
-      return;
-    }
-
-    if (event.key === "r") {
-      event.preventDefault();
-      setReplyOpen(true);
-      requestAnimationFrame(() => replyRef.current?.focus());
-    }
-
-    if (event.key === "o") {
-      event.preventDefault();
-      void navigate({
-        to: "/s/$sessionId",
-        params: { sessionId: brief.session },
-        search: { call: callOf(brief) },
-      });
-    }
-  });
-
-  useEffect(() => {
-    if (!interactive) {
-      return;
-    }
-
-    window.addEventListener("keydown", onKey);
-
-    return () => window.removeEventListener("keydown", onKey);
-  }, [interactive]);
-
-  return (
-    <article className="desk-brief" data-tone={brief.tone} data-fresh={fresh || undefined}>
-      <div className="desk-brief-main" data-scroll>
-        <div className="desk-brief-head">
-          <span className="desk-brief-tone">
-            {fresh ? <span className="sr-only">New: </span> : null}
-            {brief.tone === "progress" ? "Update" : brief.tone}
-          </span>
-          <Link
-            to="/s/$sessionId"
-            params={{ sessionId: brief.session }}
-            search={{ call: callOf(brief) }}
-            className="desk-brief-from"
-          >
-            {nameOf(rows, brief.session)}
-          </Link>
-          <span className="desk-spacer" />
-          <span className="desk-ago">{ago(brief.at, now)}</span>
-        </div>
-        <h3 className="desk-brief-heading" aria-live="polite">
+    <article
+      className="brief-sheet desk-post"
+      data-item={brief.id}
+      data-tone={brief.tone}
+      data-desk-focus={selected || undefined}
+      data-dragging={drag.active || undefined}
+      data-leaving={leaving}
+      style={{ transform: topTransform }}
+      tabIndex={0}
+      aria-label={brief.title}
+      aria-keyshortcuts={canSkip ? "ArrowLeft ArrowRight" : "ArrowRight"}
+      onKeyDown={onKey}
+      onPointerDown={onPointerDown}
+      onPointerMove={onPointerMove}
+      onPointerUp={(event) => endGesture(event, false)}
+      onPointerCancel={(event) => endGesture(event, true)}
+      onLostPointerCapture={(event) => endGesture(event, true)}
+    >
+      {doneAlpha > 0 ? (
+        <span
+          className="brief-stamp"
+          data-kind="done"
+          aria-hidden="true"
+          style={{ opacity: doneAlpha }}
+        >
+          {review ? "Reviewed" : "Dismissed"}
+        </span>
+      ) : null}
+      {laterAlpha > 0 ? (
+        <span
+          className="brief-stamp"
+          data-kind="later"
+          aria-hidden="true"
+          style={{ opacity: laterAlpha }}
+        >
+          Later
+        </span>
+      ) : null}
+      <PostBody
+        rows={rows}
+        session={brief.session}
+        call={callOf(brief)}
+        label={BRIEF_LABEL[brief.tone]}
+        at={brief.at}
+        now={now}
+      >
+        <h3 className="post-title">
+          {fresh ? <span className="sr-only">New. </span> : null}
           {brief.title}
         </h3>
-        <div className="desk-brief-body">
-          <Markdown text={brief.body} />
-        </div>
-        {brief.files.length === 0 ? null : (
-          <div className="brief-files">
-            {brief.files.map((file, index) => {
-              const src = fileUrl(endpoint, file);
-
-              return (
-                <button
-                  key={file}
-                  type="button"
-                  className="brief-file pressable"
-                  aria-label={`Open attachment ${index + 1}`}
-                  onClick={(event) => {
-                    const rect = event.currentTarget.getBoundingClientRect();
-
-                    setOpened({
-                      src,
-                      from: {
-                        left: rect.left,
-                        top: rect.top,
-                        width: rect.width,
-                        height: rect.height,
-                      },
-                    });
-                  }}
-                >
-                  <img src={src} alt="" loading="lazy" />
-                </button>
-              );
-            })}
-          </div>
-        )}
-        {brief.html === null ? null : (
-          <DeskHtml session={brief.session} rev={brief.html} title={brief.title} />
-        )}
-        {brief.visual === null ? null : <Visual session={brief.session} rev={brief.visual} />}
-        {brief.actions.length === 0 ? null : (
-          <div className="desk-options" data-picked={picked === undefined ? undefined : "true"}>
-            {brief.actions.map((action, index) => {
-              const chosen = picked === action.label;
-
-              return (
-                <button
-                  key={action.label}
-                  type="button"
-                  className="desk-option pressable"
-                  data-picked={chosen ? "true" : undefined}
-                  disabled={saving || sending}
-                  onClick={() => void sendReply(action.reply ?? action.label, action.label)}
-                >
-                  <span className="desk-option-text">
-                    <span>{action.label}</span>
-                    {action.detail === undefined ? null : <small>{action.detail}</small>}
-                  </span>
-                  {chosen ? (
-                    <span className="desk-option-check" aria-hidden="true">
-                      <Icon name="check" size={12} />
-                    </span>
-                  ) : index < OPTION_KEYS.length ? (
-                    <kbd>{OPTION_KEYS[index]}</kbd>
-                  ) : null}
-                </button>
-              );
-            })}
-          </div>
-        )}
-        <Reveal open={replyOpen}>
-          <form
-            className="desk-reply brief-reply"
-            onSubmit={(event) => {
-              event.preventDefault();
-              void sendReply(replyText);
-            }}
-          >
-            <textarea
-              ref={replyRef}
-              value={replyText}
-              rows={2}
-              placeholder={`Reply to ${nameOf(rows, brief.session)}…`}
-              aria-label="Reply to brief"
-              onChange={(event) => setReplyText(event.target.value)}
-              onKeyDown={(event) => {
-                if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
-                  event.preventDefault();
-                  void sendReply(replyText);
-                }
-
-                if (event.key === "Escape") {
-                  setReplyOpen(false);
-                }
-              }}
-            />
-            <div className="desk-actions">
-              <button
-                type="submit"
-                className="button pressable"
-                data-primary
-                disabled={sending || saving || replyText.trim() === ""}
-              >
-                {sending ? <Spinner /> : null}
-                Send to {nameOf(rows, brief.session)}
-              </button>
-              <button
-                type="button"
-                className="button pressable"
-                onClick={() => setReplyOpen(false)}
-              >
-                Cancel
-              </button>
-            </div>
-          </form>
-        </Reveal>
-        {sendError === undefined ? null : (
-          <div className="notice" data-tone="error">
-            <Icon name="alert" size={14} />
-            <span>{sendError}</span>
-          </div>
-        )}
-      </div>
-      <div className="brief-footer">
-        <div className="brief-feedback" data-open={feedbackOpen ? "true" : undefined}>
-          <button
-            type="button"
-            className="brief-feedback-toggle pressable"
-            aria-expanded={feedbackOpen}
-            onClick={() => setFeedbackOpen((open) => !open)}
-          >
-            <Icon name="chevronRight" size={12} />
-            <span>Feedback</span>
-          </button>
-          <Reveal open={feedbackOpen}>
-            <Rate
-              session={brief.session}
-              call={brief.id.slice(brief.session.length + 1)}
-              rows={rows}
-              what="brief"
-            />
-          </Reveal>
-        </div>
-        <div className="brief-footer-actions">
-          <button
-            type="button"
-            className="button pressable"
-            aria-pressed={replyOpen}
-            disabled={saving || sending}
-            onClick={() => {
-              setReplyOpen((open) => {
-                const next = !open;
-
-                if (next) {
-                  requestAnimationFrame(() => replyRef.current?.focus());
-                }
-
-                return next;
-              });
-            }}
-          >
-            Reply
-          </button>
+        <BriefContent brief={brief} />
+        <PostActions
+          rows={rows}
+          session={brief.session}
+          title={brief.title}
+          actions={brief.actions}
+          saving={saving}
+          onReplyChange={(open) => setPanel(open ? "reply" : undefined)}
+        >
           {canSkip ? (
-            <button
-              type="button"
-              className="button pressable"
-              disabled={saving || sending}
-              onClick={onLater}
-            >
-              <Icon name="chevronLeft" size={13} />
+            <button type="button" disabled={saving} onClick={() => skip()}>
               Later
             </button>
           ) : null}
-          <Link
-            to="/s/$sessionId"
-            params={{ sessionId: brief.session }}
-            search={{ call: callOf(brief) }}
-            className="button pressable"
-          >
-            Open
-            <Icon name="arrowRight" size={13} />
-          </Link>
+          <button type="button" className="post-review" disabled={saving} onClick={() => finish()}>
+            {saving ? <Spinner /> : <Icon name="check" size={16} />}{" "}
+            {review ? "Mark reviewed" : "Dismiss"}
+          </button>
           <button
             type="button"
-            className="button pressable"
-            data-primary="true"
-            disabled={saving || sending}
-            onClick={onDone}
+            className="post-more"
+            aria-label="Feedback"
+            title="Feedback"
+            aria-expanded={feedback}
+            onClick={() => setPanel(feedback ? undefined : "feedback")}
           >
-            <Icon name="check" size={14} /> Done
+            <Icon name="more" size={18} />
           </button>
-        </div>
-        {failed ? (
-          <span className="desk-rate-error" role="alert">
-            Couldn’t save. Try Done again.
-          </span>
+        </PostActions>
+        {feedback ? (
+          <Rate session={brief.session} call={callOf(brief)} rows={rows} what="brief" />
         ) : null}
-      </div>
-      {opened === undefined ? null : (
-        <Lightbox src={opened.src} from={opened.from} onClose={() => setOpened(undefined)} />
-      )}
+      </PostBody>
     </article>
   );
 };
 
-const progressKey = (progress: Progress) =>
-  progress.kind === "track" ? progress.track.id : `row:${progress.row.id}`;
+const BriefContent = ({ brief }: { brief: Brief }) => {
+  const [opened, setOpened] = useState<{ src: string; from: DOMRect }>();
+  const [expanded, setExpanded] = useState(false);
 
-const ProgressRow = ({ progress, rows, now }: { progress: Progress; rows: Rows; now: number }) => {
-  if (progress.kind === "row") {
-    const { row } = progress;
+  const endpoint = { ...origin(), session: brief.session };
+  const long = brief.body.length > 520 || brief.body.split("\n").length > 8;
+  const preview = long && !expanded;
 
-    return (
-      <Link to="/s/$sessionId" params={{ sessionId: row.id }} className="desk-working pressable">
-        <StatusMark mark="working" />
-        <span className="desk-working-name">{displayName(row)}</span>
-        <span className="desk-tier">{tierOf(row)}</span>
-        <span className="desk-working-sub">{row.summary ?? ""}</span>
-        <span className="desk-ago">{ago(row.updated, now)}</span>
-      </Link>
-    );
-  }
+  const text = preview
+    ? `${brief.body.slice(0, 300).split("\n").slice(0, 5).join("\n")}…`
+    : brief.body;
 
-  return <TrackCard track={progress.track} shown={progress.shown} rows={rows} now={now} />;
+  return (
+    <>
+      <div className="desk-brief-body">
+        <Markdown text={text} streaming={preview} />
+      </div>
+      {brief.html === null ? null : (
+        <DeskHtml session={brief.session} rev={brief.html} title={brief.title} />
+      )}
+      {long || brief.visual !== null ? (
+        <button
+          type="button"
+          className="post-expand"
+          aria-expanded={expanded}
+          onClick={() => setExpanded(!expanded)}
+        >
+          {expanded ? "Show less" : long ? "Read more" : "Show visual"}
+        </button>
+      ) : null}
+      {brief.files.length === 0 ? null : (
+        <div className="brief-files">
+          {brief.files.map((file, index) => {
+            const src = fileUrl(endpoint, file);
+
+            return (
+              <button
+                key={file}
+                type="button"
+                className="brief-file pressable"
+                aria-label={`Open attachment ${index + 1}`}
+                onClick={(event) =>
+                  setOpened({ src, from: event.currentTarget.getBoundingClientRect() })
+                }
+              >
+                <img src={src} alt="" loading="lazy" />
+              </button>
+            );
+          })}
+        </div>
+      )}
+      {expanded && brief.visual !== null ? (
+        <Visual session={brief.session} rev={brief.visual} />
+      ) : null}
+      {opened === undefined ? null : (
+        <Lightbox src={opened.src} from={opened.from} onClose={() => setOpened(undefined)} />
+      )}
+    </>
+  );
 };
 
 const STEP_MARK = { done: "check", now: undefined, todo: undefined, skipped: "x" } as const;
@@ -2231,94 +1918,101 @@ const TrackCard = ({
   shown,
   rows,
   now,
+  selected,
+  onDismissed,
 }: {
   track: Track;
   shown: Shown;
   rows: Rows;
   now: number;
+  selected: boolean;
+  onDismissed: (id: string) => void;
 }) => {
-  const finished = track.status !== "working";
-
-  const [open, setOpen] = useState(false);
-
-  const [gone, setGone] = useState(false);
-
-  if (gone) {
-    return null;
-  }
-
+  const [open, setOpen] = useState(selected);
+  const [saving, setSaving] = useState(false);
+  const [failed, setFailed] = useState(false);
   const done = track.steps.filter((step) => step.state === "done").length;
+  const current = track.steps.find((step) => step.state === "now")?.label;
+  const expandable = track.steps.length > 0 || track.note !== null || track.visual !== null;
+
+  const dismiss = async () => {
+    setSaving(true);
+    setFailed(false);
+
+    try {
+      await dismissBrief(origin(), track.id);
+      onDismissed(track.id);
+    } catch {
+      setFailed(true);
+      setSaving(false);
+    }
+  };
 
   return (
-    <article className="desk-track" data-shown={shown.kind}>
-      <div className="desk-track-head">
-        <button
-          type="button"
-          className="desk-track-toggle pressable"
-          aria-expanded={open}
-          onClick={() => setOpen((was) => !was)}
-        >
-          <span className="desk-track-dot" aria-hidden="true" />
-          <span className="desk-track-title">{track.title}</span>
-          <Icon name={open ? "chevronUp" : "chevronDown"} size={12} />
-        </button>
-        <span className="desk-track-status">{shown.label}</span>
-        {track.steps.length === 0 ? null : (
-          <span className="desk-track-count">
-            {done}/{track.steps.length}
-          </span>
-        )}
-        <span className="desk-spacer" />
-        <span className="desk-ago">{ago(track.at, now)}</span>
-        {finished ? (
+    <article
+      className="desk-post desk-track"
+      data-item={track.id}
+      data-desk-focus={selected || undefined}
+      data-shown={shown.kind}
+    >
+      <PostBody rows={rows} session={track.session} label={shown.label} at={track.at} now={now}>
+        {expandable ? (
           <button
             type="button"
-            className="icon-button pressable"
-            aria-label="Dismiss"
-            title="Dismiss"
-            onClick={() => {
-              setGone(true);
-              void dismissBrief(origin(), track.id).catch(() => setGone(false));
-            }}
+            className="desk-track-toggle"
+            aria-expanded={open}
+            onClick={() => setOpen((was) => !was)}
           >
-            <Icon name="x" size={13} />
+            <span className="post-title">{track.title}</span>
+            {track.steps.length === 0 ? null : (
+              <span className="desk-track-count">
+                {done}/{track.steps.length}
+              </span>
+            )}
+            <Icon name={open ? "chevronUp" : "chevronDown"} size={14} />
           </button>
-        ) : null}
-      </div>
-      <Link to="/s/$sessionId" params={{ sessionId: track.session }} className="desk-brief-from">
-        {nameOf(rows, track.session)}
-        <Icon name="arrowRight" size={11} />
-      </Link>
-      {track.steps.length === 0 ? null : (
-        <span className="desk-track-bar" aria-hidden="true">
-          {track.steps.map((step, index) => (
-            <i key={`${index}:${step.label}`} data-state={step.state} />
-          ))}
-        </span>
-      )}
-      <Reveal open={open}>
-        <div className="desk-track-body">
-          {track.steps.length === 0 ? null : (
-            <ol className="desk-steps">
-              {track.steps.map((step, index) => {
-                const mark = STEP_MARK[step.state];
+        ) : (
+          <h3 className="post-title">{track.title}</h3>
+        )}
+        {!open && current ? <p className="post-detail">{current}</p> : null}
+        {open ? (
+          <div className="desk-track-body">
+            {track.steps.length === 0 ? null : (
+              <ol className="desk-steps">
+                {track.steps.map((step, index) => {
+                  const mark = STEP_MARK[step.state];
 
-                return (
-                  <li key={`${index}:${step.label}`} data-state={step.state}>
-                    <span className="desk-step-mark" aria-hidden="true">
-                      {mark === undefined ? null : <Icon name={mark} size={10} />}
-                    </span>
-                    <span className="desk-step-label">{step.label}</span>
-                    {step.state === "now" ? <span className="desk-step-now">now</span> : null}
-                  </li>
-                );
-              })}
-            </ol>
+                  return (
+                    <li key={`${index}:${step.label}`} data-state={step.state}>
+                      <span className="desk-step-mark" aria-hidden="true">
+                        {mark === undefined ? null : <Icon name={mark} size={10} />}
+                      </span>
+                      <span className="desk-step-label">{step.label}</span>
+                      {step.state === "now" ? <span className="desk-step-now">now</span> : null}
+                    </li>
+                  );
+                })}
+              </ol>
+            )}
+            {track.note === null ? null : <p className="desk-track-note">{track.note}</p>}
+            {track.visual === null ? null : <Visual session={track.session} rev={track.visual} />}
+          </div>
+        ) : null}
+        <PostActions rows={rows} session={track.session} title={track.title} saving={saving}>
+          {track.status === "working" ? null : (
+            <>
+              <button type="button" disabled={saving} onClick={() => void dismiss()}>
+                {saving ? <Spinner /> : <Icon name="check" size={16} />} Dismiss
+              </button>
+              {failed ? (
+                <span className="desk-rate-error" role="alert">
+                  Couldn’t save. Try again.
+                </span>
+              ) : null}
+            </>
           )}
-          {track.note === null ? null : <p className="desk-track-note">{track.note}</p>}
-          {track.visual === null ? null : <Visual session={track.session} rev={track.visual} />}
-        </div>
-      </Reveal>
+        </PostActions>
+      </PostBody>
     </article>
   );
 };
@@ -2436,6 +2130,9 @@ const AuditBoard = ({
                 <Link
                   to="/s/$sessionId"
                   params={{ sessionId: event.session }}
+                  search={
+                    event.kind === "track" || event.kind === "dismissed" ? {} : { call: event.call }
+                  }
                   className="desk-event-who"
                 >
                   {nameOf(rows, event.session)}

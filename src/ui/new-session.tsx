@@ -11,7 +11,7 @@ import type { ModelChoice } from "../providers/contract.ts";
 import { Ui } from "../session/state.ts";
 import { CaptainAvatar } from "./captain.tsx";
 import { Waiting } from "./desk.tsx";
-import { Icon } from "./icon.tsx";
+import { Amber, Icon } from "./icon.tsx";
 import { ago, markOf, SidebarButton, StatusMark, useNow } from "./layout.tsx";
 import { ModelMenu } from "./model-picker.tsx";
 import { fromLink, RepoPicker } from "./repo-picker.tsx";
@@ -491,6 +491,7 @@ export const NewSession = ({
         <div className="new-session-inner">
           <h1 className="sr-only">New session</h1>
           <div className="composer-tray">
+            <Amber pose={typing || sending ? "working" : "idle"} />
             <form
               className="composer"
               data-card="true"

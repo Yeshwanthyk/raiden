@@ -224,6 +224,15 @@ export const submit = (
     receiptOf,
   );
 
+export const replyFromDesk = (endpoint: Endpoint, text: string, key: string) =>
+  command(
+    endpoint,
+    sessionUrl(endpoint, "messages?from=desk"),
+    key,
+    JSON.stringify({ text }),
+    receiptOf,
+  );
+
 export const fileUrl = (endpoint: Endpoint, file: string) =>
   sessionUrl(endpoint, `files/${file}`).pathname;
 
