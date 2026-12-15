@@ -814,6 +814,35 @@ export class Home extends DurableObject<Env> {
     return stored;
   }
 
+  #creation(id: string, key: string, hash: string) {
+    const stored = this.#createFor(id, key);
+
+    if (stored === undefined) {
+      return this.#row(id) === undefined ? "fresh" : "conflict";
+    }
+
+    return stored.id === id && stored.key === key && stored.body === hash ? "replay" : "conflict";
+  }
+
+  #register(key: string, hash: string, initial: Omit<Row, "rev" | "ui" | "updated">) {
+    const row = { ...initial, rev: 0, ui: Ui.cases.new.make({}), updated: Date.now() };
+
+    this.ctx.storage.transactionSync(() => {
+      this.ctx.storage.sql.exec(
+        "INSERT INTO creates (id, key, body) VALUES (?, ?, ?)",
+        row.id,
+        key,
+        hash,
+      );
+      this.#write(row);
+    });
+    this.#broadcast(row);
+
+    if (row.parent || row.kind === "captain") {
+      this.#refreshActivity(row);
+    }
+  }
+
   async #create(request: Request) {
     const key = keyOf(request.headers.get("Idempotency-Key"));
 
@@ -866,43 +895,27 @@ export class Home extends DurableObject<Env> {
       }
     }
 
-    const stored = this.#createFor(id, key.value);
+    const creation = this.#creation(id, key.value, hash);
 
-    if (stored === undefined && this.#row(id) === undefined) {
+    if (creation === "fresh") {
       if (parent !== undefined && parent !== null && (kind === "captain" || !this.#leads(parent))) {
         return answer(new BadBody());
       }
 
       const repo = this.#spelled(typed);
 
-      const row = {
+      this.ctx.storage.sql.exec("INSERT OR IGNORE INTO projects (repo) VALUES (?)", repo);
+      this.#register(key.value, hash, {
         id,
         repo,
         prompt: firstLine(text).slice(0, PROMPT_CHARS),
         title: title ?? (kind === "captain" ? captainName(repo) : null),
-        rev: 0,
-        ui: Ui.cases.new.make({}),
-        updated: Date.now(),
         parent: parent ?? null,
         kind: kind ?? "session",
         settled: false,
         runner: runner ?? null,
-      } satisfies Row;
-
-      this.ctx.storage.sql.exec("INSERT OR IGNORE INTO projects (repo) VALUES (?)", repo);
-      this.ctx.storage.sql.exec(
-        "INSERT INTO creates (id, key, body) VALUES (?, ?, ?)",
-        id,
-        key.value,
-        hash,
-      );
-      this.#write(row);
-      this.#broadcast(row);
-
-      if (row.parent || row.kind === "captain") {
-        this.#refreshActivity(row);
-      }
-    } else if (stored?.id !== id || stored.key !== key.value || stored.body !== hash) {
+      });
+    } else if (creation === "conflict") {
       return answer(new Conflict({ id }));
     }
 
@@ -962,33 +975,20 @@ export class Home extends DurableObject<Env> {
 
     const hash = await digest(parent.repo, JSON.stringify(["fork", from, at ?? null]));
 
-    const stored = this.#createFor(id, key.value);
-
-    const fresh = stored === undefined && this.#row(id) === undefined;
+    const creation = this.#creation(id, key.value, hash);
+    const fresh = creation === "fresh";
 
     if (fresh) {
-      const row = {
+      this.#register(key.value, hash, {
         id,
         repo: parent.repo,
         prompt: parent.prompt,
         title: parent.title,
-        rev: 0,
-        ui: Ui.cases.new.make({}),
-        updated: Date.now(),
         parent: null,
         kind: "session",
         forkedFrom: from,
-      } satisfies Row;
-
-      this.ctx.storage.sql.exec(
-        "INSERT INTO creates (id, key, body) VALUES (?, ?, ?)",
-        id,
-        key.value,
-        hash,
-      );
-      this.#write(row);
-      this.#broadcast(row);
-    } else if (stored?.id !== id || stored.key !== key.value || stored.body !== hash) {
+      });
+    } else if (creation === "conflict") {
       return answer(new Conflict({ id }));
     }
 
@@ -1038,41 +1038,23 @@ export class Home extends DurableObject<Env> {
 
     const hash = await digest(parent.repo, text);
 
-    const stored = this.#createFor(childId, key);
+    const creation = this.#creation(childId, key, hash);
 
-    if (stored === undefined && this.#row(childId) === undefined) {
+    if (creation === "fresh") {
       if (model !== undefined && !unlocked(this.models(), model.provider)) {
         return { ok: false, reason: lockedOut(model.provider) } as const;
       }
 
-      const row = {
+      this.#register(key, hash, {
         id: childId,
         repo: parent.repo,
         prompt: firstLine(text).slice(0, PROMPT_CHARS),
         title: title.trim() === "" ? null : title.trim().slice(0, 60),
-        rev: 0,
-        ui: Ui.cases.new.make({}),
-        updated: Date.now(),
         parent: parentId,
         kind: childKind,
         runner: parent.runner ?? null,
-      } satisfies Row;
-
-      this.ctx.storage.sql.exec(
-        "INSERT INTO creates (id, key, body) VALUES (?, ?, ?)",
-        childId,
-        key,
-        hash,
-      );
-      this.#write(row);
-      this.#broadcast(row);
-      this.#refreshActivity(row);
-    } else if (
-      stored?.id !== childId ||
-      stored.key !== key ||
-      stored.body !== hash ||
-      this.#row(childId)?.kind !== childKind
-    ) {
+      });
+    } else if (creation === "conflict" || this.#row(childId)?.kind !== childKind) {
       return { ok: false, reason: "Conflicting child id or key." } as const;
     }
 
