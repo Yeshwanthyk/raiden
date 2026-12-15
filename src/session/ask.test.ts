@@ -5,7 +5,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { OWNER } from "../home/object.ts";
 import { decodeFrame } from "../protocol/client.ts";
 import { transcript } from "../protocol/conversation.ts";
-import { DESK_PATH, DeskView } from "../protocol/desk.ts";
+import { DeskView } from "../protocol/desk.ts";
 import { LiveFrame } from "../protocol/session.ts";
 import { Event, Ui } from "./state.ts";
 
@@ -453,7 +453,7 @@ describe("charts on the Desk", () => {
 
     await shows("charted", Ui.cases.waiting.make({ ...WAITING, visual: 2 }), 1);
 
-    const desk = await SELF.fetch(`${ORIGIN}${DESK_PATH}`);
+    const desk = await SELF.fetch(`${ORIGIN}/api/desk`);
 
     const view = Option.getOrThrow(deskOf(await desk.json()));
 

@@ -8,7 +8,7 @@ import type { ModelChoice } from "../providers/contract.ts";
 import { PATCH_BYTES, READ_BYTES, sizeOf } from "./read.ts";
 import { Ui } from "./state.ts";
 import { SEND } from "./words.ts";
-import { fail, say } from "./result.ts";
+import { fail, say, toolParameters } from "./result.ts";
 
 export type SubagentSummary = {
   readonly id: string;
@@ -178,17 +178,15 @@ const KIND = {
   subagent: "subagent",
 } as const satisfies Record<typeof SpawnAs.Type, SpawnKind>;
 
-const ModelName = Schema.String.check(Schema.isMaxLength(160));
-
 const WORDS = { session: 1, subagent: 0 } as const satisfies Record<SpawnKind, number>;
 
-const Words = Schema.optional(
+const Words = Schema.optionalKey(
   Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: MAX_WORDS })),
 );
 
-const Files = Schema.optional(
+const Files = Schema.optionalKey(
   Schema.Array(Schema.String.check(Schema.isPattern(FILE))).check(Schema.isMaxLength(MAX_FILES)),
-);
+).annotate({ description: "Ids of files in this session to send along." });
 
 const MAX_SPARSE = 32;
 
@@ -198,7 +196,7 @@ const SparsePath = Schema.String.check(
   Schema.isPattern(/^(?!.*(?:^|\/)\.\.(?:\/|$))[^\0\r\n]+$/u),
 );
 
-const Sparse = Schema.optional(Schema.Array(SparsePath).check(Schema.isMaxLength(MAX_SPARSE)));
+const Sparse = Schema.optionalKey(Schema.Array(SparsePath).check(Schema.isMaxLength(MAX_SPARSE)));
 
 const cleanSparse = (paths: ReadonlyArray<string> | undefined) => {
   if (paths === undefined || paths.length === 0) {
@@ -218,60 +216,67 @@ const cleanSparse = (paths: ReadonlyArray<string> | undefined) => {
   return seen.size === 0 ? undefined : [...seen];
 };
 
-const SpawnTask = Schema.Struct({
-  title: Schema.String.check(Schema.isMaxLength(80)),
-  prompt: Schema.String.check(Schema.isNonEmpty(), Schema.isMaxLength(20_000)),
-  kind: Schema.optional(SpawnAs),
-  model: Schema.optional(ModelName),
-  effort: Schema.optional(Effort),
+const MODEL_NAMES = MODELS.map((each) => `${each.provider}/${each.model}`);
+
+const childFields = {
+  kind: Schema.optionalKey(SpawnAs),
+  model: Schema.optionalKey(
+    Schema.String.annotate({ enum: MODEL_NAMES }).check(Schema.isMaxLength(160)),
+  ),
+  effort: Schema.optionalKey(Effort),
   words: Words,
   files: Files,
   sparse: Sparse,
+};
+
+const ChildTitle = Schema.String.check(Schema.isMaxLength(80));
+
+const ChildPrompt = Schema.String.check(Schema.isMaxLength(20_000));
+
+const SpawnTask = Schema.Struct({
+  title: ChildTitle,
+  prompt: ChildPrompt.check(Schema.isNonEmpty()),
+  ...childFields,
+  words: Words.annotate({ description: "Overrides the call's words." }),
+  sparse: Sparse.annotate({ description: "Overrides the call's sparse directories." }),
 });
 
 const SpawnArgs = Schema.Struct({
-  title: Schema.optional(Schema.String.check(Schema.isMaxLength(80))),
-  prompt: Schema.optional(Schema.String.check(Schema.isMaxLength(20_000))),
-  kind: Schema.optional(SpawnAs),
-  model: Schema.optional(ModelName),
-  effort: Schema.optional(Effort),
-  words: Words,
-  files: Files,
-  sparse: Sparse,
-  tasks: Schema.optional(Schema.Array(SpawnTask).check(Schema.isMaxLength(MAX_BATCH))),
+  title: Schema.optionalKey(ChildTitle),
+  prompt: Schema.optionalKey(ChildPrompt),
+  ...childFields,
+  tasks: Schema.optionalKey(Schema.Array(SpawnTask).check(Schema.isMaxLength(MAX_BATCH))),
 });
 
 const StatusArgs = Schema.Struct({
-  id: Schema.optional(Schema.String.check(Schema.isMaxLength(64))),
-});
-
-const SendArgs = Schema.Struct({
-  id: Schema.String.check(Schema.isNonEmpty(), Schema.isMaxLength(64)),
-  message: Schema.String.check(Schema.isNonEmpty(), Schema.isMaxLength(20_000)),
-  delivery: Schema.optional(Delivery),
-  words: Words,
-  files: Files,
+  id: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(64))),
 });
 
 const ChildId = Schema.String.check(Schema.isNonEmpty(), Schema.isMaxLength(64));
 
+const SendArgs = Schema.Struct({
+  id: ChildId,
+  message: Schema.String.check(Schema.isNonEmpty(), Schema.isMaxLength(20_000)),
+  delivery: Schema.optionalKey(Delivery),
+  words: Words,
+  files: Files,
+});
+
 const DiffArgs = Schema.Struct({
   id: ChildId,
-  path: Schema.optional(Schema.String.check(Schema.isNonEmpty(), Schema.isMaxLength(1024))),
-  list: Schema.optional(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
+  path: Schema.optionalKey(Schema.String.check(Schema.isNonEmpty(), Schema.isMaxLength(1024))),
+  list: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
 });
 
 const ReadArgs = Schema.Struct({
   id: ChildId,
-  before: Schema.optional(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
-  call: Schema.optional(Schema.String.check(Schema.isMaxLength(128))),
+  before: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
+  call: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(128))),
 });
 
-const CancelArgs = Schema.Struct({
-  id: Schema.String.check(Schema.isNonEmpty(), Schema.isMaxLength(64)),
-});
+const CancelArgs = Schema.Struct({ id: ChildId });
 
-const SettleArgs = Schema.Struct({ id: ChildId, settled: Schema.optional(Schema.Boolean) });
+const SettleArgs = Schema.Struct({ id: ChildId, settled: Schema.optionalKey(Schema.Boolean) });
 
 const spawnOf = Schema.decodeUnknownOption(SpawnArgs);
 
@@ -286,8 +291,6 @@ const readOf = Schema.decodeUnknownOption(ReadArgs);
 const cancelOf = Schema.decodeUnknownOption(CancelArgs);
 
 const settleOf = Schema.decodeUnknownOption(SettleArgs);
-
-const MODEL_NAMES = MODELS.map((each) => `${each.provider}/${each.model}`);
 
 const modelOf = (own: ModelChoice, spec: string | undefined, effort: Effort | undefined) => {
   const found =
@@ -333,7 +336,7 @@ export const runSpawn = async (
 
   const list =
     params.tasks !== undefined && params.tasks.length > 0
-      ? params.tasks.slice(0, MAX_BATCH)
+      ? params.tasks
       : params.prompt !== undefined && params.prompt.trim() !== ""
         ? [
             {
@@ -631,89 +634,65 @@ export const runSettle = async (host: SubagentHost, args: Parameters<typeof sett
   return say(result.detail, !result.ok);
 };
 
-const WORDS_PROPERTY = { type: "integer", minimum: 0, maximum: MAX_WORDS } as const;
-
 const WORDS_SPAWN =
   "How many of the owner's latest messages to attach word for word, with their files; also the default for tasks that set none. By default 1 for a thread, 0 for a subagent.";
 
-const FILES_PROPERTY = {
-  type: "array",
-  items: { type: "string" },
-  maxItems: MAX_FILES,
-  description: "Ids of files in this session to send along.",
-} as const;
+const SPARSE_PROPERTY =
+  "Directories to check out sparsely (cone mode; root files are always included). Pass ['.'] for root files only, or e.g. ['src/session', 'docs'] for a scoped scout/worker. Omit for a full checkout.";
 
-const SPARSE_PROPERTY = {
-  type: "array",
-  items: { type: "string" },
-  maxItems: MAX_SPARSE,
-  description:
-    "Directories to check out sparsely (cone mode; root files are always included). Pass ['.'] for root files only, or e.g. ['src/session', 'docs'] for a scoped scout/worker. Omit for a full checkout.",
-} as const;
+const CREW_ID = "Id of a Thread or Subagent below you, as subagent_status lists it.";
 
-const CREW_ID = {
-  type: "string",
-  description: "Id of a Thread or Subagent below you, as subagent_status lists it.",
-} as const;
+const SpawnParameters = toolParameters(SpawnArgs, {
+  title: "Short 2-6 word label for a single child.",
+  prompt: "Self-contained instructions for a single child.",
+  words: WORDS_SPAWN,
+  sparse: SPARSE_PROPERTY,
+  kind: "What to spawn; also the default for tasks that set none.",
+  model:
+    "Model for the children; also the default for tasks that set none. Without an override, Subagents use their saved default if signed in, otherwise your model. Threads inherit your model. The models section of your instructions says which ones are signed in.",
+  effort:
+    "How hard the children think; also the default for tasks that set none. Without an override, use the applicable default’s effort or the nearest the selected model takes.",
+  tasks: `Up to ${MAX_BATCH} independent tasks to spawn in parallel on isolated branches.`,
+});
+
+const StatusParameters = toolParameters(StatusArgs, {
+  id: "Optional child id for a detailed excerpt; omit to list all.",
+});
+
+const DiffParameters = toolParameters(DiffArgs, {
+  id: CREW_ID,
+  path: "One changed file, as the list names it.",
+  list: "Position in the file list to go on from.",
+});
+
+const ReadParameters = toolParameters(ReadArgs, {
+  id: CREW_ID,
+  before: "Entry to read older than.",
+  call: "One tool call's id.",
+});
+
+const SendParameters = toolParameters(SendArgs, {
+  id: CREW_ID,
+  message: "Follow-up or steering instruction.",
+  delivery: "steer (default) joins the running turn; queue waits for it to end.",
+  words: "How many of the owner's latest messages to attach word for word; 0 by default.",
+});
+
+const CancelParameters = toolParameters(CancelArgs, {
+  id: CREW_ID,
+});
+
+const SettleParameters = toolParameters(SettleArgs, {
+  id: CREW_ID,
+  settled: "true (default) settles; false unsettles it and everything above it.",
+});
 
 export const createSubagentTools = (host: SubagentHost) => {
   const spawnTool: ToolRegistration = {
     name: "subagent_spawn",
     description:
       "Spawn one or more child sessions on isolated branches of this repository: kind subagent (default) for a focused scout or worker task, or kind thread, which only a Captain can spawn, for a workstream that can spawn its own subagents. A child knows only its prompt and the owner's messages you attach with words. They run asynchronously and automatically wake you with their report when they finish — do not poll in a loop.",
-    parameters: {
-      type: "object",
-      properties: {
-        title: { type: "string", description: "Short 2-6 word label for a single child." },
-        prompt: {
-          type: "string",
-          description: "Self-contained instructions for a single child.",
-        },
-        words: { ...WORDS_PROPERTY, description: WORDS_SPAWN },
-        files: FILES_PROPERTY,
-        sparse: SPARSE_PROPERTY,
-        kind: {
-          type: "string",
-          enum: SpawnAs.literals,
-          description: "What to spawn; also the default for tasks that set none.",
-        },
-        model: {
-          type: "string",
-          enum: MODEL_NAMES,
-          description:
-            "Model for the children; also the default for tasks that set none. Without an override, Subagents use their saved default if signed in, otherwise your model. Threads inherit your model. The models section of your instructions says which ones are signed in.",
-        },
-        effort: {
-          type: "string",
-          enum: Effort.literals,
-          description:
-            "How hard the children think; also the default for tasks that set none. Without an override, use the applicable default’s effort or the nearest the selected model takes.",
-        },
-        tasks: {
-          type: "array",
-          description: "Up to 8 independent tasks to spawn in parallel on isolated branches.",
-          items: {
-            type: "object",
-            properties: {
-              title: { type: "string" },
-              prompt: { type: "string" },
-              kind: { type: "string", enum: SpawnAs.literals },
-              model: { type: "string", enum: MODEL_NAMES },
-              effort: { type: "string", enum: Effort.literals },
-              words: { ...WORDS_PROPERTY, description: "Overrides the call's words." },
-              files: FILES_PROPERTY,
-              sparse: {
-                ...SPARSE_PROPERTY,
-                description: "Overrides the call's sparse directories.",
-              },
-            },
-            required: ["title", "prompt"],
-            additionalProperties: false,
-          },
-        },
-      },
-      additionalProperties: false,
-    },
+    parameters: SpawnParameters,
     replay: "safe",
     execute: async (args, api) => runSpawn(host, args, api.callId),
   };
@@ -722,16 +701,7 @@ export const createSubagentTools = (host: SubagentHost) => {
     name: "subagent_status",
     description:
       "Your whole crew as a tree: every Thread and Subagent below you, what each is doing and which are settled. With id, its model, effort, command backend, failure details and latest output. For details use subagent_diff or subagent_read.",
-    parameters: {
-      type: "object",
-      properties: {
-        id: {
-          type: "string",
-          description: "Optional child id for a detailed excerpt; omit to list all.",
-        },
-      },
-      additionalProperties: false,
-    },
+    parameters: StatusParameters,
     replay: "safe",
     execute: async (args) => runStatus(host, args),
   };
@@ -740,20 +710,7 @@ export const createSubagentTools = (host: SubagentHost) => {
     name: "subagent_diff",
     description:
       "Read the changes of a Thread or Subagent below you: the file list with counts, then patches until the output fills. Files without a patch come first. Give path for one file, or list for more of the file list alone. Returns a rev that names this exact diff.",
-    parameters: {
-      type: "object",
-      properties: {
-        id: CREW_ID,
-        path: { type: "string", description: "One changed file, as the list names it." },
-        list: {
-          type: "integer",
-          minimum: 0,
-          description: "Position in the file list to go on from.",
-        },
-      },
-      required: ["id"],
-      additionalProperties: false,
-    },
+    parameters: DiffParameters,
     replay: "safe",
     execute: async (args) => runDiff(host, args),
   };
@@ -762,16 +719,7 @@ export const createSubagentTools = (host: SubagentHost) => {
     name: "subagent_read",
     description:
       "Read the transcript of a Thread or Subagent below you, newest first. before continues from an earlier page. call returns one tool call's output, up to its last 50 KiB.",
-    parameters: {
-      type: "object",
-      properties: {
-        id: CREW_ID,
-        before: { type: "integer", minimum: 0, description: "Entry to read older than." },
-        call: { type: "string", description: "One tool call's id." },
-      },
-      required: ["id"],
-      additionalProperties: false,
-    },
+    parameters: ReadParameters,
     replay: "safe",
     execute: async (args) => runRead(host, args),
   };
@@ -780,26 +728,7 @@ export const createSubagentTools = (host: SubagentHost) => {
     name: "subagent_send",
     description:
       "Message a Thread or Subagent below you. It joins its running turn at the next step, or starts one. queue waits for the turn to end. Also restarts a finished one and unsettles a settled one. Its report goes to the session that started it.",
-    parameters: {
-      type: "object",
-      properties: {
-        id: CREW_ID,
-        message: { type: "string", description: "Follow-up or steering instruction." },
-        delivery: {
-          type: "string",
-          enum: Delivery.literals,
-          description: "steer (default) joins the running turn; queue waits for it to end.",
-        },
-        words: {
-          ...WORDS_PROPERTY,
-          description:
-            "How many of the owner's latest messages to attach word for word; 0 by default.",
-        },
-        files: FILES_PROPERTY,
-      },
-      required: ["id", "message"],
-      additionalProperties: false,
-    },
+    parameters: SendParameters,
     replay: "safe",
     execute: async (args, api) => runSend(host, args, api.callId),
   };
@@ -808,14 +737,7 @@ export const createSubagentTools = (host: SubagentHost) => {
     name: "subagent_cancel",
     description:
       "Stop the running turn and sandbox of a Thread or Subagent below you. One you started sends you no report of it; one a Thread started tells that Thread it was stopped.",
-    parameters: {
-      type: "object",
-      properties: {
-        id: CREW_ID,
-      },
-      required: ["id"],
-      additionalProperties: false,
-    },
+    parameters: CancelParameters,
     replay: "safe",
     execute: async (args) => runCancel(host, args),
   };
@@ -824,18 +746,7 @@ export const createSubagentTools = (host: SubagentHost) => {
     name: "subagent_settle",
     description:
       "Settle a finished Thread or Subagent below you: it leaves the owner's active list and its sandbox sleeps, with everything below it. Its chat, branch and changes are kept. Refused while it or anything below it is working or waiting for the owner. settled false brings it back; so does a message.",
-    parameters: {
-      type: "object",
-      properties: {
-        id: CREW_ID,
-        settled: {
-          type: "boolean",
-          description: "true (default) settles; false unsettles it and everything above it.",
-        },
-      },
-      required: ["id"],
-      additionalProperties: false,
-    },
+    parameters: SettleParameters,
     replay: "safe",
     execute: async (args) => runSettle(host, args),
   };

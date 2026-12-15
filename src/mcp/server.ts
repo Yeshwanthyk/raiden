@@ -1,6 +1,6 @@
 import { Result, Schema } from "effect";
 import { sha256 } from "../core/sha256.ts";
-import { CreateSession, Listing, SessionId } from "../protocol/home.ts";
+import { CreateSession, homeApi, Listing, SessionId } from "../protocol/home.ts";
 import type { Row } from "../protocol/home.ts";
 import { MCP_VERSION, MCP_VERSIONS } from "../protocol/mcp.ts";
 import type { SessionTool } from "../protocol/mcp.ts";
@@ -122,8 +122,8 @@ export const mcp = async (
   const { origin } = new URL(request.url);
 
   const api = async (
-    method: string,
     path: string,
+    method: string,
     body: Schema.Json | undefined,
     key: string | undefined,
   ) => {
@@ -149,12 +149,12 @@ export const mcp = async (
   };
 
   const passThrough = async (
-    method: string,
     path: string,
+    method: string,
     body: Schema.Json | undefined,
     key: string | undefined,
   ) => {
-    const reply = await api(method, path, body, key);
+    const reply = await api(path, method, body, key);
 
     return reply.ok ? text(reply.text) : failure(reply.text);
   };
@@ -166,7 +166,7 @@ export const mcp = async (
       Schema.Struct({ search: Schema.optionalKey(Schema.String) }),
       true,
       async ({ search }) => {
-        const reply = await api("GET", "/api/sessions", undefined, undefined);
+        const reply = await api(...homeApi.sessions, undefined, undefined);
 
         if (!reply.ok) {
           return failure(reply.text);
@@ -194,7 +194,7 @@ export const mcp = async (
       async ({ repo, text: prompt, key }) => {
         const id = key === undefined ? `mcp-${crypto.randomUUID()}` : await sessionIdFor(key);
 
-        return passThrough("POST", "/api/sessions", { id, repo, text: prompt }, keyed(key ?? id));
+        return passThrough(...homeApi.create, { id, repo, text: prompt }, keyed(key ?? id));
       },
     ),
     tool(
@@ -210,7 +210,7 @@ export const mcp = async (
       }),
       true,
       async ({ id, last }) => {
-        const reply = await api("GET", `/api/sessions/${id}/snapshot`, undefined, undefined);
+        const reply = await api(`/api/sessions/${id}/snapshot`, "GET", undefined, undefined);
 
         if (!reply.ok) {
           return failure(reply.text);
@@ -235,8 +235,8 @@ export const mcp = async (
       false,
       async ({ id, text: message, key }) =>
         passThrough(
-          "POST",
           `/api/sessions/${id}/messages`,
+          "POST",
           { text: message },
           keyed(key ?? crypto.randomUUID()),
         ),
@@ -246,7 +246,7 @@ export const mcp = async (
       "Read the session's uncommitted and committed changes as a unified diff.",
       Schema.Struct({ id: SessionId }),
       true,
-      async ({ id }) => passThrough("GET", `/api/sessions/${id}/changes`, undefined, undefined),
+      async ({ id }) => passThrough(`/api/sessions/${id}/changes`, "GET", undefined, undefined),
     ),
   ];
 

@@ -6,8 +6,7 @@ import { OWNER } from "./home/object.ts";
 import { RUNNER_PATH, RUNNERS_PATH } from "./home/runners.ts";
 import { ownerCall } from "./mcp/proxy.ts";
 import { mcp } from "./mcp/server.ts";
-import { DESK_DISMISS_PATH, DESK_FEEDBACK_PATH, DESK_PATH } from "./protocol/desk.ts";
-import { FORK_PATH, SECRETS_SCAN } from "./protocol/home.ts";
+import { homeApi, SECRETS_SCAN } from "./protocol/home.ts";
 import { MCP_SERVERS_PATH } from "./protocol/mcp.ts";
 import { Vendor } from "./providers/contract.ts";
 import type { Origin } from "./session/preview.ts";
@@ -43,30 +42,16 @@ const SESSION_DEBUG_PATH = /^\/api\/sessions\/([A-Za-z0-9_-]{1,64})\/debug$/u;
 
 const FILES_PATH = /^\/api\/sessions\/([A-Za-z0-9_-]{1,64})\/files(?:\/([0-9a-f]{32}))?$/u;
 
+const PAIR_PATH = "/api/runners/pair";
+
 const HOME_PATHS = new Set([
   "/api/live",
-  DESK_PATH,
-  DESK_FEEDBACK_PATH,
-  DESK_DISMISS_PATH,
-  "/api/sessions",
-  "/api/preferences",
-  "/api/boxes",
-  FORK_PATH,
-  "/api/vault",
-  "/api/vault/github",
-  "/api/repos",
-  "/api/models",
-  "/api/models/chatgpt",
+  ...Object.values(homeApi).map(([path]) => path),
   ...Vendor.literals.map((vendor) => `/api/models/keys/${vendor}`),
-  "/api/skills",
-  "/api/skills/sync",
-  "/api/instructions",
   "/api/runners",
   "/api/runners/codes",
-  "/api/runners/pair",
+  PAIR_PATH,
 ]);
-
-const PAIR_PATH = "/api/runners/pair";
 
 const runnerEntry = (pathname: string) => pathname === PAIR_PATH || RUNNER_PATH.test(pathname);
 

@@ -36,7 +36,9 @@ export type BriefTone = typeof BriefTone.Type;
 export const BriefAction = Schema.Struct({
   label: said(BRIEF_ACTION_CHARS),
   detail: Schema.optionalKey(said(BRIEF_ACTION_DETAIL_CHARS)),
-  reply: Schema.optionalKey(said(NOTE_CHARS)),
+  reply: Schema.optionalKey(said(NOTE_CHARS)).annotate({
+    description: "Exact instruction sent back to this chat when tapped; defaults to label.",
+  }),
 });
 
 export type BriefAction = typeof BriefAction.Type;
@@ -220,12 +222,6 @@ export const FeedbackBody = Schema.Struct({
 export type FeedbackBody = typeof FeedbackBody.Type;
 
 export const DismissBody = Schema.Struct({ id: Schema.String.check(Schema.isNonEmpty()) });
-
-export const DESK_PATH = "/api/desk";
-
-export const DESK_FEEDBACK_PATH = "/api/desk/feedback";
-
-export const DESK_DISMISS_PATH = "/api/desk/dismiss";
 
 export const briefId = (session: string, call: string) => `${session}:${call}`;
 
