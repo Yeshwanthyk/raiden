@@ -1,34 +1,18 @@
 import { Option, Schema } from "effect";
-import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
+import { HTML_TALLEST, HtmlMessage, htmlDoc } from "../protocol/html.ts";
 import { visualSource } from "../protocol/client.ts";
-import { visualDoc, VisualMessage, visualTitle } from "../protocol/visual.ts";
+import { visualDoc, visualTitle } from "../protocol/visual.ts";
 import type { VisualFrame } from "../protocol/visual.ts";
 import { Icon, Spinner } from "./icon.tsx";
 import { PAGE } from "./sessions.tsx";
 
-const messageOf = Schema.decodeUnknownOption(VisualMessage);
+const messageOf = Schema.decodeUnknownOption(HtmlMessage);
 
-const TALLEST = 4000;
-
-const sources = new Map<string, Promise<string>>();
-
-const sourceOf = (session: string, rev: number) => {
-  const key = `${session}/${rev}`;
-
-  const known = sources.get(key);
-
-  if (known !== undefined) {
-    return known;
-  }
-
-  const loading = visualSource(PAGE, session, rev);
-
-  sources.set(key, loading);
-  void loading.catch(() => sources.delete(key));
-
-  return loading;
-};
+type Artifact =
+  | { readonly kind: "chart"; readonly script: string; readonly source: string }
+  | { readonly kind: "html"; readonly theme: "light" | "dark"; readonly source: string };
 
 let renderer: Promise<string> | undefined;
 
@@ -38,57 +22,81 @@ const rendererOf = () => {
   return renderer;
 };
 
-type Loaded =
+type Loaded<A> =
   | { readonly kind: "loading" }
-  | { readonly kind: "ready"; readonly source: string; readonly script: string }
+  | { readonly kind: "ready"; readonly value: A }
   | { readonly kind: "failed"; readonly error: string };
 
-const useLoaded = (session: string, rev: number) => {
-  const [loaded, setLoaded] = useState<Loaded>({ kind: "loading" });
+export const createSourceHook = <A,>(load: (session: string, rev: number) => Promise<A>) => {
+  const sources = new Map<string, Promise<A>>();
 
-  useEffect(() => {
-    let current = true;
+  return function useSource(session: string, rev: number) {
+    const [loaded, setLoaded] = useState<Loaded<A>>({ kind: "loading" });
 
-    void (async () => {
-      try {
-        const [source, script] = await Promise.all([sourceOf(session, rev), rendererOf()]);
+    useEffect(() => {
+      const key = `${session}/${rev}`;
+      let current = true;
 
-        if (current) {
-          setLoaded({ kind: "ready", source, script });
+      void (async () => {
+        const pending = sources.get(key) ?? load(session, rev);
+
+        sources.set(key, pending);
+
+        try {
+          const value = await pending;
+
+          if (current) {
+            setLoaded({ kind: "ready", value });
+          }
+        } catch (error) {
+          if (sources.get(key) === pending) {
+            sources.delete(key);
+          }
+
+          if (current) {
+            setLoaded({ kind: "failed", error: String(error) });
+          }
         }
-      } catch (error) {
-        if (current) {
-          setLoaded({ kind: "failed", error: String(error) });
-        }
-      }
-    })();
+      })();
 
-    return () => {
-      current = false;
-    };
-  }, [session, rev]);
+      return () => {
+        current = false;
+      };
+    }, [session, rev]);
 
-  return loaded;
+    return loaded;
+  };
 };
 
-const Frame = ({
-  source,
-  script,
+const useChart = createSourceHook(async (session, rev) => {
+  const [source, script] = await Promise.all([visualSource(PAGE, session, rev), rendererOf()]);
+
+  return { kind: "chart", source, script } as const;
+});
+
+export const Frame = ({
+  artifact,
   frame,
   title,
   onHeight,
   onError,
 }: {
-  source: string;
-  script: string;
+  artifact: Artifact;
   frame: VisualFrame;
   title: string;
   onHeight: (height: number) => void;
   onError: (error: string) => void;
 }) => {
   const ref = useRef<HTMLIFrameElement>(null);
+  const html = artifact.kind === "html";
 
-  const [doc] = useState(() => visualDoc(source, script, frame));
+  const doc = useMemo(
+    () =>
+      artifact.kind === "html"
+        ? htmlDoc(artifact.source, artifact.theme)
+        : visualDoc(artifact.source, artifact.script, frame),
+    [artifact, frame],
+  );
 
   useEffect(() => {
     const heard = (event: MessageEvent) => {
@@ -98,7 +106,7 @@ const Frame = ({
 
       Option.map(messageOf(event.data), (message) =>
         "height" in message
-          ? onHeight(Math.min(TALLEST, Math.max(0, message.height)))
+          ? onHeight(Math.min(HTML_TALLEST, Math.max(html ? 40 : 0, message.height)))
           : onError(message.error),
       );
     };
@@ -106,12 +114,12 @@ const Frame = ({
     window.addEventListener("message", heard);
 
     return () => window.removeEventListener("message", heard);
-  }, [onHeight, onError]);
+  }, [html, onHeight, onError]);
 
   return (
     <iframe
       ref={ref}
-      className="visual-frame"
+      className={html ? "html-render-frame" : "visual-frame"}
       title={title}
       sandbox="allow-scripts"
       referrerPolicy="no-referrer"
@@ -120,24 +128,22 @@ const Frame = ({
   );
 };
 
-const Viewer = ({
+export const Viewer = ({
   title,
-  source,
-  script,
+  artifact,
   actions,
   onClose,
 }: {
   title: string;
-  source: string;
-  script: string;
-  actions: ReactNode;
+  artifact: Artifact;
+  actions?: ReactNode;
   onClose: () => void;
 }) => {
   const titleId = useId();
 
   const dialogRef = useRef<HTMLDialogElement>(null);
 
-  const [height, setHeight] = useState(0);
+  const [height, setHeight] = useState(artifact.kind === "html" ? 320 : 0);
 
   const [error, setError] = useState<string>();
 
@@ -152,7 +158,7 @@ const Viewer = ({
   }, []);
 
   const copy = async () => {
-    await navigator.clipboard.writeText(source).then(
+    await navigator.clipboard.writeText(artifact.source).then(
       () => setCopied(true),
       () => setCopied(false),
     );
@@ -184,7 +190,7 @@ const Viewer = ({
         <span className="desk-spacer" />
         <button type="button" className="button pressable" onClick={() => void copy()}>
           <Icon name={copied ? "check" : "copy"} size={13} />
-          {copied ? "Copied" : "Copy source"}
+          {copied ? "Copied" : artifact.kind === "html" ? "Copy HTML" : "Copy source"}
         </button>
         <button
           type="button"
@@ -197,11 +203,12 @@ const Viewer = ({
         </button>
       </div>
       <div className="visual-viewer-body">
-        {error === undefined ? null : <VisualError error={error} />}
+        {error === undefined ? null : (
+          <VisualError error={error} chart={artifact.kind === "chart"} />
+        )}
         <div className="visual-viewer-frame" style={{ height: height === 0 ? undefined : height }}>
           <Frame
-            source={source}
-            script={script}
+            artifact={artifact}
             frame="full"
             title={title}
             onHeight={setHeight}
@@ -216,10 +223,10 @@ const Viewer = ({
   );
 };
 
-const VisualError = ({ error }: { error: string }) => (
+export const VisualError = ({ error, chart = false }: { error: string; chart?: boolean }) => (
   <div className="notice visual-error" data-tone="error">
     <Icon name="alert" size={14} />
-    <span>The chart didn’t draw: {error}</span>
+    <span>{chart ? `The chart didn’t draw: ${error}` : error}</span>
   </div>
 );
 
@@ -234,7 +241,7 @@ export const Visual = ({
   actions?: ReactNode;
   compact?: boolean;
 }) => {
-  const loaded = useLoaded(session, rev);
+  const loaded = useChart(session, rev);
 
   const box = useRef<HTMLDivElement>(null);
 
@@ -264,12 +271,12 @@ export const Visual = ({
   if (loaded.kind === "failed") {
     return (
       <div className="visual" data-state="failed">
-        <VisualError error={loaded.error} />
+        <VisualError error={loaded.error} chart />
       </div>
     );
   }
 
-  const title = visualTitle(loaded.source);
+  const title = visualTitle(loaded.value.source);
 
   return (
     <figure className="visual" data-clipped={clipped || undefined}>
@@ -282,7 +289,7 @@ export const Visual = ({
           {compact ? "Open chart" : "Expand"}
         </button>
       </figcaption>
-      {error === undefined ? null : <VisualError error={error} />}
+      {error === undefined ? null : <VisualError error={error} chart />}
       {compact ? null : (
         <div
           ref={box}
@@ -291,8 +298,7 @@ export const Visual = ({
           data-measured={height > 0 || undefined}
         >
           <Frame
-            source={loaded.source}
-            script={loaded.script}
+            artifact={loaded.value}
             frame="card"
             title={title}
             onHeight={setHeight}
@@ -313,8 +319,7 @@ export const Visual = ({
       {open ? (
         <Viewer
           title={title}
-          source={loaded.source}
-          script={loaded.script}
+          artifact={loaded.value}
           actions={actions}
           onClose={() => setOpen(false)}
         />
