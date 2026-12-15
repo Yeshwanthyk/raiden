@@ -4,9 +4,14 @@ import { renderDeclarations } from "@earendil-works/pi-codemode/declarations";
 import { Option, Schema } from "effect";
 import { toolName } from "../protocol/mcp.ts";
 import type { SessionTool } from "../protocol/mcp.ts";
+import { MAX_BYTES } from "./client.ts";
 import type { McpCall } from "./client.ts";
 
-export const CODE_TIMEOUT_MS = 120_000;
+const CODE_TIMEOUT_MS = 120_000;
+
+const CALL_LIMIT = 32;
+
+export const codeLimits = `${CALL_LIMIT} tool calls, ${MAX_BYTES} UTF-8 bytes of serialized output, and ${CODE_TIMEOUT_MS / 1000} seconds`;
 
 const jsonOf = Schema.decodeUnknownOption(Schema.Json);
 
@@ -42,8 +47,21 @@ const printed = (result: CodemodeResult) =>
   result.output.flatMap((item) => (item.type === "text" ? [item.text] : [`[${item.mimeType}]`]));
 
 const run = async (code: string, tools: ReadonlyArray<CodemodeTool>, interruptBudget?: number) => {
+  let remaining = CALL_LIMIT;
+
   const options: NonNullable<Parameters<typeof createInlineCodemodeSandbox>[0]> = {
-    tools: [...tools],
+    tools: tools.map((tool) => ({
+      ...tool,
+      execute: (args, context) => {
+        if (remaining === 0) {
+          throw new Error(`Exceeded the ${CALL_LIMIT} tool call limit`);
+        }
+
+        remaining -= 1;
+
+        return tool.execute(args, context);
+      },
+    })),
     timeoutMs: CODE_TIMEOUT_MS,
   };
 
@@ -53,19 +71,28 @@ const run = async (code: string, tools: ReadonlyArray<CodemodeTool>, interruptBu
 
   const sandbox = createInlineCodemodeSandbox(options);
 
-  const result = await sandbox.execute(code);
+  try {
+    const result = await sandbox.execute(code);
+    const output = printed(result);
 
-  await sandbox.close();
+    const text = JSON.stringify(
+      result.ok
+        ? { value: result.value ?? null, output }
+        : { error: `${result.error.kind}: ${result.error.message}`, output },
+    );
 
-  return result.ok
-    ? { ok: true, text: JSON.stringify({ value: result.value ?? null, output: printed(result) }) }
-    : {
-        ok: false,
-        text: JSON.stringify({
-          error: `${result.error.kind}: ${result.error.message}`,
-          output: printed(result),
-        }),
-      };
+    return new TextEncoder().encode(text).byteLength <= MAX_BYTES
+      ? { ok: result.ok, text }
+      : {
+          ok: false,
+          text: JSON.stringify({
+            error: `Exceeded the ${MAX_BYTES} byte output limit`,
+            output: [],
+          }),
+        };
+  } finally {
+    await sandbox.close();
+  }
 };
 
 export const codemodeFor = (

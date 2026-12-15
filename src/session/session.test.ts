@@ -416,7 +416,7 @@ describe("a paired session going to sleep", () => {
 });
 
 describe("a pull request the agent opened", () => {
-  it("retains legacy and new links across eviction without moving duplicate links", async () => {
+  it("retains linked pull requests across eviction without moving duplicate links", async () => {
     const session = "pr-history";
     const route = `${ORIGIN}/api/sessions/${session}/pr`;
     const listOf = Schema.decodeUnknownSync(Schema.fromJsonString(PrList));

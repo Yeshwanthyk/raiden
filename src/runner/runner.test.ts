@@ -4,7 +4,7 @@ import { Option, Schema } from "effect";
 import { Base64 } from "effect/encoding";
 import { describe, expect, it, vi } from "vitest";
 import { OWNER } from "../home/object.ts";
-import { sha256 } from "../home/runners.ts";
+import { sha256 } from "../core/sha256.ts";
 import { runnerBox } from "../session/runner.ts";
 import { ROOT } from "../session/root.ts";
 import { SessionDebug } from "../protocol/session.ts";

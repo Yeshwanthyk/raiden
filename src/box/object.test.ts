@@ -1855,21 +1855,8 @@ describe("the project_boxes section", () => {
     );
   });
 
-  it("reads rows from a Home that predates guide and projects", () => {
-    const old = {
-      id: "box_old",
-      repo: "acme/old",
-      name: "board",
-      description: "",
-      setup: "",
-      command: "",
-      port: 5173,
-      updated: 7,
-    };
-
-    expect(boxRows([old, { id: "box_broken" }])).toStrictEqual([
-      { ...old, kind: "container", guide: "", projects: [] },
-    ]);
+  it("rejects incomplete Box rows instead of inventing settings", () => {
+    expect(boxRows([{ id: "box_broken" }])).toStrictEqual([]);
   });
 
   it("creates a linux Box, marks it in the prompt, blocks _uk_ SQL, and refuses box_serve", async () => {

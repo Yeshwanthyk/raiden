@@ -25,3 +25,11 @@ fi
 
 git submodule update --init --depth 1
 pnpm install --frozen-lockfile
+(
+  cd mobile
+  if command -v bun >/dev/null; then
+    bun install --frozen-lockfile
+  else
+    pnpm --package=bun@1.3.13 dlx bun install --frozen-lockfile
+  fi
+)

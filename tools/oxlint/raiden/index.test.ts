@@ -46,6 +46,7 @@ runRule("no-effect-run", {
   valid: ["export const program = Effect.succeed(1).pipe(Effect.map((n) => n + 1));"],
   invalid: [
     { code: "Effect.runPromise(program);", errors: 1 },
+    { code: "Effect['runPromise'](program);", errors: 1 },
     { code: "Effect.runSync(program);", errors: 1 },
     { code: "Effect.runFork(program);", errors: 1 },
     { code: "pipe(program, Effect.runPromise);", errors: 1 },
@@ -53,8 +54,14 @@ runRule("no-effect-run", {
 });
 
 runRule("no-json-parse", {
-  valid: ["const decode = Schema.decodeUnknownSync(Schema.fromJsonString(Body));"],
-  invalid: [{ code: "const body: unknown = JSON.parse(text);", errors: 1 }],
+  valid: [
+    "JSON[method](text);",
+    "const decode = Schema.decodeUnknownSync(Schema.fromJsonString(Body));",
+  ],
+  invalid: [
+    { code: "JSON['parse'](text);", errors: 1 },
+    { code: "const body: unknown = JSON.parse(text);", errors: 1 },
+  ],
 });
 
 runRule("no-type-assertion", {
@@ -90,6 +97,7 @@ runRule("no-proxy-token", {
     { code: "const login = await home.tokenForProxy(id);", errors: 1 },
     { code: "const login = await env.Home.getByName(OWNER).tokenForProxy(id);", errors: 1 },
     { code: "const login = await home['tokenForProxy'](id);", errors: 1 },
+    { code: "const { ['tokenForProxy']: read } = home;", errors: 1 },
     { code: "const { tokenForProxy } = home;", errors: 1 },
     { code: "const login = await home.mcpForProxy(server, tool);", errors: 1 },
     { code: "const login = await home['mcpForProxy'](server, tool);", errors: 1 },
@@ -103,9 +111,14 @@ runRule("pure-fold", {
     "const when = new Date(event.at).toISOString();",
     "const n = Math.max(a, b);",
     "const { at } = event;",
+    "Date['parse'](text);",
+    "const { ['max']: maximum } = Math;",
     "const { max } = Math;",
   ],
   invalid: [
+    { code: "Date['now']();", errors: 1 },
+    { code: "const { ['now']: now } = Date;", errors: 1 },
+    { code: "window['fetch'](url);", errors: 1 },
     { code: "const now = Date.now();", errors: 1 },
     { code: "const now = new Date();", errors: 1 },
     { code: "const id = Math.random();", errors: 1 },
@@ -121,6 +134,32 @@ runRule("pure-fold", {
     { code: "const { ...all } = Date;", errors: 1 },
     { code: "globalThis.fetch('https://example.com');", errors: 1 },
     { code: "const now = new globalThis.Date();", errors: 1 },
+  ],
+});
+
+runRule("explicit-exports", {
+  valid: [
+    "export { a } from './module';",
+    {
+      filename: "Widget.nitro.ts",
+      code: "export * from '#nitro/Widget'; export declare class Widget {}",
+    },
+  ],
+  invalid: [
+    { code: "export * from './module';", errors: 1 },
+    { code: "export type * from './module';", errors: 1 },
+    { code: "export * from '#nitro/Widget';", errors: 1 },
+    {
+      filename: "Widget.nitro.ts",
+      code: "export * from '#nitro/Other'; export declare class Widget {}",
+      errors: 1,
+    },
+    {
+      filename: "Widget.nitro.ts",
+      code: "export * from '#nitro/Widget'; export declare class Other {}",
+      errors: 1,
+    },
+    { code: "export { x } from './a'; export { y as x } from './b';", errors: 1 },
   ],
 });
 

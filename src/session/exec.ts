@@ -13,6 +13,7 @@ import type { Setup } from "../protocol/session.ts";
 import { Command, Decision, Event } from "./state.ts";
 import type { ExecOutcome, State } from "./state.ts";
 import { ROOT } from "./root.ts";
+import { fail, textOutput } from "./result.ts";
 
 export const CONTAINER = "container";
 
@@ -217,10 +218,6 @@ type Turn = {
   readonly signal: AbortSignal | undefined;
 };
 
-const say = (text: string) => [{ type: "text" as const, text }];
-
-const refusal = (text: string) => ({ output: say(text), isError: true });
-
 const directory = (cwd: string | undefined) =>
   cwd === undefined ? ROOT : cwd.startsWith("/") ? cwd : `${ROOT}/${cwd}`;
 
@@ -373,7 +370,7 @@ const failure = (api: Output, text: string, code: Option.Option<number>) => {
   return { isError: true, details: { exit: Option.getOrNull(code), backend: CONTAINER } };
 };
 
-type Reply = ReturnType<typeof refusal> | ReturnType<typeof failure>;
+type Reply = ReturnType<typeof fail> | ReturnType<typeof failure>;
 
 const watch = (run: Run, signal: AbortSignal | undefined) =>
   signal?.addEventListener("abort", () => void run.kill().catch(() => undefined), {
@@ -656,7 +653,7 @@ export const createExecTools = (
       if (!(await host.take(exec, command))) {
         live.delete(exec);
 
-        return refusal("Another command or a pull holds the workspace; try again when it ends.");
+        return fail("Another command or a pull holds the workspace; try again when it ends.");
       }
 
       try {
@@ -778,7 +775,7 @@ export const createExecTools = (
 
     const setup = async (taken: () => void, signal: AbortSignal) => {
       if (box.setup === undefined) {
-        return refusal("This session has no setup.");
+        return fail("This session has no setup.");
       }
 
       const ran = await setUp(
@@ -826,19 +823,19 @@ export const createExecTools = (
       if (answer.kind === "answered") {
         kept(server.call);
 
-        return { output: say(`${head} answers ${answer.status}. ${seen}`) };
+        return { output: textOutput(`${head} answers ${answer.status}. ${seen}`) };
       }
 
       if (answer.kind === "starting") {
         return {
-          output: say(
+          output: textOutput(
             `${head} is starting, not ready: it has not answered yet. Call serve with only the port to wait for it again. ${seen}${last}`,
           ),
         };
       }
 
       return {
-        output: say(
+        output: textOutput(
           now?.run === process
             ? `${head} never answered: the server exited ${answer.code}. ${words.kept}${last}`
             : `${head} never answered: another start on the port replaced it.`,
@@ -850,7 +847,7 @@ export const createExecTools = (
       const open = portOf(String(call.port ?? PREVIEW_PORT));
 
       if (Option.isNone(open)) {
-        return refusal("Pick a port from 1024 to 65535 other than 8080.");
+        return fail("Pick a port from 1024 to 65535 other than 8080.");
       }
 
       const port = open.value;
@@ -861,13 +858,11 @@ export const createExecTools = (
 
       if (command === "") {
         if (before === undefined) {
-          return refusal(
-            `raiden knows no server on port ${port}. Pass the command that starts it.`,
-          );
+          return fail(`raiden knows no server on port ${port}. Pass the command that starts it.`);
         }
 
         if (before.state === "stopped") {
-          return refusal(
+          return fail(
             `${before.command} on port ${port} has stopped. Pass a command to start it.${outputOf(before.tail)}`,
           );
         }
@@ -888,7 +883,7 @@ export const createExecTools = (
       if (Option.isSome(unready)) {
         return "output" in unready.value.reply
           ? unready.value.reply
-          : refusal(`Setup failed, so the server did not start.${outputOf(unready.value.tail)}`);
+          : fail(`Setup failed, so the server did not start.${outputOf(unready.value.tail)}`);
       }
 
       const cwd = directory(call.cwd);
@@ -946,15 +941,15 @@ export const createExecTools = (
       });
 
       if (Option.isNone(started)) {
-        return refusal("A command holds the workspace; start the server when it ends.");
+        return fail("A command holds the workspace; start the server when it ends.");
       }
 
       if (started.value.kind === "lost") {
-        return refusal(`${words.unreached} in ${ms / 1000}s, so raiden restarted it. Serve again.`);
+        return fail(`${words.unreached} in ${ms / 1000}s, so raiden restarted it. Serve again.`);
       }
 
       if (started.value.kind === "bare") {
-        return refusal(
+        return fail(
           `${cwd} has a package.json but no node_modules. Packages installed in the container are lost when it restarts, and it has restarted since the last install. Run npm install there with the container tool (or pass setup: "auto"), then serve again.`,
         );
       }
@@ -963,7 +958,7 @@ export const createExecTools = (
         const last =
           started.value.tail.length > 0 ? `\nSetup output:\n${started.value.tail.join("\n")}` : "";
 
-        return refusal(`Setup failed with exit ${started.value.code}.${last}`);
+        return fail(`Setup failed with exit ${started.value.code}.${last}`);
       }
 
       const server = started.value.run;
@@ -1060,7 +1055,7 @@ export const createExecTools = (
           executionMode: "sequential",
           execute: async (args, api, context) =>
             Option.match(serveArgsOf(args), {
-              onNone: async () => refusal("Pass a command, or only a port."),
+              onNone: async () => fail("Pass a command, or only a port."),
               onSome: async (call) => each.serve(call, { signal: context.abortSignal, api }),
             }),
         },
@@ -1076,7 +1071,7 @@ export const createExecTools = (
           outputLimits: { retain: "tail" },
           execute: async (args, api, context) =>
             Option.match(argsOf(args), {
-              onNone: async () => refusal("Pass a command."),
+              onNone: async () => fail("Pass a command."),
               onSome: async (call) => each.run(call, api.callId, api, context.abortSignal),
             }),
         },

@@ -5,23 +5,23 @@ import {
   BOX_GUIDE_CHARS,
   BoxCallBody,
   BoxEventNames,
-  BoxGuide,
-  BoxKind,
-  BoxName,
+  BoxExecBody,
+  BoxFetchBody,
+  BoxServeBody,
+  BoxSqlBody,
+  CreateBoxBody,
   BoxRow,
-  SqlParam,
 } from "../protocol/box.ts";
 import type {
   BoxCall,
   BoxCaller,
   BoxExecResult,
-  BoxFetchBody,
   BoxFetchResult,
-  BoxServeBody,
   BoxServeResult,
   BoxSqlResult,
 } from "../protocol/box.ts";
 import { WAKES_AN_HOUR } from "./events.ts";
+import { fail, say } from "./result.ts";
 
 type BoxCalls =
   | { readonly ok: true; readonly calls: ReadonlyArray<BoxCall> }
@@ -29,15 +29,9 @@ type BoxCalls =
 
 export type BoxesHost = {
   readonly list: () => Promise<ReadonlyArray<BoxRow>>;
-  readonly create: (input: {
-    readonly name: string;
-    readonly kind?: BoxKind | undefined;
-    readonly description?: string | undefined;
-    readonly setup?: string | undefined;
-    readonly command?: string | undefined;
-    readonly port?: number | undefined;
-    readonly guide?: string | undefined;
-  }) => Promise<
+  readonly create: (
+    input: typeof CreateArgs.Type,
+  ) => Promise<
     { readonly ok: true; readonly box: BoxRow } | { readonly ok: false; readonly reason: string }
   >;
   readonly exec: (
@@ -124,16 +118,7 @@ export const createBoxesHost = (
         return { ok: false, reason: "Repository is not ready yet." } as const;
       }
 
-      return env.Home.getByName(OWNER).createBox({
-        repo,
-        name: input.name,
-        kind: input.kind,
-        description: input.description,
-        setup: input.setup,
-        command: input.command,
-        port: input.port,
-        guide: input.guide,
-      });
+      return env.Home.getByName(OWNER).createBox({ ...input, repo });
     },
     exec: async (ref: string, command: string, cwd?: string) => {
       const found = await resolveBox(ref);
@@ -209,66 +194,33 @@ export const createBoxesHost = (
   } satisfies BoxesHost;
 };
 
-const say = (text: string) => ({ output: [{ type: "text" as const, text }], isError: false });
+const box = Schema.String.check(Schema.isNonEmpty(), Schema.isMaxLength(64));
 
-const fail = (text: string) => ({ output: [{ type: "text" as const, text }], isError: true });
+const { name, kind, description, setup, command, port, guide } = CreateBoxBody.fields;
 
-const CreateArgs = Schema.Struct({
-  name: BoxName,
-  kind: Schema.optional(BoxKind),
-  description: Schema.optional(Schema.String.check(Schema.isMaxLength(240))),
-  setup: Schema.optional(Schema.String.check(Schema.isMaxLength(500))),
-  command: Schema.optional(Schema.String.check(Schema.isMaxLength(500))),
-  port: Schema.optional(
-    Schema.Number.check(Schema.isInt(), Schema.isBetween({ minimum: 1024, maximum: 65_535 })),
-  ),
-  guide: Schema.optional(BoxGuide),
-});
+const CreateArgs = Schema.Struct({ name, kind, description, setup, command, port, guide });
 
 const ExecArgs = Schema.Struct({
-  box: Schema.String.check(Schema.isNonEmpty(), Schema.isMaxLength(64)),
-  command: Schema.String.check(Schema.isNonEmpty(), Schema.isMaxLength(10_000)),
-  cwd: Schema.optional(Schema.String.check(Schema.isMaxLength(256))),
+  box,
+  command: BoxExecBody.fields.command,
+  cwd: BoxExecBody.fields.cwd,
 });
 
-const ServeArgs = Schema.Struct({
-  box: Schema.String.check(Schema.isNonEmpty(), Schema.isMaxLength(64)),
-  command: Schema.optional(Schema.String.check(Schema.isMaxLength(500))),
-  port: Schema.optional(
-    Schema.Number.check(Schema.isInt(), Schema.isBetween({ minimum: 1024, maximum: 65_535 })),
-  ),
-  setup: Schema.optional(Schema.String.check(Schema.isMaxLength(500))),
-  cwd: Schema.optional(Schema.String.check(Schema.isMaxLength(256))),
-  env: Schema.optional(Schema.Record(Schema.String, Schema.String)),
-});
+const ServeArgs = Schema.Struct({ box, ...BoxServeBody.fields });
 
-const FetchArgs = Schema.Struct({
-  box: Schema.String.check(Schema.isNonEmpty(), Schema.isMaxLength(64)),
-  port: Schema.Number.check(Schema.isInt(), Schema.isBetween({ minimum: 1024, maximum: 65_535 })),
-  path: Schema.String.check(Schema.isNonEmpty(), Schema.isMaxLength(2000)),
-  method: Schema.optional(Schema.Literals(["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD"])),
-  headers: Schema.optional(Schema.Record(Schema.String, Schema.String)),
-  body: Schema.optional(Schema.String.check(Schema.isMaxLength(256_000))),
-});
+const FetchArgs = Schema.Struct({ box, ...BoxFetchBody.fields });
 
-const SqlArgs = Schema.Struct({
-  box: Schema.String.check(Schema.isNonEmpty(), Schema.isMaxLength(64)),
-  sql: Schema.String.check(Schema.isNonEmpty(), Schema.isMaxLength(20_000)),
-  params: Schema.optional(Schema.Array(SqlParam).check(Schema.isMaxLength(64))),
-});
+const SqlArgs = Schema.Struct({ box, ...BoxSqlBody.fields });
 
-const CallArgs = Schema.Struct({
-  box: Schema.String.check(Schema.isNonEmpty(), Schema.isMaxLength(64)),
-  ...BoxCallBody.fields,
-});
+const CallArgs = Schema.Struct({ box, ...BoxCallBody.fields });
 
 const FollowArgs = Schema.Struct({
-  box: Schema.String.check(Schema.isNonEmpty(), Schema.isMaxLength(64)),
+  box,
   events: BoxEventNames,
 });
 
 const UnfollowArgs = Schema.Struct({
-  box: Schema.String.check(Schema.isNonEmpty(), Schema.isMaxLength(64)),
+  box,
 });
 
 const createOf = Schema.decodeUnknownOption(CreateArgs);

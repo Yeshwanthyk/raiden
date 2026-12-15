@@ -25,7 +25,11 @@ export const CALL_CHARS = 256;
 const said = (chars: number) =>
   Schema.String.check(Schema.isPattern(/\S/u), Schema.isMaxLength(chars));
 
-export const BriefTone = Schema.Literals(["progress", "review", "done", "risk"]);
+export const REVIEW_TONES = ["review", "risk"] as const;
+
+export const UPDATE_TONES = ["progress", "done"] as const;
+
+export const BriefTone = Schema.Literals([...UPDATE_TONES, ...REVIEW_TONES]);
 
 export type BriefTone = typeof BriefTone.Type;
 
@@ -145,7 +149,7 @@ export const Brief = Schema.Struct({
 
 export type Brief = typeof Brief.Type;
 
-export const needsReview = ({ tone }: Brief) => tone === "review" || tone === "risk";
+export const needsReview = ({ tone }: Brief) => REVIEW_TONES.some((value) => value === tone);
 
 export const AnsweredBy = Schema.Literals(["desk", "chat", "captain"]);
 

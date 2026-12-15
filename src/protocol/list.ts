@@ -72,6 +72,30 @@ export const boxesFor = (boxes: Boxes, repo: string) =>
     .filter((box) => [box.repo, ...box.projects].some((each) => sameRepo(each, repo)))
     .toSorted((a, b) => a.name.localeCompare(b.name));
 
+export const ago = (at: number, now: number) => {
+  const seconds = Math.max(0, Math.round((now - at) / 1000));
+
+  if (seconds < 45) {
+    return "now";
+  }
+
+  const minutes = Math.round(seconds / 60);
+
+  if (minutes < 60) {
+    return `${minutes}m`;
+  }
+
+  const hours = Math.round(minutes / 60);
+
+  if (hours < 24) {
+    return `${hours}h`;
+  }
+
+  const days = Math.round(hours / 24);
+
+  return days < 7 ? `${days}d` : `${Math.round(days / 7)}w`;
+};
+
 export const firstLine = (text: string) =>
   text.split("\n").find((line) => line.trim() !== "") ?? "";
 
@@ -221,13 +245,6 @@ const topicOf = (text: string) =>
     .replace(/^\s*(?:#+|>|[*-]|\d+[.)])\s+/u, "")
     .replaceAll(/\s+/gu, " ")
     .trim();
-
-const unsettled = (row: Row) => row.settled !== true && alive(row);
-
-export const openCrewOf = (rows: Rows, rootId: string) =>
-  below(rows, rootId)
-    .filter(unsettled)
-    .flatMap((child) => [child, ...below(rows, child.id).filter(unsettled)]);
 
 export const captainSubtitle = (row: Row, crew: ReadonlyArray<Row>) => {
   const summary = row.activity?.trim() || row.summary?.trim() || "";

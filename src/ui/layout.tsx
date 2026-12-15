@@ -11,6 +11,7 @@ import {
 import { deleteSession, settle } from "../protocol/client.ts";
 import type { Row } from "../protocol/home.ts";
 import {
+  ago,
   captainSubtitle,
   captainsOf,
   childrenOf,
@@ -118,29 +119,7 @@ const FAILURES = {
   ship: "Hand-off failed",
 } as const;
 
-export const ago = (at: number, now: number) => {
-  const seconds = Math.max(0, Math.round((now - at) / 1000));
-
-  if (seconds < 45) {
-    return "now";
-  }
-
-  const minutes = Math.round(seconds / 60);
-
-  if (minutes < 60) {
-    return `${minutes}m`;
-  }
-
-  const hours = Math.round(minutes / 60);
-
-  if (hours < 24) {
-    return `${hours}h`;
-  }
-
-  const days = Math.round(hours / 24);
-
-  return days < 7 ? `${days}d` : `${Math.round(days / 7)}w`;
-};
+export { ago };
 
 export const markOf = (row: Row, current: boolean, now: number) =>
   Ui.match(row.ui, {

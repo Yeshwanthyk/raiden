@@ -3,6 +3,7 @@ import { Option, Schema } from "effect";
 import { HTML_CHARS, HtmlSource } from "../protocol/html.ts";
 import { VISUAL_CHARS, VISUAL_GUIDE, VisualSource } from "../protocol/visual.ts";
 import { Asked, LABEL_CHARS, MOST_OPTIONS, QUESTION_CHARS } from "./state.ts";
+import { fail, say } from "./result.ts";
 
 export const AskArgs = Schema.Struct({
   ...Asked.fields,
@@ -14,13 +15,8 @@ export type AskArgs = typeof AskArgs.Type;
 
 const questionOf = Schema.decodeUnknownOption(AskArgs);
 
-const text = (said: string) => [{ type: "text" as const, text: said }];
-
-const refused = (detail: string) => ({ output: text(detail), isError: true });
-
 const ended = (said: string) => ({
-  output: text(said),
-  isError: false,
+  ...say(said),
   control: { terminate: true },
 });
 
@@ -50,13 +46,13 @@ export const runAsk = async (
   const question = questionOf(args);
 
   if (Option.isNone(question)) {
-    return refused(NEEDED);
+    return fail(NEEDED);
   }
 
   const outcome = await host.ask(callId, question.value);
 
   if (outcome === "refused") {
-    return refused("This chat can't take a question now.");
+    return fail("This chat can't take a question now.");
   }
 
   return outcome === "asked"

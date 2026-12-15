@@ -2,7 +2,7 @@ import { Link } from "@tanstack/react-router";
 import { Option, Predicate, Result, Schema, Struct } from "effect";
 import { useEffect, useId, useRef, useState } from "react";
 import type { Dispatch, ReactNode, SetStateAction } from "react";
-import { BOX_GUIDE_CHARS } from "../protocol/box.ts";
+import { BOX_GUIDE_CHARS, BoxPort } from "../protocol/box.ts";
 import type {
   BoxFollower,
   BoxRow,
@@ -885,7 +885,7 @@ export const updateOf = (box: BoxRow, edits: BoxEdits) => {
 
   const port = Number(draft.port);
 
-  if (!Number.isInteger(port) || port < 1024 || port > 65_535) {
+  if (!Schema.is(BoxPort)(port)) {
     return Result.fail("Port must be between 1024 and 65535.");
   }
 

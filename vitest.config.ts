@@ -1,4 +1,3 @@
-import { availableParallelism } from "node:os";
 import { cloudflareTest } from "@cloudflare/vitest-plugin";
 import { defineConfig } from "vitest/config";
 import { pushes } from "./tools/model/github.ts";
@@ -29,14 +28,13 @@ const unitSources = [
 
 export default defineConfig({
   test: {
-    maxWorkers: Math.min(4, availableParallelism()),
+    maxWorkers: 2,
     projects: [
       {
         test: {
           name: "lint-rules",
           globals: true,
           include: ["tools/oxlint/anti-slop/**/*.test.ts"],
-          exclude: ["**/require-safety-comment-for-type-assertion.test.ts"],
         },
       },
       {
@@ -44,6 +42,7 @@ export default defineConfig({
           name: "unit",
           include: [
             ...unitSources,
+            "mobile/src/*.test.ts",
             "src/ui/*.test.tsx",
             "tools/oxlint/raiden/*.test.ts",
             "deploy/**/*.test.ts",

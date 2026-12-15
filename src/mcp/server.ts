@@ -1,4 +1,5 @@
 import { Result, Schema } from "effect";
+import { sha256 } from "../core/sha256.ts";
 import { CreateSession, Listing, SessionId } from "../protocol/home.ts";
 import type { Row } from "../protocol/home.ts";
 import { MCP_VERSION, MCP_VERSIONS } from "../protocol/mcp.ts";
@@ -6,7 +7,7 @@ import type { SessionTool } from "../protocol/mcp.ts";
 import { IdempotencyKey, Snapshot } from "../protocol/session.ts";
 import { MCP } from "../session/words.ts";
 import type { McpCall } from "./client.ts";
-import { CODE_TIMEOUT_MS, codemodeFor } from "./codemode.ts";
+import { codeLimits, codemodeFor } from "./codemode.ts";
 
 export type Inner = (request: Request) => Promise<Response>;
 
@@ -79,13 +80,7 @@ const matches = (row: Row, search: string | undefined) => {
   );
 };
 
-export const sessionIdFor = async (key: string) => {
-  const hash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(key));
-
-  return `mcp-${Array.from(new Uint8Array(hash), (byte) => byte.toString(16).padStart(2, "0"))
-    .join("")
-    .slice(0, 32)}`;
-};
+export const sessionIdFor = async (key: string) => `mcp-${(await sha256(key)).slice(0, 32)}`;
 
 const tool = <S extends Schema.ConstraintDecoder<unknown>>(
   name: string,
@@ -260,7 +255,7 @@ export const mcp = async (
 
     return tool(
       RUN_CODE,
-      `Run a JavaScript script in a sandbox that calls the owner's MCP server tools. Fan calls out with Promise.all, filter and join their results in the script, and return only what you need. The script has no network or timers and ends after ${CODE_TIMEOUT_MS / 1000} seconds. Its tools:\n\n${code.declarations}`,
+      `Run a JavaScript script in a sandbox that calls the owner's MCP server tools. Fan calls out with Promise.all, filter and join their results in the script, and return only what you need. The script has no network or timers and is limited to ${codeLimits}. Its tools:\n\n${code.declarations}`,
       Schema.Struct({ code: Code }),
       false,
       async (args) => {

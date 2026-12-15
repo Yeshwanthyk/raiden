@@ -1,5 +1,6 @@
 import { Effect, Option, Schema } from "effect";
 import { Base64 } from "effect/encoding";
+import { sha256 } from "../core/sha256.ts";
 import { DEFAULT_SOURCE, SkillEntry, SkillSource } from "../protocol/skills.ts";
 import type { Bundle, SkillsStatus } from "../protocol/skills.ts";
 import type { Fetch } from "../providers/chatgpt.ts";
@@ -144,12 +145,6 @@ export const openSkills = (storage: DurableObjectStorage) => {
 
 export type SkillStore = ReturnType<typeof openSkills>;
 
-const hex = async (text: string) => {
-  const bytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
-
-  return [...new Uint8Array(bytes)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
-};
-
 export const bundleKey = (prefix: string, name: string) => `${prefix}${name}.json`;
 
 const bundleOf = (skill: Collected, sha: string) =>
@@ -202,7 +197,7 @@ export const syncSkills = (
     }
 
     const digest = yield* Effect.promise(async () =>
-      hex(JSON.stringify([source.repo, source.folder])),
+      sha256(JSON.stringify([source.repo, source.folder])),
     );
 
     const prefix = `${SKILLS_ROOT}${sha}-${digest.slice(0, 12)}/`;

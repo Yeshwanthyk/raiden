@@ -1,5 +1,4 @@
 import { Option, Schema } from "effect";
-import { Hex } from "effect/encoding";
 import kernelWasm from "unkernel/unkernel.wasm";
 import {
   CowDisk,
@@ -11,6 +10,7 @@ import {
   gunzipIfNeeded,
 } from "unkernel/web";
 import type { BlockDevice, KernelInstance, OverlayStore, StoreIndex } from "unkernel/web";
+import { sha256Bytes } from "../core/sha256.ts";
 import type { BoxExecResult, BoxLinuxFlush, BoxSqlResult } from "../protocol/box.ts";
 import { workersNetBackend } from "./linux-net.ts";
 
@@ -266,11 +266,8 @@ const openSqlDataDisk = async (storage: DurableObjectStorage, templateGz: Uint8A
   return disk;
 };
 
-const sha256 = async (bytes: Uint8Array<ArrayBuffer>) =>
-  `sha256:${Hex.encode(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)))}`;
-
 const verifyAlpine = async (bytes: Uint8Array<ArrayBuffer>) =>
-  bytes.byteLength === ALPINE_BYTES && (await sha256(bytes)) === ALPINE_SHA256;
+  bytes.byteLength === ALPINE_BYTES && `sha256:${await sha256Bytes(bytes)}` === ALPINE_SHA256;
 
 export const loadAlpine = async (files: R2Bucket) => {
   const cached = await files.get(ALPINE_KEY);
@@ -299,7 +296,7 @@ export const loadAlpine = async (files: R2Bucket) => {
     throw new Error(`Unexpected Alpine rootfs size (${bytes.byteLength}).`);
   }
 
-  if ((await sha256(bytes)) !== ALPINE_SHA256) {
+  if (!(await verifyAlpine(bytes))) {
     throw new Error("Downloaded Alpine rootfs failed SHA-256 verification.");
   }
 

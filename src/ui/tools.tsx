@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { patchOf } from "../protocol/conversation.ts";
+import { patchOf, TENSES, toolVerb } from "../protocol/conversation.ts";
 import type { Edited, Line, Tool } from "../protocol/conversation.ts";
 import { DiffLines, DiffStat, patchFiles } from "./diff-lines.tsx";
 import type { FileDiff } from "./diff-lines.tsx";
@@ -7,33 +7,6 @@ import { DotGrid, Icon } from "./icon.tsx";
 import { Reveal } from "./motion.tsx";
 
 const COMMANDS = new Set(["shell", "container", "serve"]);
-
-const TENSES = new Map<string, readonly [string, string]>([
-  ["read", ["Reading", "Read"]],
-  ["write", ["Writing", "Wrote"]],
-  ["edit", ["Editing", "Edited"]],
-  ["ls", ["Listing", "Listed"]],
-  ["find", ["Finding", "Found"]],
-  ["grep", ["Searching", "Searched"]],
-  ["serve", ["Starting", "Started"]],
-  ["browse", ["Browsing", "Browsed"]],
-  ["screenshot", ["Capturing", "Captured"]],
-  ["html_render", ["Rendering", "Rendered"]],
-  ["skill", ["Loading", "Loaded"]],
-  ["subagent_spawn", ["Spawning", "Spawned"]],
-  ["subagent_send", ["Messaging", "Messaged"]],
-  ["subagent_status", ["Checking", "Checked"]],
-  ["subagent_cancel", ["Cancelling", "Cancelled"]],
-  ["subagent_settle", ["Settling", "Settled"]],
-  ["box_create", ["Creating Box", "Created Box"]],
-  ["box_exec", ["Running", "Ran"]],
-  ["box_serve", ["Starting", "Started"]],
-  ["box_fetch", ["Fetching", "Fetched"]],
-  ["box_sql", ["Querying", "Queried"]],
-  ["box_call", ["Calling", "Called"]],
-  ["box_follow", ["Following", "Followed"]],
-  ["box_unfollow", ["Unfollowing", "Unfollowed"]],
-]);
 
 const PATHS = new Set(["read", "write", "edit", "ls"]);
 
@@ -92,16 +65,6 @@ const targetOf = (line: Line, tool: Tool) => {
   const flat = line.text.trim().replaceAll(/\s+/gu, " ");
 
   return flat.length > CLIP ? clip(flat) : flat;
-};
-
-const phrase = (tool: Tool) => {
-  const tense = TENSES.get(tool.name);
-
-  if (tense === undefined) {
-    return tool.running ? "Running" : "Ran";
-  }
-
-  return tense[tool.running ? 0 : 1];
 };
 
 const Output = ({ text, fromEnd }: { text: string; fromEnd: boolean }) => {
@@ -179,7 +142,7 @@ const ToolRow = ({ line, tool, focused }: { line: Line; tool: Tool; focused?: bo
 
   const target = named || tool.name;
 
-  const verb = phrase(tool);
+  const verb = toolVerb(tool);
 
   const shortened = brief !== line.text.trim();
 

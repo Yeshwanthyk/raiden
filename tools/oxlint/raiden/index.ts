@@ -8,17 +8,73 @@ type Visitor = ReturnType<Create>;
 
 type NodeOf<K extends string> = Parameters<NonNullable<Visitor[K]>>[0];
 
-const memberPath: (node: NodeOf<"MemberExpression">) => readonly [string, string] | undefined = (
-  node,
-) =>
-  !node.computed && node.object.type === "Identifier" && node.property.type === "Identifier"
-    ? [node.object.name, node.property.name]
+const staticKey = (node: NodeOf<"MemberExpression" | "Property">) => {
+  const key = node.type === "MemberExpression" ? node.property : node.key;
+
+  if (!node.computed && key.type === "Identifier") {
+    return key.name;
+  }
+
+  return key.type === "Literal" ? String(key.value) : undefined;
+};
+
+const memberPath = (node: NodeOf<"MemberExpression">) => {
+  const key = staticKey(node);
+
+  return node.object.type === "Identifier" && key !== undefined
+    ? ([node.object.name, key] as const)
     : undefined;
+};
 
 const rule: (description: string, create: Create) => Rule = (description, create) => ({
   meta: { type: "problem", docs: { description } },
   create,
 });
+
+const explicitExports = rule("Name application exports explicitly", (context) => ({
+  Program(node) {
+    const names = new Set<string>();
+
+    for (const statement of node.body) {
+      if (statement.type === "ExportAllDeclaration") {
+        const name = statement.source.value.slice("#nitro/".length);
+
+        const native =
+          statement.source.value.startsWith("#nitro/") &&
+          context.filename.split("/").at(-1) === `${name}.nitro.ts` &&
+          node.body.some(
+            (entry) =>
+              entry.type === "ExportNamedDeclaration" &&
+              entry.declaration?.type === "ClassDeclaration" &&
+              entry.declaration.declare &&
+              entry.declaration.id?.name === name,
+          );
+
+        if (!native) {
+          context.report({
+            node: statement,
+            message: "Name the exports to keep this module's public API explicit.",
+          });
+        }
+      }
+
+      if (statement.type === "ExportNamedDeclaration") {
+        for (const specifier of statement.specifiers) {
+          const key = specifier.exported;
+          const name = key.type === "Identifier" ? key.name : key.value;
+          const kind = statement.exportKind === "type" ? "type" : specifier.exportKind;
+          const id = `${kind}:${name}`;
+
+          if (names.has(id)) {
+            context.report({ node: specifier, message: `Duplicate export of ${name}.` });
+          }
+
+          names.add(id);
+        }
+      }
+    }
+  },
+}));
 
 const noEffectRun = rule("Run Effects only at a host boundary", (context) => ({
   MemberExpression(node) {
@@ -138,7 +194,9 @@ const pureFold = rule("The fold is pure", (context) => {
 
   return {
     MemberExpression(node) {
-      if (node.computed || node.property.type !== "Identifier") {
+      const key = staticKey(node);
+
+      if (key === undefined) {
         return;
       }
 
@@ -150,8 +208,8 @@ const pureFold = rule("The fold is pure", (context) => {
 
       const members = impure.get(name);
 
-      if (members === undefined || members.has(node.property.name)) {
-        report(node, `${name}.${node.property.name}`);
+      if (members === undefined || members.has(key)) {
+        report(node, `${name}.${key}`);
       }
     },
     VariableDeclarator(node) {
@@ -168,10 +226,7 @@ const pureFold = rule("The fold is pure", (context) => {
       const members = impure.get(name);
 
       for (const property of node.id.properties) {
-        const key =
-          property.type === "Property" && !property.computed && property.key.type === "Identifier"
-            ? property.key.name
-            : undefined;
+        const key = property.type === "Property" ? staticKey(property) : undefined;
 
         if (members === undefined || key === undefined || members.has(key)) {
           report(node, `${name}.${key ?? "*"}`);
@@ -208,13 +263,7 @@ const PROXY_TOKENS = new Map([
 
 const noProxyToken = rule("Only the proxies read vault tokens", (context) => ({
   MemberExpression(node) {
-    const name = node.computed
-      ? node.property.type === "Literal"
-        ? String(node.property.value)
-        : undefined
-      : node.property.type === "Identifier"
-        ? node.property.name
-        : undefined;
+    const name = staticKey(node);
 
     const message = name === undefined ? undefined : PROXY_TOKENS.get(name);
 
@@ -224,10 +273,8 @@ const noProxyToken = rule("Only the proxies read vault tokens", (context) => ({
   },
   ObjectPattern(node) {
     for (const property of node.properties) {
-      const message =
-        property.type === "Property" && !property.computed && property.key.type === "Identifier"
-          ? PROXY_TOKENS.get(property.key.name)
-          : undefined;
+      const name = property.type === "Property" ? staticKey(property) : undefined;
+      const message = name === undefined ? undefined : PROXY_TOKENS.get(name);
 
       if (message !== undefined) {
         context.report({ node: property, message });
@@ -288,6 +335,7 @@ export default {
   meta: { name: "raiden" },
   rules: {
     "no-comments": noComments,
+    "explicit-exports": explicitExports,
     "no-effect-run": noEffectRun,
     "no-json-parse": noJsonParse,
     "no-type-assertion": noTypeAssertion,

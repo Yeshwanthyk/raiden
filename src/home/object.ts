@@ -1,6 +1,7 @@
 import { createAI } from "agents/models/pi-ai";
 import { generateSubtitle } from "./subtitle.ts";
 import { DurableObject } from "cloudflare:workers";
+import { sha256 } from "../core/sha256.ts";
 import { keyOf as fileKey } from "../files/store.ts";
 import { Effect, Layer, Option, Result, Schema } from "effect";
 import { openEdge } from "../core/edge.ts";
@@ -138,12 +139,7 @@ export const digest = async (
     ...(files.length === 0 ? [] : [{ files }]),
   ];
 
-  const bytes = await crypto.subtle.digest(
-    "SHA-256",
-    new TextEncoder().encode(JSON.stringify(payload)),
-  );
-
-  return [...new Uint8Array(bytes)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+  return sha256(JSON.stringify(payload));
 };
 
 const spawnRefusal = (parent: Row, grandparent: Row | undefined, childKind: ChildKind) => {

@@ -8,6 +8,7 @@ import type { ModelChoice } from "../providers/contract.ts";
 import { PATCH_BYTES, READ_BYTES, sizeOf } from "./read.ts";
 import { Ui } from "./state.ts";
 import { SEND } from "./words.ts";
+import { fail, say } from "./result.ts";
 
 export type SubagentSummary = {
   readonly id: string;
@@ -107,16 +108,6 @@ export type SubagentHost = {
 const MAX_BATCH = 8;
 
 const MAX_WORDS = 20;
-
-const text = (value: string) => ({
-  output: [{ type: "text" as const, text: value }],
-  isError: false,
-});
-
-const failed = (value: string) => ({
-  output: [{ type: "text" as const, text: value }],
-  isError: true,
-});
 
 const NOUN = {
   captain: "captain",
@@ -335,7 +326,7 @@ export const runSpawn = async (
   const decoded = spawnOf(args);
 
   if (Option.isNone(decoded)) {
-    return failed("Invalid subagent_spawn arguments.");
+    return fail("Invalid subagent_spawn arguments.");
   }
 
   const params = decoded.value;
@@ -359,7 +350,7 @@ export const runSpawn = async (
         : [];
 
   if (list.length === 0) {
-    return failed("Provide either `prompt` or a non-empty `tasks` array.");
+    return fail("Provide either `prompt` or a non-empty `tasks` array.");
   }
 
   const own = host.own();
@@ -389,7 +380,7 @@ export const runSpawn = async (
   const misnamed = asked.flatMap(({ model }) => (model.ok ? [] : [model.reason]))[0];
 
   if (misnamed !== undefined) {
-    return failed(misnamed);
+    return fail(misnamed);
   }
 
   const tasks = asked.flatMap((task) =>
@@ -397,7 +388,7 @@ export const runSpawn = async (
   );
 
   if (!host.isCaptain() && tasks.some((task) => task.kind === "session")) {
-    return failed("Only a Captain can spawn a Thread; use subagent instead.");
+    return fail("Only a Captain can spawn a Thread; use subagent instead.");
   }
 
   const outcomes = await host.spawn(callId, tasks);
@@ -413,7 +404,7 @@ export const runSpawn = async (
   const refusals = `${refused.length} not started:\n${refused.join("\n")}`;
 
   if (spawned.length === 0) {
-    return failed(refusals);
+    return fail(refusals);
   }
 
   const [first] = tasks;
@@ -430,14 +421,14 @@ export const runSpawn = async (
 
   const report = `Spawned ${spawned.length} ${noun}. Each will report back automatically when done:\n${lines.join("\n")}`;
 
-  return text(refused.length === 0 ? report : `${report}\n${refusals}`);
+  return say(refused.length === 0 ? report : `${report}\n${refusals}`);
 };
 
 export const runStatus = async (host: SubagentHost, args: Parameters<typeof statusOf>[0]) => {
   const decoded = statusOf(args);
 
   if (Option.isNone(decoded)) {
-    return failed("Invalid subagent_status arguments.");
+    return fail("Invalid subagent_status arguments.");
   }
 
   const id = decoded.value.id?.trim();
@@ -452,7 +443,7 @@ export const runStatus = async (host: SubagentHost, args: Parameters<typeof stat
     const failure =
       info.failure !== null ? `\nFailure (${info.failure.cause}): ${info.failure.detail}` : "";
 
-    return text(
+    return say(
       `${info.title} (${info.id})\nState: ${info.state}\nModel: ${runsOn(info.model)}\nCommand backend: ${info.backend}${failure}\n\n${info.excerpt || "No output yet."}`,
     );
   }
@@ -460,13 +451,13 @@ export const runStatus = async (host: SubagentHost, args: Parameters<typeof stat
   const rows = await host.crew();
 
   if (rows.length === 0) {
-    return text("No children spawned in this session yet.");
+    return say("No children spawned in this session yet.");
   }
 
-  return text(treeOf(rows).join("\n"));
+  return say(treeOf(rows).join("\n"));
 };
 
-const notYours = (id: string) => failed(notInCrew(id));
+const notYours = (id: string) => fail(notInCrew(id));
 
 const ROWS_BYTES = READ_BYTES - 1024;
 
@@ -539,7 +530,7 @@ export const runDiff = async (host: SubagentHost, args: Parameters<typeof diffOf
   const decoded = diffOf(args);
 
   if (Option.isNone(decoded)) {
-    return failed("Provide `id`, and `path` for one file or `list` for more of the file list.");
+    return fail("Provide `id`, and `path` for one file or `list` for more of the file list.");
   }
 
   const { list } = decoded.value;
@@ -555,10 +546,10 @@ export const runDiff = async (host: SubagentHost, args: Parameters<typeof diffOf
   }
 
   return ChildDiff.match(found, {
-    clean: ({ base }) => text(`No changes against ${base}.`),
-    changed: (changed) => text(changedText(changed, path, list)),
+    clean: ({ base }) => say(`No changes against ${base}.`),
+    changed: (changed) => say(changedText(changed, path, list)),
     unreadable: ({ reason }) =>
-      failed(`The child's changes could not be read: ${UNREADABLE[reason]}.`),
+      fail(`The child's changes could not be read: ${UNREADABLE[reason]}.`),
   });
 };
 
@@ -566,7 +557,7 @@ export const runRead = async (host: SubagentHost, args: Parameters<typeof readOf
   const decoded = readOf(args);
 
   if (Option.isNone(decoded)) {
-    return failed("Provide `id`, and `before` or `call`.");
+    return fail("Provide `id`, and `before` or `call`.");
   }
 
   const { before, call } = decoded.value;
@@ -580,10 +571,10 @@ export const runRead = async (host: SubagentHost, args: Parameters<typeof readOf
   }
 
   if (!read.ok) {
-    return failed(read.detail);
+    return fail(read.detail);
   }
 
-  return text(
+  return say(
     [
       `State: ${read.state}.${read.failure === undefined ? "" : ` ${read.failure}`}`,
       read.text === "" ? "No entries." : read.text,
@@ -600,7 +591,7 @@ export const runSend = async (
   const decoded = sendOf(args);
 
   if (Option.isNone(decoded)) {
-    return failed("Provide `id` and `message`.");
+    return fail("Provide `id` and `message`.");
   }
 
   const { id, message, delivery = "steer", words = 0, files = [] } = decoded.value;
@@ -611,33 +602,33 @@ export const runSend = async (
     `${SEND}${callId}`,
   );
 
-  return result.ok ? text(result.detail) : failed(result.detail);
+  return say(result.detail, !result.ok);
 };
 
 export const runCancel = async (host: SubagentHost, args: Parameters<typeof cancelOf>[0]) => {
   const decoded = cancelOf(args);
 
   if (Option.isNone(decoded)) {
-    return failed("Provide `id`.");
+    return fail("Provide `id`.");
   }
 
   const result = await host.cancel(decoded.value.id.trim());
 
-  return result.ok ? text(result.detail) : failed(result.detail);
+  return say(result.detail, !result.ok);
 };
 
 export const runSettle = async (host: SubagentHost, args: Parameters<typeof settleOf>[0]) => {
   const decoded = settleOf(args);
 
   if (Option.isNone(decoded)) {
-    return failed("Provide `id`, and `settled` false to unsettle.");
+    return fail("Provide `id`, and `settled` false to unsettle.");
   }
 
   const { id, settled = true } = decoded.value;
 
   const result = await host.settle(id.trim(), settled);
 
-  return result.ok ? text(result.detail) : failed(result.detail);
+  return say(result.detail, !result.ok);
 };
 
 const WORDS_PROPERTY = { type: "integer", minimum: 0, maximum: MAX_WORDS } as const;

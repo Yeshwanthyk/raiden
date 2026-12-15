@@ -7,6 +7,7 @@ import type { Row } from "../protocol/home.ts";
 import { headingOf, withoutHeadings } from "../protocol/report.ts";
 import { nounOf } from "./subagents.ts";
 import { REPORT, SEND, SPAWN } from "./words.ts";
+import { fail, say } from "./result.ts";
 
 const LONG_CHARS = 16_000;
 
@@ -401,11 +402,6 @@ export const openReports = (sql: SqlStorage) => {
   };
 };
 
-const refused = (detail: string) => ({
-  output: [{ type: "text" as const, text: detail }],
-  isError: true,
-});
-
 export type ReportHost = {
   readonly missing: (files: ReadonlyArray<string>) => Promise<ReadonlyArray<string>>;
   readonly file: (
@@ -425,30 +421,29 @@ export const runReport = async (
   const decoded = statedOf(args);
 
   if (Option.isNone(decoded)) {
-    return refused(NEEDED);
+    return fail(NEEDED);
   }
 
   const files = filesIn([decoded.value]);
 
   if (files.length > MAX_FILES) {
-    return refused(`A report takes at most ${MAX_FILES} files.`);
+    return fail(`A report takes at most ${MAX_FILES} files.`);
   }
 
   const [missing] = await host.missing(files);
 
   if (missing !== undefined) {
-    return refused(`File ${missing} isn't in this chat.`);
+    return fail(`File ${missing} isn't in this chat.`);
   }
 
   const rejected = await host.file(callId, decoded.value);
 
   if (rejected !== undefined) {
-    return refused(rejected.detail);
+    return fail(rejected.detail);
   }
 
   return {
-    output: [{ type: "text" as const, text: "Reported." }],
-    isError: false,
+    ...say("Reported."),
     control: { terminate: true },
   };
 };

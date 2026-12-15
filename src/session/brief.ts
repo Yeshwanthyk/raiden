@@ -12,12 +12,9 @@ import {
 } from "../protocol/desk.ts";
 import { HTML_CHARS } from "../protocol/html.ts";
 import { VISUAL_CHARS, VISUAL_GUIDE } from "../protocol/visual.ts";
+import { fail, say } from "./result.ts";
 
 const briefOf = Schema.decodeUnknownOption(BriefArgs);
-
-const text = (said: string) => [{ type: "text" as const, text: said }];
-
-const refused = (detail: string) => ({ output: text(detail), isError: true });
 
 export type BriefHost = {
   readonly missing: (files: ReadonlyArray<string>) => Promise<ReadonlyArray<string>>;
@@ -34,18 +31,18 @@ export const runBrief = async (
   const brief = briefOf(args);
 
   if (Option.isNone(brief)) {
-    return refused(NEEDED);
+    return fail(NEEDED);
   }
 
   const [missing] = await host.missing(brief.value.files ?? []);
 
   if (missing !== undefined) {
-    return refused(`File ${missing} isn't in this chat.`);
+    return fail(`File ${missing} isn't in this chat.`);
   }
 
   return (await host.post(callId, brief.value))
-    ? { output: text("Posted to the owner's Desk."), isError: false }
-    : refused("The Desk didn't take the brief; carry on and mention it in your answer.");
+    ? say("Posted to the owner's Desk.")
+    : fail("The Desk didn't take the brief; carry on and mention it in your answer.");
 };
 
 export const createBriefTool = (host: BriefHost) => {

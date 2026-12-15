@@ -18,41 +18,14 @@ import { briefOf } from "./tools.tsx";
 
 const RECENT = 24 * 60 * 60 * 1000;
 
-const REPORT = /^\[(captain|thread|subagent) ([\s\S]+?) \(([^()\s]{1,10})\)\]\n([\s\S]*)$/u;
-
-export type Report = {
-  readonly tier: string;
-  readonly label: string;
-  readonly child: string;
-  readonly body: string;
-  readonly state?: string | undefined;
-};
-
-export const reportOf = (text: string) => {
-  const [, tier, label, child, body] = REPORT.exec(text) ?? [];
-
-  if (tier === undefined || label === undefined || child === undefined || body === undefined) {
-    return undefined;
-  }
-
-  const report: Report = { tier, label, child, body };
-
-  return report;
-};
+type Report = ReturnType<typeof reportsIn>[number];
 
 export const childReports = (text: string) => {
-  const found: ReadonlyArray<Report> = reportsIn(text);
+  const reports = reportsIn(text);
 
-  const [first, ...rest] = found;
-
-  const only: Report = reportOf(text) ?? {
-    tier: "thread",
-    label: "Report",
-    child: "",
-    body: text,
-  };
-
-  return [first ?? only, ...rest];
+  return reports.length > 0
+    ? reports
+    : [{ tier: "thread", label: "Report", child: "", body: text, state: "" }];
 };
 
 export const rosterOf = (rows: Rows, session: string, now: number) =>
@@ -379,7 +352,7 @@ export const CrewEvent = ({
       ? undefined
       : [...rows.values()].find((each) => each.id.startsWith(report.child));
 
-  const brief = [report.state ?? "", headlineOf(report.body)].filter((part) => part !== "");
+  const brief = [report.state, headlineOf(report.body)].filter((part) => part !== "");
 
   return (
     <EventLine

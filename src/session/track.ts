@@ -10,12 +10,9 @@ import {
 } from "../protocol/desk.ts";
 import type { Tracked } from "../protocol/desk.ts";
 import { VISUAL_CHARS, VISUAL_GUIDE } from "../protocol/visual.ts";
+import { fail, say } from "./result.ts";
 
 const trackOf = Schema.decodeUnknownOption(TrackArgs);
-
-const text = (said: string) => [{ type: "text" as const, text: said }];
-
-const refused = (detail: string) => ({ output: text(detail), isError: true });
 
 export type TrackHost = {
   readonly track: (callId: string, args: TrackArgs) => Promise<Tracked>;
@@ -39,12 +36,12 @@ export const runTrack = async (
   const track = trackOf(args);
 
   if (Option.isNone(track)) {
-    return refused(NEEDED);
+    return fail(NEEDED);
   }
 
   const tracked = await host.track(callId, track.value);
 
-  return { output: text(SAID[tracked]), isError: tracked !== "tracked" && tracked !== "older" };
+  return say(SAID[tracked], tracked !== "tracked" && tracked !== "older");
 };
 
 export const createTrackTool = (host: TrackHost) => {

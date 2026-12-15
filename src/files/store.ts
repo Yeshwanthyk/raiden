@@ -1,4 +1,6 @@
 import { Effect, Layer, Schema } from "effect";
+import { Hex } from "effect/encoding";
+import { sha256 } from "../core/sha256.ts";
 import { openEdge } from "../core/edge.ts";
 import type { Refusable } from "../core/edge.ts";
 import type { Original } from "./fit.ts";
@@ -60,10 +62,7 @@ export type Capture = {
 
 export const keyOf = (session: string, file: string) => `sessions/${session}/${file}`;
 
-const fileId = () =>
-  Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) =>
-    byte.toString(16).padStart(2, "0"),
-  ).join("");
+const fileId = () => Hex.encode(crypto.getRandomValues(new Uint8Array(16)));
 
 const nameOf = (header: string | null, fallback: string) =>
   Effect.try(() => decodeURIComponent(header ?? "")).pipe(
@@ -264,12 +263,7 @@ export const originals = async (
 };
 
 export const callFile = async (session: string, callId: string) =>
-  Array.from(
-    new Uint8Array(
-      await crypto.subtle.digest("SHA-256", new TextEncoder().encode(`${session}\n${callId}`)),
-    ).slice(0, 16),
-    (byte) => byte.toString(16).padStart(2, "0"),
-  ).join("");
+  (await sha256(`${session}\n${callId}`)).slice(0, 32);
 
 export const readFile = async (bucket: R2Bucket, session: string, file: string) => {
   const object = await bucket.get(keyOf(session, file));
