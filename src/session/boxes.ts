@@ -21,7 +21,7 @@ import type {
   BoxSqlResult,
 } from "../protocol/box.ts";
 import { WAKES_AN_HOUR } from "./events.ts";
-import { fail, say, toolParameters } from "./result.ts";
+import { checkedTool, fail, say } from "./result.ts";
 
 type BoxCalls =
   | { readonly ok: true; readonly calls: ReadonlyArray<BoxCall> }
@@ -213,11 +213,7 @@ const FetchArgs = Schema.Struct({ box, ...BoxFetchBody.fields });
 
 const SqlArgs = Schema.Struct({ box, ...BoxSqlBody.fields });
 
-const CallArgs = Schema.Struct({
-  box,
-  call: BoxCallBody.fields.call,
-  input: Schema.optionalKey(Schema.required(BoxCallBody.fields.input)),
-});
+const CallArgs = Schema.Struct({ box, ...BoxCallBody.fields });
 
 const FollowArgs = Schema.Struct({
   box,
@@ -359,25 +355,7 @@ const API_EXAMPLE = `export const calls = {
   },
 };`;
 
-const boxTool = <S extends Schema.ConstraintDecoder<unknown>>(
-  input: S,
-  descriptions: Partial<Record<keyof S["Type"], string>>,
-  invalid: string,
-) => {
-  const parameters = toolParameters(input, descriptions);
-  const parse = Schema.decodeUnknownOption(input);
-
-  return (run: (args: S["Type"]) => Promise<ReturnType<typeof say>>) => ({
-    parameters,
-    execute: async (args: Parameters<typeof parse>[0]) => {
-      const parsed = parse(args);
-
-      return Option.isNone(parsed) ? fail(invalid) : run(parsed.value);
-    },
-  });
-};
-
-const createBox = boxTool(
+const createBox = checkedTool(
   CreateArgs,
   {
     name: "Lowercase slug name (e.g. staging, board, tracker, api).",
@@ -392,7 +370,7 @@ const createBox = boxTool(
   `Provide a valid lowercase name (letters, digits, - or _), and a guide of at most ${BOX_GUIDE_CHARS} characters.`,
 );
 
-const execBox = boxTool(
+const execBox = checkedTool(
   ExecArgs,
   {
     command: "Shell command to run in the Box.",
@@ -401,7 +379,7 @@ const execBox = boxTool(
   "Provide box and command.",
 );
 
-const serveBox = boxTool(
+const serveBox = checkedTool(
   ServeArgs,
   {
     command: "Start command (defaults to the Box's saved command).",
@@ -413,7 +391,7 @@ const serveBox = boxTool(
   "Provide box.",
 );
 
-const fetchBox = boxTool(
+const fetchBox = checkedTool(
   FetchArgs,
   {
     port: "Target port on the Box.",
@@ -423,7 +401,7 @@ const fetchBox = boxTool(
   "Provide box, port, and path.",
 );
 
-const sqlBox = boxTool(
+const sqlBox = checkedTool(
   SqlArgs,
   {
     sql: "SQLite query (CREATE TABLE, INSERT, SELECT, UPDATE, DELETE).",
@@ -432,7 +410,7 @@ const sqlBox = boxTool(
   "Provide box and sql.",
 );
 
-const callBox = boxTool(
+const callBox = checkedTool(
   CallArgs,
   {
     call: "Name of the call.",
@@ -441,7 +419,7 @@ const callBox = boxTool(
   "Provide box and call, and input as an object.",
 );
 
-const followBox = boxTool(
+const followBox = checkedTool(
   FollowArgs,
   {
     events: "Names of events to follow, e.g. claimed.",
@@ -449,7 +427,7 @@ const followBox = boxTool(
   "Provide box, and 1 to 16 event names as a call names them.",
 );
 
-const unfollowBox = boxTool(UnfollowArgs, {}, "Provide box.");
+const unfollowBox = checkedTool(UnfollowArgs, {}, "Provide box.");
 
 export const createBoxTools = (host: BoxesHost) => {
   const listTool = {

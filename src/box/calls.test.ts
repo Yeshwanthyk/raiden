@@ -186,10 +186,16 @@ describe("a Box call", () => {
       }`,
     );
 
-    for (const input of [undefined, {}, { id: "1" }, { id: 1.5 }, { id: 1, tag: "c" }]) {
-      const answer = await stub.call({ call: "go", input }, CAPTAIN);
+    for (const args of [
+      {},
+      { input: {} },
+      { input: { id: "1" } },
+      { input: { id: 1.5 } },
+      { input: { id: 1, tag: "c" } },
+    ]) {
+      const answer = await stub.call({ call: "go", ...args }, CAPTAIN);
 
-      expect(answer.ok ? "" : answer.error, JSON.stringify(input)).toContain(
+      expect(answer.ok ? "" : answer.error, JSON.stringify(args)).toContain(
         'Input of go: {"type":"object"',
       );
     }

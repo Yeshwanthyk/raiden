@@ -56,7 +56,7 @@ export type CreateBoxBody = typeof CreateBoxBody.Type;
 
 export const UpdateBoxBody = Schema.Struct({
   ...settings,
-  projects: Schema.optional(Schema.Array(Repo)),
+  projects: Schema.optionalKey(Schema.Array(Repo)),
 });
 
 export type UpdateBoxBody = typeof UpdateBoxBody.Type;
@@ -64,7 +64,7 @@ export type UpdateBoxBody = typeof UpdateBoxBody.Type;
 export const BoxExecBody = Schema.Struct({
   command: Schema.String.check(Schema.isNonEmpty(), Schema.isMaxLength(10_000)),
   cwd: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(256))),
-  timeoutMs: Schema.optional(
+  timeoutMs: Schema.optionalKey(
     Schema.Number.check(Schema.isInt(), Schema.isBetween({ minimum: 100, maximum: 600_000 })),
   ),
 });
@@ -148,7 +148,7 @@ export type BoxCaller =
 
 export const BoxCallBody = Schema.Struct({
   call: Schema.String.check(Schema.isNonEmpty(), Schema.isMaxLength(48)),
-  input: Schema.optional(Schema.Record(Schema.String, Schema.MutableJson)),
+  input: Schema.optionalKey(Schema.Record(Schema.String, Schema.MutableJson)),
 });
 
 export type BoxCallBody = typeof BoxCallBody.Type;

@@ -1,4 +1,4 @@
-import { Schema } from "effect";
+import { Option, Schema } from "effect";
 
 const propertiesOf = Schema.decodeUnknownSync(
   Schema.Record(Schema.String, Schema.Record(Schema.String, Schema.Unknown)),
@@ -35,3 +35,21 @@ export const textOutput = (text: string) => [{ type: "text" as const, text }];
 export const say = (text: string, isError = false) => ({ output: textOutput(text), isError });
 
 export const fail = (text: string) => say(text, true);
+
+export const checkedTool = <S extends Schema.ConstraintDecoder<unknown>>(
+  input: S,
+  descriptions: Partial<Record<keyof S["Type"], string>>,
+  invalid: string,
+) => {
+  const parameters = toolParameters(input, descriptions);
+  const parse = Schema.decodeUnknownOption(input);
+
+  return (run: (args: S["Type"]) => Promise<ReturnType<typeof say>>) => ({
+    parameters,
+    execute: async (args: Parameters<typeof parse>[0]) => {
+      const parsed = parse(args);
+
+      return Option.isNone(parsed) ? fail(invalid) : run(parsed.value);
+    },
+  });
+};
