@@ -1,3 +1,4 @@
+import { compile } from "@earendil-works/pi-schema";
 import {
   evictDurableObject,
   runDurableObjectAlarm,
@@ -1714,9 +1715,11 @@ describe("a Box and other projects", () => {
       createBoxesHost(() => "acme/guide-one", env, callerOf, ignore),
     );
 
-    expect(create.parameters.additionalProperties).toBe(false);
-    expect(Object.keys(create.parameters.properties)).not.toContain("projects");
-    expect(create.parameters.properties).toMatchObject({ guide: { maxLength: 2000 } });
+    const { check } = compile(create.parameters);
+
+    expect(check({ name: "mistakes", guide: "x".repeat(2000) })).toBe(true);
+    expect(check({ name: "mistakes", guide: "x".repeat(2001) })).toBe(false);
+    expect(check({ name: "mistakes", projects: ["acme/guide-two"] })).toBe(false);
 
     const made = await one.create({
       name: "mistakes",

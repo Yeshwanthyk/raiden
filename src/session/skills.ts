@@ -7,7 +7,7 @@ import { Bundle, INSTRUCTIONS_BYTES, REPO_SETUP } from "../protocol/skills.ts";
 import type { Edit, Files } from "./files.ts";
 import { ROOT } from "./root.ts";
 import MANUAL from "./skills/repo-setup.md?raw";
-import { fail, say } from "./result.ts";
+import { fail, say, toolParameters } from "./result.ts";
 
 export const SKILLS_DIR = ".raiden/skills";
 
@@ -178,16 +178,15 @@ export const loadSkill = async (host: SkillHost, asked: Option.Option<typeof Ski
   );
 };
 
+const SkillParameters = toolParameters(SkillArgs, {
+  name: "The skill's name, as listed.",
+});
+
 export const createSkillTool = (host: SkillHost) => {
   const registration: ToolRegistration = {
     name: "skill",
     description: `Load a skill by name. Returns its SKILL.md and copies the skill's folder to ${ROOT}/${SKILLS_DIR}/<name>/, so paths in SKILL.md resolve against that folder. Skills are listed in the system prompt.`,
-    parameters: {
-      type: "object",
-      properties: { name: { type: "string", description: "The skill's name, as listed." } },
-      required: ["name"],
-      additionalProperties: false,
-    },
+    parameters: SkillParameters,
     replay: "safe",
     execute: async (args) => loadSkill(host, argsOf(args)),
   };

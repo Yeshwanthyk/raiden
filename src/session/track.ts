@@ -10,7 +10,7 @@ import {
 } from "../protocol/desk.ts";
 import type { Tracked } from "../protocol/desk.ts";
 import { VISUAL_CHARS, VISUAL_GUIDE } from "../protocol/visual.ts";
-import { fail, say } from "./result.ts";
+import { fail, say, toolParameters } from "./result.ts";
 
 const trackOf = Schema.decodeUnknownOption(TrackArgs);
 
@@ -44,48 +44,20 @@ export const runTrack = async (
   return say(SAID[tracked], tracked !== "tracked" && tracked !== "older");
 };
 
+const TrackParameters = toolParameters(TrackArgs, {
+  key: "Names the card, such as migrate-orders. Reuse it to update.",
+  title: "What the work is.",
+  status: "working until it ends.",
+  steps: "The plan, in order. Send the whole list each time it changes.",
+  note: "One line on where it stands, or why it failed.",
+  visual: VISUAL_GUIDE,
+});
+
 export const createTrackTool = (host: TrackHost) => {
   const tool: ToolRegistration = {
     name: "track_work",
     description: `Show ongoing work on the owner's Desk. Reuse the same key as work moves. Omitted fields keep their last value. Name the task and give each step a concrete verb. Add a note if a blocker or next check needs explaining. Finish with status done or failed. Use post_brief for a result and ask_owner for a decision. The card shows "Needs you" while you wait for the owner.`,
-    parameters: {
-      type: "object",
-      properties: {
-        key: {
-          type: "string",
-          pattern: "^[a-z0-9][a-z0-9-]{0,47}$",
-          description: "Names the card, such as migrate-orders. Reuse it to update.",
-        },
-        title: { type: "string", maxLength: TRACK_TITLE_CHARS, description: "What the work is." },
-        status: {
-          type: "string",
-          enum: ["working", "done", "failed"],
-          description: "working until it ends.",
-        },
-        steps: {
-          type: "array",
-          maxItems: MOST_STEPS,
-          description: "The plan, in order. Send the whole list each time it changes.",
-          items: {
-            type: "object",
-            properties: {
-              label: { type: "string", maxLength: STEP_CHARS },
-              state: { type: "string", enum: ["done", "now", "todo", "skipped"] },
-            },
-            required: ["label", "state"],
-            additionalProperties: false,
-          },
-        },
-        note: {
-          type: "string",
-          maxLength: NOTE_CHARS,
-          description: "One line on where it stands, or why it failed.",
-        },
-        visual: { type: "string", maxLength: VISUAL_CHARS, description: VISUAL_GUIDE },
-      },
-      required: ["key", "title"],
-      additionalProperties: false,
-    },
+    parameters: TrackParameters,
     replay: "safe",
     execute: async (args, api) => runTrack(host, args, api.callId),
   };

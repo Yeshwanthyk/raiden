@@ -1,9 +1,11 @@
+import { compile } from "@earendil-works/pi-schema";
 import { describe, expect, it } from "vitest";
 import type { Row, SessionKind } from "../protocol/home.ts";
 import type { ModelChoice } from "../providers/contract.ts";
 import { Ui } from "./state.ts";
 import {
   ChildDiff,
+  createSubagentTools,
   kindOf,
   runCancel,
   runDiff,
@@ -181,6 +183,18 @@ const member = (id: string, parent: string, kind: SessionKind, ui: Row["ui"], se
   }) satisfies Row;
 
 describe("subagent tools", () => {
+  it("accepts a batch with overrides and rejects invalid nested tasks before dispatch", () => {
+    const { host } = makeHost();
+    const spawn = createSubagentTools(host).find((tool) => tool.name === "subagent_spawn");
+    const { check } = compile(spawn?.parameters ?? false);
+    const task = { title: "Review", prompt: "Check the diff", words: 0 };
+
+    expect(check({ tasks: [task], sparse: ["src"] })).toBe(true);
+    expect(check({ tasks: [{ ...task, model: "unknown" }] })).toBe(false);
+    expect(check({ tasks: [{ ...task, sparse: ["../private"] }] })).toBe(false);
+    expect(check({ tasks: [task, { title: "Missing prompt" }] })).toBe(false);
+  });
+
   it("spawns single and batch subagents, inspects, sends, and cancels", async () => {
     const { host, spawned, sent, cancelled } = makeHost();
 

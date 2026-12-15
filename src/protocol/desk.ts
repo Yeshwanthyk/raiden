@@ -36,7 +36,9 @@ export type BriefTone = typeof BriefTone.Type;
 export const BriefAction = Schema.Struct({
   label: said(BRIEF_ACTION_CHARS),
   detail: Schema.optionalKey(said(BRIEF_ACTION_DETAIL_CHARS)),
-  reply: Schema.optionalKey(said(NOTE_CHARS)),
+  reply: Schema.optionalKey(said(NOTE_CHARS)).annotate({
+    description: "Exact instruction sent back to this chat when tapped; defaults to label.",
+  }),
 });
 
 export type BriefAction = typeof BriefAction.Type;

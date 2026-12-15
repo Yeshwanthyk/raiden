@@ -1,9 +1,9 @@
 import type { ToolRegistration } from "@earendil-works/pi-durable";
 import { Option, Schema } from "effect";
-import { HTML_CHARS, HtmlSource } from "../protocol/html.ts";
+import { HtmlSource } from "../protocol/html.ts";
 import { VISUAL_CHARS, VISUAL_GUIDE, VisualSource } from "../protocol/visual.ts";
 import { Asked, LABEL_CHARS, MOST_OPTIONS, QUESTION_CHARS } from "./state.ts";
-import { fail, say } from "./result.ts";
+import { fail, say, toolParameters } from "./result.ts";
 
 export const AskArgs = Schema.Struct({
   ...Asked.fields,
@@ -62,50 +62,19 @@ export const runAsk = async (
       );
 };
 
+const AskParameters = toolParameters(AskArgs, {
+  why: "Why you cannot settle it yourself.",
+  options: "The choices, best first, each with its own label.",
+  visual: VISUAL_GUIDE,
+  html: "Optional self-contained interactive HTML/CSS/SVG snippet rendered inline on the Desk card (uses :root theme CSS variables, transparent outer background, no vh/height:100%).",
+});
+
 export const createAskTool = (host: AskHost) => {
   const tool: ToolRegistration = {
     name: "ask_owner",
     description:
       "Ask the owner something only they can decide or do, and stop until they answer. The chat shows as waiting on them. Give choices when you can, best first. A new question replaces one still open, so include it.",
-    parameters: {
-      type: "object",
-      properties: {
-        question: { type: "string", maxLength: QUESTION_CHARS },
-        why: {
-          type: "string",
-          maxLength: QUESTION_CHARS,
-          description: "Why you cannot settle it yourself.",
-        },
-        options: {
-          type: "array",
-          minItems: 2,
-          maxItems: MOST_OPTIONS,
-          description: "The choices, best first, each with its own label.",
-          items: {
-            type: "object",
-            properties: {
-              label: {
-                type: "string",
-                maxLength: LABEL_CHARS,
-                description: "The answer the owner sends by choosing it.",
-              },
-              detail: { type: "string", maxLength: LABEL_CHARS },
-            },
-            required: ["label"],
-            additionalProperties: false,
-          },
-        },
-        visual: { type: "string", maxLength: VISUAL_CHARS, description: VISUAL_GUIDE },
-        html: {
-          type: "string",
-          maxLength: HTML_CHARS,
-          description:
-            "Optional self-contained interactive HTML/CSS/SVG snippet rendered inline on the Desk card (uses :root theme CSS variables, transparent outer background, no vh/height:100%).",
-        },
-      },
-      required: ["question"],
-      additionalProperties: false,
-    },
+    parameters: AskParameters,
     replay: "safe",
     execute: async (args, api) => runAsk(host, args, api.callId),
   };
