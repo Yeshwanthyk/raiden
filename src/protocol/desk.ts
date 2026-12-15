@@ -223,12 +223,6 @@ export type FeedbackBody = typeof FeedbackBody.Type;
 
 export const DismissBody = Schema.Struct({ id: Schema.String.check(Schema.isNonEmpty()) });
 
-export const DESK_PATH = "/api/desk";
-
-export const DESK_FEEDBACK_PATH = "/api/desk/feedback";
-
-export const DESK_DISMISS_PATH = "/api/desk/dismiss";
-
 export const briefId = (session: string, call: string) => `${session}:${call}`;
 
 export type Ask = {

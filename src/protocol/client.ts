@@ -6,7 +6,7 @@ import type { Vendor } from "../providers/contract.ts";
 import {
   Created,
   Deleted,
-  FORK_PATH,
+  homeApi,
   ListFrame,
   Listing,
   Preferences,
@@ -33,7 +33,7 @@ import {
 } from "./box.ts";
 import type { BoxServeBody, UpdateBoxBody } from "./box.ts";
 import type { SkillSource } from "./skills.ts";
-import { AnswerMoved, DESK_DISMISS_PATH, DESK_FEEDBACK_PATH, DESK_PATH, DeskView } from "./desk.ts";
+import { AnswerMoved, DeskView } from "./desk.ts";
 import { HtmlSource, htmlPath } from "./html.ts";
 import { VisualSource, visualPath } from "./visual.ts";
 import type { AnswerBody, FeedbackBody } from "./desk.ts";
@@ -72,71 +72,23 @@ export class RequestFailed extends Error {
   }
 }
 
-const receiptOf = Schema.decodeUnknownOption(Schema.fromJsonString(Receipt));
+const parseJson = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown));
 
-const uploadedOf = Schema.decodeUnknownOption(Schema.fromJsonString(Uploaded));
+const json = <A>(schema: Schema.ConstraintDecoder<A>) => {
+  const decode = Schema.decodeUnknownOption(schema);
 
-const changesOf = Schema.decodeUnknownOption(Schema.fromJsonString(Changes));
+  return (body: string) => Option.flatMap(parseJson(body), decode);
+};
 
-const historyOf = Schema.decodeUnknownOption(Schema.fromJsonString(HistoryPage));
+const refusedOf = Schema.decodeUnknownOption(Refused);
 
-const previewLinkOf = Schema.decodeUnknownOption(Schema.fromJsonString(PreviewLink));
-
-const sandboxOf = Schema.decodeUnknownOption(Schema.fromJsonString(SandboxStatus));
-
-const prListOf = Schema.decodeUnknownOption(Schema.fromJsonString(PrList));
-
-const prAnswerOf = Schema.decodeUnknownOption(Schema.fromJsonString(PrAnswer));
-
-const debugOf = Schema.decodeUnknownOption(Schema.fromJsonString(SessionDebug));
-
-const vaultOf = Schema.decodeUnknownOption(Schema.fromJsonString(VaultStatus));
-
-const createdOf = Schema.decodeUnknownOption(Schema.fromJsonString(Created));
-
-const sessionDeletedOf = Schema.decodeUnknownOption(Schema.fromJsonString(Deleted));
-
-const listingOf = Schema.decodeUnknownOption(Schema.fromJsonString(Listing));
-
-const refusedOf = Schema.decodeUnknownOption(Schema.fromJsonString(Refused));
-
-const saidOf = Schema.decodeUnknownOption(
-  Schema.fromJsonString(Schema.Struct({ error: Schema.String })),
-);
+const saidOf = Schema.decodeUnknownOption(Schema.Struct({ error: Schema.String }));
 
 const toldOf = Schema.decodeUnknownOption(
-  Schema.fromJsonString(Schema.Struct({ error: Schema.Struct({ message: Schema.String }) })),
+  Schema.Struct({ error: Schema.Struct({ message: Schema.String }) }),
 );
 
-const runnersOf = Schema.decodeUnknownOption(Schema.fromJsonString(RunnerList));
-
-const codeOf = Schema.decodeUnknownOption(Schema.fromJsonString(NewCode));
-
-const reposOf = Schema.decodeUnknownOption(Schema.fromJsonString(RepoPage));
-
-const modelsOf = Schema.decodeUnknownOption(Schema.fromJsonString(ModelsStatus));
-
-const scanOf = Schema.decodeUnknownOption(Schema.fromJsonString(ScanAnswer));
-
-const skillsOf = Schema.decodeUnknownOption(Schema.fromJsonString(SkillsStatus));
-
-const instructionsOf = Schema.decodeUnknownOption(Schema.fromJsonString(Instructions));
-
-const choiceOf = Schema.decodeUnknownOption(Schema.fromJsonString(ModelChoice));
-
-const rowOf = Schema.decodeUnknownOption(Schema.fromJsonString(Row));
-
-const preferencesOf = Schema.decodeUnknownOption(Schema.fromJsonString(Preferences));
-
-const okOf = Schema.decodeUnknownOption(
-  Schema.fromJsonString(Schema.Struct({ ok: Schema.Boolean })),
-);
-
-const deskOf = Schema.decodeUnknownOption(Schema.fromJsonString(DeskView));
-
-const movedOf = Schema.decodeUnknownOption(Schema.fromJsonString(AnswerMoved));
-
-const stoppedOf = Schema.decodeUnknownOption(Schema.fromJsonString(Stopped));
+const Ok = Schema.Struct({ ok: Schema.Boolean });
 
 export const decodeFrame = Schema.decodeUnknownOption(Schema.fromJsonString(LiveFrame));
 
@@ -166,17 +118,18 @@ const answered = async <A>(
 ) => {
   const body = await response.text();
 
-  const value = decode(body);
+  const value = response.ok ? decode(body) : Option.none();
 
-  if (response.ok && Option.isSome(value)) {
+  if (Option.isSome(value)) {
     return value.value;
   }
 
-  const refused = refusedOf(body);
+  const error = parseJson(body);
+  const refused = Option.flatMap(error, refusedOf);
 
-  const said = saidOf(body);
+  const said = Option.flatMap(error, saidOf);
 
-  const told = toldOf(body);
+  const told = Option.flatMap(error, toldOf);
 
   throw Option.isSome(refused)
     ? new RequestFailed(refused.value.error.message, response.status, refused.value.error._tag)
@@ -262,7 +215,7 @@ export const submit = (
     sessionUrl(endpoint, "messages"),
     key,
     JSON.stringify(files.length === 0 ? { text } : { text, files }),
-    receiptOf,
+    json(Receipt),
   );
 
 export const replyFromDesk = (endpoint: Endpoint, text: string, key: string) =>
@@ -271,7 +224,7 @@ export const replyFromDesk = (endpoint: Endpoint, text: string, key: string) =>
     sessionUrl(endpoint, "messages?from=desk"),
     key,
     JSON.stringify({ text }),
-    receiptOf,
+    json(Receipt),
   );
 
 export const fileUrl = (endpoint: Endpoint, file: string) =>
@@ -301,7 +254,7 @@ const uploadFile = async (
     ...requestOptions,
   });
 
-  return answered(response, uploadedOf, "Upload");
+  return answered(response, json(Uploaded), "Upload");
 };
 
 export const upload = (endpoint: Endpoint, blob: Blob, name: string) =>
@@ -315,23 +268,30 @@ export const uploadBytes = (
 ) => uploadFile(endpoint, bytes.slice(), name, mimeType || "application/octet-stream");
 
 export const retryClone = (endpoint: Endpoint, key: string) =>
-  command(endpoint, sessionUrl(endpoint, "retry"), key, "{}", receiptOf);
+  command(endpoint, sessionUrl(endpoint, "retry"), key, "{}", json(Receipt));
 
 export const rerun = (endpoint: Endpoint, key: string) =>
-  command(endpoint, sessionUrl(endpoint, "rerun"), key, "{}", receiptOf);
+  command(endpoint, sessionUrl(endpoint, "rerun"), key, "{}", json(Receipt));
 
 export const interrupt = (endpoint: Endpoint) =>
-  call(endpoint, sessionUrl(endpoint, "interrupt"), "POST", stoppedOf, "Stop", "{}");
+  call(endpoint, sessionUrl(endpoint, "interrupt"), "POST", json(Stopped), "Stop", "{}");
 
 export const changeQueue = (endpoint: Endpoint, change: QueueChange) =>
-  call(endpoint, sessionUrl(endpoint, "queue"), "POST", okOf, "The queue", JSON.stringify(change));
+  call(
+    endpoint,
+    sessionUrl(endpoint, "queue"),
+    "POST",
+    json(Ok),
+    "The queue",
+    JSON.stringify(change),
+  );
 
 export const settle = (endpoint: Endpoint, settled: boolean) =>
   call(
     endpoint,
     sessionUrl(endpoint, settled ? "settle" : "unsettle"),
     "POST",
-    rowOf,
+    json(Row),
     settled ? "Settle" : "Unsettle",
     "{}",
   );
@@ -343,7 +303,7 @@ export const deleteSession = async (endpoint: Endpoint) =>
       headers: { ...endpoint.headers, accept: "application/json" },
       ...requestOptions,
     }),
-    sessionDeletedOf,
+    json(Deleted),
     "Delete",
   );
 
@@ -351,7 +311,7 @@ export const changes = (endpoint: Endpoint, of: "session" | "pr" = "session") =>
   read(
     endpoint,
     sessionUrl(endpoint, of === "pr" ? "changes?of=pr" : "changes"),
-    changesOf,
+    json(Changes),
     "Changes",
   );
 
@@ -370,7 +330,13 @@ export const historyLoader = (endpoint: Endpoint) =>
       url.searchParams.set("maxEntryId", String(maxEntryId));
     }
 
-    const { items, next } = await read(endpoint, url, historyOf, "History", context.abortSignal);
+    const { items, next } = await read(
+      endpoint,
+      url,
+      json(HistoryPage),
+      "History",
+      context.abortSignal,
+    );
 
     const page = { items: items.map(historyEntryOf) };
 
@@ -384,58 +350,71 @@ export const previewLink = async (endpoint: Endpoint, port: string) => {
     ...requestOptions,
   });
 
-  return answered(response, previewLinkOf, "Preview");
+  return answered(response, json(PreviewLink), "Preview");
 };
 
 export const sandboxStatus = (endpoint: Endpoint) =>
-  read(endpoint, sessionUrl(endpoint, "sandbox"), sandboxOf, "Sandbox");
+  read(endpoint, sessionUrl(endpoint, "sandbox"), json(SandboxStatus), "Sandbox");
 
 export const sandboxAction = (endpoint: Endpoint, action: "stop" | "restart") =>
   call(
     endpoint,
     sessionUrl(endpoint, "sandbox"),
     "POST",
-    sandboxOf,
+    json(SandboxStatus),
     "Sandbox",
     JSON.stringify({ action }),
   );
 
 export const pullRequests = (endpoint: Endpoint) =>
-  read(endpoint, sessionUrl(endpoint, "pr?all=1"), prListOf, "Pull requests");
+  read(endpoint, sessionUrl(endpoint, "pr?all=1"), json(PrList), "Pull requests");
 
 export const prAction = (endpoint: Endpoint, action: PrAction, key: string) =>
-  command(endpoint, sessionUrl(endpoint, "pr"), key, JSON.stringify(action), prAnswerOf);
+  command(endpoint, sessionUrl(endpoint, "pr"), key, JSON.stringify(action), json(PrAnswer));
 
 export const attachToPr = (endpoint: Endpoint, request: AttachRequest, key: string) =>
   prAction(endpoint, { action: "attach", ...request }, key);
 
 export const sessionDebug = (endpoint: Endpoint) =>
-  read(endpoint, sessionUrl(endpoint, "debug"), debugOf, "Debug");
+  read(endpoint, sessionUrl(endpoint, "debug"), json(SessionDebug), "Debug");
 
 export const createSession = (origin: Origin, request: typeof CreateSession.Type, key: string) =>
-  command(origin, new URL("/api/sessions", origin.base), key, JSON.stringify(request), createdOf);
+  command(
+    origin,
+    new URL(homeApi.create[0], origin.base),
+    key,
+    JSON.stringify(request),
+    json(Created),
+  );
 
 export const forkSession = (origin: Origin, request: ForkSession, key: string) =>
-  command(origin, new URL(FORK_PATH, origin.base), key, JSON.stringify(request), createdOf);
+  command(
+    origin,
+    new URL(homeApi.fork[0], origin.base),
+    key,
+    JSON.stringify(request),
+    json(Created),
+  );
 
-export const listSessions = (origin: Origin) => read(origin, "/api/sessions", listingOf, "List");
+export const listSessions = (origin: Origin) =>
+  read(origin, homeApi.sessions[0], json(Listing), "List");
 
 export const storeGithubToken = (origin: Origin, token: string) =>
-  call(origin, "/api/vault/github", "PUT", vaultOf, "Vault", JSON.stringify({ token }));
+  call(origin, ...homeApi.storeGithub, json(VaultStatus), "Vault", JSON.stringify({ token }));
 
 export const listRepos = (origin: Origin, page: number, signal?: AbortSignal) =>
-  read(origin, `/api/repos?page=${page}`, reposOf, "Repos", signal);
+  read(origin, `${homeApi.repos[0]}?page=${page}`, json(RepoPage), "Repos", signal);
 
 const models = (
   origin: Origin,
   path: string,
   method: "GET" | "POST" | "PUT" | "DELETE",
   body?: string,
-) => call(origin, path, method, modelsOf, path, body);
+) => call(origin, path, method, json(ModelsStatus), path, body);
 
 export const modelsStatus = (origin: Origin) => models(origin, "/api/models", "GET");
 
-export const beginChatgpt = (origin: Origin) => models(origin, "/api/models/chatgpt", "POST", "{}");
+export const beginChatgpt = (origin: Origin) => models(origin, ...homeApi.beginChatgpt, "{}");
 
 export const forgetChatgpt = (origin: Origin) => models(origin, "/api/models/chatgpt", "DELETE");
 
@@ -443,29 +422,35 @@ export const storeKey = (origin: Origin, vendor: Vendor, key: string) =>
   models(origin, `/api/models/keys/${vendor}`, "PUT", JSON.stringify({ key }));
 
 export const scanSecrets = (origin: Origin, sources: Readonly<Record<string, string>>) =>
-  call(origin, SECRETS_SCAN, "POST", scanOf, SECRETS_SCAN, JSON.stringify({ sources }));
+  call(origin, SECRETS_SCAN, "POST", json(ScanAnswer), SECRETS_SCAN, JSON.stringify({ sources }));
 
 export const dropKey = (origin: Origin, vendor: Vendor) =>
   models(origin, `/api/models/keys/${vendor}`, "DELETE");
 
 export const setModel = (endpoint: Endpoint, choice: ModelChoice) =>
-  call(endpoint, sessionUrl(endpoint, "model"), "PUT", choiceOf, "Model", JSON.stringify(choice));
+  call(
+    endpoint,
+    sessionUrl(endpoint, "model"),
+    "PUT",
+    json(ModelChoice),
+    "Model",
+    JSON.stringify(choice),
+  );
 
 export const skillsStatus = (origin: Origin) =>
-  call(origin, "/api/skills", "GET", skillsOf, "Skills");
+  call(origin, ...homeApi.skills, json(SkillsStatus), "Skills");
 
 export const syncSkills = (origin: Origin, source: SkillSource) =>
-  call(origin, "/api/skills/sync", "POST", skillsOf, "Skills sync", JSON.stringify(source));
+  call(origin, ...homeApi.syncSkills, json(SkillsStatus), "Skills sync", JSON.stringify(source));
 
 export const readInstructions = (origin: Origin) =>
-  call(origin, "/api/instructions", "GET", instructionsOf, "Instructions");
+  call(origin, ...homeApi.instructions, json(Instructions), "Instructions");
 
 export const saveInstructions = (origin: Origin, text: string) =>
   call(
     origin,
-    "/api/instructions",
-    "PUT",
-    instructionsOf,
+    ...homeApi.saveInstructions,
+    json(Instructions),
     "Instructions",
     JSON.stringify({ text }),
   );
@@ -479,29 +464,28 @@ export const patchSessionIdentity = (
     origin,
     `/api/sessions/${encodeURIComponent(id)}`,
     "PATCH",
-    rowOf,
+    json(Row),
     "Edit session",
     JSON.stringify(patch),
   );
 
 export const readPreferences = (origin: Origin) =>
-  call(origin, "/api/preferences", "GET", preferencesOf, "Preferences");
+  call(origin, ...homeApi.preferences, json(Preferences), "Preferences");
 
 export const savePreferences = (origin: Origin, preferences: typeof Preferences.Type) =>
   call(
     origin,
-    "/api/preferences",
-    "PUT",
-    preferencesOf,
+    ...homeApi.savePreferences,
+    json(Preferences),
     "Preferences",
     JSON.stringify(preferences),
   );
 
 export const listRunners = (origin: Origin) =>
-  call(origin, "/api/runners", "GET", runnersOf, "Runners");
+  call(origin, "/api/runners", "GET", json(RunnerList), "Runners");
 
 export const newRunnerCode = (origin: Origin) =>
-  call(origin, "/api/runners/codes", "POST", codeOf, "Pair runner", "{}");
+  call(origin, "/api/runners/codes", "POST", json(NewCode), "Pair runner", "{}");
 
 export const revokeRunner = (origin: Origin, name: string) =>
   call(
@@ -512,14 +496,12 @@ export const revokeRunner = (origin: Origin, name: string) =>
     "Revoke runner",
   );
 
-const mcpOf = Schema.decodeUnknownOption(Schema.fromJsonString(McpServers));
-
 const mcp = (
   origin: Origin,
   path: string,
   method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE",
   body?: string,
-) => call(origin, path, method, mcpOf, "MCP servers", body);
+) => call(origin, path, method, json(McpServers), "MCP servers", body);
 
 export const mcpServers = (origin: Origin) => mcp(origin, "/api/mcp/servers", "GET");
 
@@ -532,44 +514,28 @@ export const syncMcpServer = (origin: Origin, name: string) =>
 export const removeMcpServer = (origin: Origin, name: string) =>
   mcp(origin, `/api/mcp/servers/${encodeURIComponent(name)}`, "DELETE");
 
-const boxRowOf = Schema.decodeUnknownOption(Schema.fromJsonString(BoxRow));
-
-const boxStatusOf = Schema.decodeUnknownOption(Schema.fromJsonString(BoxStatus));
-
-const boxExecOf = Schema.decodeUnknownOption(Schema.fromJsonString(BoxExecResult));
-
-const boxServeOf = Schema.decodeUnknownOption(Schema.fromJsonString(BoxServeResult));
-
-const boxSqlOf = Schema.decodeUnknownOption(Schema.fromJsonString(BoxSqlResult));
-
-const boxAppLinkOf = Schema.decodeUnknownOption(Schema.fromJsonString(BoxAppLink));
-
-const boxFollowersOf = Schema.decodeUnknownOption(Schema.fromJsonString(BoxFollowers));
-
-const deletedOf = Schema.decodeUnknownOption(
-  Schema.fromJsonString(Schema.Struct({ deleted: Schema.Boolean })),
-);
+const BoxDeleted = Schema.Struct({ deleted: Schema.Boolean });
 
 const boxPath = (id: string, suffix = "") => `/api/boxes/${encodeURIComponent(id)}${suffix}`;
 
 export const updateBox = (origin: Origin, id: string, input: UpdateBoxBody) =>
-  call(origin, boxPath(id), "PATCH", boxRowOf, "Update box", JSON.stringify(input));
+  call(origin, boxPath(id), "PATCH", json(BoxRow), "Update box", JSON.stringify(input));
 
 export const deleteBox = (origin: Origin, id: string) =>
-  call(origin, boxPath(id), "DELETE", deletedOf, "Delete box");
+  call(origin, boxPath(id), "DELETE", json(BoxDeleted), "Delete box");
 
 export const boxStatus = (origin: Origin, id: string) =>
-  call(origin, boxPath(id, "/status"), "GET", boxStatusOf, "Box status");
+  call(origin, boxPath(id, "/status"), "GET", json(BoxStatus), "Box status");
 
 export const boxFollowers = (origin: Origin, id: string) =>
-  call(origin, boxPath(id, "/followers"), "GET", boxFollowersOf, "Box followers");
+  call(origin, boxPath(id, "/followers"), "GET", json(BoxFollowers), "Box followers");
 
 export const removeBoxFollower = (origin: Origin, id: string, session: string) =>
   call(
     origin,
     boxPath(id, `/followers/${encodeURIComponent(session)}`),
     "DELETE",
-    boxFollowersOf,
+    json(BoxFollowers),
     "Remove Box follower",
   );
 
@@ -578,16 +544,23 @@ export const boxExec = (origin: Origin, id: string, command: string, cwd?: strin
     origin,
     boxPath(id, "/exec"),
     "POST",
-    boxExecOf,
+    json(BoxExecResult),
     "Box exec",
     JSON.stringify({ command, cwd }),
   );
 
 export const boxServe = (origin: Origin, id: string, input: BoxServeBody) =>
-  call(origin, boxPath(id, "/serve"), "POST", boxServeOf, "Box serve", JSON.stringify(input));
+  call(
+    origin,
+    boxPath(id, "/serve"),
+    "POST",
+    json(BoxServeResult),
+    "Box serve",
+    JSON.stringify(input),
+  );
 
 export const boxStop = (origin: Origin, id: string, port: number) =>
-  call(origin, boxPath(id, `/stop/${port}`), "POST", boxStatusOf, "Box stop", "{}");
+  call(origin, boxPath(id, `/stop/${port}`), "POST", json(BoxStatus), "Box stop", "{}");
 
 export const boxSql = (
   origin: Origin,
@@ -595,75 +568,87 @@ export const boxSql = (
   sql: string,
   params: ReadonlyArray<string | number | null> = [],
 ) =>
-  call(origin, boxPath(id, "/sql"), "POST", boxSqlOf, "Box SQL", JSON.stringify({ sql, params }));
+  call(
+    origin,
+    boxPath(id, "/sql"),
+    "POST",
+    json(BoxSqlResult),
+    "Box SQL",
+    JSON.stringify({ sql, params }),
+  );
 
 export const boxPreviewLink = (origin: Origin, id: string, port: number) =>
-  call(origin, boxPath(id, `/preview-link/${port}`), "POST", previewLinkOf, "Box preview", "{}");
+  call(
+    origin,
+    boxPath(id, `/preview-link/${port}`),
+    "POST",
+    json(PreviewLink),
+    "Box preview",
+    "{}",
+  );
 
 export const boxAppLink = (origin: Origin, id: string) =>
-  call(origin, boxPath(id, "/app-link"), "POST", boxAppLinkOf, "Box app", "{}");
+  call(origin, boxPath(id, "/app-link"), "POST", json(BoxAppLink), "Box app", "{}");
 
 export const startPreview = (endpoint: Endpoint, input: BoxServeBody = {}) =>
   call(
     endpoint,
     sessionUrl(endpoint, "preview-start"),
     "POST",
-    previewLinkOf,
+    json(PreviewLink),
     "Start preview",
     JSON.stringify(input),
   );
 
 export const runSetup = (endpoint: Endpoint) =>
-  call(endpoint, sessionUrl(endpoint, "setup"), "POST", sandboxOf, "Run setup", "{}");
+  call(endpoint, sessionUrl(endpoint, "setup"), "POST", json(SandboxStatus), "Run setup", "{}");
 
 export const stopPreview = (endpoint: Endpoint, port: number) =>
   call(
     endpoint,
     sessionUrl(endpoint, `preview-stop/${port}`),
     "POST",
-    sandboxOf,
+    json(SandboxStatus),
     "Stop preview",
     "{}",
   );
 
-export const deskView = (origin: Origin) => call(origin, DESK_PATH, "GET", deskOf, "Desk");
+export const deskView = (origin: Origin) => call(origin, ...homeApi.desk, json(DeskView), "Desk");
 
 export const answerAsk = async (endpoint: Endpoint, ask: AnswerBody, key: string) => {
   const response = await post(endpoint, sessionUrl(endpoint, "answer"), key, JSON.stringify(ask));
 
-  const moved = response.status === 409 ? movedOf(await response.clone().text()) : Option.none();
+  const moved =
+    response.status === 409 ? json(AnswerMoved)(await response.clone().text()) : Option.none();
 
   return Option.isSome(moved)
     ? ({ sent: false, ...moved.value } as const)
-    : ({ sent: true, receipt: await answered(response, receiptOf, "Answer") } as const);
+    : ({ sent: true, receipt: await answered(response, json(Receipt), "Answer") } as const);
 };
 
 export const sendFeedback = (origin: Origin, feedback: FeedbackBody) =>
-  call(origin, DESK_FEEDBACK_PATH, "POST", okOf, "Feedback", JSON.stringify(feedback));
+  call(origin, ...homeApi.feedback, json(Ok), "Feedback", JSON.stringify(feedback));
 
-const visualOf = Schema.decodeUnknownOption(VisualSource);
-
-const htmlOf = Schema.decodeUnknownOption(HtmlSource);
-
-export const visualSource = async (origin: Origin, session: string, rev: number) =>
+const source = async (
+  origin: Origin,
+  path: string,
+  schema: Schema.ConstraintDecoder<string>,
+  label: string,
+) =>
   answered(
-    await fetch(new URL(visualPath(session, rev), origin.base), {
+    await fetch(new URL(path, origin.base), {
       headers: { ...origin.headers, accept: "text/plain" },
       ...sameOrigin,
     }),
-    visualOf,
-    "Chart",
+    Schema.decodeUnknownOption(schema),
+    label,
   );
 
-export const htmlSource = async (origin: Origin, session: string, rev: number) =>
-  answered(
-    await fetch(new URL(htmlPath(session, rev), origin.base), {
-      headers: { ...origin.headers, accept: "text/plain" },
-      ...sameOrigin,
-    }),
-    htmlOf,
-    "Preview",
-  );
+export const visualSource = (origin: Origin, session: string, rev: number) =>
+  source(origin, visualPath(session, rev), VisualSource, "Chart");
+
+export const htmlSource = (origin: Origin, session: string, rev: number) =>
+  source(origin, htmlPath(session, rev), HtmlSource, "Preview");
 
 export const dismissBrief = (origin: Origin, id: string) =>
-  call(origin, DESK_DISMISS_PATH, "POST", okOf, "Dismiss", JSON.stringify({ id }));
+  call(origin, ...homeApi.dismiss, json(Ok), "Dismiss", JSON.stringify({ id }));
