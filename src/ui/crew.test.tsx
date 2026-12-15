@@ -41,6 +41,21 @@ const newerWork = {
 };
 
 describe("captain sidebar details", () => {
+  const heading = "Homer Reader Notes: Separate Commits for Editing and Sequencing";
+  const saved = `"${heading}"`;
+  const captain = { ...row("captain", "captain", null, 0), title: "Bookmarks & Notes" };
+
+  it.each([
+    { row: { ...captain, activity: saved }, crew: [newerWork] },
+    { row: { ...captain, summary: saved }, crew: [] },
+    { row: captain, crew: [{ ...newerWork, activity: saved }] },
+    { row: captain, crew: [{ ...newerWork, title: saved }] },
+  ])("renders saved and fallback subtitles without quoting the line", (props) => {
+    const html = renderToStaticMarkup(<CaptainDetails {...props} now={NOW} />);
+    expect(html).toContain('title="Bookmarks &amp; Notes">Bookmarks &amp; Notes</span>');
+    expect(html).toContain(`title="${heading}">${heading}</span>`);
+  });
+
   it("shows newer work and its working badge instead of the old merged pull request", () => {
     const html = renderToStaticMarkup(
       <CaptainDetails row={mergedCaptain} crew={[newerWork]} now={NOW} />,

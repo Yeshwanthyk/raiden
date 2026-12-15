@@ -22,6 +22,7 @@ import {
   settledRoots,
 } from "../protocol/list.ts";
 import type { Boxes, Group, Rows } from "../protocol/list.ts";
+import { subtitleText } from "../protocol/subtitle.ts";
 import { blockersOf } from "../protocol/desk.ts";
 import { Ui } from "../session/state.ts";
 import { CaptainAvatar, CaptainIdentityMenu } from "./captain.tsx";
@@ -333,11 +334,11 @@ const SessionRow = ({
 
 const subtitleOf = (row: Row, crew: ReadonlyArray<Row>, now: number, latest: Row | undefined) => {
   const current =
-    row.activity?.trim() ||
+    subtitleText(row.activity) ||
     (latest === undefined
       ? undefined
-      : latest.activity?.trim() ||
-        (latest.id === row.id ? undefined : displayName(latest)) ||
+      : subtitleText(latest.activity) ||
+        (latest.id === row.id ? undefined : subtitleText(displayName(latest))) ||
         "Working");
 
   const topic = current || captainSubtitle(row, crew) || "No messages yet";
