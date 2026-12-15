@@ -1,13 +1,14 @@
 import { createAI } from "agents/models/pi-ai";
 import { generateSubtitle } from "./subtitle.ts";
 import { DurableObject } from "cloudflare:workers";
+import { sha256 } from "../core/sha256.ts";
 import { keyOf as fileKey } from "../files/store.ts";
-import { Effect, Layer, Option, Result, Schema } from "effect";
+import { Effect, Layer, Option, Record as Dict, Result, Schema } from "effect";
 import { openEdge } from "../core/edge.ts";
 import {
   CreateSession,
   ForkSession,
-  FORK_PATH,
+  homeApi,
   ListFrame,
   PageQuery,
   Preferences,
@@ -52,13 +53,7 @@ import {
 import type { ModelChoice, ModelsStatus } from "../providers/contract.ts";
 import { checkToken, openVault } from "./vault.ts";
 import { openDesk } from "./desk.ts";
-import {
-  DESK_DISMISS_PATH,
-  DESK_FEEDBACK_PATH,
-  DESK_PATH,
-  DismissBody,
-  FeedbackBody,
-} from "../protocol/desk.ts";
+import { DismissBody, FeedbackBody } from "../protocol/desk.ts";
 import type { AnsweredBy, DeskView, Posted, Tracked, TrackPosted } from "../protocol/desk.ts";
 import { listRepos } from "../github/repos.ts";
 import { Instructions, SkillSource } from "../protocol/skills.ts";
@@ -104,6 +99,10 @@ const rowOf = (raw: Readonly<Record<string, SqlStorageValue>>) =>
 
 const repoOf = Schema.decodeUnknownOption(Schema.Struct({ repo: Schema.String }));
 
+const operations = new Map<string, keyof typeof homeApi>(
+  Dict.toEntries(homeApi).map(([name, [path, method]]) => [`${method} ${path}`, name] as const),
+);
+
 const createOf = Schema.decodeUnknownOption(
   Schema.Struct({ id: Schema.String, key: Schema.String, body: Schema.String }),
 );
@@ -138,12 +137,7 @@ export const digest = async (
     ...(files.length === 0 ? [] : [{ files }]),
   ];
 
-  const bytes = await crypto.subtle.digest(
-    "SHA-256",
-    new TextEncoder().encode(JSON.stringify(payload)),
-  );
-
-  return [...new Uint8Array(bytes)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+  return sha256(JSON.stringify(payload));
 };
 
 const spawnRefusal = (parent: Row, grandparent: Row | undefined, childKind: ChildKind) => {
@@ -818,6 +812,35 @@ export class Home extends DurableObject<Env> {
     return stored;
   }
 
+  #creation(id: string, key: string, hash: string) {
+    const stored = this.#createFor(id, key);
+
+    if (stored === undefined) {
+      return this.#row(id) === undefined ? "fresh" : "conflict";
+    }
+
+    return stored.id === id && stored.key === key && stored.body === hash ? "replay" : "conflict";
+  }
+
+  #register(key: string, hash: string, initial: Omit<Row, "rev" | "ui" | "updated">) {
+    const row = { ...initial, rev: 0, ui: Ui.cases.new.make({}), updated: Date.now() };
+
+    this.ctx.storage.transactionSync(() => {
+      this.ctx.storage.sql.exec(
+        "INSERT INTO creates (id, key, body) VALUES (?, ?, ?)",
+        row.id,
+        key,
+        hash,
+      );
+      this.#write(row);
+    });
+    this.#broadcast(row);
+
+    if (row.parent || row.kind === "captain") {
+      this.#refreshActivity(row);
+    }
+  }
+
   async #create(request: Request) {
     const key = keyOf(request.headers.get("Idempotency-Key"));
 
@@ -870,43 +893,27 @@ export class Home extends DurableObject<Env> {
       }
     }
 
-    const stored = this.#createFor(id, key.value);
+    const creation = this.#creation(id, key.value, hash);
 
-    if (stored === undefined && this.#row(id) === undefined) {
+    if (creation === "fresh") {
       if (parent !== undefined && parent !== null && (kind === "captain" || !this.#leads(parent))) {
         return answer(new BadBody());
       }
 
       const repo = this.#spelled(typed);
 
-      const row = {
+      this.ctx.storage.sql.exec("INSERT OR IGNORE INTO projects (repo) VALUES (?)", repo);
+      this.#register(key.value, hash, {
         id,
         repo,
         prompt: firstLine(text).slice(0, PROMPT_CHARS),
         title: title ?? (kind === "captain" ? captainName(repo) : null),
-        rev: 0,
-        ui: Ui.cases.new.make({}),
-        updated: Date.now(),
         parent: parent ?? null,
         kind: kind ?? "session",
         settled: false,
         runner: runner ?? null,
-      } satisfies Row;
-
-      this.ctx.storage.sql.exec("INSERT OR IGNORE INTO projects (repo) VALUES (?)", repo);
-      this.ctx.storage.sql.exec(
-        "INSERT INTO creates (id, key, body) VALUES (?, ?, ?)",
-        id,
-        key.value,
-        hash,
-      );
-      this.#write(row);
-      this.#broadcast(row);
-
-      if (row.parent || row.kind === "captain") {
-        this.#refreshActivity(row);
-      }
-    } else if (stored?.id !== id || stored.key !== key.value || stored.body !== hash) {
+      });
+    } else if (creation === "conflict") {
       return answer(new Conflict({ id }));
     }
 
@@ -966,33 +973,20 @@ export class Home extends DurableObject<Env> {
 
     const hash = await digest(parent.repo, JSON.stringify(["fork", from, at ?? null]));
 
-    const stored = this.#createFor(id, key.value);
-
-    const fresh = stored === undefined && this.#row(id) === undefined;
+    const creation = this.#creation(id, key.value, hash);
+    const fresh = creation === "fresh";
 
     if (fresh) {
-      const row = {
+      this.#register(key.value, hash, {
         id,
         repo: parent.repo,
         prompt: parent.prompt,
         title: parent.title,
-        rev: 0,
-        ui: Ui.cases.new.make({}),
-        updated: Date.now(),
         parent: null,
         kind: "session",
         forkedFrom: from,
-      } satisfies Row;
-
-      this.ctx.storage.sql.exec(
-        "INSERT INTO creates (id, key, body) VALUES (?, ?, ?)",
-        id,
-        key.value,
-        hash,
-      );
-      this.#write(row);
-      this.#broadcast(row);
-    } else if (stored?.id !== id || stored.key !== key.value || stored.body !== hash) {
+      });
+    } else if (creation === "conflict") {
       return answer(new Conflict({ id }));
     }
 
@@ -1042,41 +1036,23 @@ export class Home extends DurableObject<Env> {
 
     const hash = await digest(parent.repo, text);
 
-    const stored = this.#createFor(childId, key);
+    const creation = this.#creation(childId, key, hash);
 
-    if (stored === undefined && this.#row(childId) === undefined) {
+    if (creation === "fresh") {
       if (model !== undefined && !unlocked(this.models(), model.provider)) {
         return { ok: false, reason: lockedOut(model.provider) } as const;
       }
 
-      const row = {
+      this.#register(key, hash, {
         id: childId,
         repo: parent.repo,
         prompt: firstLine(text).slice(0, PROMPT_CHARS),
         title: title.trim() === "" ? null : title.trim().slice(0, 60),
-        rev: 0,
-        ui: Ui.cases.new.make({}),
-        updated: Date.now(),
         parent: parentId,
         kind: childKind,
         runner: parent.runner ?? null,
-      } satisfies Row;
-
-      this.ctx.storage.sql.exec(
-        "INSERT INTO creates (id, key, body) VALUES (?, ?, ?)",
-        childId,
-        key,
-        hash,
-      );
-      this.#write(row);
-      this.#broadcast(row);
-      this.#refreshActivity(row);
-    } else if (
-      stored?.id !== childId ||
-      stored.key !== key ||
-      stored.body !== hash ||
-      this.#row(childId)?.kind !== childKind
-    ) {
+      });
+    } else if (creation === "conflict" || this.#row(childId)?.kind !== childKind) {
       return { ok: false, reason: "Conflicting child id or key." } as const;
     }
 
@@ -1779,6 +1755,42 @@ export class Home extends DurableObject<Env> {
   runnerSend(name: string, frame: Down) {
     return this.#runners.send(name, frame);
   }
+
+  #handlers = {
+    vault: () => Response.json({ github: this.#vault.status() }),
+    storeGithub: (request) => this.#store(request),
+    repos: (request) => this.#repos(new URL(request.url)),
+    models: () => Response.json(this.models()),
+    beginChatgpt: () => this.#begin(),
+    forgetChatgpt: () => this.#forget(),
+    skills: () => Response.json(this.#skills.status(this.#syncing)),
+    syncSkills: (request) => this.#sync(request),
+    instructions: () => Response.json({ text: this.#skills.instructions() }),
+    saveInstructions: (request) => this.#saveInstructions(request),
+    sessions: () => Response.json(this.#listing()),
+    create: (request) => this.#create(request),
+    fork: (request) => this.#fork(request),
+    desk: () => this.#deskView(),
+    feedback: (request) => this.#deskFeedback(request),
+    dismiss: (request) => this.#deskDismiss(request),
+    preferences: () => Response.json(this.#preferences()),
+    savePreferences: (request) => this.#savePreferences(request),
+    boxes: () => Response.json({ boxes: this.#boxes() }),
+    createBox: async (request) => {
+      const body = createBoxOf(await request.text());
+
+      if (Option.isNone(body)) {
+        return Response.json({ error: "Invalid box body." }, { status: 400 });
+      }
+
+      const created = this.createBox(body.value);
+
+      return created.ok
+        ? Response.json(created.box, { status: 201 })
+        : Response.json({ error: created.reason }, { status: 409 });
+    },
+  } satisfies Record<keyof typeof homeApi, (request: Request) => Response | Promise<Response>>;
+
   override async fetch(request: Request) {
     const { pathname } = new URL(request.url);
 
@@ -1792,50 +1804,16 @@ export class Home extends DurableObject<Env> {
       return this.#live(request);
     }
 
-    if (pathname === "/api/vault" && request.method === "GET") {
-      return Response.json({ github: this.#vault.status() });
-    }
+    const operation = operations.get(`${request.method} ${pathname}`);
 
-    if (pathname === "/api/vault/github" && request.method === "PUT") {
-      return this.#store(request);
-    }
-
-    if (pathname === "/api/repos" && request.method === "GET") {
-      return this.#repos(new URL(request.url));
-    }
-
-    if (pathname === "/api/models" && request.method === "GET") {
-      return Response.json(this.models());
-    }
-
-    if (pathname === "/api/models/chatgpt" && request.method === "POST") {
-      return this.#begin();
-    }
-
-    if (pathname === "/api/models/chatgpt" && request.method === "DELETE") {
-      return this.#forget();
+    if (operation !== undefined) {
+      return this.#handlers[operation](request);
     }
 
     const vendor = vendorOf(KEY_PATH.exec(pathname)?.[1]);
 
     if (Option.isSome(vendor) && (request.method === "PUT" || request.method === "DELETE")) {
       return this.#key(request, vendor.value);
-    }
-
-    if (pathname === "/api/skills" && request.method === "GET") {
-      return Response.json(this.#skills.status(this.#syncing));
-    }
-
-    if (pathname === "/api/skills/sync" && request.method === "POST") {
-      return this.#sync(request);
-    }
-
-    if (pathname === "/api/instructions" && request.method === "GET") {
-      return Response.json({ text: this.#skills.instructions() });
-    }
-
-    if (pathname === "/api/instructions" && request.method === "PUT") {
-      return this.#saveInstructions(request);
     }
 
     const mcpServers = MCP_SERVERS_PATH.exec(pathname);
@@ -1846,34 +1824,6 @@ export class Home extends DurableObject<Env> {
 
     if (pathname === SECRETS_SCAN && request.method === "POST") {
       return this.#scan(request);
-    }
-
-    if (pathname === "/api/sessions" && request.method === "GET") {
-      return Response.json(this.#listing());
-    }
-
-    if (pathname === "/api/sessions" && request.method === "POST") {
-      return this.#create(request);
-    }
-
-    if (pathname === DESK_PATH && request.method === "GET") {
-      return this.#deskView();
-    }
-
-    if (pathname === DESK_FEEDBACK_PATH && request.method === "POST") {
-      return this.#deskFeedback(request);
-    }
-
-    if (pathname === DESK_DISMISS_PATH && request.method === "POST") {
-      return this.#deskDismiss(request);
-    }
-
-    if (pathname === "/api/preferences" && request.method === "GET") {
-      return Response.json(this.#preferences());
-    }
-
-    if (pathname === "/api/preferences" && request.method === "PUT") {
-      return this.#savePreferences(request);
     }
 
     const identityMatch = IDENTITY_PATH.exec(pathname);
@@ -1890,24 +1840,6 @@ export class Home extends DurableObject<Env> {
 
     if (settleMatch !== null && request.method === "POST") {
       return this.#settle(settleMatch[1] ?? "", settleMatch[2] === "settle");
-    }
-
-    if (pathname === "/api/boxes" && request.method === "GET") {
-      return Response.json({ boxes: this.#boxes() });
-    }
-
-    if (pathname === "/api/boxes" && request.method === "POST") {
-      const body = createBoxOf(await request.text());
-
-      if (Option.isNone(body)) {
-        return Response.json({ error: "Invalid box body." }, { status: 400 });
-      }
-
-      const created = this.createBox(body.value);
-
-      return created.ok
-        ? Response.json(created.box, { status: 201 })
-        : Response.json({ error: created.reason }, { status: 409 });
     }
 
     const boxMatch = BOX_PATH.exec(pathname);
@@ -1948,10 +1880,6 @@ export class Home extends DurableObject<Env> {
           ? Response.json({ deleted: answer.deleted })
           : Response.json({ error: answer.error }, { status: 502 });
       }
-    }
-
-    if (pathname === FORK_PATH && request.method === "POST") {
-      return this.#fork(request);
     }
 
     return Response.json({ error: "Not found." }, { status: 404 });

@@ -124,7 +124,28 @@ export const ForkSession = Schema.Struct({
 
 export type ForkSession = typeof ForkSession.Type;
 
-export const FORK_PATH = "/api/sessions/fork";
+export const homeApi = {
+  vault: ["/api/vault", "GET"],
+  storeGithub: ["/api/vault/github", "PUT"],
+  repos: ["/api/repos", "GET"],
+  models: ["/api/models", "GET"],
+  beginChatgpt: ["/api/models/chatgpt", "POST"],
+  forgetChatgpt: ["/api/models/chatgpt", "DELETE"],
+  skills: ["/api/skills", "GET"],
+  syncSkills: ["/api/skills/sync", "POST"],
+  instructions: ["/api/instructions", "GET"],
+  saveInstructions: ["/api/instructions", "PUT"],
+  sessions: ["/api/sessions", "GET"],
+  create: ["/api/sessions", "POST"],
+  fork: ["/api/sessions/fork", "POST"],
+  desk: ["/api/desk", "GET"],
+  feedback: ["/api/desk/feedback", "POST"],
+  dismiss: ["/api/desk/dismiss", "POST"],
+  preferences: ["/api/preferences", "GET"],
+  savePreferences: ["/api/preferences", "PUT"],
+  boxes: ["/api/boxes", "GET"],
+  createBox: ["/api/boxes", "POST"],
+} as const;
 
 export const Created = Schema.Struct({ id: Schema.String, accepted: Schema.Boolean });
 

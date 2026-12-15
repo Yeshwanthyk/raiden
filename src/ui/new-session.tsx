@@ -3,7 +3,7 @@ import { Option, Schema } from "effect";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { ClipboardEvent, KeyboardEvent, PointerEvent } from "react";
 import { createSession, upload } from "../protocol/client.ts";
-import { Repo } from "../protocol/repo.ts";
+import { parseGithubLink, Repo } from "../protocol/repo.ts";
 import type { Row } from "../protocol/home.ts";
 import { captainName, captainSubtitle, crewOf, displayName } from "../protocol/list.ts";
 import type { Rows } from "../protocol/list.ts";
@@ -24,41 +24,6 @@ import type { Picked } from "./tiles.tsx";
 const repoOf = Schema.decodeUnknownOption(Repo);
 
 const LAST_REPO_KEY = "raiden:repo";
-
-const GITHUB_ITEM =
-  /^https?:\/\/(?:www\.)?github\.com\/([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+?)(?:\.git)?(?:\/(issues|pull)\/(\d+))?(?:[/?#]\S*)?$/u;
-
-const parseLink = (text: string) => {
-  const url = text.trim();
-
-  const match = GITHUB_ITEM.exec(url);
-
-  if (match === null) {
-    return undefined;
-  }
-
-  const [, repo, kind, number] = match;
-
-  if (repo === undefined) {
-    return undefined;
-  }
-
-  if (kind === "issues") {
-    return {
-      repo,
-      prompt: `Fix issue #${number}: ${url}\n\nRead it, make the change and prepare a pull request.`,
-    };
-  }
-
-  if (kind === "pull") {
-    return {
-      repo,
-      prompt: `Review pull request #${number}: ${url}\n\nRead the diff and list what's wrong, most serious first.`,
-    };
-  }
-
-  return { repo, prompt: "" };
-};
 
 const readLastRepo = () => {
   try {
@@ -344,7 +309,7 @@ export const NewSession = ({
 
     const pasted = event.clipboardData.getData("text");
 
-    const parsed = parseLink(pasted);
+    const parsed = parseGithubLink(pasted);
 
     if (parsed === undefined || draft.trim() !== "") {
       return;

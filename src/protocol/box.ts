@@ -1,4 +1,4 @@
-import { Effect, Schema } from "effect";
+import { Schema } from "effect";
 import { Repo } from "./repo.ts";
 import { Server } from "./session.ts";
 
@@ -20,50 +20,51 @@ export const BoxRow = Schema.Struct({
   id: BoxId,
   repo: Schema.String,
   name: BoxName,
-  kind: BoxKind.pipe(Schema.withDecodingDefaultKey(Effect.succeed("container" as const))),
+  kind: BoxKind,
   description: Schema.String,
   setup: Schema.String,
   command: Schema.String,
   port: Schema.Number,
   updated: Schema.Number,
-  guide: BoxGuide.pipe(Schema.withDecodingDefaultKey(Effect.succeed(""))),
-  projects: Schema.Array(Repo).pipe(Schema.withDecodingDefaultKey(Effect.succeed([]))),
+  guide: BoxGuide,
+  projects: Schema.Array(Repo),
 });
 
 export type BoxRow = typeof BoxRow.Type;
 
+export const BoxPort = Schema.Number.check(
+  Schema.isInt(),
+  Schema.isBetween({ minimum: 1024, maximum: 65_535 }),
+);
+
+const settings = {
+  description: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(240))),
+  setup: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(500))),
+  command: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(500))),
+  port: Schema.optionalKey(BoxPort),
+  guide: Schema.optionalKey(BoxGuide),
+};
+
 export const CreateBoxBody = Schema.Struct({
   repo: Repo,
   name: BoxName,
-  kind: Schema.optional(BoxKind),
-  description: Schema.optional(Schema.String.check(Schema.isMaxLength(240))),
-  setup: Schema.optional(Schema.String.check(Schema.isMaxLength(500))),
-  command: Schema.optional(Schema.String.check(Schema.isMaxLength(500))),
-  port: Schema.optional(
-    Schema.Number.check(Schema.isInt(), Schema.isBetween({ minimum: 1024, maximum: 65_535 })),
-  ),
-  guide: Schema.optional(BoxGuide),
+  kind: Schema.optionalKey(BoxKind),
+  ...settings,
 });
 
 export type CreateBoxBody = typeof CreateBoxBody.Type;
 
 export const UpdateBoxBody = Schema.Struct({
-  description: Schema.optional(Schema.String.check(Schema.isMaxLength(240))),
-  setup: Schema.optional(Schema.String.check(Schema.isMaxLength(500))),
-  command: Schema.optional(Schema.String.check(Schema.isMaxLength(500))),
-  port: Schema.optional(
-    Schema.Number.check(Schema.isInt(), Schema.isBetween({ minimum: 1024, maximum: 65_535 })),
-  ),
-  guide: Schema.optional(BoxGuide),
-  projects: Schema.optional(Schema.Array(Repo)),
+  ...settings,
+  projects: Schema.optionalKey(Schema.Array(Repo)),
 });
 
 export type UpdateBoxBody = typeof UpdateBoxBody.Type;
 
 export const BoxExecBody = Schema.Struct({
   command: Schema.String.check(Schema.isNonEmpty(), Schema.isMaxLength(10_000)),
-  cwd: Schema.optional(Schema.String.check(Schema.isMaxLength(256))),
-  timeoutMs: Schema.optional(
+  cwd: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(256))),
+  timeoutMs: Schema.optionalKey(
     Schema.Number.check(Schema.isInt(), Schema.isBetween({ minimum: 100, maximum: 600_000 })),
   ),
 });
@@ -78,13 +79,11 @@ export const BoxExecResult = Schema.Struct({
 export type BoxExecResult = typeof BoxExecResult.Type;
 
 export const BoxServeBody = Schema.Struct({
-  command: Schema.optional(Schema.String.check(Schema.isMaxLength(500))),
-  port: Schema.optional(
-    Schema.Number.check(Schema.isInt(), Schema.isBetween({ minimum: 1024, maximum: 65_535 })),
-  ),
-  setup: Schema.optional(Schema.String.check(Schema.isMaxLength(500))),
-  cwd: Schema.optional(Schema.String.check(Schema.isMaxLength(256))),
-  env: Schema.optional(Schema.Record(Schema.String, Schema.String)),
+  command: settings.command,
+  port: settings.port,
+  setup: settings.setup,
+  cwd: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(256))),
+  env: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
 });
 
 export type BoxServeBody = typeof BoxServeBody.Type;
@@ -99,11 +98,11 @@ export const BoxServeResult = Schema.Struct({
 export type BoxServeResult = typeof BoxServeResult.Type;
 
 export const BoxFetchBody = Schema.Struct({
-  port: Schema.Number.check(Schema.isInt(), Schema.isBetween({ minimum: 1024, maximum: 65_535 })),
+  port: BoxPort,
   path: Schema.String.check(Schema.isNonEmpty(), Schema.isMaxLength(2000)),
-  method: Schema.optional(Schema.Literals(["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD"])),
-  headers: Schema.optional(Schema.Record(Schema.String, Schema.String)),
-  body: Schema.optional(Schema.String.check(Schema.isMaxLength(256_000))),
+  method: Schema.optionalKey(Schema.Literals(["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD"])),
+  headers: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
+  body: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(256_000))),
 });
 
 export type BoxFetchBody = typeof BoxFetchBody.Type;
@@ -120,7 +119,7 @@ export const SqlParam = Schema.Union([Schema.String, Schema.Number, Schema.Null]
 
 export const BoxSqlBody = Schema.Struct({
   sql: Schema.String.check(Schema.isNonEmpty(), Schema.isMaxLength(20_000)),
-  params: Schema.optional(Schema.Array(SqlParam).check(Schema.isMaxLength(64))),
+  params: Schema.optionalKey(Schema.Array(SqlParam).check(Schema.isMaxLength(64))),
 });
 
 export type BoxSqlBody = typeof BoxSqlBody.Type;
@@ -149,7 +148,7 @@ export type BoxCaller =
 
 export const BoxCallBody = Schema.Struct({
   call: Schema.String.check(Schema.isNonEmpty(), Schema.isMaxLength(48)),
-  input: Schema.optional(Schema.Record(Schema.String, Schema.MutableJson)),
+  input: Schema.optionalKey(Schema.Record(Schema.String, Schema.MutableJson)),
 });
 
 export type BoxCallBody = typeof BoxCallBody.Type;

@@ -1,4 +1,4 @@
-import { persist } from "./checkout.ts";
+import { MAX_AGENTS_BYTES, persist } from "./checkout.ts";
 import type { Checkout } from "./checkout.ts";
 import { Diff } from "./diff.ts";
 import { API_HOST, GIT_HOST, ROOT } from "./root.ts";
@@ -37,8 +37,6 @@ const reasonIn = (text: string) =>
 const HEAD_REF = /^([0-9a-f]{40}|[0-9a-f]{64}) HEAD\0([^\n]*)/u;
 
 const SYMREF = /(?:^| )symref=HEAD:refs\/heads\/(\S+)/u;
-
-const MAX_AGENTS_BYTES = 262_144;
 
 export const parseHead = (body: string) => {
   let offset = 0;
@@ -112,9 +110,9 @@ export const probeHead = async (
       );
 
       if (file.ok) {
-        const text = await file.text();
+        const bytes = await file.arrayBuffer();
 
-        agents = text.length > MAX_AGENTS_BYTES ? text.slice(0, MAX_AGENTS_BYTES) : text;
+        agents = new TextDecoder().decode(bytes.slice(0, MAX_AGENTS_BYTES));
       }
     } catch {
       agents = null;

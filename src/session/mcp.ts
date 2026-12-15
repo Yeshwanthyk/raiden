@@ -3,13 +3,12 @@ import { Option, Schema } from "effect";
 import type { Failed, McpCall, McpCalled } from "../mcp/client.ts";
 import { toolName } from "../protocol/mcp.ts";
 import type { SessionTool } from "../protocol/mcp.ts";
+import { fail, say } from "./result.ts";
 
 const jsonOf = Schema.decodeUnknownOption(Schema.Json);
 
-const resultOf = (called: McpCalled) => ({
-  output: [{ type: "text" as const, text: called.ok ? called.text : called.reason }],
-  isError: !called.ok || called.isError,
-});
+const resultOf = (called: McpCalled) =>
+  called.ok ? say(called.text, called.isError) : fail(called.reason);
 
 export const createMcpTools = (tools: ReadonlyArray<SessionTool>, call: McpCall) =>
   tools.map((tool) => {

@@ -71,6 +71,10 @@ if (existsSync(packages)) {
     }
   }
 
+  if (readManifest(join(root, "mobile/package.json")).dependencies?.["effect"] !== version) {
+    problems.push(`mobile/package.json should also pin effect ${version}`);
+  }
+
   for (const [name, wanted] of declared) {
     if (name !== "effect" && !name.startsWith("@effect/")) {
       continue;

@@ -36,7 +36,7 @@ import { REPO_SETUP } from "../protocol/skills.ts";
 import { Ui } from "../session/state.ts";
 import { CaptainAvatar, CaptainIdentityMenu, TierBadge } from "./captain.tsx";
 import { CaptainChanges, Changes, useChanges, useCrewChanges } from "./changes.tsx";
-import { BoxEvents, CrewBar, CrewMenu, CrewEvent, childReports, reportOf } from "./crew.tsx";
+import { BoxEvents, CrewBar, CrewMenu, CrewEvent, childReports } from "./crew.tsx";
 import { Amber, DotGrid, Icon } from "./icon.tsx";
 import { HtmlRender } from "./html-render.tsx";
 import { markOf, SidebarButton, StatusMark, useNow } from "./layout.tsx";
@@ -101,12 +101,7 @@ const blocksOf = (lines: ReadonlyArray<Line>, split: ReadonlySet<number>) => {
 
 export const asksOf = (lines: ReadonlyArray<Line>) =>
   lines.flatMap((line, index) =>
-    line.role === "user" &&
-    line.origin !== "child" &&
-    line.origin !== "box" &&
-    reportOf(line.text) === undefined
-      ? [index]
-      : [],
+    line.role === "user" && line.origin !== "child" && line.origin !== "box" ? [index] : [],
   );
 
 const earlierOf = (lines: ReadonlyArray<Line>, unseen: number, reached: number | undefined) => {
@@ -293,12 +288,6 @@ export const Said = ({
 
   if (line.role === "user" && line.origin === "box") {
     return <BoxEvents text={line.text} arrived={arrived} />;
-  }
-
-  const report = line.role === "user" ? reportOf(line.text) : undefined;
-
-  if (report !== undefined) {
-    return <CrewEvent report={report} rows={rows} arrived={arrived} />;
   }
 
   return line.role === "user" ? (

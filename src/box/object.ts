@@ -42,6 +42,8 @@ import {
   exchangePreviewLink,
   APP_TARGET,
   onPreview,
+  NAVIGATION,
+  PREVIEW_LINK,
   portOf,
   PREVIEW_BASE,
   PREVIEW_PARAM,
@@ -87,13 +89,9 @@ const MAX_OUTPUT = 64_000;
 
 const MAX_FETCH_BODY = 256_000;
 
-const NAVIGATION = new Set(["document", "iframe"]);
-
 const FORBIDDEN_SQL = /\b(?:_box_|_uk_|_vfs_|vfs_|computer_)/iu;
 
 const INTERNAL_TABLE = /^(?:_box_|_uk_|_vfs_|vfs_|computer_|sqlite_|__|_cf_)/u;
-
-const PREVIEW_LINK = /\/preview-link\/(\d{1,5})$/u;
 
 const FOLLOWER = /\/followers\/([A-Za-z0-9_-]{1,64})$/u;
 

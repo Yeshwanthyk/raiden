@@ -6,6 +6,8 @@ import {
   GUIDANCE_NOTES,
   guidanceText,
   OPEN_TRACKS,
+  REVIEW_TONES,
+  UPDATE_TONES,
   Track,
   TRACK_SHOWN_MS,
 } from "../protocol/desk.ts";
@@ -295,13 +297,15 @@ export const openDesk = (sql: SqlStorage) => {
       briefs: [
         ...sql
           .exec(
-            "SELECT * FROM desk_briefs WHERE dismissed = 0 AND tone IN ('review', 'risk') ORDER BY rowid LIMIT ?",
+            "SELECT * FROM desk_briefs WHERE dismissed = 0 AND tone IN (?, ?) ORDER BY rowid LIMIT ?",
+            ...REVIEW_TONES,
             BRIEFS_SHOWN,
           )
           .toArray(),
         ...sql
           .exec(
-            "SELECT * FROM desk_briefs WHERE dismissed = 0 AND tone IN ('progress', 'done') ORDER BY rowid DESC LIMIT ?",
+            "SELECT * FROM desk_briefs WHERE dismissed = 0 AND tone IN (?, ?) ORDER BY rowid DESC LIMIT ?",
+            ...UPDATE_TONES,
             BRIEFS_SHOWN,
           )
           .toArray(),

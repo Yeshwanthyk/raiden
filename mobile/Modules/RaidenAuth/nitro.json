@@ -1,0 +1,12 @@
+{
+  "environment": "bare",
+  "cxxNamespace": ["app", "raidenauth"],
+  "apple": {
+    "moduleName": "RaidenAuth"
+  },
+  "android": {
+    "namespace": ["app", "raidenauth"],
+    "cxxLibName": "RaidenAuth"
+  },
+  "ignorePaths": ["**/node_modules", "**/.build", "**/.swiftpm"]
+}

@@ -40,7 +40,7 @@ import {
 import { branchOf } from "../github/proxy.ts";
 import type { Answered } from "../github/pull.ts";
 import { OWNER } from "../home/object.ts";
-import { sha256 } from "../home/runners.ts";
+import { sha256 } from "../core/sha256.ts";
 import {
   BOX_EVENTS,
   CHILD_REPORT,
@@ -132,6 +132,8 @@ import {
   APP_TARGET,
   onPreview,
   PREVIEW_PARAM,
+  NAVIGATION,
+  PREVIEW_LINK,
   portOf,
   previewLink,
   previewOrigin,
@@ -357,12 +359,7 @@ const runnerRowOf = Schema.decodeUnknownOption(
 );
 
 const childIdOf = async (parentId: string, callId: string, index: number) => {
-  const bytes = await crypto.subtle.digest(
-    "SHA-256",
-    new TextEncoder().encode(JSON.stringify([parentId, callId, index])),
-  );
-
-  const hex = [...new Uint8Array(bytes)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+  const hex = await sha256(JSON.stringify([parentId, callId, index]));
 
   return `sub_${hex.slice(0, 20)}`;
 };
@@ -397,8 +394,6 @@ const PR_ACTION =
 const QUEUE_CHANGE =
   'The body must be {"action": "mode", "id": <n>, "mode": "steer" or "followUp"}, {"action": "move", "id": <n>, "before": <n> or null} or {"action": "remove", "id": <n>}.';
 
-const PREVIEW_LINK = /\/preview-link\/(\d{1,5})$/u;
-
 const PREVIEW_STOP = /\/preview-stop\/(\d{1,5})$/u;
 
 const SERVED = "served";
@@ -416,8 +411,6 @@ const packageJsonOf = Schema.decodeUnknownOption(
     }),
   ),
 );
-
-const NAVIGATION = new Set(["document", "iframe"]);
 
 const choiceOf = Schema.decodeUnknownOption(Schema.fromJsonString(ModelChoice));
 

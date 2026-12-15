@@ -4,7 +4,7 @@ import { Option, Schema } from "effect";
 import { Base64 } from "effect/encoding";
 import { describe, expect, it, vi } from "vitest";
 import { OWNER } from "../home/object.ts";
-import { sha256 } from "../home/runners.ts";
+import { sha256 } from "../core/sha256.ts";
 import { runnerBox } from "../session/runner.ts";
 import { ROOT } from "../session/root.ts";
 import { SessionDebug } from "../protocol/session.ts";
@@ -424,6 +424,8 @@ describe("runner exec", () => {
 
     const runner = await dial(name, await paired(name));
 
+    const dispatched = Promise.withResolvers<string>();
+
     runner.listeners.add((frame) => {
       if (Down.guards.exec(frame)) {
         runner.send(
@@ -432,6 +434,7 @@ describe("runner exec", () => {
             files: [{ path: "partial.txt", mode: 0o644, data: text("partial"), done: true }],
           }),
         );
+        dispatched.resolve(frame.id);
       }
     });
 
@@ -458,20 +461,7 @@ describe("runner exec", () => {
       return debugOf(await response.text());
     };
 
-    const exec = await vi.waitFor(
-      async () => {
-        const command = runner.frames.find(Down.guards.exec);
-
-        if (command === undefined) {
-          throw new Error(
-            `The Session has not dispatched the command: ${JSON.stringify((await debug()).ui)}`,
-          );
-        }
-
-        return command.id;
-      },
-      { timeout: 3000 },
-    );
+    const exec = await dispatched.promise;
 
     const session = env.Session.getByName(name);
 

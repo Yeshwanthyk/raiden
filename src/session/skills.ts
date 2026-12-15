@@ -7,6 +7,7 @@ import { Bundle, INSTRUCTIONS_BYTES, REPO_SETUP } from "../protocol/skills.ts";
 import type { Edit, Files } from "./files.ts";
 import { ROOT } from "./root.ts";
 import MANUAL from "./skills/repo-setup.md?raw";
+import { fail, say, toolParameters } from "./result.ts";
 
 export const SKILLS_DIR = ".raiden/skills";
 
@@ -25,10 +26,6 @@ const bundleOf = Schema.decodeUnknownOption(Schema.fromJsonString(Bundle));
 const SkillArgs = Schema.Struct({ name: Schema.String.check(Schema.isMaxLength(64)) });
 
 const argsOf = Schema.decodeUnknownOption(SkillArgs);
-
-const text = (value: string) => [{ type: "text", text: value }] as const;
-
-const failed = (value: string) => ({ output: [...text(value)], isError: true });
 
 const clip = (value: string) => {
   const bytes = new TextEncoder().encode(value);
@@ -109,11 +106,11 @@ const LOCKED = "The workspace is locked while a pull commits or a fork copies it
 
 export const loadSkill = async (host: SkillHost, asked: Option.Option<typeof SkillArgs.Type>) => {
   if (Option.isNone(asked)) {
-    return failed('Call skill with {"name": "<skill name>"}.');
+    return fail('Call skill with {"name": "<skill name>"}.');
   }
 
   if (!host.writable()) {
-    return failed(LOCKED);
+    return fail(LOCKED);
   }
 
   const context = await host.context();
@@ -126,12 +123,12 @@ export const loadSkill = async (host: SkillHost, asked: Option.Option<typeof Ski
     const own = BUILT_IN.find((skill) => skill.name === name);
 
     return own === undefined
-      ? failed(
+      ? fail(
           `There is no skill named ${name}. Skills: ${listed(context)
             .map((skill) => skill.name)
             .join(", ")}.`,
         )
-      : { output: [...text(own.manual)], isError: false };
+      : say(own.manual);
   }
 
   const bundle = Option.flatMap(
@@ -140,7 +137,7 @@ export const loadSkill = async (host: SkillHost, asked: Option.Option<typeof Ski
   );
 
   if (Option.isNone(bundle)) {
-    return failed(`The files of skill ${name} are missing. Sync skills again in Settings.`);
+    return fail(`The files of skill ${name} are missing. Sync skills again in Settings.`);
   }
 
   const dir = `${ROOT}/${SKILLS_DIR}/${name}`;
@@ -170,32 +167,26 @@ export const loadSkill = async (host: SkillHost, asked: Option.Option<typeof Ski
 
   await host.files.land(edits);
 
-  return {
-    output: [
-      ...text(
-        [
-          `Skill ${name} is in ${dir}/ (${files.length} files). Paths in SKILL.md are relative to that folder.`,
-          "",
-          ...files.map((file) => `- ${SKILLS_DIR}/${name}/${file.path}`),
-          "",
-          manual,
-        ].join("\n"),
-      ),
-    ],
-    isError: false,
-  };
+  return say(
+    [
+      `Skill ${name} is in ${dir}/ (${files.length} files). Paths in SKILL.md are relative to that folder.`,
+      "",
+      ...files.map((file) => `- ${SKILLS_DIR}/${name}/${file.path}`),
+      "",
+      manual,
+    ].join("\n"),
+  );
 };
+
+const SkillParameters = toolParameters(SkillArgs, {
+  name: "The skill's name, as listed.",
+});
 
 export const createSkillTool = (host: SkillHost) => {
   const registration: ToolRegistration = {
     name: "skill",
     description: `Load a skill by name. Returns its SKILL.md and copies the skill's folder to ${ROOT}/${SKILLS_DIR}/<name>/, so paths in SKILL.md resolve against that folder. Skills are listed in the system prompt.`,
-    parameters: {
-      type: "object",
-      properties: { name: { type: "string", description: "The skill's name, as listed." } },
-      required: ["name"],
-      additionalProperties: false,
-    },
+    parameters: SkillParameters,
     replay: "safe",
     execute: async (args) => loadSkill(host, argsOf(args)),
   };

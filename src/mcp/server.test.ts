@@ -263,6 +263,32 @@ describe("run_code", () => {
     expect(ranOf(result.content[0].text).value).toMatch(/^caught: .*400/u);
   });
 
+  it("bounds serialized output in bytes, including console messages", async () => {
+    const result = await callTool("run_code", {
+      code: 'console.log("界".repeat(200000)); return "界".repeat(200000);',
+    });
+
+    expect(result.isError).toBe(true);
+    expect(result.content[0].text).toContain("output limit");
+    expect(result.content[0].text.length).toBeLessThan(200);
+  });
+
+  it("stops dispatching after the tool budget and starts the next run fresh", async () => {
+    await addServer("budget");
+
+    const before = (await fixtureCalls()).length;
+    const call = "tools.mcp__budget__add({ a: 1, b: 2 })";
+
+    const result = await callTool("run_code", {
+      code: `for (let i = 0; i < 33; i++) await ${call};`,
+    });
+
+    expect(result.isError).toBe(true);
+    expect(result.content[0].text).toContain("tool call limit");
+    expect((await fixtureCalls()).length - before).toBe(32);
+    expect((await callTool("run_code", { code: `return await ${call};` })).isError).toBeUndefined();
+  });
+
   it("ends a script that computes forever as a tool error", async () => {
     const result = await callTool("run_code", { code: "while (true) {}" });
 

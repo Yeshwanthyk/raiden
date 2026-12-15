@@ -74,10 +74,3 @@ const BRIDGE = `(() => {
     size();
   });
 })();`;
-
-export const VisualMessage = Schema.Union([
-  Schema.Struct({ height: Schema.Finite }),
-  Schema.Struct({ error: Schema.String }),
-]);
-
-export type VisualMessage = typeof VisualMessage.Type;

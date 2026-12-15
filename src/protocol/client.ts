@@ -6,7 +6,7 @@ import type { Vendor } from "../providers/contract.ts";
 import {
   Created,
   Deleted,
-  FORK_PATH,
+  homeApi,
   ListFrame,
   Listing,
   Preferences,
@@ -25,16 +25,15 @@ import type { AddMcpServer } from "./mcp.ts";
 import {
   BoxAppLink,
   BoxExecResult,
-  BoxFetchResult,
   BoxFollowers,
   BoxRow,
   BoxServeResult,
   BoxSqlResult,
   BoxStatus,
 } from "./box.ts";
-import type { BoxFetchBody, BoxServeBody, UpdateBoxBody } from "./box.ts";
+import type { BoxServeBody, UpdateBoxBody } from "./box.ts";
 import type { SkillSource } from "./skills.ts";
-import { AnswerMoved, DESK_DISMISS_PATH, DESK_FEEDBACK_PATH, DESK_PATH, DeskView } from "./desk.ts";
+import { AnswerMoved, DeskView } from "./desk.ts";
 import { HtmlSource, htmlPath } from "./html.ts";
 import { VisualSource, visualPath } from "./visual.ts";
 import type { AnswerBody, FeedbackBody } from "./desk.ts";
@@ -73,75 +72,31 @@ export class RequestFailed extends Error {
   }
 }
 
-const receiptOf = Schema.decodeUnknownOption(Schema.fromJsonString(Receipt));
+const parseJson = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown));
 
-const uploadedOf = Schema.decodeUnknownOption(Schema.fromJsonString(Uploaded));
+const json = <A>(schema: Schema.ConstraintDecoder<A>) => {
+  const decode = Schema.decodeUnknownOption(schema);
 
-const changesOf = Schema.decodeUnknownOption(Schema.fromJsonString(Changes));
+  return (body: string) => Option.flatMap(parseJson(body), decode);
+};
 
-const historyOf = Schema.decodeUnknownOption(Schema.fromJsonString(HistoryPage));
+const refusedOf = Schema.decodeUnknownOption(Refused);
 
-const previewLinkOf = Schema.decodeUnknownOption(Schema.fromJsonString(PreviewLink));
-
-const sandboxOf = Schema.decodeUnknownOption(Schema.fromJsonString(SandboxStatus));
-
-const prListOf = Schema.decodeUnknownOption(Schema.fromJsonString(PrList));
-
-const prAnswerOf = Schema.decodeUnknownOption(Schema.fromJsonString(PrAnswer));
-
-const debugOf = Schema.decodeUnknownOption(Schema.fromJsonString(SessionDebug));
-
-const vaultOf = Schema.decodeUnknownOption(Schema.fromJsonString(VaultStatus));
-
-const createdOf = Schema.decodeUnknownOption(Schema.fromJsonString(Created));
-
-const sessionDeletedOf = Schema.decodeUnknownOption(Schema.fromJsonString(Deleted));
-
-const listingOf = Schema.decodeUnknownOption(Schema.fromJsonString(Listing));
-
-const refusedOf = Schema.decodeUnknownOption(Schema.fromJsonString(Refused));
-
-const saidOf = Schema.decodeUnknownOption(
-  Schema.fromJsonString(Schema.Struct({ error: Schema.String })),
-);
+const saidOf = Schema.decodeUnknownOption(Schema.Struct({ error: Schema.String }));
 
 const toldOf = Schema.decodeUnknownOption(
-  Schema.fromJsonString(Schema.Struct({ error: Schema.Struct({ message: Schema.String }) })),
+  Schema.Struct({ error: Schema.Struct({ message: Schema.String }) }),
 );
 
-const runnersOf = Schema.decodeUnknownOption(Schema.fromJsonString(RunnerList));
-
-const codeOf = Schema.decodeUnknownOption(Schema.fromJsonString(NewCode));
-
-const reposOf = Schema.decodeUnknownOption(Schema.fromJsonString(RepoPage));
-
-const modelsOf = Schema.decodeUnknownOption(Schema.fromJsonString(ModelsStatus));
-
-const scanOf = Schema.decodeUnknownOption(Schema.fromJsonString(ScanAnswer));
-
-const skillsOf = Schema.decodeUnknownOption(Schema.fromJsonString(SkillsStatus));
-
-const instructionsOf = Schema.decodeUnknownOption(Schema.fromJsonString(Instructions));
-
-const choiceOf = Schema.decodeUnknownOption(Schema.fromJsonString(ModelChoice));
-
-const rowOf = Schema.decodeUnknownOption(Schema.fromJsonString(Row));
-
-const preferencesOf = Schema.decodeUnknownOption(Schema.fromJsonString(Preferences));
-
-const okOf = Schema.decodeUnknownOption(
-  Schema.fromJsonString(Schema.Struct({ ok: Schema.Boolean })),
-);
-
-const deskOf = Schema.decodeUnknownOption(Schema.fromJsonString(DeskView));
-
-const movedOf = Schema.decodeUnknownOption(Schema.fromJsonString(AnswerMoved));
-
-const stoppedOf = Schema.decodeUnknownOption(Schema.fromJsonString(Stopped));
+const Ok = Schema.Struct({ ok: Schema.Boolean });
 
 export const decodeFrame = Schema.decodeUnknownOption(Schema.fromJsonString(LiveFrame));
 
 export const decodeListFrame = Schema.decodeUnknownOption(Schema.fromJsonString(ListFrame));
+
+const sameOrigin = { credentials: "same-origin" } as const;
+
+const requestOptions = { ...sameOrigin, cache: "no-store" } as const;
 
 const socketUrl = (url: URL) => {
   url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
@@ -157,23 +112,24 @@ export const liveUrl = (endpoint: Endpoint) => socketUrl(sessionUrl(endpoint, "l
 export const listUrl = (origin: Origin) => socketUrl(new URL("/api/live", origin.base));
 
 const answered = async <A>(
-  response: Response,
+  response: Pick<Response, "ok" | "status" | "text">,
   decode: (body: string) => Option.Option<A>,
   action: string,
 ) => {
   const body = await response.text();
 
-  const value = decode(body);
+  const value = response.ok ? decode(body) : Option.none();
 
-  if (response.ok && Option.isSome(value)) {
+  if (Option.isSome(value)) {
     return value.value;
   }
 
-  const refused = refusedOf(body);
+  const error = parseJson(body);
+  const refused = Option.flatMap(error, refusedOf);
 
-  const said = saidOf(body);
+  const said = Option.flatMap(error, saidOf);
 
-  const told = toldOf(body);
+  const told = Option.flatMap(error, toldOf);
 
   throw Option.isSome(refused)
     ? new RequestFailed(refused.value.error.message, response.status, refused.value.error._tag)
@@ -187,14 +143,48 @@ const answered = async <A>(
           );
 };
 
-const command = async <A>(
+const call = async <A>(
   origin: Origin,
-  url: URL,
-  key: string,
-  body: string,
+  path: string | URL,
+  method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE",
   decode: (body: string) => Option.Option<A>,
-) => {
-  const response = await fetch(url, {
+  action: string,
+  body?: string,
+) =>
+  answered(
+    await fetch(new URL(path, origin.base), {
+      method,
+      headers: {
+        ...origin.headers,
+        accept: "application/json",
+        "content-type": "application/json",
+      },
+      body: body ?? null,
+      ...requestOptions,
+    }),
+    decode,
+    action,
+  );
+
+const read = async <A>(
+  origin: Origin,
+  path: string | URL,
+  decode: (body: string) => Option.Option<A>,
+  action: string,
+  signal?: AbortSignal,
+) =>
+  answered(
+    await fetch(new URL(path, origin.base), {
+      headers: { ...origin.headers, accept: "application/json" },
+      ...requestOptions,
+      signal: signal ?? null,
+    }),
+    decode,
+    action,
+  );
+
+const post = (origin: Origin, url: URL, key: string, body: string) =>
+  fetch(url, {
     method: "POST",
     headers: {
       ...origin.headers,
@@ -203,12 +193,16 @@ const command = async <A>(
       "idempotency-key": key,
     },
     body,
-    credentials: "same-origin",
-    cache: "no-store",
+    ...requestOptions,
   });
 
-  return answered(response, decode, url.pathname);
-};
+const command = async <A>(
+  origin: Origin,
+  url: URL,
+  key: string,
+  body: string,
+  decode: (body: string) => Option.Option<A>,
+) => answered(await post(origin, url, key, body), decode, url.pathname);
 
 export const submit = (
   endpoint: Endpoint,
@@ -221,7 +215,7 @@ export const submit = (
     sessionUrl(endpoint, "messages"),
     key,
     JSON.stringify(files.length === 0 ? { text } : { text, files }),
-    receiptOf,
+    json(Receipt),
   );
 
 export const replyFromDesk = (endpoint: Endpoint, text: string, key: string) =>
@@ -230,54 +224,76 @@ export const replyFromDesk = (endpoint: Endpoint, text: string, key: string) =>
     sessionUrl(endpoint, "messages?from=desk"),
     key,
     JSON.stringify({ text }),
-    receiptOf,
+    json(Receipt),
   );
 
 export const fileUrl = (endpoint: Endpoint, file: string) =>
   sessionUrl(endpoint, `files/${file}`).pathname;
 
-export const upload = async (endpoint: Endpoint, blob: Blob, name: string) => {
+export const fileFullUrl = (endpoint: Endpoint, file: string) =>
+  sessionUrl(endpoint, `files/${encodeURIComponent(file)}`).toString();
+
+export const boxTtyUrl = (origin: Origin, id: string) =>
+  socketUrl(new URL(`/api/boxes/${encodeURIComponent(id)}/tty`, origin.base));
+
+const uploadFile = async (
+  endpoint: Endpoint,
+  body: Blob | Uint8Array<ArrayBuffer>,
+  name: string,
+  mimeType: string,
+) => {
   const response = await fetch(sessionUrl(endpoint, "files"), {
     method: "POST",
     headers: {
       ...endpoint.headers,
       accept: "application/json",
-      "content-type": blob.type,
+      "content-type": mimeType,
       "x-file-name": encodeURIComponent(name),
     },
-    body: blob,
-    credentials: "same-origin",
-    cache: "no-store",
+    body,
+    ...requestOptions,
   });
 
-  return answered(response, uploadedOf, "Upload");
+  return answered(response, json(Uploaded), "Upload");
 };
 
+export const upload = (endpoint: Endpoint, blob: Blob, name: string) =>
+  uploadFile(endpoint, blob, name, blob.type);
+
+export const uploadBytes = (
+  endpoint: Endpoint,
+  bytes: Uint8Array,
+  mimeType: string,
+  name: string,
+) => uploadFile(endpoint, bytes.slice(), name, mimeType || "application/octet-stream");
+
 export const retryClone = (endpoint: Endpoint, key: string) =>
-  command(endpoint, sessionUrl(endpoint, "retry"), key, "{}", receiptOf);
+  command(endpoint, sessionUrl(endpoint, "retry"), key, "{}", json(Receipt));
 
 export const rerun = (endpoint: Endpoint, key: string) =>
-  command(endpoint, sessionUrl(endpoint, "rerun"), key, "{}", receiptOf);
+  command(endpoint, sessionUrl(endpoint, "rerun"), key, "{}", json(Receipt));
 
-export const interrupt = async (endpoint: Endpoint) =>
-  answered(
-    await call(endpoint, sessionUrl(endpoint, "interrupt"), "POST", "{}"),
-    stoppedOf,
-    "Stop",
-  );
+export const interrupt = (endpoint: Endpoint) =>
+  call(endpoint, sessionUrl(endpoint, "interrupt"), "POST", json(Stopped), "Stop", "{}");
 
-export const changeQueue = async (endpoint: Endpoint, change: QueueChange) =>
-  answered(
-    await call(endpoint, sessionUrl(endpoint, "queue"), "POST", JSON.stringify(change)),
-    okOf,
+export const changeQueue = (endpoint: Endpoint, change: QueueChange) =>
+  call(
+    endpoint,
+    sessionUrl(endpoint, "queue"),
+    "POST",
+    json(Ok),
     "The queue",
+    JSON.stringify(change),
   );
 
-export const settle = async (endpoint: Endpoint, settled: boolean) =>
-  answered(
-    await call(endpoint, sessionUrl(endpoint, settled ? "settle" : "unsettle"), "POST", "{}"),
-    rowOf,
+export const settle = (endpoint: Endpoint, settled: boolean) =>
+  call(
+    endpoint,
+    sessionUrl(endpoint, settled ? "settle" : "unsettle"),
+    "POST",
+    json(Row),
     settled ? "Settle" : "Unsettle",
+    "{}",
   );
 
 export const deleteSession = async (endpoint: Endpoint) =>
@@ -285,22 +301,19 @@ export const deleteSession = async (endpoint: Endpoint) =>
     await fetch(new URL(`/api/sessions/${encodeURIComponent(endpoint.session)}`, endpoint.base), {
       method: "DELETE",
       headers: { ...endpoint.headers, accept: "application/json" },
-      credentials: "same-origin",
-      cache: "no-store",
+      ...requestOptions,
     }),
-    sessionDeletedOf,
+    json(Deleted),
     "Delete",
   );
 
-export const changes = async (endpoint: Endpoint, of: "session" | "pr" = "session") => {
-  const response = await fetch(sessionUrl(endpoint, of === "pr" ? "changes?of=pr" : "changes"), {
-    headers: { ...endpoint.headers, accept: "application/json" },
-    credentials: "same-origin",
-    cache: "no-store",
-  });
-
-  return answered(response, changesOf, "Changes");
-};
+export const changes = (endpoint: Endpoint, of: "session" | "pr" = "session") =>
+  read(
+    endpoint,
+    sessionUrl(endpoint, of === "pr" ? "changes?of=pr" : "changes"),
+    json(Changes),
+    "Changes",
+  );
 
 export const historyLoader = (endpoint: Endpoint) =>
   (async ({ order, minEntryId, maxEntryId }, limit, context) => {
@@ -317,14 +330,13 @@ export const historyLoader = (endpoint: Endpoint) =>
       url.searchParams.set("maxEntryId", String(maxEntryId));
     }
 
-    const response = await fetch(url, {
-      headers: { ...endpoint.headers, accept: "application/json" },
-      credentials: "same-origin",
-      cache: "no-store",
-      signal: context.abortSignal ?? null,
-    });
-
-    const { items, next } = await answered(response, historyOf, "History");
+    const { items, next } = await read(
+      endpoint,
+      url,
+      json(HistoryPage),
+      "History",
+      context.abortSignal,
+    );
 
     const page = { items: items.map(historyEntryOf) };
 
@@ -335,481 +347,308 @@ export const previewLink = async (endpoint: Endpoint, port: string) => {
   const response = await fetch(sessionUrl(endpoint, `preview-link/${port}`), {
     method: "POST",
     headers: { ...endpoint.headers, accept: "application/json" },
-    credentials: "same-origin",
-    cache: "no-store",
+    ...requestOptions,
   });
 
-  return answered(response, previewLinkOf, "Preview");
+  return answered(response, json(PreviewLink), "Preview");
 };
 
-export const sandboxStatus = async (endpoint: Endpoint) => {
-  const response = await fetch(sessionUrl(endpoint, "sandbox"), {
-    headers: { ...endpoint.headers, accept: "application/json" },
-    credentials: "same-origin",
-    cache: "no-store",
-  });
+export const sandboxStatus = (endpoint: Endpoint) =>
+  read(endpoint, sessionUrl(endpoint, "sandbox"), json(SandboxStatus), "Sandbox");
 
-  return answered(response, sandboxOf, "Sandbox");
-};
+export const sandboxAction = (endpoint: Endpoint, action: "stop" | "restart") =>
+  call(
+    endpoint,
+    sessionUrl(endpoint, "sandbox"),
+    "POST",
+    json(SandboxStatus),
+    "Sandbox",
+    JSON.stringify({ action }),
+  );
 
-export const sandboxAction = async (endpoint: Endpoint, action: "stop" | "restart") => {
-  const response = await fetch(sessionUrl(endpoint, "sandbox"), {
-    method: "POST",
-    headers: {
-      ...endpoint.headers,
-      accept: "application/json",
-      "content-type": "application/json",
-    },
-    credentials: "same-origin",
-    cache: "no-store",
-    body: JSON.stringify({ action }),
-  });
-
-  return answered(response, sandboxOf, "Sandbox");
-};
-
-export const pullRequests = async (endpoint: Endpoint) => {
-  const url = sessionUrl(endpoint, "pr");
-
-  url.searchParams.set("all", "1");
-
-  const response = await fetch(url, {
-    headers: { ...endpoint.headers, accept: "application/json" },
-    credentials: "same-origin",
-    cache: "no-store",
-  });
-
-  return answered(response, prListOf, "Pull requests");
-};
+export const pullRequests = (endpoint: Endpoint) =>
+  read(endpoint, sessionUrl(endpoint, "pr?all=1"), json(PrList), "Pull requests");
 
 export const prAction = (endpoint: Endpoint, action: PrAction, key: string) =>
-  command(endpoint, sessionUrl(endpoint, "pr"), key, JSON.stringify(action), prAnswerOf);
+  command(endpoint, sessionUrl(endpoint, "pr"), key, JSON.stringify(action), json(PrAnswer));
 
 export const attachToPr = (endpoint: Endpoint, request: AttachRequest, key: string) =>
   prAction(endpoint, { action: "attach", ...request }, key);
 
-export const sessionDebug = async (endpoint: Endpoint) => {
-  const response = await fetch(sessionUrl(endpoint, "debug"), {
-    headers: { ...endpoint.headers, accept: "application/json" },
-    credentials: "same-origin",
-    cache: "no-store",
-  });
-
-  return answered(response, debugOf, "Debug");
-};
+export const sessionDebug = (endpoint: Endpoint) =>
+  read(endpoint, sessionUrl(endpoint, "debug"), json(SessionDebug), "Debug");
 
 export const createSession = (origin: Origin, request: typeof CreateSession.Type, key: string) =>
-  command(origin, new URL("/api/sessions", origin.base), key, JSON.stringify(request), createdOf);
+  command(
+    origin,
+    new URL(homeApi.create[0], origin.base),
+    key,
+    JSON.stringify(request),
+    json(Created),
+  );
 
 export const forkSession = (origin: Origin, request: ForkSession, key: string) =>
-  command(origin, new URL(FORK_PATH, origin.base), key, JSON.stringify(request), createdOf);
+  command(
+    origin,
+    new URL(homeApi.fork[0], origin.base),
+    key,
+    JSON.stringify(request),
+    json(Created),
+  );
 
-export const listSessions = async (origin: Origin) => {
-  const response = await fetch(new URL("/api/sessions", origin.base), {
-    headers: { ...origin.headers, accept: "application/json" },
-    credentials: "same-origin",
-    cache: "no-store",
-  });
+export const listSessions = (origin: Origin) =>
+  read(origin, homeApi.sessions[0], json(Listing), "List");
 
-  return answered(response, listingOf, "List");
-};
+export const storeGithubToken = (origin: Origin, token: string) =>
+  call(origin, ...homeApi.storeGithub, json(VaultStatus), "Vault", JSON.stringify({ token }));
 
-export const storeGithubToken = async (origin: Origin, token: string) => {
-  const response = await fetch(new URL("/api/vault/github", origin.base), {
-    method: "PUT",
-    headers: { ...origin.headers, accept: "application/json", "content-type": "application/json" },
-    body: JSON.stringify({ token }),
-    credentials: "same-origin",
-    cache: "no-store",
-  });
+export const listRepos = (origin: Origin, page: number, signal?: AbortSignal) =>
+  read(origin, `${homeApi.repos[0]}?page=${page}`, json(RepoPage), "Repos", signal);
 
-  return answered(response, vaultOf, "Vault");
-};
+const models = (
+  origin: Origin,
+  path: string,
+  method: "GET" | "POST" | "PUT" | "DELETE",
+  body?: string,
+) => call(origin, path, method, json(ModelsStatus), path, body);
 
-export const listRepos = async (origin: Origin, page: number, signal?: AbortSignal) => {
-  const response = await fetch(new URL(`/api/repos?page=${page}`, origin.base), {
-    headers: { ...origin.headers, accept: "application/json" },
-    credentials: "same-origin",
-    cache: "no-store",
-    signal: signal ?? null,
-  });
+export const modelsStatus = (origin: Origin) => models(origin, "/api/models", "GET");
 
-  return answered(response, reposOf, "Repos");
-};
+export const beginChatgpt = (origin: Origin) => models(origin, ...homeApi.beginChatgpt, "{}");
 
-const call = async (origin: Origin, url: URL, method: string, body?: string) =>
-  fetch(url, {
-    method,
-    headers: { ...origin.headers, accept: "application/json", "content-type": "application/json" },
-    body: body ?? null,
-    credentials: "same-origin",
-    cache: "no-store",
-  });
+export const forgetChatgpt = (origin: Origin) => models(origin, "/api/models/chatgpt", "DELETE");
 
-const models = async (origin: Origin, path: string, method: string, body?: string) =>
-  answered(await call(origin, new URL(path, origin.base), method, body), modelsOf, path);
-
-export const modelsStatus = async (origin: Origin) => models(origin, "/api/models", "GET");
-
-export const beginChatgpt = async (origin: Origin) =>
-  models(origin, "/api/models/chatgpt", "POST", "{}");
-
-export const forgetChatgpt = async (origin: Origin) =>
-  models(origin, "/api/models/chatgpt", "DELETE");
-
-export const storeKey = async (origin: Origin, vendor: Vendor, key: string) =>
+export const storeKey = (origin: Origin, vendor: Vendor, key: string) =>
   models(origin, `/api/models/keys/${vendor}`, "PUT", JSON.stringify({ key }));
 
-export const scanSecrets = async (origin: Origin, sources: Readonly<Record<string, string>>) =>
-  answered(
-    await call(origin, new URL(SECRETS_SCAN, origin.base), "POST", JSON.stringify({ sources })),
-    scanOf,
-    SECRETS_SCAN,
-  );
+export const scanSecrets = (origin: Origin, sources: Readonly<Record<string, string>>) =>
+  call(origin, SECRETS_SCAN, "POST", json(ScanAnswer), SECRETS_SCAN, JSON.stringify({ sources }));
 
-export const dropKey = async (origin: Origin, vendor: Vendor) =>
+export const dropKey = (origin: Origin, vendor: Vendor) =>
   models(origin, `/api/models/keys/${vendor}`, "DELETE");
 
-export const setModel = async (endpoint: Endpoint, choice: ModelChoice) =>
-  answered(
-    await call(endpoint, sessionUrl(endpoint, "model"), "PUT", JSON.stringify(choice)),
-    choiceOf,
+export const setModel = (endpoint: Endpoint, choice: ModelChoice) =>
+  call(
+    endpoint,
+    sessionUrl(endpoint, "model"),
+    "PUT",
+    json(ModelChoice),
     "Model",
+    JSON.stringify(choice),
   );
 
-export const skillsStatus = async (origin: Origin) =>
-  answered(await call(origin, new URL("/api/skills", origin.base), "GET"), skillsOf, "Skills");
+export const skillsStatus = (origin: Origin) =>
+  call(origin, ...homeApi.skills, json(SkillsStatus), "Skills");
 
-export const syncSkills = async (origin: Origin, source: SkillSource) =>
-  answered(
-    await call(origin, new URL("/api/skills/sync", origin.base), "POST", JSON.stringify(source)),
-    skillsOf,
-    "Skills sync",
-  );
+export const syncSkills = (origin: Origin, source: SkillSource) =>
+  call(origin, ...homeApi.syncSkills, json(SkillsStatus), "Skills sync", JSON.stringify(source));
 
-export const readInstructions = async (origin: Origin) =>
-  answered(
-    await call(origin, new URL("/api/instructions", origin.base), "GET"),
-    instructionsOf,
+export const readInstructions = (origin: Origin) =>
+  call(origin, ...homeApi.instructions, json(Instructions), "Instructions");
+
+export const saveInstructions = (origin: Origin, text: string) =>
+  call(
+    origin,
+    ...homeApi.saveInstructions,
+    json(Instructions),
     "Instructions",
+    JSON.stringify({ text }),
   );
 
-export const saveInstructions = async (origin: Origin, text: string) =>
-  answered(
-    await call(origin, new URL("/api/instructions", origin.base), "PUT", JSON.stringify({ text })),
-    instructionsOf,
-    "Instructions",
-  );
-
-export const patchSessionIdentity = async (
+export const patchSessionIdentity = (
   origin: Origin,
   id: string,
   patch: typeof SessionIdentity.Type,
 ) =>
-  answered(
-    await call(
-      origin,
-      new URL(`/api/sessions/${encodeURIComponent(id)}`, origin.base),
-      "PATCH",
-      JSON.stringify(patch),
-    ),
-    rowOf,
+  call(
+    origin,
+    `/api/sessions/${encodeURIComponent(id)}`,
+    "PATCH",
+    json(Row),
     "Edit session",
+    JSON.stringify(patch),
   );
 
-export const readPreferences = async (origin: Origin) =>
-  answered(
-    await call(origin, new URL("/api/preferences", origin.base), "GET"),
-    preferencesOf,
+export const readPreferences = (origin: Origin) =>
+  call(origin, ...homeApi.preferences, json(Preferences), "Preferences");
+
+export const savePreferences = (origin: Origin, preferences: typeof Preferences.Type) =>
+  call(
+    origin,
+    ...homeApi.savePreferences,
+    json(Preferences),
     "Preferences",
+    JSON.stringify(preferences),
   );
 
-export const savePreferences = async (origin: Origin, preferences: typeof Preferences.Type) =>
-  answered(
-    await call(
-      origin,
-      new URL("/api/preferences", origin.base),
-      "PUT",
-      JSON.stringify(preferences),
-    ),
-    preferencesOf,
-    "Preferences",
-  );
+export const listRunners = (origin: Origin) =>
+  call(origin, "/api/runners", "GET", json(RunnerList), "Runners");
 
-export const listRunners = async (origin: Origin) =>
-  answered(await call(origin, new URL("/api/runners", origin.base), "GET"), runnersOf, "Runners");
+export const newRunnerCode = (origin: Origin) =>
+  call(origin, "/api/runners/codes", "POST", json(NewCode), "Pair runner", "{}");
 
-export const newRunnerCode = async (origin: Origin) =>
-  answered(
-    await call(origin, new URL("/api/runners/codes", origin.base), "POST", "{}"),
-    codeOf,
-    "Pair runner",
-  );
-
-export const revokeRunner = async (origin: Origin, name: string) =>
-  answered(
-    await call(origin, new URL(`/api/runners/${encodeURIComponent(name)}`, origin.base), "DELETE"),
+export const revokeRunner = (origin: Origin, name: string) =>
+  call(
+    origin,
+    `/api/runners/${encodeURIComponent(name)}`,
+    "DELETE",
     () => Option.some(true),
     "Revoke runner",
   );
 
-const mcpOf = Schema.decodeUnknownOption(Schema.fromJsonString(McpServers));
+const mcp = (
+  origin: Origin,
+  path: string,
+  method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE",
+  body?: string,
+) => call(origin, path, method, json(McpServers), "MCP servers", body);
 
-const mcp = async (origin: Origin, path: string, method: string, body?: string) =>
-  answered(await call(origin, new URL(path, origin.base), method, body), mcpOf, "MCP servers");
+export const mcpServers = (origin: Origin) => mcp(origin, "/api/mcp/servers", "GET");
 
-export const mcpServers = async (origin: Origin) => mcp(origin, "/api/mcp/servers", "GET");
-
-export const addMcpServer = async (origin: Origin, server: AddMcpServer) =>
+export const addMcpServer = (origin: Origin, server: AddMcpServer) =>
   mcp(origin, "/api/mcp/servers", "POST", JSON.stringify(server));
 
-export const syncMcpServer = async (origin: Origin, name: string) =>
+export const syncMcpServer = (origin: Origin, name: string) =>
   mcp(origin, `/api/mcp/servers/${encodeURIComponent(name)}/sync`, "POST", "{}");
 
-export const removeMcpServer = async (origin: Origin, name: string) =>
+export const removeMcpServer = (origin: Origin, name: string) =>
   mcp(origin, `/api/mcp/servers/${encodeURIComponent(name)}`, "DELETE");
 
-const boxRowOf = Schema.decodeUnknownOption(Schema.fromJsonString(BoxRow));
+const BoxDeleted = Schema.Struct({ deleted: Schema.Boolean });
 
-const boxStatusOf = Schema.decodeUnknownOption(Schema.fromJsonString(BoxStatus));
+const boxPath = (id: string, suffix = "") => `/api/boxes/${encodeURIComponent(id)}${suffix}`;
 
-const boxExecOf = Schema.decodeUnknownOption(Schema.fromJsonString(BoxExecResult));
+export const updateBox = (origin: Origin, id: string, input: UpdateBoxBody) =>
+  call(origin, boxPath(id), "PATCH", json(BoxRow), "Update box", JSON.stringify(input));
 
-const boxServeOf = Schema.decodeUnknownOption(Schema.fromJsonString(BoxServeResult));
+export const deleteBox = (origin: Origin, id: string) =>
+  call(origin, boxPath(id), "DELETE", json(BoxDeleted), "Delete box");
 
-const boxFetchOf = Schema.decodeUnknownOption(Schema.fromJsonString(BoxFetchResult));
+export const boxStatus = (origin: Origin, id: string) =>
+  call(origin, boxPath(id, "/status"), "GET", json(BoxStatus), "Box status");
 
-const boxSqlOf = Schema.decodeUnknownOption(Schema.fromJsonString(BoxSqlResult));
+export const boxFollowers = (origin: Origin, id: string) =>
+  call(origin, boxPath(id, "/followers"), "GET", json(BoxFollowers), "Box followers");
 
-const boxAppLinkOf = Schema.decodeUnknownOption(Schema.fromJsonString(BoxAppLink));
-
-const boxFollowersOf = Schema.decodeUnknownOption(Schema.fromJsonString(BoxFollowers));
-
-const deletedOf = Schema.decodeUnknownOption(
-  Schema.fromJsonString(Schema.Struct({ deleted: Schema.Boolean })),
-);
-
-export const updateBox = async (origin: Origin, id: string, input: UpdateBoxBody) =>
-  answered(
-    await call(
-      origin,
-      new URL(`/api/boxes/${encodeURIComponent(id)}`, origin.base),
-      "PATCH",
-      JSON.stringify(input),
-    ),
-    boxRowOf,
-    "Update box",
-  );
-
-export const deleteBox = async (origin: Origin, id: string) =>
-  answered(
-    await call(origin, new URL(`/api/boxes/${encodeURIComponent(id)}`, origin.base), "DELETE"),
-    deletedOf,
-    "Delete box",
-  );
-
-export const boxStatus = async (origin: Origin, id: string) =>
-  answered(
-    await call(origin, new URL(`/api/boxes/${encodeURIComponent(id)}/status`, origin.base), "GET"),
-    boxStatusOf,
-    "Box status",
-  );
-
-export const boxFollowers = async (origin: Origin, id: string) =>
-  answered(
-    await call(
-      origin,
-      new URL(`/api/boxes/${encodeURIComponent(id)}/followers`, origin.base),
-      "GET",
-    ),
-    boxFollowersOf,
-    "Box followers",
-  );
-
-export const removeBoxFollower = async (origin: Origin, id: string, session: string) =>
-  answered(
-    await call(
-      origin,
-      new URL(
-        `/api/boxes/${encodeURIComponent(id)}/followers/${encodeURIComponent(session)}`,
-        origin.base,
-      ),
-      "DELETE",
-    ),
-    boxFollowersOf,
+export const removeBoxFollower = (origin: Origin, id: string, session: string) =>
+  call(
+    origin,
+    boxPath(id, `/followers/${encodeURIComponent(session)}`),
+    "DELETE",
+    json(BoxFollowers),
     "Remove Box follower",
   );
 
-export const boxExec = async (origin: Origin, id: string, command: string, cwd?: string) =>
-  answered(
-    await call(
-      origin,
-      new URL(`/api/boxes/${encodeURIComponent(id)}/exec`, origin.base),
-      "POST",
-      JSON.stringify({ command, cwd }),
-    ),
-    boxExecOf,
+export const boxExec = (origin: Origin, id: string, command: string, cwd?: string) =>
+  call(
+    origin,
+    boxPath(id, "/exec"),
+    "POST",
+    json(BoxExecResult),
     "Box exec",
+    JSON.stringify({ command, cwd }),
   );
 
-export const boxServe = async (origin: Origin, id: string, input: BoxServeBody) =>
-  answered(
-    await call(
-      origin,
-      new URL(`/api/boxes/${encodeURIComponent(id)}/serve`, origin.base),
-      "POST",
-      JSON.stringify(input),
-    ),
-    boxServeOf,
+export const boxServe = (origin: Origin, id: string, input: BoxServeBody) =>
+  call(
+    origin,
+    boxPath(id, "/serve"),
+    "POST",
+    json(BoxServeResult),
     "Box serve",
+    JSON.stringify(input),
   );
 
-export const boxStop = async (origin: Origin, id: string, port: number) =>
-  answered(
-    await call(
-      origin,
-      new URL(`/api/boxes/${encodeURIComponent(id)}/stop/${port}`, origin.base),
-      "POST",
-      "{}",
-    ),
-    boxStatusOf,
-    "Box stop",
-  );
+export const boxStop = (origin: Origin, id: string, port: number) =>
+  call(origin, boxPath(id, `/stop/${port}`), "POST", json(BoxStatus), "Box stop", "{}");
 
-export const boxFetch = async (origin: Origin, id: string, input: BoxFetchBody) =>
-  answered(
-    await call(
-      origin,
-      new URL(`/api/boxes/${encodeURIComponent(id)}/fetch`, origin.base),
-      "POST",
-      JSON.stringify(input),
-    ),
-    boxFetchOf,
-    "Box fetch",
-  );
-
-export const boxSql = async (
+export const boxSql = (
   origin: Origin,
   id: string,
   sql: string,
   params: ReadonlyArray<string | number | null> = [],
 ) =>
-  answered(
-    await call(
-      origin,
-      new URL(`/api/boxes/${encodeURIComponent(id)}/sql`, origin.base),
-      "POST",
-      JSON.stringify({ sql, params }),
-    ),
-    boxSqlOf,
+  call(
+    origin,
+    boxPath(id, "/sql"),
+    "POST",
+    json(BoxSqlResult),
     "Box SQL",
+    JSON.stringify({ sql, params }),
   );
 
-export const boxPreviewLink = async (origin: Origin, id: string, port: number) =>
-  answered(
-    await call(
-      origin,
-      new URL(`/api/boxes/${encodeURIComponent(id)}/preview-link/${port}`, origin.base),
-      "POST",
-      "{}",
-    ),
-    previewLinkOf,
+export const boxPreviewLink = (origin: Origin, id: string, port: number) =>
+  call(
+    origin,
+    boxPath(id, `/preview-link/${port}`),
+    "POST",
+    json(PreviewLink),
     "Box preview",
+    "{}",
   );
 
-export const boxAppLink = async (origin: Origin, id: string) =>
-  answered(
-    await call(
-      origin,
-      new URL(`/api/boxes/${encodeURIComponent(id)}/app-link`, origin.base),
-      "POST",
-      "{}",
-    ),
-    boxAppLinkOf,
-    "Box app",
-  );
+export const boxAppLink = (origin: Origin, id: string) =>
+  call(origin, boxPath(id, "/app-link"), "POST", json(BoxAppLink), "Box app", "{}");
 
-export const startPreview = async (endpoint: Endpoint, input: BoxServeBody = {}) =>
-  answered(
-    await call(endpoint, sessionUrl(endpoint, "preview-start"), "POST", JSON.stringify(input)),
-    previewLinkOf,
+export const startPreview = (endpoint: Endpoint, input: BoxServeBody = {}) =>
+  call(
+    endpoint,
+    sessionUrl(endpoint, "preview-start"),
+    "POST",
+    json(PreviewLink),
     "Start preview",
+    JSON.stringify(input),
   );
 
-export const runSetup = async (endpoint: Endpoint) =>
-  answered(
-    await call(endpoint, sessionUrl(endpoint, "setup"), "POST", "{}"),
-    sandboxOf,
-    "Run setup",
-  );
+export const runSetup = (endpoint: Endpoint) =>
+  call(endpoint, sessionUrl(endpoint, "setup"), "POST", json(SandboxStatus), "Run setup", "{}");
 
-export const stopPreview = async (endpoint: Endpoint, port: number) =>
-  answered(
-    await call(endpoint, sessionUrl(endpoint, `preview-stop/${port}`), "POST", "{}"),
-    sandboxOf,
+export const stopPreview = (endpoint: Endpoint, port: number) =>
+  call(
+    endpoint,
+    sessionUrl(endpoint, `preview-stop/${port}`),
+    "POST",
+    json(SandboxStatus),
     "Stop preview",
+    "{}",
   );
 
-export const deskView = async (origin: Origin) =>
-  answered(await call(origin, new URL(DESK_PATH, origin.base), "GET"), deskOf, "Desk");
+export const deskView = (origin: Origin) => call(origin, ...homeApi.desk, json(DeskView), "Desk");
 
 export const answerAsk = async (endpoint: Endpoint, ask: AnswerBody, key: string) => {
-  const url = sessionUrl(endpoint, "answer");
+  const response = await post(endpoint, sessionUrl(endpoint, "answer"), key, JSON.stringify(ask));
 
-  const response = await fetch(url, {
-    method: "POST",
-    headers: {
-      ...endpoint.headers,
-      accept: "application/json",
-      "content-type": "application/json",
-      "idempotency-key": key,
-    },
-    body: JSON.stringify(ask),
-    credentials: "same-origin",
-    cache: "no-store",
-  });
-
-  const moved = response.status === 409 ? movedOf(await response.clone().text()) : Option.none();
+  const moved =
+    response.status === 409 ? json(AnswerMoved)(await response.clone().text()) : Option.none();
 
   return Option.isSome(moved)
     ? ({ sent: false, ...moved.value } as const)
-    : ({ sent: true, receipt: await answered(response, receiptOf, "Answer") } as const);
+    : ({ sent: true, receipt: await answered(response, json(Receipt), "Answer") } as const);
 };
 
-export const sendFeedback = async (origin: Origin, feedback: FeedbackBody) =>
+export const sendFeedback = (origin: Origin, feedback: FeedbackBody) =>
+  call(origin, ...homeApi.feedback, json(Ok), "Feedback", JSON.stringify(feedback));
+
+const source = async (
+  origin: Origin,
+  path: string,
+  schema: Schema.ConstraintDecoder<string>,
+  label: string,
+) =>
   answered(
-    await call(origin, new URL(DESK_FEEDBACK_PATH, origin.base), "POST", JSON.stringify(feedback)),
-    okOf,
-    "Feedback",
-  );
-
-const visualOf = Schema.decodeUnknownOption(VisualSource);
-
-const htmlOf = Schema.decodeUnknownOption(HtmlSource);
-
-export const visualSource = async (origin: Origin, session: string, rev: number) =>
-  answered(
-    await fetch(new URL(visualPath(session, rev), origin.base), {
+    await fetch(new URL(path, origin.base), {
       headers: { ...origin.headers, accept: "text/plain" },
-      credentials: "same-origin",
+      ...sameOrigin,
     }),
-    visualOf,
-    "Chart",
+    Schema.decodeUnknownOption(schema),
+    label,
   );
 
-export const htmlSource = async (origin: Origin, session: string, rev: number) =>
-  answered(
-    await fetch(new URL(htmlPath(session, rev), origin.base), {
-      headers: { ...origin.headers, accept: "text/plain" },
-      credentials: "same-origin",
-    }),
-    htmlOf,
-    "Preview",
-  );
+export const visualSource = (origin: Origin, session: string, rev: number) =>
+  source(origin, visualPath(session, rev), VisualSource, "Chart");
 
-export const dismissBrief = async (origin: Origin, id: string) =>
-  answered(
-    await call(origin, new URL(DESK_DISMISS_PATH, origin.base), "POST", JSON.stringify({ id })),
-    okOf,
-    "Dismiss",
-  );
+export const htmlSource = (origin: Origin, session: string, rev: number) =>
+  source(origin, htmlPath(session, rev), HtmlSource, "Preview");
+
+export const dismissBrief = (origin: Origin, id: string) =>
+  call(origin, ...homeApi.dismiss, json(Ok), "Dismiss", JSON.stringify({ id }));

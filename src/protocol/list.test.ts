@@ -15,7 +15,6 @@ import {
   tokensLabel,
   foldBoxes,
   groups,
-  openCrewOf,
   merge,
   ORPHANED_AFTER,
   orphaned,
@@ -108,17 +107,6 @@ describe("the Captain, Thread and Subagent tiers", () => {
     expect(ids(crewOf(crew, "thread-a"))).toStrictEqual(["worker-a2", "worker-a1"]);
     expect(ids(crewOf(crew, "standalone"))).toStrictEqual(["standalone-sub"]);
     expect(crewOf(crew, "captain-newer")).toStrictEqual([]);
-  });
-
-  it("leaves a settled thread and everything below it out of the open crew", () => {
-    expect(ids(openCrewOf(crew, "captain"))).toStrictEqual(ids(crewOf(crew, "captain")));
-
-    const put = new Map(
-      rows.map((each) => [each.id, each.id === "thread-a" ? settle(each) : each]),
-    );
-
-    expect(ids(openCrewOf(put, "captain"))).toStrictEqual(["thread-b", "scout"]);
-    expect(ids(crewOf(put, "captain"))).toContain("thread-a");
   });
 
   it("keeps a live subagent whose thread was deleted in the captain's crew", () => {
@@ -314,7 +302,7 @@ describe("the parent marker", () => {
   });
 });
 
-const oldBox = {
+const boxFields = {
   id: "box_old",
   repo: "acme/one",
   name: "board",
@@ -326,39 +314,24 @@ const oldBox = {
 };
 
 const box = (id: string, name: string, repo: string, projects: ReadonlyArray<string>) =>
-  ({ ...oldBox, id, name, kind: "container", repo, guide: "", projects }) satisfies BoxRow;
+  ({ ...boxFields, id, name, kind: "container", repo, guide: "", projects }) satisfies BoxRow;
 
 describe("Boxes", () => {
-  it("decodes a Box row and frame from before guide and projects existed", () => {
-    const row = Schema.decodeUnknownOption(BoxRow)(oldBox);
-
-    expect(Option.getOrThrow(row)).toStrictEqual({
-      ...oldBox,
-      kind: "container",
-      guide: "",
-      projects: [],
-    });
-
-    const frame = Option.getOrThrow(
-      decodeListFrame(`{"_tag":"box","box":${JSON.stringify(oldBox)}}`),
-    );
-
-    expect(boxesFor(foldBoxes(new Map(), frame), "acme/one")).toStrictEqual([
-      { ...oldBox, kind: "container", guide: "", projects: [] },
-    ]);
-  });
-
   it("decodes a Box row with guide and projects, and refuses ones out of bounds", () => {
     const decode = Schema.decodeUnknownOption(BoxRow);
 
     const held = {
-      ...oldBox,
+      ...boxFields,
       kind: "container",
       guide: "g".repeat(2000),
       projects: ["acme/two"],
     };
 
-    expect(Option.getOrThrow(decode(held))).toStrictEqual(held);
+    const frame = Option.getOrThrow(
+      decodeListFrame(`{"_tag":"box","box":${JSON.stringify(held)}}`),
+    );
+
+    expect(boxesFor(foldBoxes(new Map(), frame), "acme/one")).toStrictEqual([held]);
     expect(Option.isNone(decode({ ...held, guide: "g".repeat(2001) }))).toBe(true);
     expect(Option.isNone(decode({ ...held, projects: ["not a repo"] }))).toBe(true);
   });

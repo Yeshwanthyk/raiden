@@ -96,7 +96,9 @@ export const LABEL_CHARS = 80;
 export const MOST_OPTIONS = 4;
 
 const Option = Schema.Struct({
-  label: said(LABEL_CHARS),
+  label: said(LABEL_CHARS).annotate({
+    description: "The answer the owner sends by choosing it.",
+  }),
   detail: Schema.optionalKey(said(LABEL_CHARS)),
 });
 

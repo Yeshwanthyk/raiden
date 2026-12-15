@@ -1,12 +1,11 @@
-import { Option, Schema } from "effect";
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { htmlSource } from "../protocol/client.ts";
-import { HTML_TALLEST, htmlDoc, HtmlMessage } from "../protocol/html.ts";
+import { createSourceHook, Frame, Viewer, VisualError } from "./visual.tsx";
 import type { HtmlRenderArgs } from "../protocol/html.ts";
 import { Icon, Spinner } from "./icon.tsx";
 import { PAGE } from "./sessions.tsx";
 
-const messageOf = Schema.decodeUnknownOption(HtmlMessage);
+const useHtml = createSourceHook((session, rev) => htmlSource(PAGE, session, rev));
 
 const currentTheme = () => {
   const attr = document.documentElement.dataset["theme"];
@@ -46,148 +45,6 @@ const useResolvedTheme = () => {
   return theme;
 };
 
-const SandboxFrame = ({
-  html,
-  title,
-  theme,
-  onHeight,
-  onError,
-}: {
-  html: string;
-  title: string;
-  theme: "light" | "dark";
-  onHeight: (height: number) => void;
-  onError: (error: string) => void;
-}) => {
-  const ref = useRef<HTMLIFrameElement>(null);
-
-  const doc = useMemo(() => htmlDoc(html, theme), [html, theme]);
-
-  useEffect(() => {
-    const heard = (event: MessageEvent) => {
-      if (event.source === null || event.source !== ref.current?.contentWindow) {
-        return;
-      }
-
-      Option.map(messageOf(event.data), (message) =>
-        "height" in message
-          ? onHeight(Math.min(HTML_TALLEST, Math.max(40, message.height)))
-          : onError(message.error),
-      );
-    };
-
-    window.addEventListener("message", heard);
-
-    return () => window.removeEventListener("message", heard);
-  }, [onHeight, onError]);
-
-  return (
-    <iframe
-      ref={ref}
-      className="html-render-frame"
-      title={title}
-      sandbox="allow-scripts"
-      referrerPolicy="no-referrer"
-      srcDoc={doc}
-    />
-  );
-};
-
-const HtmlViewer = ({
-  title,
-  html,
-  theme,
-  onClose,
-}: {
-  title: string;
-  html: string;
-  theme: "light" | "dark";
-  onClose: () => void;
-}) => {
-  const titleId = useId();
-
-  const dialogRef = useRef<HTMLDialogElement>(null);
-
-  const [height, setHeight] = useState(320);
-
-  const [error, setError] = useState<string>();
-
-  const [copied, setCopied] = useState(false);
-
-  useLayoutEffect(() => {
-    const dialog = dialogRef.current;
-
-    dialog?.showModal();
-
-    return () => dialog?.close();
-  }, []);
-
-  const copy = async () => {
-    await navigator.clipboard.writeText(html).then(
-      () => setCopied(true),
-      () => setCopied(false),
-    );
-  };
-
-  return (
-    <dialog
-      ref={dialogRef}
-      className="visual-viewer"
-      aria-labelledby={titleId}
-      onKeyDown={(event) => event.stopPropagation()}
-      onCancel={(event) => {
-        event.preventDefault();
-        onClose();
-      }}
-      onClose={(event) => {
-        if (!event.currentTarget.open) {
-          onClose();
-        }
-      }}
-      onMouseDown={(event) => {
-        if (event.target === event.currentTarget) {
-          onClose();
-        }
-      }}
-    >
-      <div className="visual-viewer-head">
-        <h2 id={titleId}>{title}</h2>
-        <span className="desk-spacer" />
-        <button type="button" className="button pressable" onClick={() => void copy()}>
-          <Icon name={copied ? "check" : "copy"} size={13} />
-          {copied ? "Copied" : "Copy HTML"}
-        </button>
-        <button
-          type="button"
-          className="icon-button pressable"
-          aria-label="Close"
-          title="Close"
-          onClick={onClose}
-        >
-          <Icon name="x" size={14} />
-        </button>
-      </div>
-      <div className="visual-viewer-body">
-        {error === undefined ? null : (
-          <div className="notice visual-error" data-tone="error">
-            <Icon name="alert" size={14} />
-            <span>{error}</span>
-          </div>
-        )}
-        <div className="visual-viewer-frame" style={{ height }}>
-          <SandboxFrame
-            html={html}
-            title={title}
-            theme={theme}
-            onHeight={setHeight}
-            onError={setError}
-          />
-        </div>
-      </div>
-    </dialog>
-  );
-};
-
 export const HtmlRender = ({
   artifact,
   arrived,
@@ -196,6 +53,11 @@ export const HtmlRender = ({
   arrived: boolean;
 }) => {
   const theme = useResolvedTheme();
+
+  const content = useMemo(
+    () => ({ kind: "html", source: artifact.html, theme }) as const,
+    [artifact.html, theme],
+  );
 
   const [height, setHeight] = useState(artifact.height ?? 180);
 
@@ -216,50 +78,21 @@ export const HtmlRender = ({
           Expand
         </button>
       </div>
-      {error === undefined ? null : (
-        <div className="notice visual-error" data-tone="error">
-          <Icon name="alert" size={14} />
-          <span>{error}</span>
-        </div>
-      )}
+      {error === undefined ? null : <VisualError error={error} />}
       <div className="html-render-box" style={{ height }}>
-        <SandboxFrame
-          html={artifact.html}
+        <Frame
+          frame="card"
+          artifact={content}
           title={artifact.title}
-          theme={theme}
           onHeight={setHeight}
           onError={setError}
         />
       </div>
       {open ? (
-        <HtmlViewer
-          title={artifact.title}
-          html={artifact.html}
-          theme={theme}
-          onClose={() => setOpen(false)}
-        />
+        <Viewer title={artifact.title} artifact={content} onClose={() => setOpen(false)} />
       ) : null}
     </figure>
   );
-};
-
-const htmlCache = new Map<string, Promise<string>>();
-
-const loadHtml = (session: string, rev: number) => {
-  const key = `${session}/${rev}`;
-
-  const known = htmlCache.get(key);
-
-  if (known !== undefined) {
-    return known;
-  }
-
-  const loading = htmlSource(PAGE, session, rev);
-
-  htmlCache.set(key, loading);
-  void loading.catch(() => htmlCache.delete(key));
-
-  return loading;
 };
 
 export const DeskHtml = ({
@@ -271,33 +104,7 @@ export const DeskHtml = ({
   rev: number;
   title: string;
 }) => {
-  const [state, setState] = useState<
-    | { readonly kind: "loading" }
-    | { readonly kind: "ready"; readonly html: string }
-    | { readonly kind: "failed"; readonly error: string }
-  >({ kind: "loading" });
-
-  useEffect(() => {
-    let active = true;
-
-    void (async () => {
-      try {
-        const html = await loadHtml(session, rev);
-
-        if (active) {
-          setState({ kind: "ready", html });
-        }
-      } catch (error) {
-        if (active) {
-          setState({ kind: "failed", error: String(error) });
-        }
-      }
-    })();
-
-    return () => {
-      active = false;
-    };
-  }, [session, rev]);
+  const state = useHtml(session, rev);
 
   if (state.kind === "loading") {
     return (
@@ -309,13 +116,8 @@ export const DeskHtml = ({
   }
 
   if (state.kind === "failed") {
-    return (
-      <div className="notice visual-error" data-tone="error">
-        <Icon name="alert" size={14} />
-        <span>Couldn’t load preview: {state.error}</span>
-      </div>
-    );
+    return <VisualError error={`Couldn’t load preview: ${state.error}`} />;
   }
 
-  return <HtmlRender artifact={{ title, html: state.html }} arrived={false} />;
+  return <HtmlRender artifact={{ title, html: state.value }} arrived={false} />;
 };

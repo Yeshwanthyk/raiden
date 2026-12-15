@@ -1,0 +1,12 @@
+{
+  "environment": "bare",
+  "cxxNamespace": ["app", "raidenwebview"],
+  "apple": {
+    "moduleName": "RaidenWebView"
+  },
+  "android": {
+    "namespace": ["app", "raidenwebview"],
+    "cxxLibName": "RaidenWebView"
+  },
+  "ignorePaths": ["**/node_modules", "**/.build", "**/.swiftpm"]
+}

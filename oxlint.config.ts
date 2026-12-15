@@ -1,6 +1,8 @@
 import cloudflare from "@cloudflare/oxlint-config";
 import { defineConfig } from "oxlint";
 
+const { "import-x/export": exportSeverity, ...baseRules } = cloudflare.rules ?? {};
+
 export default defineConfig({
   ...cloudflare,
   options: { ...cloudflare.options, typeAware: true, typeCheck: true },
@@ -25,7 +27,11 @@ export default defineConfig({
     { name: "raiden", specifier: "./tools/oxlint/raiden/index.ts" },
   ],
   rules: {
-    ...cloudflare.rules,
+    ...baseRules,
+    "raiden/explicit-exports": exportSeverity ?? "error",
+    "vitest/no-focused-tests": "error",
+    "vitest/no-disabled-tests": "error",
+    "vitest/no-identical-title": "error",
 
     "landmines-testing/no-fixed-sleep": "error",
     "landmines-testing/no-flake-masking": "error",

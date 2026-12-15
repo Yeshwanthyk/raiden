@@ -361,26 +361,6 @@ describe("Home", () => {
     expect(await rowIn("retired-portrait")).toMatchObject({ avatar: "mecha" });
   });
 
-  it("loads a row from before summary and avatar existed", async () => {
-    const stub = env.Home.getByName("identity-legacy");
-
-    await seed("identity-legacy", stub);
-
-    await runInDurableObject(stub, (_, state) => {
-      state.storage.sql.exec("ALTER TABLE sessions DROP COLUMN summary");
-      state.storage.sql.exec("ALTER TABLE sessions DROP COLUMN avatar");
-    });
-    await evictDurableObject(stub);
-
-    const body: Listing = await (await stub.fetch(`${ORIGIN}/api/sessions`)).json();
-
-    expect(body.sessions.find((row) => row.id === "identity-legacy")).toMatchObject({
-      title: null,
-      summary: null,
-      avatar: null,
-    });
-  });
-
   it("round-trips model preferences and refuses an unknown model", async () => {
     const url = `${ORIGIN}/api/preferences`;
     const put = (body: string) => SELF.fetch(url, { method: "PUT", body });
@@ -1216,26 +1196,6 @@ describe("Captain, Thread and Subagent tiers", () => {
     });
     expect(await rowIn("retry-thread")).toMatchObject({ kind: "session" });
   });
-
-  it("adds the kind column to a Session that stored only its parent", async () => {
-    await place("cap-legacy", { kind: "captain" });
-    await spawn("cap-legacy", "legacy-child", "subagent");
-
-    const stub = env.Session.getByName("legacy-child");
-
-    await runInDurableObject(stub, (_, state) => {
-      state.storage.sql.exec("ALTER TABLE meta DROP COLUMN kind");
-    });
-    await evictDurableObject(stub);
-
-    expect(await metaOf("legacy-child")).toStrictEqual([{ parent: "cap-legacy", kind: null }]);
-    expect(await spawn("cap-legacy", "legacy-child", "subagent")).toMatchObject({
-      accepted: false,
-    });
-    expect(await metaOf("legacy-child")).toStrictEqual([
-      { parent: "cap-legacy", kind: "subagent" },
-    ]);
-  });
 });
 
 const boxOf = Schema.decodeUnknownOption(BoxRow);
@@ -1382,44 +1342,6 @@ describe("shared Boxes", () => {
     expect((await patchBox(box.id, { projects: [] })).status).toBe(404);
   });
 
-  it("loads a Box from before guide and box_projects existed", async () => {
-    const stub = env.Home.getByName("boxes-legacy");
-
-    await runInDurableObject(stub, (_, state) => {
-      state.storage.sql.exec("DROP TABLE IF EXISTS box_projects");
-      state.storage.sql.exec("DROP TABLE boxes");
-      state.storage.sql.exec(
-        "CREATE TABLE boxes (id TEXT PRIMARY KEY, repo TEXT NOT NULL, name TEXT NOT NULL, description TEXT NOT NULL, setup TEXT NOT NULL, command TEXT NOT NULL, port INTEGER NOT NULL, updated INTEGER NOT NULL, UNIQUE(repo, name))",
-      );
-      state.storage.sql.exec(
-        "INSERT INTO boxes (id, repo, name, description, setup, command, port, updated) VALUES ('box_legacy', 'acme/old', 'board', 'Old board', '', '', 5173, 7)",
-      );
-    });
-    await evictDurableObject(stub);
-
-    const legacy = {
-      id: "box_legacy",
-      repo: "acme/old",
-      name: "board",
-      kind: "container",
-      description: "Old board",
-      setup: "",
-      command: "",
-      port: 5173,
-      updated: 7,
-      guide: "",
-      projects: [],
-    };
-
-    expect(await boxesIn(stub)).toStrictEqual([legacy]);
-    expect((await patchBox("box_legacy", { projects: ["acme/new"] }, stub)).status).toBe(200);
-    await evictDurableObject(stub);
-    expect(await stub.boxByRef("acme/new", "board")).toMatchObject({
-      id: "box_legacy",
-      projects: ["acme/new"],
-    });
-  });
-
   it("is one project however the repo's name is typed", async () => {
     const box = await madeBox("Acme/Case-One", "board");
 
@@ -1444,47 +1366,6 @@ describe("shared Boxes", () => {
     expect(projects.filter((repo) => repo.toLowerCase() === "acme/case-one")).toStrictEqual([
       "Acme/Case-One",
     ]);
-  });
-
-  it("joins the rows of a repo stored under two spellings", async () => {
-    const stub = env.Home.getByName("repos-legacy");
-
-    await runInDurableObject(stub, (_, state) => {
-      const { sql } = state.storage;
-
-      sql.exec("DROP INDEX IF EXISTS projects_repo");
-      sql.exec("INSERT INTO projects (repo) VALUES ('Acme/Old'), ('acme/old'), ('acme/else')");
-      sql.exec(
-        "INSERT INTO sessions (id, repo, prompt, title, rev, ui, updated, kind) VALUES ('old-captain', 'acme/old', 'Seeded', NULL, 3, ?, 0, 'captain')",
-        JSON.stringify(Ui.cases.new.make({})),
-      );
-      sql.exec(
-        "INSERT INTO boxes (id, repo, name, description, setup, command, port, updated) VALUES ('box_one', 'Acme/Old', 'board', '', '', '', 5173, 7), ('box_two', 'acme/old', 'notes', '', '', '', 5173, 7), ('box_three', 'acme/old', 'board', '', '', '', 5173, 7), ('box_four', 'acme/else', 'shared', '', '', '', 5173, 7)",
-      );
-      sql.exec(
-        "INSERT INTO box_projects (box_id, repo) VALUES ('box_one', 'acme/old'), ('box_four', 'Acme/Old'), ('box_four', 'acme/old')",
-      );
-    });
-    await evictDurableObject(stub);
-
-    const found = await stub.boxesForRepo("acme/old");
-
-    expect(found.map(({ id, repo, projects }) => ({ id, repo, projects }))).toStrictEqual([
-      { id: "box_one", repo: "Acme/Old", projects: [] },
-      { id: "box_three", repo: "acme/old", projects: [] },
-      { id: "box_two", repo: "Acme/Old", projects: [] },
-      { id: "box_four", repo: "acme/else", projects: ["Acme/Old"] },
-    ]);
-    expect(await stub.repo("old-captain")).toBe("Acme/Old");
-
-    await evictDurableObject(stub);
-
-    const response = await stub.fetch(`${ORIGIN}/api/sessions`);
-
-    const body: Listing = await response.json();
-
-    expect(body.projects).toStrictEqual(["Acme/Old", "acme/else"]);
-    expect(await stub.boxesForRepo("acme/old")).toStrictEqual(found);
   });
 });
 

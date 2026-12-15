@@ -25,14 +25,20 @@ export const CALL_CHARS = 256;
 const said = (chars: number) =>
   Schema.String.check(Schema.isPattern(/\S/u), Schema.isMaxLength(chars));
 
-export const BriefTone = Schema.Literals(["progress", "review", "done", "risk"]);
+export const REVIEW_TONES = ["review", "risk"] as const;
+
+export const UPDATE_TONES = ["progress", "done"] as const;
+
+export const BriefTone = Schema.Literals([...UPDATE_TONES, ...REVIEW_TONES]);
 
 export type BriefTone = typeof BriefTone.Type;
 
 export const BriefAction = Schema.Struct({
   label: said(BRIEF_ACTION_CHARS),
   detail: Schema.optionalKey(said(BRIEF_ACTION_DETAIL_CHARS)),
-  reply: Schema.optionalKey(said(NOTE_CHARS)),
+  reply: Schema.optionalKey(said(NOTE_CHARS)).annotate({
+    description: "Exact instruction sent back to this chat when tapped; defaults to label.",
+  }),
 });
 
 export type BriefAction = typeof BriefAction.Type;
@@ -145,7 +151,7 @@ export const Brief = Schema.Struct({
 
 export type Brief = typeof Brief.Type;
 
-export const needsReview = ({ tone }: Brief) => tone === "review" || tone === "risk";
+export const needsReview = ({ tone }: Brief) => REVIEW_TONES.some((value) => value === tone);
 
 export const AnsweredBy = Schema.Literals(["desk", "chat", "captain"]);
 
@@ -216,12 +222,6 @@ export const FeedbackBody = Schema.Struct({
 export type FeedbackBody = typeof FeedbackBody.Type;
 
 export const DismissBody = Schema.Struct({ id: Schema.String.check(Schema.isNonEmpty()) });
-
-export const DESK_PATH = "/api/desk";
-
-export const DESK_FEEDBACK_PATH = "/api/desk/feedback";
-
-export const DESK_DISMISS_PATH = "/api/desk/dismiss";
 
 export const briefId = (session: string, call: string) => `${session}:${call}`;
 

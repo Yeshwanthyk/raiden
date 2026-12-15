@@ -1,5 +1,6 @@
 import { Option, Schema } from "effect";
 import { Hex } from "effect/encoding";
+import { sha256 } from "../core/sha256.ts";
 import {
   BadPair,
   bearer,
@@ -57,9 +58,6 @@ type Pending = {
   readonly socket: WebSocket;
   readonly writer: WritableStreamDefaultWriter<Uint8Array>;
 };
-
-export const sha256 = async (text: string) =>
-  Hex.encode(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text))));
 
 const secret = (bytes: number) => Hex.encode(crypto.getRandomValues(new Uint8Array(bytes)));
 

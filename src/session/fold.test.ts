@@ -108,14 +108,7 @@ const remove = (key: string) => Command.cases.delete.make({ key });
 const ended = (id: string, outcome: "pulled" | "lost") =>
   Event.cases.exec_ended.make({ exec: id, outcome });
 
-const legacyShip = (key: string) => Event.cases.ship_started.make({ key });
-const asked = (key: string, was: string) => Event.cases.ship_asked.make({ key, was });
-const words = { title: "Fix login", body: "It logs in." };
-const worded = (key: string) => Event.cases.ship_worded.make({ key, ...words });
-const described = (key: string) => Event.cases.ship_described.make({ key });
 const committed = (key: string) => Event.cases.ship_committed.make({ key, head: "h2" });
-const pr = { number: 12, url: "https://github.com/acme/app/pull/12", head: "h2" };
-const opened = (key: string) => Event.cases.ship_opened.make({ key, pr });
 
 const linkedPr = (number: number) => ({
   number,
@@ -471,10 +464,9 @@ const rows: ReadonlyArray<Row> = [
       cmd(write, "wait", changed),
       on(pulledAt("p1"), changed),
       on(committed("p1"), changed),
-      on(opened("p1")),
       on(pulledAt("p1")),
     ],
-    path: ["shipping", "shipping", "shipping", "shipping", "shipping", "pulled"],
+    path: ["shipping", "shipping", "shipping", "shipping", "pulled"],
   },
   {
     name: "pull twice",
@@ -542,20 +534,6 @@ const rows: ReadonlyArray<Row> = [
       "ready",
       "ready",
     ],
-  },
-  {
-    name: "a ship logged before ship was removed",
-    protects: "old ship events replay without locking, and an opened PR still links",
-    steps: [
-      on(legacyShip("s1"), answered),
-      on(asked("s1", "a"), answered),
-      on(worded("s1"), answered),
-      on(described("s1"), answered),
-      on(committed("s1"), answered),
-      cmd(write, "go", answered),
-      on(opened("s1"), answered),
-    ],
-    path: ["settled", "settled", "settled", "settled", "settled", "settled", "pr_open"],
   },
   {
     name: "exec while a pull commits",
@@ -967,14 +945,7 @@ describe("out-of-phase events change nothing", () => {
       pullPushing,
       Event.cases.submitted.make({ operationId: "m1" }),
     ],
-    ["ship_opened for a pull", pullPushing, opened("p1")],
-    ["ship_started without a machine", ready, legacyShip("s1")],
-    ["ship_started without a machine while pulling", pulling, legacyShip("s1")],
-    ["ship_asked", ready, asked("s1", "a")],
-    ["ship_worded", ready, worded("s1")],
-    ["ship_described", ready, described("s1")],
     ["ship_committed for another pull", pulling, committed("p2")],
-    ["ship_opened while pulling", pulling, opened("p1")],
     [
       "ship_failed for another pull",
       pulling,
@@ -1078,12 +1049,6 @@ const host: ReadonlyArray<Step> = [
   cmd(restart, ""),
   on(ended("x", "pulled")),
   on(ended("y", "lost")),
-  on(legacyShip("s1")),
-  on(asked("s1", "a")),
-  on(worded("s1")),
-  on(described("s1")),
-  on(opened("s1")),
-  on(opened("p1")),
   cmd(link("l1"), ""),
   on(linked("l7", 36)),
   on(mergedPr("l8")),

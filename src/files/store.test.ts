@@ -309,20 +309,6 @@ describe("first message files", () => {
     await changed.body?.cancel();
   });
 
-  it("stores the legacy hash when no files are supplied", async () => {
-    const id = "first-legacy";
-    const response = await create(id);
-
-    expect(response.status).toBe(202);
-    await response.body?.cancel();
-
-    const row = await runInDurableObject(env.Home.getByName(OWNER), (_, state) =>
-      state.storage.sql.exec("SELECT body FROM creates WHERE id = ?", id).one(),
-    );
-
-    expect(row.body).toBe("ae4c2fc3a69a2f73617281fd4b2ec8a954801f97c33adf6b7367f57a5358596f");
-  });
-
   it("deletes all R2 files for a session without touching other sessions", async () => {
     const first = await stored("delete-a");
     const second = await stored("delete-a");

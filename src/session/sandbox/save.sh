@@ -65,7 +65,7 @@ git bundle create -q "$dir/bundle" refs/raiden/save --branches --not refs/raiden
   exit 1
 }
 if [ -f AGENTS.md ]; then
-  head -c 262144 AGENTS.md > "$dir/agents"
+  head -c "$5" AGENTS.md > "$dir/agents"
 else
   : > "$dir/agents"
 fi
