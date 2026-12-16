@@ -3,7 +3,7 @@ import { generateSubtitle } from "./subtitle.ts";
 import { DurableObject } from "cloudflare:workers";
 import { sha256 } from "../core/sha256.ts";
 import { keyOf as fileKey } from "../files/store.ts";
-import { Effect, Layer, Option, Record as Dict, Result, Schema } from "effect";
+import { Effect, Layer, Option, Predicate, Record as Dict, Result, Schema } from "effect";
 import { openEdge } from "../core/edge.ts";
 import {
   CreateSession,
@@ -329,6 +329,8 @@ export class Home extends DurableObject<Env> {
       ctx.storage.sql.exec("ALTER TABLE sessions ADD COLUMN parent TEXT");
     }
 
+    ctx.storage.sql.exec("CREATE INDEX IF NOT EXISTS sessions_parent ON sessions(parent)");
+
     if (!cols.has("kind")) {
       ctx.storage.sql.exec("ALTER TABLE sessions ADD COLUMN kind TEXT NOT NULL DEFAULT 'session'");
     }
@@ -368,11 +370,34 @@ export class Home extends DurableObject<Env> {
     respell(ctx.storage.sql);
   }
 
+  #decoded = new Map<string, { raw: Readonly<Record<string, SqlStorageValue>>; row: Row }>();
+
+  #decode(raw: Readonly<Record<string, SqlStorageValue>>) {
+    const id = String(raw.id);
+    const cached = this.#decoded.get(id);
+
+    if (cached !== undefined && Object.keys(raw).every((key) => cached.raw[key] === raw[key])) {
+      return Option.some(cached.row);
+    }
+
+    const row = rowOf(raw);
+
+    if (Option.isSome(row)) {
+      if (this.#decoded.size >= 256) {
+        this.#decoded.clear();
+      }
+
+      this.#decoded.set(id, { raw, row: row.value });
+    }
+
+    return row;
+  }
+
   #row(id: string) {
     const [row] = this.ctx.storage.sql
       .exec("SELECT * FROM sessions WHERE id = ?", id)
       .toArray()
-      .flatMap((raw) => Option.toArray(rowOf(raw)));
+      .flatMap((raw) => Option.toArray(this.#decode(raw)));
 
     return row;
   }
@@ -798,7 +823,7 @@ export class Home extends DurableObject<Env> {
       sessions: sql
         .exec("SELECT * FROM sessions ORDER BY updated DESC")
         .toArray()
-        .flatMap((raw) => Option.toArray(rowOf(raw))),
+        .flatMap((raw) => Option.toArray(this.#decode(raw))),
       boxes: this.#boxes(),
     } satisfies Listing;
   }
@@ -1075,7 +1100,7 @@ export class Home extends DurableObject<Env> {
     return this.ctx.storage.sql
       .exec("SELECT * FROM sessions WHERE parent = ? ORDER BY updated DESC", parentId)
       .toArray()
-      .flatMap((raw) => Option.toArray(rowOf(raw)));
+      .flatMap((raw) => Option.toArray(this.#decode(raw)));
   }
 
   childMeta(parentId: string, childId: string) {
@@ -1085,39 +1110,73 @@ export class Home extends DurableObject<Env> {
   }
 
   crew(id: string) {
-    return this.#crew(id)
-      .filter((each) => each !== id)
-      .flatMap((each) => this.#row(each) ?? [])
+    return this.ctx.storage.sql
+      .exec(
+        "WITH RECURSIVE crew(id) AS (SELECT id FROM sessions WHERE id = ? UNION SELECT s.id FROM sessions s JOIN crew c ON s.parent = c.id) SELECT s.* FROM crew c JOIN sessions s ON s.id = c.id WHERE c.id <> ?",
+        id,
+        id,
+      )
+      .toArray()
+      .flatMap((raw) => Option.toArray(this.#decode(raw)))
       .filter((row) => !Ui.guards.deleted(row.ui))
       .toSorted((a, b) => b.updated - a.updated);
   }
 
   crewMeta(id: string, memberId: string) {
-    return this.crew(id).find((row) => row.id === memberId) ?? null;
+    if (memberId === id) {
+      return null;
+    }
+
+    const [raw] = this.ctx.storage.sql
+      .exec(
+        "WITH RECURSIVE ancestors(id, parent) AS (SELECT id, parent FROM sessions WHERE id = ? UNION SELECT s.id, s.parent FROM sessions s JOIN ancestors a ON s.id = a.parent) SELECT * FROM sessions WHERE id = ? AND EXISTS (SELECT 1 FROM ancestors WHERE id = ?)",
+        memberId,
+        memberId,
+        id,
+      )
+      .toArray();
+
+    const row = raw === undefined ? undefined : Option.getOrUndefined(this.#decode(raw));
+
+    return row === undefined || Ui.guards.deleted(row.ui) ? null : row;
   }
 
-  settleCrew(id: string, memberId: string, settled: boolean) {
-    const member = this.crewMeta(id, memberId);
+  settleCrew(id: string, targets: string | ReadonlyArray<string>, settled: boolean) {
+    const ids = Predicate.isString(targets) ? [targets] : [...new Set(targets)];
+    const rest = new Set<string>();
 
-    if (member === null) {
-      return { ok: false, detail: notInCrew(memberId) };
-    }
+    const results = ids.map((target) => {
+      const member = this.crewMeta(id, target);
 
-    if (!settled) {
-      this.wake(memberId);
+      if (member === null) {
+        return { ok: false, detail: notInCrew(target) };
+      }
 
-      return { ok: true, detail: `Unsettled ${memberId}.` };
-    }
+      if (!settled) {
+        this.wake(target);
 
-    const open = this.#open(member).map(({ row, reason }) => `${row.id} ${reason}`);
+        return { ok: true, detail: `Unsettled ${target}.` };
+      }
 
-    if (open.length > 0) {
-      return { ok: false, detail: `Not settled: ${open.join("; ")}.` };
-    }
+      const { open } = this.#putAway(member, rest);
 
-    this.#putAway(member, true);
+      if (open.length > 0) {
+        const reasons = open.map(({ row, reason }) => `${row.id} ${reason}`);
 
-    return { ok: true, detail: `Settled ${memberId}.` };
+        return { ok: false, detail: `Not settled: ${reasons.join("; ")}.` };
+      }
+
+      return { ok: true, detail: `Settled ${target}.` };
+    });
+
+    this.#restCrew(rest);
+
+    return {
+      ok: results.every((result) => result.ok),
+      detail: results
+        .map(({ detail, ok }, i) => (ids.length > 1 && !ok ? `${ids[i]}: ${detail}` : detail))
+        .join("\n"),
+    };
   }
 
   #live(request: Request) {
@@ -1148,10 +1207,7 @@ export class Home extends DurableObject<Env> {
         this.#deskChanged();
       }
 
-      const active =
-        Ui.guards.running_turn(incoming.ui) ||
-        Ui.guards.running_command(incoming.ui) ||
-        Ui.guards.cloning(incoming.ui);
+      const active = unfinished(incoming) !== undefined;
 
       const row = {
         ...stored,
@@ -1174,6 +1230,14 @@ export class Home extends DurableObject<Env> {
       ) {
         this.#refreshActivity(row);
       }
+
+      if (active) {
+        if (row.parent !== undefined && row.parent !== null) {
+          this.wake(row.parent);
+        }
+
+        return { known: true, titled: stored.title !== null, resting: false };
+      }
     }
 
     return { known: true, titled: stored.title !== null, resting: this.resting(id) };
@@ -1193,20 +1257,14 @@ export class Home extends DurableObject<Env> {
   wake(id: string) {
     const above = this.ctx.storage.sql
       .exec(
-        "WITH RECURSIVE above(id, parent) AS (SELECT id, parent FROM sessions WHERE id = ? UNION SELECT s.id, s.parent FROM sessions s JOIN above a ON s.id = a.parent) SELECT id FROM above",
+        "WITH RECURSIVE above(id, parent) AS (SELECT id, parent FROM sessions WHERE id = ? UNION SELECT s.id, s.parent FROM sessions s JOIN above a ON s.id = a.parent) SELECT s.* FROM above a JOIN sessions s ON s.id = a.id WHERE s.settled = 1",
         id,
       )
-      .toArray();
+      .toArray()
+      .flatMap((raw) => Option.toArray(this.#decode(raw)));
 
-    for (const each of above) {
-      const stored = this.#row(String(each["id"]));
-
-      if (stored?.settled === true) {
-        const row = { ...stored, settled: false };
-
-        this.#write(row);
-        this.#broadcast(row);
-      }
+    for (const stored of above) {
+      this.#flag(stored, false);
     }
   }
 
@@ -1629,12 +1687,70 @@ export class Home extends DurableObject<Env> {
     return written > 0;
   }
 
-  #open(member: Row) {
-    return [member, ...this.crew(member.id)].flatMap((row) => {
+  #flag(stored: Row, settled: boolean) {
+    if ((stored.settled === true) === settled) {
+      return stored;
+    }
+
+    const row = {
+      ...stored,
+      settled,
+      activity: settled && stored.kind === "captain" ? null : stored.activity,
+    };
+
+    this.ctx.storage.sql.exec(
+      "UPDATE sessions SET settled = ?, activity = ? WHERE id = ?",
+      settled ? 1 : 0,
+      row.activity ?? null,
+      row.id,
+    );
+    this.#broadcast(row);
+    this.#refreshActivity(row);
+
+    if (settled && row.kind === "captain") {
+      this.ctx.storage.sql.exec(
+        "UPDATE activity_clock SET generation = generation + 1, fact = '' WHERE id = ?",
+        row.id,
+      );
+    }
+
+    return row;
+  }
+
+  #putAway(member: Row, rest: Set<string>) {
+    const tree = [member, ...this.crew(member.id)];
+
+    const open = tree.flatMap((row) => {
       const reason = unfinished(row);
 
       return reason === undefined ? [] : [{ row, reason }];
     });
+
+    if (open.length > 0 || member.settled === true) {
+      return { open, row: member };
+    }
+
+    for (const row of tree) {
+      rest.add(row.id);
+    }
+
+    return { open, row: this.#flag(member, true) };
+  }
+
+  #restCrew(rest: ReadonlySet<string>) {
+    if (rest.size === 0) {
+      return;
+    }
+
+    const ids = [...rest];
+
+    if (this.#desk.withdraw(ids, Date.now(), "settled")) {
+      this.#deskChanged();
+    }
+
+    this.ctx.waitUntil(
+      Promise.allSettled(ids.map(async (id) => this.env.Session.getByName(id).rest())),
+    );
   }
 
   #settle(id: string, settled: boolean) {
@@ -1644,7 +1760,16 @@ export class Home extends DurableObject<Env> {
       return Response.json({ error: "Session not found." }, { status: 404 });
     }
 
-    const open = settled ? this.#open(stored) : [];
+    if (!settled) {
+      if (stored.parent !== undefined && stored.parent !== null) {
+        this.wake(stored.parent);
+      }
+
+      return Response.json(this.#flag(stored, false));
+    }
+
+    const rest = new Set<string>();
+    const { open, row } = this.#putAway(stored, rest);
 
     if (open.length > 0) {
       return answer(
@@ -1654,54 +1779,18 @@ export class Home extends DurableObject<Env> {
             .map(({ row }) =>
               Ui.guards.waiting(row.ui)
                 ? `${row.title ?? row.id} is waiting for your answer`
-                : `${row.title ?? row.id} is still working`,
+                : Ui.guards.ready(row.ui) && row.ui.screening !== undefined
+                  ? `${row.title ?? row.id} is waiting for parent review`
+                  : `${row.title ?? row.id} is still working`,
             )
             .join("; "),
         }),
       );
     }
 
-    return Response.json(this.#putAway(stored, settled));
-  }
+    this.#restCrew(rest);
 
-  #putAway(stored: Row, settled: boolean) {
-    const row = {
-      ...stored,
-      settled,
-      activity: settled && stored.kind === "captain" ? null : stored.activity,
-    } satisfies Row;
-
-    this.#write(row);
-    this.#broadcast(row);
-
-    this.#refreshActivity(row);
-
-    if (settled) {
-      if (row.kind === "captain") {
-        this.ctx.storage.sql.exec(
-          "UPDATE activity_clock SET generation = generation + 1, fact = '' WHERE id = ?",
-          row.id,
-        );
-      }
-
-      const at = Date.now();
-
-      const withdrawn = this.#crew(row.id)
-        .map((each) => this.#desk.withdraw(each, at, "settled"))
-        .some(Boolean);
-
-      if (withdrawn) {
-        this.#deskChanged();
-      }
-
-      this.ctx.waitUntil(
-        Promise.allSettled(
-          this.#crew(row.id).map(async (each) => this.env.Session.getByName(each).rest()),
-        ),
-      );
-    }
-
-    return row;
+    return Response.json(row);
   }
 
   #delete(id: string) {

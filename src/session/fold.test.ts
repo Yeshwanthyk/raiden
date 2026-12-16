@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import fc from "fast-check";
 import { describe, expect, it } from "@effect/vitest";
 import { Arbitrary, Schema } from "effect";
 import { decide, fold, invariants, keep, owed, publish, reconcile, spendOf, view } from "./fold.ts";
@@ -1405,4 +1406,62 @@ describe("answered field preservation", () => {
     expect(cleared.phase).toEqual(asked.phase);
     expect(Object.entries(cleared)).toContainEqual(["preserved", "yes"]);
   });
+});
+
+it("keeps a screened question off Desk, survives unrelated turns and closes only the matching call", () => {
+  const noise = fc.array(fc.constantFrom("steer", "report", "old", "model", "retry"), {
+    maxLength: 16,
+  });
+
+  fc.assert(
+    fc.property(noise, noise, fc.boolean(), (first, second, escalate) => {
+      const screen = Event.cases.asked.make({ call: "q2", asked: colour, screening: true });
+      const events: Array<Event> = [posed("q1"), answeredBy("q1"), screen];
+      let current = events.reduce(fold, ready);
+
+      const check = (visible: boolean) => {
+        expect(view(current, answered)).toEqual(
+          visible ? { ...waiting, call: "q2" } : Ui.cases.ready.make({ screening: "q2" }),
+        );
+        expect(events.reduce(fold, ready)).toEqual(current);
+      };
+
+      const take = (event: Event) => {
+        current = fold(current, event);
+        events.push(event);
+      };
+
+      for (const [index, sequence] of [first, second].entries()) {
+        const visible = index === 1 && escalate;
+
+        if (visible) {
+          take(posed("q2"));
+        }
+
+        check(visible);
+
+        for (const [i, op] of sequence.entries()) {
+          if (op === "old") {
+            take(answeredBy("q1"));
+          } else if (op === "retry") {
+            expect(label(decide(current, idle, ask("q2")))).toBe("duplicate");
+          } else if (op === "model") {
+            expect(label(decide(current, idle, setModel))).toBe("go");
+          } else {
+            const key = `${op === "report" ? "subagent-report" : "send"}:${index}:${i}`;
+            take(Event.cases.submitted.make({ operationId: key }));
+            expect(view(current, busy)._tag).toBe("running_turn");
+            take(turnEnded(key));
+          }
+
+          check(visible);
+        }
+      }
+
+      take(answeredBy("q2"));
+      expect(current.asking).toBeUndefined();
+      expect(fold(current, answeredBy("q2"))).toBe(current);
+    }),
+    { numRuns: 150, seed: 310 },
+  );
 });

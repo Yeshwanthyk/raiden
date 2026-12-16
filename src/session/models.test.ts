@@ -1,5 +1,6 @@
+import fc from "fast-check";
 import { describe, expect, it } from "vitest";
-import { Login } from "../providers/contract.ts";
+import { Login, OFFER } from "../providers/contract.ts";
 import type { ModelsStatus } from "../providers/contract.ts";
 import { modelsText } from "./models.ts";
 
@@ -45,4 +46,46 @@ describe("the models an agent is told about", () => {
     expect(text).not.toContain("- anthropic/");
     expect(text).toContain("Not signed in, so not available: ChatGPT");
   });
+});
+
+it("refreshes the available models and efforts across sign-in and sign-out", () => {
+  const status = fc.constantFrom("active", "signed_out");
+  fc.assert(
+    fc.property(
+      fc.array(
+        fc.record({
+          chatgpt: fc.boolean(),
+          anthropic: status,
+          claude: status,
+          "opencode-go": status,
+        }),
+        { minLength: 2, maxLength: 12 },
+      ),
+      (steps) => {
+        for (const step of steps) {
+          const chatgpt = step.chatgpt
+            ? Login.cases.active.make({})
+            : Login.cases.signed_out.make({});
+
+          const rendered = modelsText(
+            { provider: "claude", model: "claude-opus-5-5", effort: "high" },
+            { ...step, chatgpt },
+          );
+
+          for (const { provider, models } of OFFER) {
+            const present =
+              provider === "cloudflare" ||
+              (provider === "chatgpt" ? step.chatgpt : step[provider] === "active");
+
+            for (const model of models) {
+              expect(
+                rendered.includes(`- ${provider}/${model.id}: ${model.efforts.join(", ")}`),
+              ).toBe(present);
+            }
+          }
+        }
+      },
+    ),
+    { numRuns: 35, seed: 690 },
+  );
 });

@@ -63,7 +63,7 @@ const Stopped = Schema.Struct({ status: Schema.Literal("stopped"), text: Schema.
 
 const Report = Schema.Union([
   Schema.Struct({ ...Done.fields, diff }),
-  Schema.Struct({ ...Blocked.fields, diff }),
+  Schema.Struct({ ...Blocked.fields, diff, review: Schema.optionalKey(Schema.String) }),
   Schema.Struct({ ...Failed.fields, diff }),
   Ended,
   Stopped,
@@ -219,10 +219,15 @@ const shown = (report: Report, kept: ReadonlySet<string>) =>
       ],
     }),
     blocked: (blocked) => ({
-      state: NEEDS[blocked.needs],
+      state: blocked.review === undefined ? NEEDS[blocked.needs] : "blocked, awaiting your review",
       lines: [
         spokenByChild(blocked.summary),
         `Question: ${spokenByChild(blocked.question)}`,
+        ...(blocked.review === undefined
+          ? []
+          : [
+              `Use subagent_decide with call ${blocked.review} to answer or escalate this question.`,
+            ]),
         ...diffLines(blocked.diff),
       ],
     }),
@@ -484,7 +489,8 @@ export const createReportTool = (host: ReportHost) => {
         needs: {
           type: "string",
           enum: ["parent", "owner"],
-          description: "With blocked: who can answer.",
+          description:
+            "With blocked: who can answer. Your parent screens owner requests before they reach Desk.",
         },
         question: { type: "string", maxLength: SHORT_CHARS, description: "With blocked." },
         reason: { type: "string", maxLength: SHORT_CHARS, description: "With failed." },

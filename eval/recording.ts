@@ -1,4 +1,5 @@
 import { Option, Predicate, Schema } from "effect";
+import { CHILD_REPORT } from "../src/protocol/conversation.ts";
 import { readFiles } from "../src/files/media.ts";
 import { Row } from "../src/protocol/home.ts";
 
@@ -228,9 +229,11 @@ export const entriesOf = (seen: Seen, sentByOwner: ReadonlyArray<string>, child:
       const owner =
         raw.kind === "pi.user" && bare === text && sentByOwner.includes(text.trim())
           ? "owner"
-          : child
-            ? "parent"
-            : "child";
+          : raw.kind === CHILD_REPORT
+            ? "child"
+            : child
+              ? "parent"
+              : "child";
 
       return [{ ...line, text: bare, role: "user", from: owner } satisfies Entry];
     }

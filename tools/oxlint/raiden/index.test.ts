@@ -137,32 +137,6 @@ runRule("pure-fold", {
   ],
 });
 
-runRule("explicit-exports", {
-  valid: [
-    "export { a } from './module';",
-    {
-      filename: "Widget.nitro.ts",
-      code: "export * from '#nitro/Widget'; export declare class Widget {}",
-    },
-  ],
-  invalid: [
-    { code: "export * from './module';", errors: 1 },
-    { code: "export type * from './module';", errors: 1 },
-    { code: "export * from '#nitro/Widget';", errors: 1 },
-    {
-      filename: "Widget.nitro.ts",
-      code: "export * from '#nitro/Other'; export declare class Widget {}",
-      errors: 1,
-    },
-    {
-      filename: "Widget.nitro.ts",
-      code: "export * from '#nitro/Widget'; export declare class Other {}",
-      errors: 1,
-    },
-    { code: "export { x } from './a'; export { y as x } from './b';", errors: 1 },
-  ],
-});
-
 describe("raiden lint policy", () => {
   it("tests every exported raiden rule with failing fixtures", () => {
     expect([...testedRules].toSorted()).toEqual(Object.keys(rules).toSorted());

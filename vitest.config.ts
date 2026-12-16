@@ -42,7 +42,6 @@ export default defineConfig({
           name: "unit",
           include: [
             ...unitSources,
-            "mobile/src/*.test.ts",
             "src/ui/*.test.tsx",
             "tools/oxlint/raiden/*.test.ts",
             "deploy/**/*.test.ts",
@@ -85,7 +84,7 @@ export default defineConfig({
           name: "contract",
           fsModuleCache: false,
           setupFiles: ["./src/session/git.setup.ts"],
-          include: ["src/**/*.test.ts"],
+          include: process.env.RAIDEN_SIM === "1" ? ["src/home/crew.sim.ts"] : ["src/**/*.test.ts"],
           exclude: unitSources,
         },
       },

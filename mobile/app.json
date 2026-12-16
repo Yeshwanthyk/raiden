@@ -1,4 +1,0 @@
-{
-  "name": "mobile",
-  "modules": ["Modules/*", "node_modules/nitro-ui-glass"]
-}

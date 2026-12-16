@@ -871,6 +871,7 @@ const useUnseen = (session: string, row: Row | undefined, model: Option.Option<T
 };
 
 const SessionComposer = ({
+  question,
   skills,
   endpoint,
   inputRef,
@@ -891,6 +892,7 @@ const SessionComposer = ({
   status: ReactNode;
   modelPicker: ReactNode;
   stopButton: ReactNode;
+  question: string | undefined;
   skills: ReadonlyArray<string>;
 }) => {
   const attachments = useAttachments(endpoint);
@@ -911,7 +913,7 @@ const SessionComposer = ({
     }
   };
 
-  const send = async () => {
+  const send = async (call?: string) => {
     const submission = attachments.begin();
 
     if (submission === undefined) {
@@ -921,7 +923,22 @@ const SessionComposer = ({
     onNote(undefined);
 
     try {
-      await submit(endpoint, submission.text, submission.key, submission.files);
+      if (call === undefined) {
+        await submit(endpoint, submission.text, submission.key, submission.files);
+      } else {
+        const result = await answerAsk(
+          endpoint,
+          { call, text: submission.text, files: submission.files, by: "chat" },
+          submission.key,
+        );
+
+        if (!result.sent) {
+          submission.finish(result.error);
+
+          return;
+        }
+      }
+
       submission.finish();
     } catch (error) {
       submission.finish(String(error));
@@ -1103,6 +1120,16 @@ const SessionComposer = ({
             </label>
             <div className="composer-spacer" />
             {modelPicker}
+            {question !== undefined && (
+              <button
+                className="state-button pressable"
+                type="button"
+                disabled={!sendable || attachments.text.trim() === ""}
+                onClick={() => void send(question)}
+              >
+                Answer
+              </button>
+            )}
             {empty && stopButton ? (
               stopButton
             ) : (
@@ -1732,6 +1759,7 @@ export const Chat = ({
               ) : null}
             </div>
             <SessionComposer
+              question={row !== undefined && Ui.guards.waiting(row.ui) ? row.ui.call : undefined}
               skills={skills}
               endpoint={endpoint}
               inputRef={composer}

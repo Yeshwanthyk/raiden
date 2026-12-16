@@ -1,3 +1,4 @@
+import fc from "fast-check";
 import {
   evictDurableObject,
   runDurableObjectAlarm,
@@ -14,7 +15,7 @@ import { decodeFrame } from "../protocol/client.ts";
 import { transcript } from "../protocol/conversation.ts";
 import { LiveFrame } from "../protocol/session.ts";
 import { createBoxesHost, createBoxTools } from "../session/boxes.ts";
-import { WAKES_AN_HOUR } from "../session/events.ts";
+import { openEvents, WAKES_AN_HOUR } from "../session/events.ts";
 import { Event, Ui } from "../session/state.ts";
 import { openWorkspace, ROOT } from "../session/workspace.ts";
 import { MAX_FOLLOWERS } from "./followers.ts";
@@ -567,5 +568,56 @@ describe("a Box's followers", () => {
       error: "Box was deleted.",
     });
     expect(await boxStub(box).followers()).toStrictEqual([]);
+  });
+});
+
+it("replays the same Box claim once and carries overflow to the next owner turn", async () => {
+  await runInDurableObject(env.Session.getByName("box-wake-property"), (_, state) => {
+    const { sql } = state.storage;
+    fc.assert(
+      fc.property(
+        fc.array(fc.integer({ min: 1, max: 4 }), { minLength: 7, maxLength: 12 }),
+        (sizes) => {
+          const events = openEvents(sql);
+          sql.exec("DELETE FROM box_events");
+          sql.exec("DELETE FROM box_seen");
+          sql.exec("DELETE FROM box_wakes");
+          let id = 0;
+          const held = [];
+
+          for (const [i, n] of sizes.entries()) {
+            const batch = Array.from({ length: n }, () => ({
+              id: ++id,
+              event: "added",
+              data: `item-${id}.`,
+            }));
+
+            events.take("box", "Cards", batch);
+            events.take("box", "Cards", batch);
+            const wake = events.wake(i);
+
+            if (i < WAKES_AN_HOUR) {
+              expect(wake?.text.split("item-").length).toBe(n + 1);
+              expect(openEvents(sql).wake(i)).toEqual(wake);
+              events.clear(wake?.key ?? "");
+            } else {
+              held.push(...batch);
+              expect(wake).toBeUndefined();
+            }
+          }
+
+          const note = openEvents(sql).note();
+          expect(note?.text.split("item-").length).toBe(held.length + 1);
+
+          for (const { data } of held) {
+            expect(note?.text).toContain(data);
+          }
+
+          events.clear(note?.key ?? "");
+          expect(openEvents(sql).wake(3_600_001)).toBeUndefined();
+        },
+      ),
+      { numRuns: 25, seed: 905 },
+    );
   });
 });

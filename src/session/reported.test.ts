@@ -539,16 +539,6 @@ const tool = async (session: string) => {
   return lines.find(({ role }) => role === "tool");
 };
 
-const reach = async (kind: SessionKind) => {
-  const child = `reach-${kind}`;
-
-  await begun(child, `reach-${kind}-parent`, kind);
-  await send(child, "1", "call subagent_status {}");
-  await settled(child, 1);
-
-  return tool(child);
-};
-
 describe("a Captain with a Thread's Subagent", () => {
   it("lists, refuses to settle while it works, and settles it when it is done", async () => {
     const captain = "run-captain";
@@ -587,6 +577,23 @@ describe("a Captain with a Thread's Subagent", () => {
     await home.publish(worker, { rev: 901, ui: Ui.cases.settled.make({}) });
     expect(await asked("3", settle)).toMatchObject([{ tool: { failed: false } }]);
     expect(await home.resting(worker)).toBe(true);
+
+    const batch = `call subagent_settle {"ids":["${thread}","${worker}","${thread}"]}`;
+    await home.publish(thread, { rev: 902, ui: Ui.cases.settled.make({}) });
+    expect(await asked("4", batch)).toMatchObject([
+      {
+        tool: {
+          failed: false,
+          output: expect.stringContaining(`Settled ${thread}.\nSettled ${worker}.`),
+        },
+      },
+    ]);
+    expect(await home.resting(thread)).toBe(true);
+    expect(
+      await asked("5", `call subagent_settle {"ids":["${worker}"],"settled":false}`),
+    ).toMatchObject([{ tool: { failed: false } }]);
+    expect(await home.resting(thread)).toBe(false);
+    expect(await home.resting(worker)).toBe(false);
   });
 });
 
@@ -602,14 +609,33 @@ describe("a child that has just begun", () => {
     expect(await states(parent, 1)).toStrictEqual(["done"]);
   });
 
-  it("has the spawn tools as a Thread and none of them as a Subagent", async () => {
-    expect(await reach("session")).toMatchObject({ tool: { failed: false } });
+  const tools = {
+    subagent_status: {},
+    subagent_diff: { id: "missing" },
+    subagent_read: { id: "missing" },
+    subagent_decide: { id: "missing", call: "q", action: "escalate" },
+  };
 
-    const refused = await reach("subagent");
+  it.each(Object.entries(tools))(
+    "exposes %s only to Threads before and after eviction",
+    async (name, args) => {
+      for (const n of [0, 1, 2, 3]) {
+        const leaf = n % 2 === 1;
+        const child = `reach-${name}-${n}`;
+        await begun(child, `${child}-parent`, leaf ? "subagent" : "session");
 
-    expect(refused).toMatchObject({ tool: { failed: true } });
-    expect(refused?.tool?.output).toContain("not available");
-  });
+        if (n >= 2) {
+          await evictDurableObject(env.Session.getByName(child));
+        }
+
+        await send(child, "1", `call ${name} ${JSON.stringify(args)}`);
+        await settled(child, 1);
+        const result = (await tool(child))?.tool;
+        expect(result?.failed).toBe(leaf || name !== "subagent_status");
+        expect(result?.output.includes("not available")).toBe(leaf);
+      }
+    },
+  );
 });
 
 const ENDINGS = {

@@ -2,7 +2,7 @@ import { describe, expect, it } from "@effect/vitest";
 import { Option } from "effect";
 import type { Setup } from "../protocol/session.ts";
 import type { Box, Run, RunEvent, RunOptions, ServeCall } from "./exec.ts";
-import { DEADLINE, GRACE, createExecTools, lockHost, tailOf } from "./exec.ts";
+import { DEADLINE, GRACE, SETTLE, createExecTools, lockHost, tailOf } from "./exec.ts";
 import { decide, fold } from "./fold.ts";
 import type { Observed, State } from "./state.ts";
 import { Command, Decision, Event, initial } from "./state.ts";
@@ -472,6 +472,77 @@ describe("setting the repository up", () => {
     expect((await running).isError).toBe(true);
     expect(at.steps).not.toContain("exec:npm test");
     expect(at.setups).toMatchObject([{ code: null }]);
+  });
+
+  it.each([true, false])(
+    "waits through a command before preview startup, setup due %s",
+    async (due) => {
+      const at = world(due ? { setup: ["first install"] } : {});
+      expect(await at.lock.host.take("active", "build")).toBe(true);
+      const preview = at.sandbox.serve({ command: "vite" }, { queueMs: SETTLE });
+      await drained();
+      at.lock.host.release("stale", "pulled");
+      await drained();
+      expect(at.runs).toHaveLength(0);
+      at.lock.host.release("active", "pulled");
+      await drained();
+
+      if (due) {
+        expect(at.steps).toContainEqual(expect.stringMatching(/^setup:/u));
+        at.runs[0]?.exit(0);
+      }
+
+      expect(text(await preview)).toContain("answers 200");
+      expect(at.steps.filter((step) => step === "serve:vite")).toHaveLength(1);
+    },
+  );
+
+  it("shares concurrent preview starts and honors a later explicit restart", async () => {
+    const at = world();
+    expect(await at.lock.host.take("active", "build")).toBe(true);
+    const launch = async () => at.sandbox.serve({ command: "vite" }, { queueMs: SETTLE });
+    const both = Promise.all([launch(), launch()]);
+    await drained();
+    at.lock.host.release("active", "pulled");
+
+    for (const result of await both) {
+      expect(text(result)).toContain("answers 200");
+    }
+
+    expect(at.runs).toHaveLength(1);
+    expect(at.runs[0]?.kills).toEqual([]);
+    expect(text(await launch())).toContain("Restarted");
+    expect(at.runs).toHaveLength(2);
+  });
+
+  it("expires a preview wait without releasing or replaying the active command", async () => {
+    const at = world();
+    expect(await at.lock.host.take("active", "build")).toBe(true);
+
+    const preview = await at.sandbox.serve({ command: "vite" }, { queueMs: 1 });
+    expect(text(preview)).toContain("still busy");
+    expect(await at.lock.host.take("other", "test")).toBe(false);
+    at.lock.host.release("active", "pulled");
+    await drained();
+    expect(at.runs).toHaveLength(0);
+  });
+
+  it("does not launch a canceled preview on a later release", async () => {
+    const at = world();
+    const cancel = new AbortController();
+    expect(await at.lock.host.take("active", "build")).toBe(true);
+
+    const preview = at.sandbox.serve(
+      { command: "vite" },
+      { queueMs: SETTLE, signal: cancel.signal },
+    );
+
+    await drained();
+    cancel.abort();
+    expect(text(await preview)).toContain("canceled");
+    at.lock.host.release("active", "pulled");
+    await drained();
+    expect(at.runs).toHaveLength(0);
   });
 
   it("sets up before a server starts, and keeps the call that answered", async () => {

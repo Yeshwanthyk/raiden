@@ -27,7 +27,7 @@ const askedText = ({ question, why, options = [] }: AskArgs) =>
     ...options.map(({ label, detail }) =>
       detail === undefined ? `- ${label}` : `- ${label}: ${detail}`,
     ),
-    "Your turn ends here; the owner's answer arrives as their next message.",
+    "Your turn ends here. Only an explicit answer resolves this question. Other messages can arrive first.",
   ].join("\n");
 
 export type Asking = "asked" | "overtaken" | "refused";

@@ -126,7 +126,7 @@ export const Question = Schema.Struct({
 
 export type Question = typeof Question.Type;
 
-const Asking = { call: Key, asked: Question };
+const Asking = { call: Key, asked: Question, screening: Schema.optionalKey(Schema.Literal(true)) };
 
 export const State = Schema.Struct({
   keys: Schema.Array(Key),
@@ -265,7 +265,7 @@ export const Job = Schema.Literals([
 export const Ui = Schema.TaggedUnion({
   new: {},
   cloning: {},
-  ready: {},
+  ready: { screening: Schema.optionalKey(Key) },
   running_turn: {},
   running_command: { command: Schema.String },
   settled: {},

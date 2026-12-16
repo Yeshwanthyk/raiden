@@ -968,10 +968,16 @@ export const Preview = ({
       ) : null}
       {idle === undefined ? null : (
         <div className="preview-stopped" data-state={idle.state}>
-          <div className="notice" data-tone={idle.state === "failed" ? "error" : undefined}>
-            {idle.state === "failed" ? <Icon name="alert" size={14} /> : null}
-            <span>{idle.text}</span>
-          </div>
+          {starting ? (
+            <span className="notice" role="status">
+              Preparing the workspace…
+            </span>
+          ) : (
+            <div className="notice" data-tone={idle.state === "failed" ? "error" : undefined}>
+              {idle.state === "failed" ? <Icon name="alert" size={14} /> : null}
+              <span>{idle.text}</span>
+            </div>
+          )}
           <StartControls
             starting={starting}
             defaultPort={activePort}
