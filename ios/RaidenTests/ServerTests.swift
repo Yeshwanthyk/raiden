@@ -213,6 +213,8 @@ final class ServerTests: XCTestCase {
     }
     let browser = Browser(server)
     let page = browser.makeView()
+    XCTAssertTrue(page.allowsBackForwardNavigationGestures)
+    XCTAssertEqual(page.scrollView.keyboardDismissMode, .interactive)
     let crews = """
       const request = window.fetch.bind(window);
       window.fetch = async (...args) => {
@@ -270,6 +272,7 @@ final class ServerTests: XCTestCase {
       const visible = el => el && el.getBoundingClientRect().width > 0;
       const overflow = () => document.documentElement.scrollWidth > innerWidth + 1;
       const results = [];
+      let reading;
       for (let i = 0; i < 12; i++) {
         const name = i % 2 ? 'Beacon' : 'Alpine';
         const link = () => Array.from(document.querySelectorAll('a[data-session]'))
@@ -297,6 +300,15 @@ final class ServerTests: XCTestCase {
         if (overflow()) throw Error('Horizontal overflow in ' + name);
         if (!visible(document.querySelector('textarea[aria-label="Message"]'))) throw Error('Missing composer');
         await new Promise(resolve => setTimeout(resolve, 320));
+        const thread = document.querySelector(".thread");
+        if (i === 0) {
+          thread.scrollTop = (thread.scrollHeight - thread.clientHeight) * .4;
+          reading = thread.scrollTop;
+          if (reading < 10) throw Error("Transcript too short");
+          await frame();
+        } else if (i % 2 === 0 && Math.abs(thread.scrollTop - reading) > 2) {
+          throw Error("Lost reading position " + reading + " -> " + thread.scrollTop);
+        }
       }
       return results;
       """, arguments: [:], in: nil, contentWorld: .page)
@@ -314,6 +326,26 @@ final class ServerTests: XCTestCase {
     _ = try await page.callAsyncJavaScript(
       """
       if (innerWidth >= 768) return;
+      const frame = () => new Promise(requestAnimationFrame);
+      const button = label => document.querySelector('button[aria-label="' + label + '"]');
+      if (button("Status").offsetWidth) throw Error("Rail is still visible");
+      button("Chat tools").click();
+      await frame();
+      if (!document.querySelector(".tools-sheet:modal") || !button("Status").offsetWidth)
+        throw Error("Missing tools sheet");
+      button("Close tools").click();
+      await frame();
+      const field = document.querySelector('textarea[aria-label="Message"]');
+      const height = field.offsetHeight;
+      const write = text => {
+        Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set.call(field, text);
+        field.dispatchEvent(new Event("input", {bubbles:true}));
+      };
+      write(["a", "b", "c", "d"].join(String.fromCharCode(10)));
+      await frame();
+      if (field.offsetHeight < height + 24) throw Error("Draft did not expand");
+      write("");
+      await frame();
       const tab = path => [...document.querySelectorAll('nav[aria-label="Views"] a')]
         .find(link => link.pathname === path && link.offsetWidth);
       const visit = async (link) => {
@@ -339,6 +371,10 @@ final class ServerTests: XCTestCase {
         throw Error('Tabs moved from ' + home + ' to ' + position('/'));
       const settings = position('/settings');
       await visit(tab('/settings'));
+      if (home !== position('/') || desk !== position('/desk') || settings !== position('/settings'))
+        throw Error('Tabs moved on Settings');
+      if (document.querySelector('.settings-index').offsetHeight || !button('Jump to section').offsetHeight)
+        throw Error('Phone Settings should use its section menu');
       await visit(tab('/'));
       if (home !== position('/') || desk !== position('/desk') || settings !== position('/settings'))
         throw Error('Tabs moved on return from Settings');

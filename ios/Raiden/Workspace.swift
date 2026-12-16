@@ -27,6 +27,9 @@ struct Workspace: View {
           ProgressView().padding(10).background(.regularMaterial, in: Capsule())
         }
       }
+      .sensoryFeedback(.selection, trigger: browser.workspacePath) { old, new in
+        old != nil && new != nil
+      }
       .navigationBarTitleDisplayMode(.inline)
       .toolbar(browser.showsServerBar ? .visible : .hidden, for: .navigationBar)
       .toolbar {
@@ -68,7 +71,8 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate {
   // Only the mounted view should keep this server's WebKit profile in use.
   private(set) weak var view: WKWebView?
   private var location: NSKeyValueObservation?
-  @Published private(set) var inWorkspace = false
+  @Published private(set) var workspacePath: String?
+  var inWorkspace: Bool { workspacePath != nil && workspacePath != "/" }
   var showsServerBar: Bool { !inWorkspace || failure != nil }
   private var history: NSKeyValueObservation?
   @Published private(set) var canGoBack = false
@@ -90,11 +94,23 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate {
     config.allowsInlineMediaPlayback = true
     let page = WKWebView(frame: .zero, configuration: config)
     page.navigationDelegate = self
+    page.allowsBackForwardNavigationGestures = true
+    page.scrollView.keyboardDismissMode = .interactive
     view = page
     location = page.observe(\.url, options: [.initial, .new]) { [weak self] _, _ in
       Task { @MainActor in
         guard let self else { return }
-        self.inWorkspace = self.server.hasWorkspaceNavigation(self.view?.url)
+        let url = self.view?.url
+        let phoneChat =
+          self.server.hasWorkspaceNavigation(url) && url?.path.hasPrefix("/s/") == true
+          && (self.view?.bounds.width ?? 0) < 768
+        self.view?.allowsBackForwardNavigationGestures = !phoneChat
+        if self.server.hasWorkspaceNavigation(url) {
+          self.workspacePath = url?.path
+        } else {
+          self.workspacePath =
+            url == self.server.origin || url == self.server.origin.appending(path: "/") ? "/" : nil
+        }
       }
     }
     history = page.observe(\.canGoBack, options: [.initial, .new]) { [weak self] _, _ in

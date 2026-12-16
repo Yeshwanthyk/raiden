@@ -294,9 +294,37 @@ const createWarmView = (endpoint: Endpoint, account: (snapshot: WarmSnapshot) =>
 
 const warmViews = createWarmViews();
 
+export const subscribeOnPaint = (
+  subscribe: (notify: () => void) => () => void,
+  notify: () => void,
+) => {
+  let paint: number | undefined;
+
+  const unsubscribe = subscribe(() => {
+    paint ??= requestAnimationFrame(() => {
+      paint = undefined;
+      notify();
+    });
+  });
+
+  return () => {
+    unsubscribe();
+
+    if (paint !== undefined) {
+      cancelAnimationFrame(paint);
+    }
+  };
+};
+
 export const useLive = (endpoint: Endpoint) => {
   const entry = useMemo(() => warmViews.get(endpoint), [endpoint]);
-  const { view, history } = useSyncExternalStore(entry.subscribe, entry.snapshot, entry.snapshot);
+
+  const subscribe = useMemo(
+    () => (notify: () => void) => subscribeOnPaint(entry.subscribe, notify),
+    [entry],
+  );
+
+  const { view, history } = useSyncExternalStore(subscribe, entry.snapshot, entry.snapshot);
   const [connection, setConnection] = useState<Connection>("connecting");
   useEffect(() => {
     const close = openLive(endpoint, entry.merge, setConnection);

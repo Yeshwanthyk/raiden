@@ -687,6 +687,11 @@ const useDismissal = (onDismissed: (id: string) => void) => {
   return { queue, undo, cancel, hidden, error };
 };
 
+const pending = (entry: FeedItem) =>
+  entry.kind === "ask" ||
+  entry.kind === "failure" ||
+  (entry.kind === "brief" && needsReview(entry.brief));
+
 const DeskBoard = ({
   loading,
   unavailable,
@@ -737,12 +742,18 @@ const DeskBoard = ({
   const groups = grouped(feed);
   const missing = selection !== undefined && !feed.some(({ id }) => id === selection);
 
-  const lastPending = feed.findLast(
-    (entry) =>
-      entry.kind === "ask" ||
-      entry.kind === "failure" ||
-      (entry.kind === "brief" && needsReview(entry.brief)),
+  const lastPending = feed.findLast(pending);
+  const deferred = new Set(later);
+
+  const section = (entry: FeedItem) =>
+    !pending(entry) ? "Recent activity" : deferred.has(entry.id) ? "Later" : "Needs you";
+
+  const visible = groups.filter(
+    ({ first, others }, index) =>
+      index < limit || first.id === selection || others.some(({ id }) => id === selection),
   );
+
+  const showSections = new Set(visible.map(({ first }) => section(first))).size > 1;
 
   const originId = selection?.replace(/^row:/u, "").split(/[:/]/u, 1)[0];
   const originRow = originId === undefined ? undefined : rows.get(originId);
@@ -898,11 +909,7 @@ const DeskBoard = ({
           )}
         </div>
       ) : null}
-      {groups
-        .filter(
-          ({ first, others }, index) =>
-            index < limit || first.id === selection || others.some(({ id }) => id === selection),
-        )
+      {visible
         .map(({ first, others }) => {
           if (first.kind === "brief") {
             return (
@@ -975,12 +982,14 @@ const DeskBoard = ({
           const toggle = () => setSelection(open ? undefined : id);
 
           return (
-            <div
-              className="desk-post"
-              data-tone="ask"
+            <QuestionPost
               key={id}
-              data-item={id}
-              data-desk-focus={open || undefined}
+              id={id}
+              open={open}
+              stale={id === stale?.id || ask.call === undefined}
+              canSkip={id !== lastPending?.id}
+              onReply={() => setSelection(id)}
+              onLater={() => defer(id)}
             >
               <PostBody
                 rows={rows}
@@ -1023,8 +1032,29 @@ const DeskBoard = ({
                   }}
                 />
               </PostBody>
-            </div>
+            </QuestionPost>
           );
+        })
+        .flatMap((post, index) => {
+          const current = visible[index];
+          const previous = visible[index - 1];
+
+          if (!showSections || !current) {
+            return [post];
+          }
+
+          const label = section(current.first);
+
+          if (previous && section(previous.first) === label) {
+            return [post];
+          }
+
+          return [
+            <h2 className="desk-group" key={label}>
+              {label}
+            </h2>,
+            post,
+          ];
         })}
       {groups.length > limit ? (
         <button type="button" className="show-more" onClick={() => setLimit(limit + 15)}>
@@ -1520,11 +1550,11 @@ const Rate = ({
   );
 };
 
-type Swipe = { readonly x: number; readonly y: number; readonly active: boolean };
+type Swipe = { readonly x: number; readonly active: boolean };
 
 type Leave = "done" | "later";
 
-const SWIPE_REST: Swipe = { x: 0, y: 0, active: false };
+const SWIPE_REST: Swipe = { x: 0, active: false };
 
 const SWIPE_THRESHOLD = 100;
 
@@ -1710,30 +1740,19 @@ const PostActions = ({
   );
 };
 
-const BriefPost = ({
-  brief,
-  rows,
-  now,
-  fresh,
-  selected,
+const usePostSwipe = ({
+  disabled,
   canSkip,
-  onLater,
-  onDismissed,
+  dismiss,
+  onLeft,
+  onRight,
 }: {
-  brief: Brief;
-  rows: Rows;
-  now: number;
-  fresh: boolean;
-  selected: boolean;
+  disabled: boolean;
   canSkip: boolean;
-  onLater: (id: string) => void;
-  onDismissed: (id: string) => void;
+  dismiss: boolean;
+  onLeft: () => void;
+  onRight: () => void;
 }) => {
-  const review = needsReview(brief);
-  const [panel, setPanel] = useState<"reply" | "feedback">();
-  const replying = panel === "reply";
-  const feedback = panel === "feedback";
-
   const [drag, setDrag] = useState<Swipe>(SWIPE_REST);
 
   const [leaving, setLeaving] = useState<Leave>();
@@ -1758,29 +1777,29 @@ const BriefPost = ({
   );
 
   const finish = (swipe = false) => {
-    if (replying || saving) {
+    if (disabled || saving) {
       return;
     }
 
     setDrag(SWIPE_REST);
 
-    if (swipe && !still()) {
+    if (swipe && dismiss && !still()) {
       setLeaving("done");
-      leaveTimer.current = setTimeout(() => onDismissed(brief.id), SWIPE_FLY_MS);
+      leaveTimer.current = setTimeout(() => onRight(), SWIPE_FLY_MS);
     } else {
-      onDismissed(brief.id);
+      onRight();
     }
   };
 
   const skip = (swipe = false) => {
-    if (replying || !canSkip || saving) {
+    if (disabled || !canSkip || saving) {
       return;
     }
 
     setDrag(SWIPE_REST);
 
     if (!swipe || still()) {
-      onLater(brief.id);
+      onLeft();
 
       return;
     }
@@ -1788,28 +1807,20 @@ const BriefPost = ({
     setLeaving("later");
     leaveTimer.current = setTimeout(() => {
       setLeaving(undefined);
-      onLater(brief.id);
+      onLeft();
     }, SWIPE_FLY_MS);
   };
 
-  const onKey = (event: ReactKeyboardEvent<HTMLElement>) => {
-    if (event.repeat || event.metaKey || event.ctrlKey || event.altKey || editing()) {
-      return;
-    }
-
-    if (event.key === "ArrowRight") {
-      event.preventDefault();
-      finish();
-    }
-
-    if (event.key === "ArrowLeft" && canSkip) {
-      event.preventDefault();
-      skip();
-    }
-  };
-
   const onPointerDown = (event: PointerEvent<HTMLElement>) => {
-    if (replying || !event.isPrimary || event.button !== 0 || saving) {
+    if (
+      disabled ||
+      event.currentTarget.querySelector("[aria-busy=true], [data-busy]") ||
+      editing() ||
+      event.clientX < 24 ||
+      !event.isPrimary ||
+      event.button !== 0 ||
+      saving
+    ) {
       return;
     }
 
@@ -1858,7 +1869,7 @@ const BriefPost = ({
     if (active.locked === "x") {
       const clamped = !canSkip && dx < 0 ? dx * 0.25 : dx;
 
-      setDrag({ x: clamped, y: dy * 0.12, active: true });
+      setDrag({ x: clamped, active: true });
     }
   };
 
@@ -1875,7 +1886,7 @@ const BriefPost = ({
       return;
     }
 
-    if (cancelled) {
+    if (cancelled || disabled || saving) {
       setDrag(SWIPE_REST);
 
       return;
@@ -1910,32 +1921,26 @@ const BriefPost = ({
 
   const topTransform =
     leaving === "done"
-      ? "translate3d(118%, 22px, 0) rotate(12deg)"
+      ? "translate3d(105%, 0, 0)"
       : leaving === "later"
-        ? "translate3d(-118%, 22px, 0) rotate(-12deg)"
+        ? "translate3d(-105%, 0, 0)"
         : drag.active || drag.x !== 0
-          ? `translate3d(${drag.x}px, ${drag.y}px, 0) rotate(${drag.x * 0.032}deg)`
+          ? `translate3d(${drag.x}px, 0, 0)`
           : undefined;
 
-  return (
-    <article
-      className="brief-sheet desk-post"
-      data-item={brief.id}
-      data-tone={brief.tone}
-      data-desk-focus={selected || undefined}
-      data-dragging={drag.active || undefined}
-      data-leaving={leaving}
-      style={{ transform: topTransform }}
-      tabIndex={0}
-      aria-label={brief.title}
-      aria-keyshortcuts={canSkip ? "ArrowLeft ArrowRight" : "ArrowRight"}
-      onKeyDown={onKey}
-      onPointerDown={onPointerDown}
-      onPointerMove={onPointerMove}
-      onPointerUp={(event) => endGesture(event, false)}
-      onPointerCancel={(event) => endGesture(event, true)}
-      onLostPointerCapture={(event) => endGesture(event, true)}
-    >
+  const handlers = {
+    "data-dragging": drag.active || undefined,
+    "data-leaving": leaving,
+    style: { transform: topTransform },
+    onPointerDown,
+    onPointerMove,
+    onPointerUp: (event: PointerEvent<HTMLElement>) => endGesture(event, false),
+    onPointerCancel: (event: PointerEvent<HTMLElement>) => endGesture(event, true),
+    onLostPointerCapture: (event: PointerEvent<HTMLElement>) => endGesture(event, true),
+  };
+
+  const stamps = (label: string) => (
+    <>
       {doneAlpha > 0 ? (
         <span
           className="brief-stamp"
@@ -1943,7 +1948,7 @@ const BriefPost = ({
           aria-hidden="true"
           style={{ opacity: doneAlpha }}
         >
-          {review ? "Reviewed" : "Dismissed"}
+          {label}
         </span>
       ) : null}
       {laterAlpha > 0 ? (
@@ -1956,6 +1961,112 @@ const BriefPost = ({
           Later
         </span>
       ) : null}
+    </>
+  );
+
+  return { handlers, stamps, saving, finish, skip };
+};
+
+const QuestionPost = ({
+  id,
+  open,
+  stale,
+  canSkip,
+  onReply,
+  onLater,
+  children,
+}: {
+  id: string;
+  open: boolean;
+  stale: boolean;
+  canSkip: boolean;
+  onReply: () => void;
+  onLater: () => void;
+  children: ReactNode;
+}) => {
+  const { handlers, stamps } = usePostSwipe({
+    disabled: open || stale,
+    canSkip,
+    dismiss: false,
+    onLeft: onLater,
+    onRight: onReply,
+  });
+
+  return (
+    <article
+      className="brief-sheet desk-post"
+      data-tone="ask"
+      data-item={id}
+      data-desk-focus={open || undefined}
+      {...handlers}
+    >
+      {stamps("Reply")}
+      {children}
+    </article>
+  );
+};
+
+const BriefPost = ({
+  brief,
+  rows,
+  now,
+  fresh,
+  selected,
+  canSkip,
+  onLater,
+  onDismissed,
+}: {
+  brief: Brief;
+  rows: Rows;
+  now: number;
+  fresh: boolean;
+  selected: boolean;
+  canSkip: boolean;
+  onLater: (id: string) => void;
+  onDismissed: (id: string) => void;
+}) => {
+  const review = needsReview(brief);
+  const [panel, setPanel] = useState<"reply" | "feedback">();
+  const replying = panel === "reply";
+  const feedback = panel === "feedback";
+
+  const { handlers, stamps, saving, finish, skip } = usePostSwipe({
+    disabled: replying || feedback,
+    canSkip,
+    dismiss: true,
+    onLeft: () => onLater(brief.id),
+    onRight: () => onDismissed(brief.id),
+  });
+
+  const onKey = (event: ReactKeyboardEvent<HTMLElement>) => {
+    if (event.repeat || event.metaKey || event.ctrlKey || event.altKey || editing()) {
+      return;
+    }
+
+    if (event.key === "ArrowRight") {
+      event.preventDefault();
+      finish();
+    }
+
+    if (event.key === "ArrowLeft" && canSkip) {
+      event.preventDefault();
+      skip();
+    }
+  };
+
+  return (
+    <article
+      className="brief-sheet desk-post"
+      data-item={brief.id}
+      data-tone={brief.tone}
+      data-desk-focus={selected || undefined}
+      tabIndex={0}
+      aria-label={brief.title}
+      aria-keyshortcuts={canSkip ? "ArrowLeft ArrowRight" : "ArrowRight"}
+      onKeyDown={onKey}
+      {...handlers}
+    >
+      {stamps(review ? "Reviewed" : "Dismissed")}
       <PostBody
         rows={rows}
         session={brief.session}

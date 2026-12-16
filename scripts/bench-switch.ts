@@ -10,6 +10,26 @@ try {
   await page.goto("http://127.0.0.1:5196");
   await page.locator("a[data-session]").filter({ hasText: "Beacon" }).first().waitFor();
 
+  const revisions = await page.evaluate(async () => {
+    const { createWarmViews, subscribeOnPaint } = await import("../src/ui/live.ts");
+    const entry = createWarmViews().get({ base: location.origin, session: "paint", headers: {} });
+    const paints: Array<unknown> = [];
+    const stop = subscribeOnPaint(entry.subscribe, () => paints.push(entry.snapshot().view?.rev));
+
+    for (let rev = 1; rev <= 100; rev++) {
+      entry.merge({ rev });
+    }
+
+    await new Promise(requestAnimationFrame);
+    entry.merge({ rev: 101 });
+    stop();
+    await new Promise(requestAnimationFrame);
+
+    return { paints, retained: entry.snapshot().view?.rev };
+  });
+
+  assert.deepEqual(revisions, { paints: [100], retained: 101 });
+
   const results = await page.evaluate(async () => {
     const samples = [];
 
@@ -75,6 +95,57 @@ try {
 
   console.log({ errors, results, warmMedianMs: ((warm[4] ?? 0) + (warm[5] ?? 0)) / 2 });
   assert.deepEqual(errors, []);
+
+  const phone = await browser.newPage({
+    viewport: { width: 402, height: 840 },
+    hasTouch: true,
+    isMobile: true,
+  });
+
+  await phone.goto("http://127.0.0.1:5196");
+  await phone.locator("a[data-session]:visible").filter({ hasText: "Beacon" }).first().click();
+  await phone.locator(".user-message").first().waitFor();
+
+  await phone.waitForFunction(
+    () =>
+      !document.documentElement.matches(":active-view-transition") &&
+      Boolean(document.elementFromPoint(6, 390)?.closest(".thread")),
+  );
+
+  const touch = await phone.context().newCDPSession(phone);
+
+  const drag = async (cancel: boolean) => {
+    await touch.send("Input.dispatchTouchEvent", {
+      type: "touchStart",
+      touchPoints: [{ x: 6, y: 390 }],
+    });
+
+    for (let x = 26; x < 250; x += 20) {
+      await touch.send("Input.dispatchTouchEvent", {
+        type: "touchMove",
+        touchPoints: [{ x, y: 390 }],
+      });
+    }
+
+    await phone.waitForFunction(() =>
+      document.querySelector<HTMLElement>(".chat")?.style.translate.endsWith("px"),
+    );
+    await touch.send("Input.dispatchTouchEvent", {
+      type: cancel ? "touchCancel" : "touchEnd",
+      touchPoints: [],
+    });
+  };
+
+  const chat = phone.url();
+  await drag(true);
+  await phone.waitForFunction(() => {
+    const chat = document.querySelector<HTMLElement>(".chat");
+
+    return chat?.style.translate === "" && chat.getBoundingClientRect().left === 0;
+  });
+  assert.equal(phone.url(), chat);
+  await drag(false);
+  await phone.waitForURL("http://127.0.0.1:5196/", { timeout: 5000 });
 } finally {
   await browser.close();
 }

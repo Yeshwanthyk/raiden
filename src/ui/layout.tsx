@@ -969,6 +969,32 @@ const editingNow = () =>
   document.activeElement?.matches("input, textarea, select, [contenteditable='true']") === true;
 
 const Shell = () => {
+  useLayoutEffect(() => {
+    const viewport = window.visualViewport;
+
+    if (!viewport) {
+      return;
+    }
+
+    const resize = () => {
+      const style = document.documentElement.style;
+
+      if (viewport.scale === 1 && viewport.height < window.innerHeight - 1) {
+        style.setProperty("--visible-height", viewport.height + "px");
+      } else {
+        style.removeProperty("--visible-height");
+      }
+    };
+
+    resize();
+    viewport.addEventListener("resize", resize);
+
+    return () => {
+      viewport.removeEventListener("resize", resize);
+      document.documentElement.style.removeProperty("--visible-height");
+    };
+  }, []);
+
   const { sessionId } = useParams({ strict: false });
 
   const navigate = useNavigate();

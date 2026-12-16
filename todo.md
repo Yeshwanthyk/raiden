@@ -59,6 +59,10 @@ Build the entire desktop interface in [Rune](https://github.com/anomalyco/rune).
 - [x] Sign the iOS release with a free Personal Team and provide an install and renewal command.
 - [x] Install and launch the Personal Team build on a paired iPhone.
 - [x] Seed local Desk, crews and long chats. Exercise 4,020 extra rows on both simulators. Remove the duplicate header in the workspace, tighten the keyboard layout and align Desk actions.
+- [x] Keep Home, Desk and Settings tabs fixed. Put chat tools in a draggable sheet on phones and move Settings section links into the header.
+- [x] Support Dynamic Type in conversation and Desk text, keyboard-aware drafts, attachment previews, interactive WebKit back navigation, server context menus and selection feedback.
+- [x] Share Desk swipe handling for replies, reviews and Later. Show section labels for mixed queues. Test scroll restoration and limit streaming updates to one notification per frame.
+- [ ] Verify haptics, interactive back navigation and keyboard dismissal on the physical iPhone.
 - [ ] Install the updated navigation build on hardware and finish Cloudflare sign-in. Verify authenticated sends and uploads, live reconnects, diffs, pull requests, Boxes, previews, keyboard and safe areas on hardware.
 
 ### Private Captain skills
