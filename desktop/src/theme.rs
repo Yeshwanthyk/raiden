@@ -78,10 +78,11 @@ pub fn avatar(id: &str, size: f32) -> El {
     thread_local! {static IMAGES:std::cell::RefCell<HashMap<String,Pixels>>=std::cell::RefCell::default();}
     IMAGES.with_borrow_mut(|images| {
         let pic = images.entry(id.into()).or_insert_with(|| {
-            let path = format!(
-                "{}/../public/avatars/captain-{id}.png",
-                env!("CARGO_MANIFEST_DIR")
-            );
+            let path = crate::bridge::resources()
+                .unwrap_or_else(|| {
+                    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../public")
+                })
+                .join(format!("avatars/captain-{id}.png"));
             image::open(path)
                 .map(|img| pixels(img.into_rgba8()))
                 .unwrap_or_default()

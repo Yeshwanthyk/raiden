@@ -66,16 +66,40 @@ pub enum Event {
     Sent { id: String },
 }
 
+pub fn resources() -> Option<std::path::PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let bin = exe.parent()?;
+    (bin.ends_with("Contents/MacOS")).then(|| bin.parent().unwrap().join("Resources"))
+}
+
+fn client() -> Command {
+    if let Some(resources) = resources() {
+        let bin = resources.with_file_name("MacOS");
+        let mut command = Command::new(bin.join("node"));
+        command
+            .env(
+                "PATH",
+                format!("{}:/usr/bin:/bin:/usr/sbin:/sbin", bin.display()),
+            )
+            .current_dir(&resources)
+            .arg(resources.join("desktop.mjs"));
+        return command;
+    }
+    let mut command = Command::new("node");
+    command
+        .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/.."))
+        .args([
+            "--experimental-strip-types",
+            "--no-warnings",
+            "cli/desktop.ts",
+        ]);
+    command
+}
+
 pub fn launch(handle: AppHandle<State>, server: crate::servers::Server, generation: u64) {
     thread::spawn(move || {
-        let child = Command::new("node")
+        let child = client()
             .env("RAIDEN_URL", server.url())
-            .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/.."))
-            .args([
-                "--experimental-strip-types",
-                "--no-warnings",
-                "cli/desktop.ts",
-            ])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn();
@@ -83,7 +107,7 @@ pub fn launch(handle: AppHandle<State>, server: crate::servers::Server, generati
             handle.update(move |s, _| {
                 if s.servers.generation == generation {
                     s.connection_failed(
-                        "Could not launch Node. Start Raiden with pnpm desktop.".into(),
+                        "Could not start the Raiden client. Check your installation.".into(),
                     );
                 }
             });
