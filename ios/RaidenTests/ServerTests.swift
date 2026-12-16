@@ -104,6 +104,18 @@ final class ServerTests: XCTestCase {
     try await WKWebsiteDataStore.remove(forIdentifier: server.id)
   }
 
+  func testServerBarStaysOnHomeAndExternalLoginOnly() throws {
+    let server = try XCTUnwrap(Server("raiden.example.com"))
+    XCTAssertFalse(server.hasWorkspaceNavigation(nil))
+    XCTAssertFalse(server.hasWorkspaceNavigation(server.origin))
+    XCTAssertFalse(server.hasWorkspaceNavigation(URL(string: "https://login.example.com/s/login")))
+    XCTAssertFalse(
+      server.hasWorkspaceNavigation(URL(string: "https://raiden.example.com:8443/desk")))
+    for path in ["s/beacon", "desk", "settings", "new", "b/new", "b/example"] {
+      XCTAssertTrue(server.hasWorkspaceNavigation(server.origin.appending(path: path)))
+    }
+  }
+
   func testLoginAndPreviewErrorsStayWithTheirPage() throws {
     let server = try XCTUnwrap(Server("raiden.example.com"))
     let chat = server.origin.appending(path: "s/example")
@@ -186,5 +198,113 @@ final class ServerTests: XCTestCase {
       }
       XCTAssertTrue(found, "Missing \(selector) at \(path)")
     }
+  }
+
+  @MainActor
+  func testLocalChatSwitches() async throws {
+    let env = ProcessInfo.processInfo.environment
+    guard env["RAIDEN_TEST_FLOWS"] == "1", let address = env["RAIDEN_TEST_SERVER"] else {
+      throw XCTSkip("Run pnpm ios:flows with a simulator UDID.")
+    }
+    let server = try XCTUnwrap(Server(address))
+    XCTAssertEqual(server.origin.host, "127.0.0.1")
+    guard server.origin.scheme == "http", server.origin.host == "127.0.0.1" else {
+      return XCTFail("Chat fixtures require the isolated local Worker")
+    }
+    let browser = Browser(server)
+    let page = browser.makeView()
+    let crews = """
+      const request = window.fetch.bind(window);
+      window.fetch = async (...args) => {
+        const response = await request(...args);
+        if (new URL(response.url).pathname !== '/api/sessions' || !response.ok) return response;
+        const listing = await response.json();
+        const add = (id, kind, parent) => listing.sessions.push({
+          id, kind, parent, title: id, prompt: 'Fixture', repo: null,
+          rev: 1, updated: 1700000000000, ui: { _tag: 'settled' }
+        });
+        for (let i = 0; i < 20; i++) {
+          const captain = 'Team-' + i;
+          add(captain, 'captain', null);
+          for (let j = 0; j < 50; j++) {
+            const thread = captain + '-' + j;
+            add(thread, 'session', captain);
+            for (let k = 0; k < 3; k++) add(thread + '-' + k, 'subagent', thread);
+          }
+        }
+        window.fixtureRows = listing.sessions.length;
+        window.fixtureStart = performance.now();
+        return Response.json(listing);
+      };
+      """
+    page.configuration.userContentController.addUserScript(
+      WKUserScript(source: crews, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+    let scene = try XCTUnwrap(
+      UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+    let window = UIWindow(windowScene: scene)
+    let controller = UIViewController()
+    controller.view = page
+    window.rootViewController = controller
+    window.isHidden = false
+    defer {
+      window.isHidden = true
+      page.stopLoading()
+    }
+    browser.start()
+    let deadline = ContinuousClock.now + .seconds(30)
+    while page.url?.host != "127.0.0.1" || page.isLoading {
+      if let error = browser.failure { return XCTFail(error) }
+      guard ContinuousClock.now < deadline else { return XCTFail("Worker failed to load") }
+      try await Task.sleep(for: .milliseconds(50))
+    }
+    let times = try await page.callAsyncJavaScript(
+      """
+      const frame = () => new Promise(resolve => requestAnimationFrame(resolve));
+      const wait = async (check, label) => {
+        const deadline = performance.now() + 8000;
+        while (!check()) {
+          if (performance.now() > deadline) throw Error('Missing ' + label + ' on ' + location.pathname);
+          await frame();
+        }
+      };
+      const visible = el => el && el.getBoundingClientRect().width > 0;
+      const overflow = () => document.documentElement.scrollWidth > innerWidth + 1;
+      const results = [];
+      for (let i = 0; i < 12; i++) {
+        const name = i % 2 ? 'Beacon' : 'Alpine';
+        const link = () => Array.from(document.querySelectorAll('a[data-session]'))
+          .find(a => visible(a) && a.textContent.includes(name));
+        if (i && !link()) {
+          const back = document.querySelector('a[aria-label="Sessions"]');
+          if (!visible(back)) throw Error('Missing back button');
+          back.click();
+        }
+        await wait(link, name);
+        if (!i) {
+          if (window.fixtureRows < 4022 || !document.body.textContent.includes('Team-19'))
+            throw Error('Missing crew fixtures');
+          results.push(performance.now() - window.fixtureStart);
+        }
+        const row = link();
+        const target = row.pathname;
+        const start = performance.now();
+        row.click();
+        await wait(() => location.pathname === target &&
+          document.querySelector('.user-message')?.textContent.includes('Check ' + name) &&
+          document.body.innerText.includes('Local durable success.'), name + ' transcript');
+        await frame();
+        results.push(performance.now() - start);
+        if (overflow()) throw Error('Horizontal overflow in ' + name);
+        if (!visible(document.querySelector('textarea[aria-label="Message"]'))) throw Error('Missing composer');
+        await new Promise(resolve => setTimeout(resolve, 320));
+      }
+      return results;
+      """, arguments: [:], in: nil, contentWorld: .page)
+    let samples = try XCTUnwrap(times as? [Double])
+    XCTAssertFalse(browser.showsServerBar)
+    XCTAssertEqual(samples.count, 13)
+    print(
+      "Raiden chat switches (ms) listing=\(samples[0]) first=\(samples.dropFirst().prefix(2)) warm=\(samples.dropFirst(3))"
+    )
   }
 }

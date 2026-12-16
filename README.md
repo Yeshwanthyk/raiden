@@ -42,6 +42,10 @@ The desktop app starts no server. To test native interactions without credential
 `rustup run 1.99.1 cargo test --manifest-path desktop/Cargo.toml --locked`.
 Capture a fixture with `pnpm desktop --scene image --theme dark --snap /tmp/raiden.png`.
 
+Run `pnpm desktop:install` to build a release app in `/Applications`. It bundles Node,
+cloudflared, the client and avatars so Finder can launch it without a shell. The app
+is signed locally for this Mac. Quit Raiden before replacing an earlier build.
+
 ## Connect from iPhone or iPad
 
 Open [Raiden.xcodeproj](ios/Raiden.xcodeproj) in Xcode. Select the Raiden scheme and an iPhone
@@ -69,7 +73,7 @@ in the app. Use the email code option if your identity provider blocks embedded 
 The SwiftUI picker saves each address with a separate WebKit profile. Chat, Desk, attachments
 and Settings come from the selected server’s mobile web UI. No desktop bridge is required.
 
-Tap **Servers** to return to the picker and choose another server. Save any edits first.
+Return to **Home** and tap **Servers** to return to the picker and choose another server. Save any edits first.
 Tap **…** beside a saved address and confirm **Forget** to clear its sign-in and local website
 data on this device. This leaves the server and its conversations intact.
 
@@ -77,6 +81,25 @@ Simulator debug builds also accept the loopback address printed by `pnpm local`,
 `http://127.0.0.1:5173`. Run the Raiden scheme’s tests with **⌘U**. The optional workspace
 test reads `RAIDEN_TEST_SERVER` from the test process. For command-line runs, prefix
 `xcodebuild test` with `TEST_RUNNER_RAIDEN_TEST_SERVER=http://127.0.0.1:5173`.
+
+## Explore a seeded workspace
+
+Run `RAIDEN_DEMO_TURNS=180 pnpm demo` and wait for **Ready**. Open
+[the demo](http://127.0.0.1:5196) in a browser, the desktop server picker or a debug
+simulator. The local Worker uses temporary state and synthetic model replies on
+loopback. Ports 5196 and 11434 must be free. The demo defaults to 30 turns per long
+chat. Press Control-C to discard the demo state.
+
+Try **Reply** and **Later** in Desk, open the two Captains and their six Threads,
+or switch between Alpine and Beacon. Run these checks in another terminal.
+
+- `pnpm ios:flows IPHONE_UDID IPAD_UDID` runs the app tests on one or more simulators.
+  The WebKit test adds 4,020 crew rows to the list response in memory and checks
+  navigation, transcripts, composer visibility and horizontal overflow across 12 switches.
+- `pnpm bench:switch` measures the first two and ten repeat switches in installed Chrome,
+  including time until the route animation finishes.
+- `pnpm bench:crew --compare` runs independently of the demo. It checks crew lookups and
+  compares building a 10,050-row list with applying those rows as individual updates.
 
 ## Run locally
 

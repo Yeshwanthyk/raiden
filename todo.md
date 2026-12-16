@@ -38,6 +38,9 @@ Build the entire desktop interface in [Rune](https://github.com/anomalyco/rune).
 - [x] Add the native composer, attachment strip, upload, chat stream, open Desk questions, model choices, per-thread drafts and full web view.
 - [x] Choose a server on launch, sign in through Cloudflare per server and switch from the sidebar. Keep drafts, attachments and late replies isolated across servers.
 - [x] Render streaming and completed Markdown replies in Rune. Match web typography, spacing and code blocks, and keep original Markdown available to copy.
+- [x] Package a Finder-launchable app in Applications with a bundled client and server-local recent chats.
+- [x] Remove the page animation between web chats, index crews per snapshot and build initial session lists in one pass.
+- [ ] Measure live Rune switches including transport, reconnects and streaming. Compare cold and repeat navigation with web.
 - [ ] Verify interactive Cloudflare login in both clients, WebKit popups, downloads, credential expiry and authenticated previews on the live host.
 - [ ] Match the full web sidebar and composer, including settled trees, Boxes, keyboard commands, project search, effort controls, attachment lightbox, rich message history and queued edits.
 - [ ] Capture the current React app in light and dark modes at matching window sizes. Use the same fixtures for loading, streaming, empty, error, waiting and settled states. Preserve the existing layout, typography, line wrapping, spacing, colors, shadows, icons, avatars and motion.
@@ -54,7 +57,9 @@ Build the entire desktop interface in [Rune](https://github.com/anomalyco/rune).
 - [x] Load the local workspace and reach Cloudflare Access on iPhone and iPad simulators. Check the picker in light and dark modes and switch between saved servers.
 - [x] Test the iPhone photo picker and image composer, recover from a 503 and forget a previously open server. Exercise Thread, Captain, Desk, Settings and New Box routes in WebKit.
 - [x] Sign the iOS release with a free Personal Team and provide an install and renewal command.
-- [ ] Install on a paired physical iPhone and finish Cloudflare sign-in. Verify authenticated sends and uploads, live reconnects, diffs, pull requests, Boxes, previews, keyboard and safe areas on hardware.
+- [x] Install and launch the Personal Team build on a paired iPhone.
+- [x] Seed local Desk, crews and long chats. Exercise 4,020 extra rows on both simulators. Remove the duplicate header in the workspace, tighten the keyboard layout and align Desk actions.
+- [ ] Install the updated navigation build on hardware and finish Cloudflare sign-in. Verify authenticated sends and uploads, live reconnects, diffs, pull requests, Boxes, previews, keyboard and safe areas on hardware.
 
 ### Private Captain skills
 
