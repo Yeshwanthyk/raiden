@@ -49,8 +49,10 @@ Build the entire desktop interface in [Rune](https://github.com/anomalyco/rune).
 
 ### Raiden for iPhone and iPad
 
-- [ ] Choose and remember multiple Raiden servers. Keep each server’s Cloudflare session separate.
-- [ ] Use the deployed mobile interface for chat, Desk, attachments and Settings. Test switching, errors, safe areas and keyboard handling on iPhone and iPad.
+- [x] Choose and remember multiple Raiden servers. Keep each server’s Cloudflare session separate.
+- [x] Open the selected server’s mobile interface for chat, Desk, attachments and Settings. Show the current host, reload and retry failures.
+- [x] Load the local workspace and reach Cloudflare Access on iPhone and iPad simulators. Check the picker in light and dark modes and switch between saved servers.
+- [ ] Complete Cloudflare sign-in, test reconnects, uploads and the chat keyboard, then verify safe areas on signed iPhone and iPad builds.
 
 ### Private Captain skills
 

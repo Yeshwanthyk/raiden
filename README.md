@@ -42,6 +42,26 @@ The desktop app starts no server. To test native interactions without credential
 `rustup run 1.99.1 cargo test --manifest-path desktop/Cargo.toml --locked`.
 Capture a fixture with `pnpm desktop --scene image --theme dark --snap /tmp/raiden.png`.
 
+## Connect from iPhone or iPad
+
+Open [Raiden.xcodeproj](ios/Raiden.xcodeproj) in Xcode. Select the Raiden scheme and an iPhone
+or iPad running iOS or iPadOS 17 or later. Press Run. For a physical device, choose your team
+under **Signing & Capabilities** and set a unique bundle identifier.
+
+Enter the HTTPS address of your Raiden server, tap **Connect** and complete Cloudflare Access
+in the app. Use the email code option if your identity provider blocks embedded browsers.
+The SwiftUI picker saves each address with a separate WebKit profile. Chat, Desk, attachments
+and Settings come from the selected server’s mobile web UI. No desktop bridge is required.
+
+Tap **Servers** to return to the picker and choose another server. Save any edits first.
+Tap **…** beside a saved address and confirm **Forget** to clear its sign-in and local website
+data on this device. This leaves the server and its conversations intact.
+
+Simulator debug builds also accept the loopback address printed by `pnpm local`, such as
+`http://127.0.0.1:5173`. Run the Raiden scheme’s tests with **⌘U**. The optional workspace
+test reads `RAIDEN_TEST_SERVER` from the test process. For command-line runs, prefix
+`xcodebuild test` with `TEST_RUNNER_RAIDEN_TEST_SERVER=http://127.0.0.1:5173`.
+
 ## Run locally
 
 Use Node 22.18 or newer and pnpm. From this checkout run
