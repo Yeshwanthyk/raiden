@@ -83,6 +83,11 @@ export const foldBoxes = (boxes: Boxes, frame: ListFrame) =>
     desk: () => boxes,
   });
 
+export const sidebarBoxes = (boxes: Boxes) =>
+  [...boxes.values()].toSorted(
+    (a, b) => a.repo.localeCompare(b.repo) || a.name.localeCompare(b.name),
+  );
+
 export const boxesFor = (boxes: Boxes, repo: string) =>
   [...boxes.values()]
     .filter((box) => [box.repo, ...box.projects].some((each) => sameRepo(each, repo)))

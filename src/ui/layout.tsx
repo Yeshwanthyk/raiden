@@ -13,6 +13,7 @@ import { deleteSession, settle } from "../protocol/client.ts";
 import type { Row } from "../protocol/home.ts";
 import {
   ago,
+  sidebarBoxes,
   captainsOf,
   childrenOf,
   crewOf,
@@ -581,9 +582,7 @@ const SidebarMenu = ({ onCollapse }: { onCollapse: () => void }) => {
 };
 
 export const BoxesSection = ({ boxes }: { boxes: Boxes }) => {
-  const shown = [...boxes.values()].toSorted(
-    (a, b) => a.repo.localeCompare(b.repo) || a.name.localeCompare(b.name),
-  );
+  const shown = sidebarBoxes(boxes);
 
   return (
     <section className="boxes-section" aria-labelledby="sidebar-boxes">

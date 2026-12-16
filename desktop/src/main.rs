@@ -32,6 +32,7 @@ struct State {
     current: String,
     desk: bool,
     chat: Option<bridge::Chat>,
+    open_tool: Option<String>,
     recent_chats: std::collections::VecDeque<bridge::Chat>,
     drafts: HashMap<String, TextEdit>,
     draft: TextEdit,
@@ -135,13 +136,14 @@ impl State {
             && chat
                 .lines
                 .iter()
-                .map(|line| line.text.len() + line.rendered.as_ref().map_or(0, String::len))
+                .map(bridge::Line::text_bytes)
                 .sum::<usize>()
                 <= 1_000_000
         {
             self.recent_chats.push_front(chat);
             self.recent_chats.truncate(6);
         }
+        self.open_tool = None;
         self.current = id;
         self.request(json!({"op":"open","id":self.current}));
     }
@@ -256,6 +258,7 @@ fn main() {
             ("servers", scenes::servers),
             ("home", scenes::home),
             ("chat", scenes::chat),
+            ("activity", scenes::activity),
             ("markdown", scenes::markdown),
             ("image", scenes::image),
             ("desk", scenes::desk),

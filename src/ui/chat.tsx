@@ -63,7 +63,8 @@ import { skillCompletion, skillPrefix } from "./skill-completion.ts";
 import { runs, StopButton } from "./stop.tsx";
 import type { Picked } from "./tiles.tsx";
 import { composerFor, Lightbox, Strip, Tiles, useAttachments, useComposerSize } from "./tiles.tsx";
-import { briefOf, WorkRows } from "./tools.tsx";
+import { briefOf } from "../protocol/activity.ts";
+import { WorkRows } from "./tools.tsx";
 import { firstUnseen, workedLabel, workedOf } from "./turns.ts";
 
 const OPEN_TURNS = 3;

@@ -436,7 +436,7 @@ fn switch_large_chats() {
                 id: n,
                 role: if n % 2 == 0 { "user" } else { "assistant" }.into(),
                 text: format!("{id} pass {n}\n\n**Notes**\n\n- Review the schedule\n- Verify the reply\n\n```ts\nconst active = sessions.get(id)\n```"),
-                files: vec![], rendered: None, failed: false
+                files: vec![], rendered: None, tool: None
             }).collect(),
             ..Default::default()
         };
@@ -487,4 +487,34 @@ fn recent_chats_are_read_only_bounded_and_server_local() {
     assert!(app.state.visible_chat().is_none());
     app.state.leave_server();
     assert!(app.state.recent_chats.is_empty());
+}
+
+#[test]
+fn boxes_target_the_selected_box_and_keep_creation_separate() {
+    let mut app = render(scenes::activity);
+    let (send, recv) = mpsc::channel();
+    app.state.out = Some(send);
+    tap(&mut app, "box-box_web");
+    assert_eq!(
+        recv.try_recv().unwrap(),
+        json!({"op":"web","route":"box","id":"box_web"})
+    );
+    tap(&mut app, "new-box");
+    assert_eq!(recv.try_recv().unwrap()["route"], "newBox");
+    app.update(|s, tx| s.apply(Event::Sidebar(Sidebar::default()), tx));
+    settle(&mut app);
+    assert!(app.find("box-box_web").is_none());
+}
+
+#[test]
+fn tool_rows_in_one_message_toggle_by_call_and_reset_when_switching_chats() {
+    let mut app = render(scenes::activity);
+    tap(&mut app, "tool-test");
+    assert_eq!(app.state.open_tool.as_deref(), Some("test"));
+    tap(&mut app, "tool-test");
+    assert!(app.state.open_tool.is_none());
+    tap(&mut app, "tool-read");
+    app.update(|s, _| s.navigate("other".into(), false));
+    assert!(app.state.open_tool.is_none());
+    assert_eq!(app.state.recent_chats.len(), 1);
 }

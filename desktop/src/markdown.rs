@@ -8,7 +8,7 @@ use rune_kit::{Markdown, MarkdownStyle};
 use std::sync::LazyLock;
 use url::Url;
 
-fn mono(size: f32, height: f32) -> TextStyle {
+pub fn mono(size: f32, height: f32) -> TextStyle {
     TextStyle::new(size, 400.)
         .family(Family::SystemMono)
         .lh(height)

@@ -14,6 +14,7 @@ import {
   spentLabel,
   tokensLabel,
   foldBoxes,
+  sidebarBoxes,
   groups,
   initialRows,
   merge,
@@ -344,6 +345,24 @@ const box = (id: string, name: string, repo: string, projects: ReadonlyArray<str
   ({ ...boxFields, id, name, kind: "container", repo, guide: "", projects }) satisfies BoxRow;
 
 describe("Boxes", () => {
+  it("orders sidebar Boxes by project and name and drops removed Boxes", () => {
+    const rows = [
+      box("box_b", "a", "org/two", []),
+      box("box_c", "z", "org/one", []),
+      box("box_a", "a", "org/one", ["org/two"]),
+    ];
+
+    const before = new Map(rows.map((row) => [row.id, row]));
+
+    const after = foldBoxes(
+      before,
+      Option.getOrThrow(decodeListFrame('{"_tag":"boxRemoved","id":"box_a"}')),
+    );
+
+    expect(sidebarBoxes(before).map((row) => row.id)).toStrictEqual(["box_a", "box_c", "box_b"]);
+    expect(sidebarBoxes(after).map((row) => row.id)).toStrictEqual(["box_c", "box_b"]);
+  });
+
   it("decodes a Box row with guide and projects, and refuses ones out of bounds", () => {
     const decode = Schema.decodeUnknownOption(BoxRow);
 

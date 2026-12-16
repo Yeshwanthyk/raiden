@@ -25,10 +25,18 @@ pub struct Item {
 }
 #[derive(Deserialize, Default)]
 pub struct Sidebar {
+    pub boxes: Vec<BoxRow>,
     pub items: Vec<Item>,
     pub recent: Vec<Item>,
     pub crew: Vec<Item>,
     pub asks: Vec<Item>,
+}
+#[derive(Deserialize)]
+pub struct BoxRow {
+    pub id: String,
+    pub name: String,
+    pub repo: String,
+    pub shared: usize,
 }
 #[derive(Deserialize, Serialize, Clone)]
 pub struct Model {
@@ -41,8 +49,34 @@ pub struct Line {
     pub rendered: Option<String>,
     pub role: String,
     pub text: String,
-    pub failed: bool,
+    pub tool: Option<Tool>,
     pub files: Vec<String>,
+}
+#[derive(Deserialize, Default)]
+pub struct Tool {
+    pub call: String,
+    pub verb: String,
+    pub target: String,
+    pub command: bool,
+    pub running: bool,
+    pub failure: String,
+    pub tail: String,
+    pub detail: String,
+    pub clipped: bool,
+}
+impl Line {
+    pub fn text_bytes(&self) -> usize {
+        self.text.len()
+            + self.rendered.as_ref().map_or(0, String::len)
+            + self.tool.as_ref().map_or(0, |tool| {
+                tool.call.len()
+                    + tool.target.len()
+                    + tool.verb.len()
+                    + tool.failure.len()
+                    + tool.tail.len()
+                    + tool.detail.len()
+            })
+    }
 }
 #[derive(Deserialize, Default)]
 pub struct Chat {
