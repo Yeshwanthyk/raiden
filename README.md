@@ -4,6 +4,36 @@ A personal coding agent that runs locally or on your own Cloudflare account. Eac
 that holds the agent and its files. Choose a GitHub repository when you need a checkout.
 On Cloudflare, Access restricts browser access to your email.
 
+## Try the Rune desktop prototype on macOS
+
+Web and desktop use the same Raiden account and server. Desktop runs from this checkout with
+Node 24, pnpm, Xcode command line tools, Rust 1.99.1 via rustup and cloudflared.
+
+```sh
+pnpm install --frozen-lockfile
+rustup toolchain install 1.99.1
+pnpm desktop
+```
+
+Raiden reads the CLI configuration or `RAIDEN_URL`. In the sidebar, open **… → Sign in to Cloudflare**
+to authorize the native client through your browser. The menu shows the target host. The sliders
+open **Settings → Model providers**. Provider keys stay with that installation.
+
+Rune renders the session list, open Desk questions, recent chat, model selection and composer.
+Attach an image or video with the paperclip or drag it in. You can also paste a screenshot.
+The native view shows the latest 200 entries as plain text, tool summaries and attachment names.
+Use **… → Open full web app** to continue the same conversation with full history, rendered
+attachments, diffs, previews and PR review. Settings and New Box also open this view.
+It runs Raiden’s web UI in WebKit with its own Cloudflare Access session. Sign in there if prompted.
+**Back to native** closes the web view. Save any edits there before switching.
+`pnpm desktop:web` starts in this view.
+
+For development only, run `pnpm local` and point the same client at the printed loopback URL,
+for example `RAIDEN_URL=http://127.0.0.1:5173 pnpm desktop`. This uses separate local data.
+The desktop app starts no server. To test native interactions without credentials, run
+`rustup run 1.99.1 cargo test --manifest-path desktop/Cargo.toml --locked`.
+Capture a fixture with `pnpm desktop --scene image --theme dark --snap /tmp/raiden.png`.
+
 ## Run locally
 
 Use Node 22.18 or newer and pnpm. From this checkout run

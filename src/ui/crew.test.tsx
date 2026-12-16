@@ -5,7 +5,7 @@ import type { Row, SessionKind } from "../protocol/home.ts";
 import { displayName } from "../protocol/list.ts";
 import { told } from "../session/events.ts";
 import { Ui } from "../session/state.ts";
-import { avatarOf } from "./captain.tsx";
+import { avatarOf } from "../protocol/avatar.ts";
 import { asksOf, forkable, Said } from "./chat.tsx";
 import { headlineOf, leadOf, rosterOf } from "./crew.tsx";
 import { CaptainDetails, markOf, needsOwner } from "./layout.tsx";

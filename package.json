@@ -5,7 +5,9 @@
   "type": "module",
   "scripts": {
     "dev": "vite dev",
+    "desktop": "rustup run 1.99.1 cargo run --manifest-path desktop/Cargo.toml --locked --",
     "local": "RAIDEN_LOCAL=1 CLOUDFLARE_ENV= vite dev --host 127.0.0.1",
+    "desktop:web": "RAIDEN_DESKTOP_WEB=1 pnpm desktop",
     "dev:setup": "node --experimental-strip-types --no-warnings scripts/dev-setup.ts",
     "dev:reset": "node --experimental-strip-types --no-warnings scripts/dev-reset.ts",
     "build": "vite build",
