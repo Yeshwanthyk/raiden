@@ -137,13 +137,14 @@ fn composer(s: &State, t: &Theme, width: f32) -> El {
         .on_press(crate::media::pick);
     let mut controls = row().w_full().center_y().gap(6.);
     if new {
-        let repo = text_input(&s.repo, TextStyle::new(12., 400.))
+        let repo = text_input(&s.repo, TextStyle::new(12., 400.).lh(16.))
             .key("repository")
             .label("GitHub owner/repo")
             .placeholder("No project", t.muted)
             .single_line()
             .color(t.ink)
             .h(28.)
+            .py(6.)
             .w(93.)
             .px(2.)
             .on_edit(|s: &mut State| &mut s.repo);

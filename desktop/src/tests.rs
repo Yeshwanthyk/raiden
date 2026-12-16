@@ -30,6 +30,29 @@ fn settle(app: &mut Runtime<State>) {
 }
 
 #[test]
+fn single_line_inputs_center_empty_and_typed_text() {
+    let mut app = render(scenes::home);
+    for (key, neighbor, value) in [
+        ("repository", "attach", "owner/repo"),
+        ("query", "close-search", "plan"),
+    ] {
+        if key == "query" {
+            tap(&mut app, "search");
+        }
+        tap(&mut app, key);
+        for text in ["", value] {
+            if !text.is_empty() {
+                app.paste(text);
+            }
+            settle(&mut app);
+            let [_, top, _, height] = app.input_caret(key).unwrap();
+            let offset = top + height / 2. - app.find(neighbor).unwrap().1;
+            assert!(offset.abs() <= 1., "{key} '{text}' offset {offset}");
+        }
+    }
+}
+
+#[test]
 fn mode_thumb_moves_and_lands_on_captain() {
     let mut app = render(scenes::home);
     let x = |app: &Runtime<State>| app.presented("mode-thumb").unwrap().0[0];

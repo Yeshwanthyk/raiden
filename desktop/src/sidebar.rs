@@ -123,11 +123,12 @@ fn sessions(s: &State, t: &Theme) -> El {
                 .radius(10.)
                 .child(glyph("search", 16., t.muted))
                 .child(
-                    text_input(&s.search, TextStyle::new(13., 400.))
+                    text_input(&s.search, TextStyle::new(13., 400.).lh(18.))
                         .key("query")
                         .label("Search sessions")
                         .single_line()
                         .h(24.)
+                        .py(3.)
                         .grow(1.)
                         .color(t.ink)
                         .placeholder("Search sessions", t.muted)
