@@ -185,6 +185,7 @@ export const pageTravel = ({
   return uaMoved ||
     fromLocation === undefined ||
     fromLocation.pathname === toLocation.pathname ||
+    (isChat(fromLocation) && isChat(toLocation)) ||
     still()
     ? false
     : [travelOf(fromLocation, toLocation)];
