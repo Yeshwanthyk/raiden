@@ -33,14 +33,16 @@ Ship each finished feature in its own tested PR. Stack it on an open dependency 
 - [ ] Decide the smallest useful schedule with the owner. Scotty supports calendar, interval and event triggers. Start the discussion with one time zone, one recurring prompt and one existing Captain or Thread.
 - [ ] Agree on delivery, pause, run now, missed runs, overlapping work and cancellation before implementation.
 
-### Rune desktop app with web parity
+### Full native Rune desktop with Raiden’s web design
 
-After MCP and automations, evaluate [Rune](https://github.com/anomalyco/rune) as the desktop shell. Keep the web app as the single source of truth for every screen and interaction.
+After MCP and automations, build the entire desktop interface in [Rune](https://github.com/anomalyco/rune). Raiden’s current web app defines how every screen looks and behaves. Rune owns layout, text, drawing, input, scrolling and animation. Reserve embedded browser content for actual site previews and sandboxed HTML.
 
-- [ ] Pin a [Rune revision](https://github.com/anomalyco/rune/tree/dev) and prove that a desktop window can host the deployed Raiden web app unchanged. Test Cloudflare Access sign-in, session reconnects, file uploads, preview origins and keyboard focus on a real desktop.
-- [ ] Load the same web release and verify its build ID. Keep React routes, components, styles, assets and session logic in the web app. Limit native code to window management and OS integration. If the shell requires a second UI, stop and discuss the tradeoff before porting any screens.
-- [ ] Run the same scripted flows against web and desktop with identical data, fonts, viewport, scale and theme. Cover Desk answers, crew settlement, project-free and GitHub chats, previews and settings. Compare actions, resulting state, accessibility and light and dark screenshots of the content area.
-- [ ] Block releases on version mismatches, missing flows or unexplained differences. Review visual changes side by side and keep any approved platform differences limited to native window controls.
+- [ ] Capture the current React app in light and dark modes at matching window sizes. Use the same fixtures for loading, streaming, empty, error, waiting and settled states. Preserve the existing layout, typography, line wrapping, spacing, colors, shadows, icons, avatars and motion.
+- [ ] Share one set of design tokens and assets. Start with [app.css](src/ui/app.css), [motion.tsx](src/ui/motion.tsx), [theme.ts](src/ui/theme.ts) and [icon.tsx](src/ui/icon.tsx). Generate Rust and CSS values together and fail CI on stale output.
+- [ ] Pin a Rune revision. Start with the sidebar, streaming chat, composer and Desk. Test the same Rune views on native desktop and [web via WebAssembly](https://github.com/anomalyco/rune/blob/dev/WEB.md). Keep React live while comparing both builds against the original. Decide on a web migration only after parity and performance checks pass.
+- [ ] Cover the remaining screens and flows, including project-free and GitHub chats, Captains, crew settlement, diffs, PRs, previews and settings. Check Cloudflare Access, reconnects, uploads, preview isolation, keyboard focus, selection, clipboard, accessibility and reduced motion on real devices.
+- [ ] Replay identical actions on each build. Compare resulting state, accessibility trees and screenshots with the same data, fonts, scale, viewport and theme. Block releases on missing behavior or unexplained visual differences. Review baseline changes side by side. Allow platform-specific window controls outside the content area.
+- [ ] Measure startup time, input latency, frame times and memory with long streaming conversations and large diffs. Compare against the current web app on the same hardware.
 
 ### Private Captain skills
 
