@@ -5,7 +5,7 @@ import type { Origin } from "../protocol/client.ts";
 import { decodeListFrame, deskView, listSessions, listUrl } from "../protocol/client.ts";
 import type { DeskView } from "../protocol/desk.ts";
 import { ListFrame } from "../protocol/home.ts";
-import { fold, foldBoxes, merge, mergeBox } from "../protocol/list.ts";
+import { fold, foldBoxes, initialRows } from "../protocol/list.ts";
 import type { Boxes, Rows } from "../protocol/list.ts";
 import { keepOpen } from "./live.ts";
 import type { Connection } from "./live.ts";
@@ -69,10 +69,10 @@ const openList = (update: (change: (sessions: Sessions) => Sessions) => void) =>
               projects: listing.projects,
               loaded: true,
               desk: sessions.desk + 1,
-              rows: buffered.reduce(fold, listing.sessions.reduce(merge, EMPTY.rows)),
+              rows: buffered.reduce(fold, initialRows(listing.sessions)),
               boxes: buffered.reduce(
                 foldBoxes,
-                (listing.boxes ?? []).reduce(mergeBox, EMPTY.boxes),
+                new Map((listing.boxes ?? []).map((box) => [box.id, box])),
               ),
             }));
           },

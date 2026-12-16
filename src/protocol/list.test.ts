@@ -15,6 +15,7 @@ import {
   tokensLabel,
   foldBoxes,
   groups,
+  initialRows,
   merge,
   ORPHANED_AFTER,
   orphaned,
@@ -143,6 +144,26 @@ const held = {
 const merged = (from: Row, next: Row) => merge(new Map([[from.id, from]]), next).get(next.id);
 
 describe("merge", () => {
+  it("builds a listing with the same defaults and revision rules as streamed rows", () => {
+    const listing = [
+      ...rows,
+      held,
+      { ...held, rev: 1, title: "Stale" },
+      { ...held, rev: 4, title: null },
+    ];
+
+    expect(initialRows(listing)).toStrictEqual(listing.reduce(merge, new Map<string, Row>()));
+  });
+
+  it("indexes an updated crew independently from its previous snapshot", () => {
+    const before = initialRows(rows);
+    const original = ids(crewOf(before, "captain"));
+    const after = merge(before, tier("new", "session", "captain", 0));
+
+    expect(ids(crewOf(after, "captain"))).toEqual(["new", ...original]);
+    expect(ids(crewOf(before, "captain"))).toEqual(original);
+  });
+
   it("keeps the title, summary and avatar a published row leaves out", () => {
     const published = row(Ui.cases.running_turn.make({}), 4, 0);
 
@@ -191,6 +212,12 @@ describe("captainSubtitle", () => {
 
   it("prefers the summary", () => {
     expect(captainSubtitle({ ...captain, summary: "  Shipped it  " }, rows)).toBe("Shipped it");
+  });
+
+  it("unwraps a leading bold label and preserves literal stars in the preview", () => {
+    const summary = "**Update** Match src/**/*.ts";
+
+    expect(captainSubtitle({ ...captain, summary }, rows)).toBe("Update Match src/**/*.ts");
   });
 
   it("falls back to its newest live titled thread", () => {
