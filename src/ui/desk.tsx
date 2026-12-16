@@ -413,6 +413,7 @@ const grouped = (entries: ReadonlyArray<FeedItem>) => {
       entry.kind === "failure" &&
       last?.first.kind === "failure" &&
       last.first.cause === entry.cause &&
+      last.first.row.repo !== null &&
       last.first.row.repo === entry.row.repo &&
       last.first.detail === entry.detail
     ) {
@@ -461,7 +462,7 @@ const Byline = ({
           to="/s/$sessionId"
           params={{ sessionId: session }}
           search={{ call }}
-          title={[row.repo, ...chainOf(rows, row).map(displayName)].join(" / ")}
+          title={[row.repo ?? "No project", ...chainOf(rows, row).map(displayName)].join(" / ")}
         >
           {name}
         </Link>
@@ -562,7 +563,7 @@ const FailurePost = ({
       <div className="post-main">
         {others.length > 0 ? (
           <div className="post-byline">
-            <strong>{first.row.repo.split("/").at(-1)}</strong>
+            <strong>{first.row.repo?.split("/").at(-1) ?? "No project"}</strong>
             <span className="post-kind">{failureLabel(first.cause)}</span>
             <time title={new Date(first.row.updated).toLocaleString()}>
               {ago(first.row.updated, now)}

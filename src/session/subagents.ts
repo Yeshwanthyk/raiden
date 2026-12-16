@@ -1,5 +1,5 @@
 import type { ToolRegistration } from "@earendil-works/pi-durable";
-import { Option, Schema } from "effect";
+import { Option, Schema, Struct } from "effect";
 import { Call } from "../protocol/desk.ts";
 import { FILE, MAX_FILES } from "../files/media.ts";
 import type { Row, SessionKind } from "../protocol/home.ts";
@@ -359,6 +359,7 @@ export const runSpawn = async (
   host: SubagentHost,
   args: Parameters<typeof spawnOf>[0],
   callId: string,
+  projectFree = false,
 ) => {
   const decoded = spawnOf(args);
 
@@ -367,6 +368,13 @@ export const runSpawn = async (
   }
 
   const params = decoded.value;
+
+  if (
+    projectFree &&
+    (params.sparse !== undefined || params.tasks?.some((task) => task.sparse !== undefined))
+  ) {
+    return fail("Sparse checkout requires a project.");
+  }
 
   const list =
     params.tasks !== undefined && params.tasks.length > 0
@@ -682,7 +690,7 @@ const SPARSE_PROPERTY =
 
 const CREW_ID = "Id of a Thread or Subagent below you, as subagent_status lists it.";
 
-const SpawnParameters = toolParameters(SpawnArgs, {
+const SpawnLabels = {
   title: "Short 2-6 word label for a single child.",
   prompt: "Self-contained instructions for a single child.",
   words: WORDS_SPAWN,
@@ -692,8 +700,22 @@ const SpawnParameters = toolParameters(SpawnArgs, {
     "Model for the children; also the default for tasks that set none. Without an override, Subagents use their saved default if signed in, otherwise your model. Threads inherit your model. The models section of your instructions says which ones are signed in.",
   effort:
     "How hard the children think; also the default for tasks that set none. Without an override, use the applicable default’s effort or the nearest the selected model takes.",
-  tasks: `Up to ${MAX_BATCH} independent tasks to spawn in parallel on isolated branches.`,
-});
+  tasks: `Up to ${MAX_BATCH} independent tasks to spawn in parallel in separate workspaces.`,
+};
+
+const SpawnParameters = toolParameters(SpawnArgs, SpawnLabels);
+
+const WorkspaceSpawnParameters = toolParameters(
+  Schema.Struct({
+    ...SpawnArgs.mapFields(Struct.omit(["sparse"])).fields,
+    tasks: Schema.optionalKey(
+      Schema.Array(SpawnTask.mapFields(Struct.omit(["sparse"]))).check(
+        Schema.isMaxLength(MAX_BATCH),
+      ),
+    ),
+  }),
+  Struct.omit(SpawnLabels, ["sparse"]),
+);
 
 const StatusParameters = toolParameters(StatusArgs, {
   id: "Optional child id for a detailed excerpt; omit to list all.",
@@ -724,24 +746,25 @@ const CancelParameters = toolParameters(CancelArgs, {
 
 const SettleParameters = toolParameters(SettleArgs, {
   id: CREW_ID,
-  ids: "Use instead of id for several finished branches. Each result names its target.",
+  ids: "Use instead of id for several finished sessions. Each result names its target.",
   settled: "true (default) settles; false unsettles it and everything above it.",
 });
 
-export const createSubagentTools = (host: SubagentHost) => {
+export const createSubagentTools = (host: SubagentHost, projectFree = false) => {
   const spawnTool: ToolRegistration = {
     name: "subagent_spawn",
     description:
-      "Spawn one or more child sessions on isolated branches of this repository: kind subagent (default) for a focused scout or worker task, or kind thread, which only a Captain can spawn, for a workstream that can spawn its own subagents. A child knows only its prompt and the owner's messages you attach with words. They run asynchronously and automatically wake you with their report when they finish — do not poll in a loop.",
-    parameters: SpawnParameters,
+      "Spawn one or more child sessions in separate workspaces: kind subagent (default) for a focused scout or worker task, or kind thread, which only a Captain can spawn, for a workstream that can spawn its own subagents. A child knows only its prompt and the owner's messages you attach with words. They run asynchronously and automatically wake you with their report when they finish — do not poll in a loop.",
+    parameters: projectFree ? WorkspaceSpawnParameters : SpawnParameters,
     replay: "safe",
-    execute: async (args, api) => runSpawn(host, args, api.callId),
+    execute: async (args, api) => runSpawn(host, args, api.callId, projectFree),
   };
 
   const statusTool: ToolRegistration = {
     name: "subagent_status",
-    description:
-      "Your whole crew as a tree: every Thread and Subagent below you, what each is doing and which are settled. With id, its model, effort, command backend, failure details and latest output. For details use subagent_diff or subagent_read.",
+    description: projectFree
+      ? "List your crew and its progress. With id, read a child’s model, effort and latest output. Use subagent_read for details."
+      : "Your whole crew as a tree: every Thread and Subagent below you, what each is doing and which are settled. With id, its model, effort, command backend, failure details and latest output. For details use subagent_diff or subagent_read.",
     parameters: StatusParameters,
     replay: "safe",
     execute: async (args) => runStatus(host, args),
@@ -826,7 +849,7 @@ export const createSubagentTools = (host: SubagentHost) => {
   return [
     spawnTool,
     statusTool,
-    diffTool,
+    ...(projectFree ? [] : [diffTool]),
     readTool,
     sendTool,
     reviewTool,

@@ -472,8 +472,8 @@ const promptText = (raw: string, command: string) =>
 export const create = Command.make(
   "new",
   {
-    repository: Argument.String("repo"),
-    prompt: Argument.String("prompt"),
+    first: Argument.String("repo-or-prompt"),
+    prompt: Argument.String("prompt").pipe(Argument.optional),
     model: Flag.String("model").pipe(Flag.optional),
     effort: Flag.Literals("effort", EFFORTS).pipe(Flag.optional),
     captain: Flag.Boolean("captain").pipe(Flag.withDefault(false)),
@@ -481,11 +481,15 @@ export const create = Command.make(
     key: Flag.String("key").pipe(Flag.optional),
     watch: Flag.Boolean("watch").pipe(Flag.withAlias("w"), Flag.withDefault(false)),
   },
-  ({ repository, prompt, model, effort, captain, id, key, watch }) =>
+  ({ first, prompt, model, effort, captain, id, key, watch }) =>
     Effect.gen(function* () {
-      const repo = yield* normalizeRepo(repository, "new");
+      const repo = Option.isSome(prompt) ? yield* normalizeRepo(first, "new") : null;
+      const location = repo === null ? "without a project" : `on ${repo}`;
 
-      const text = yield* promptText(prompt, "new");
+      const text = yield* promptText(
+        Option.getOrElse(prompt, () => first),
+        "new",
+      );
 
       const chosenModel =
         Option.isSome(model) || Option.isSome(effort)
@@ -526,7 +530,7 @@ export const create = Command.make(
       if (watch) {
         if (!json) {
           yield* say(
-            `${green("✓")} Started ${bold(created.id)} on ${repo} ${dim(`(${modelLabel})`)}`,
+            `${green("✓")} Started ${bold(created.id)} ${location} ${dim(`(${modelLabel})`)}`,
           );
         }
 
@@ -545,7 +549,7 @@ export const create = Command.make(
           url: sessionLink,
         },
         [
-          `${green("✓")} Started ${bold(created.id)} on ${repo} ${dim(`(${modelLabel}${captain ? " · captain" : ""})`)}`,
+          `${green("✓")} Started ${bold(created.id)} ${location} ${dim(`(${modelLabel}${captain ? " · captain" : ""})`)}`,
           `  ${sessionLink}`,
           dim(`  Watch it: raiden watch ${short(created.id)}`),
         ].join("\n"),
@@ -575,12 +579,13 @@ export const ls = Command.make(
           return false;
         }
 
-        if (repoFilter !== undefined && row.repo.toLowerCase() !== repoFilter) {
+        if (repoFilter !== undefined && row.repo?.toLowerCase() !== repoFilter) {
           return false;
         }
 
         if (needle !== undefined && needle !== "") {
-          const haystack = `${row.id} ${row.repo} ${row.title ?? ""} ${row.prompt}`.toLowerCase();
+          const haystack =
+            `${row.id} ${row.repo ?? "No project"} ${row.title ?? ""} ${row.prompt}`.toLowerCase();
 
           return haystack.includes(needle);
         }
@@ -612,7 +617,7 @@ export const ls = Command.make(
                 uiState(row),
                 row.kind ?? "session",
                 ago(row.updated),
-                row.repo,
+                row.repo ?? "No project",
                 row.title ?? row.prompt,
               ]),
             ]),
@@ -668,7 +673,7 @@ export const read = Command.make(
           })),
         },
         [
-          `${bold(row.title ?? row.prompt)} ${dim(`· ${row.repo} · ${activeModel} · ${uiState(row)}`)}`,
+          `${bold(row.title ?? row.prompt)} ${dim(`· ${row.repo ?? "No project"} · ${activeModel} · ${uiState(row)}`)}`,
           ...messages.map((line) => `\n${formatLine(line)}`),
           ...(model.streaming !== "" ? [`\n${bold("raiden")}\n${model.streaming}`] : []),
           ...(model.busy ? ["", dim("… still working")] : []),
@@ -692,7 +697,7 @@ export const watch = Command.make(
 
       if (!json) {
         yield* say(
-          `${bold(row.title ?? row.prompt)} ${dim(`· ${short(row.id)} · ${row.repo} · Ctrl-C to stop`)}`,
+          `${bold(row.title ?? row.prompt)} ${dim(`· ${short(row.id)} · ${row.repo ?? "No project"} · Ctrl-C to stop`)}`,
         );
       }
 

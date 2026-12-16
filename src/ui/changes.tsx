@@ -32,6 +32,10 @@ export const useChanges = (endpoint: Endpoint, rev: number | undefined) => {
   const [loaded, setLoaded] = useState<LoadedChanges>({ state: "loading" });
 
   useEffect(() => {
+    if (rev === undefined) {
+      return;
+    }
+
     let current = true;
 
     void (async () => {

@@ -1,6 +1,7 @@
 import type { Refusal } from "./state.ts";
 
 const REASONS = {
+  no_project: "this action requires a project",
   not_ready: "the repository is not ready",
   pulled: "this session is pulled to a machine",
   busy: "the session is busy",

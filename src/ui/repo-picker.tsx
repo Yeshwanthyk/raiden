@@ -20,10 +20,12 @@ type Catalog =
 export const RepoPicker = ({
   value,
   known,
+  optional,
   onChange,
 }: {
   value: string;
   known: ReadonlyArray<string>;
+  optional: boolean;
   onChange: (repo: string) => void;
 }) => {
   const id = useId();
@@ -85,9 +87,12 @@ export const RepoPicker = ({
     }
   }
 
-  const choices = [...unique.values()].filter((repo) =>
+  const matches = [...unique.values()].filter((repo) =>
     repo.toLowerCase().includes(query.trim().toLowerCase()),
   );
+
+  const choices =
+    optional && "no project".includes(query.trim().toLowerCase()) ? ["", ...matches] : matches;
 
   useEffect(() => {
     if (open && active >= 0) {
@@ -130,7 +135,7 @@ export const RepoPicker = ({
         }
       }}
     >
-      <Icon name="repo" size={14} />
+      <Icon name={optional && value === "" ? "chat" : "repo"} size={14} />
       <input
         className="repo-field"
         role="combobox"
@@ -143,7 +148,7 @@ export const RepoPicker = ({
         }
         aria-invalid={!open && value !== "" && Option.isNone(repoOf(value.trim()))}
         value={value}
-        placeholder="owner/repo"
+        placeholder={optional ? "No project" : "owner/repo"}
         autoCapitalize="off"
         autoCorrect="off"
         spellCheck={false}
@@ -214,7 +219,7 @@ export const RepoPicker = ({
                 onClick={() => choose(repo)}
                 onPointerMove={() => setActive(index)}
               >
-                {repo}
+                {repo || "No project"}
               </div>
             ))}
           </div>

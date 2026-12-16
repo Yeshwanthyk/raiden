@@ -42,7 +42,7 @@ const listedOf = Schema.decodeUnknownSync(Listed);
 const Brief = Schema.Struct({
   id: Schema.String,
   title: Schema.String,
-  repo: Schema.String,
+  repo: Schema.NullOr(Schema.String),
   status: Schema.String,
   kind: Schema.String,
   updated: Schema.Number,
@@ -176,6 +176,19 @@ describe("MCP server", () => {
     const result = await callTool("read_session", { id: "a/b" });
 
     expect(result.isError).toBe(true);
+  });
+
+  it("creates and lists a project-free session once across omitted and null repo retries", async () => {
+    const request = { key: "no-project", text: "Write a project-free plan" };
+    const id = await sessionIdFor(request.key);
+    const first = await callTool("create_session", request);
+    expect(first.content[0].text).toBe(JSON.stringify({ id, accepted: true }));
+    const again = await callTool("create_session", { ...request, repo: null });
+    expect(again.content[0].text).toBe(JSON.stringify({ id, accepted: false }));
+    const conflict = await callTool("create_session", { ...request, repo: "acme/app" });
+    expect(conflict.isError).toBe(true);
+    const listing = await callTool("list_sessions", { search: "project-free plan" });
+    expect(briefsOf(listing.content[0].text)).toMatchObject([{ id, repo: null, kind: "session" }]);
   });
 
   it("lists sessions newest first and filters by search", async () => {

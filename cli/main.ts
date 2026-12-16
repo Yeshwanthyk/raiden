@@ -44,7 +44,7 @@ ${bold("Setup")}
   destroy --name <name>     Remove what init made (--force: not made from this machine)
 
 ${bold("Sessions")}
-  new <repo> <prompt>       Start a session (--model <id|provider/id>, --captain, --id, --key, -w/--watch)
+  new [repo] <prompt>       Start a session (--model <id|provider/id>, --captain, --id, --key, -w/--watch)
   ls [--all] [--repo <r>]   List active sessions (--search <text>; --all includes settled & subagents)
   read <id>                 Read latest messages (--last N, --role user|assistant)
   watch <id>                Stream live output over WebSocket (--until-settled)
@@ -129,8 +129,8 @@ up; --force removes one set up elsewhere, or a same-named Worker that is not rai
   ],
   [
     "new",
-    `Usage: raiden new <owner/repo | https://github.com/owner/repo> <prompt | -> [--model <id|provider/id>] [--effort <effort>] [--captain] [--id <id>] [--key <key>] [-w|--watch]
-Starts a new session on the repository with the prompt (- reads stdin).
+    `Usage: raiden new [owner/repo | https://github.com/owner/repo] <prompt | -> [--model <id|provider/id>] [--effort <effort>] [--captain] [--id <id>] [--key <key>] [-w|--watch]
+Omit the repository to start a private workspace without GitHub. Use - to read the prompt from stdin.
 --model picks the model before the first turn runs (e.g. gpt-6.1-sol or chatgpt/gpt-6.1-sol).
 --effort sets how hard it thinks; raiden models lists the efforts each model takes.
 --captain creates a captain session. -w/--watch streams the first turn until it settles.`,

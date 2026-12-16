@@ -8,14 +8,17 @@
 - [x] Wait for short workspace contention during preview setup and launch. Distinguish unavailable repositories, share overlapping starts and cancel abandoned waits.
 - [ ] Verify a live preview during a real build and pull on raiden-eval. Check restart, cancellation, timeout and recovery on a slow sandbox.
 
+## Project-free Threads and Captains
+
+- [x] Compare ky-durable and use a persistent workspace independent of GitHub.
+- [x] Allow a workspace without a project in Home, the API, CLI and new chat picker. Give Captains a default name and group unassigned Threads without creating a fake repository.
+- [x] Start directly in a ready, empty workspace. Preserve separate Session storage, inherit the mode in children and retain attachment, report, question and settlement behavior.
+- [x] Omit repository instructions, setup, GitHub, PR, diff, shipping and repo-bound Box operations. Test first turn, delegation, reload, fork and old repository sessions.
+- [x] Check MCP create and retry with omitted or null repo, explicit Desk replies after eviction, paged fork copies and the picker in light and dark modes on desktop and phone widths.
+
+Use **No project**, `raiden new "prompt"` or `raiden new --captain "prompt"`. A fork copies files. Each child starts empty.
+
 ## Next, in order
-
-### Project-free Threads and Captains
-
-- [x] Compare ky-durable. Its workspace can exist independently of GitHub. Raiden requires a repository at creation and waits for a clone or head probe before the first prompt.
-- [ ] Allow a workspace without a project in Home, the API, CLI and new chat picker. Give Captains a default name and group unassigned Threads without creating a fake repository.
-- [ ] Start directly in a ready, empty workspace. Preserve separate Session storage, inherit the mode in children and retain attachment, report, question and settlement behavior.
-- [ ] Omit repository instructions, setup, GitHub, PR, diff, shipping and repo-bound Box operations. Test first turn, delegation, reload, fork and old repository sessions.
 
 ### Private Captain skills
 

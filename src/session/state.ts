@@ -51,6 +51,14 @@ export const Import = Schema.Struct({ key: Key, hash: Schema.String });
 
 const Bound = { repo: Schema.String, branch: Schema.String };
 
+const Target = { repo: Schema.NullOr(Schema.String), branch: Schema.NullOr(Schema.String) };
+
+const Origin = {
+  ...Target,
+  defaultBranch: Schema.NullOr(Schema.String),
+  base: Schema.NullOr(Schema.String),
+};
+
 const Waiting = { prompt: Schema.optional(Prompt) };
 
 export const Phase = Schema.TaggedUnion({
@@ -64,10 +72,8 @@ export const Phase = Schema.TaggedUnion({
     retryable: Schema.Boolean,
   },
   ready: {
-    ...Bound,
+    ...Origin,
     ...Waiting,
-    defaultBranch: Schema.String,
-    base: Schema.String,
     turns: Schema.Array(Key),
     lock: Lock,
     ship: Ship,
@@ -143,7 +149,7 @@ export const initial: State = { keys: [], phase: Phase.cases.new.make({}) };
 export const ExecOutcome = Schema.Literals(["pulled", "lost"]);
 
 export const Event = Schema.TaggedUnion({
-  created: { ...Bound, ...Waiting, key: Key },
+  created: { ...Target, ...Waiting, key: Key },
   cloned: { head: Schema.String, defaultBranch: Schema.String },
   clone_failed: { reason: Schema.String, retryable: Schema.Boolean },
   clone_retried: { key: Key },
@@ -175,9 +181,7 @@ export const Event = Schema.TaggedUnion({
   fork_started: { fork: Schema.String },
   fork_ended: { fork: Schema.String },
   forked: {
-    ...Bound,
-    defaultBranch: Schema.String,
-    base: Schema.String,
+    ...Origin,
     key: Key,
     forkedFrom: Schema.String,
   },
@@ -192,7 +196,7 @@ export type Event = typeof Event.Type;
 export const SandboxAction = Schema.Literals(["stop", "restart"]);
 
 export const Command = Schema.TaggedUnion({
-  create: { ...Bound, ...Waiting, key: Key },
+  create: { ...Target, ...Waiting, key: Key },
   retry_clone: { key: Key },
   submit: { key: Key },
   rerun: { key: Key },
@@ -227,6 +231,7 @@ export const Observed = Schema.Struct({
 export type Observed = typeof Observed.Type;
 
 export const Refusal = Schema.Literals([
+  "no_project",
   "not_ready",
   "pulled",
   "busy",

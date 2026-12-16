@@ -1135,7 +1135,7 @@ const repoSteps = async (
     });
 
     const listing = await listSessions(origin);
-    const older = listing.sessions.filter((each) => each.repo.startsWith("verify/alpha-"));
+    const older = listing.sessions.filter((each) => each.repo?.startsWith("verify/alpha-"));
     const adopted = older.find((each) => !Ui.guards.error(each.ui)) ?? older[0];
 
     if (adopted === undefined) {

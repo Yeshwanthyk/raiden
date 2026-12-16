@@ -67,7 +67,7 @@ export type Spend = typeof Spend.Type;
 
 export const Row = Schema.Struct({
   id: Schema.String,
-  repo: Schema.String,
+  repo: Schema.NullOr(Schema.String),
   prompt: Schema.String,
   title: Schema.NullOr(Schema.String),
   activity: Schema.optional(Schema.NullOr(Schema.String)),
@@ -106,7 +106,7 @@ export type ListFrame = typeof ListFrame.Type;
 
 export const CreateSession = Schema.Struct({
   id: SessionId,
-  repo: Repo,
+  repo: Schema.optionalKey(Schema.NullOr(Repo)),
   text: SubmitBody.fields.text.check(Schema.isNonEmpty()),
   files: SubmitBody.fields.files,
   kind: Schema.optional(Schema.Literals(["session", "captain"])),

@@ -101,7 +101,11 @@ export const firstLine = (text: string) =>
 
 const CAPTAIN_CHARS = 80;
 
-export const captainName = (repo: string) => {
+export const captainName = (repo: Row["repo"]) => {
+  if (repo === null) {
+    return "Captain";
+  }
+
   const short = repo.split("/").at(-1) ?? repo;
 
   const words = short.split(/[._-]+/u).filter((word) => word !== "");
@@ -122,7 +126,7 @@ export const displayName = (row: Row) => {
   return row.kind === "captain" ? captainName(row.repo) : firstLine(row.prompt);
 };
 
-export type Group = { readonly repo: string; readonly rows: ReadonlyArray<Row> };
+export type Group = { readonly repo: Row["repo"]; readonly rows: ReadonlyArray<Row> };
 
 export const isRoot = (row: Row) => row.parent === undefined || row.parent === null;
 
