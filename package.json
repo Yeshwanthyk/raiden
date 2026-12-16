@@ -5,6 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite dev",
+    "local": "RAIDEN_LOCAL=1 CLOUDFLARE_ENV= vite dev --host 127.0.0.1",
     "dev:setup": "node --experimental-strip-types --no-warnings scripts/dev-setup.ts",
     "dev:reset": "node --experimental-strip-types --no-warnings scripts/dev-reset.ts",
     "build": "vite build",

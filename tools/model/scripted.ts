@@ -188,6 +188,81 @@ export const scripted = async (call: Call) => {
     return release(url.pathname);
   }
 
+  if (
+    url.origin === "https://bedrock.us-west-2.amazonaws.com" &&
+    url.pathname === "/foundation-models" &&
+    call.method === "GET"
+  ) {
+    return new Headers([...call.headers].map(([name, value]) => [name, value])).get(
+      "authorization",
+    ) === "Bearer bedrock-fixture-only"
+      ? Response.json({ modelSummaries: [] })
+      : Response.json(REFUSED, { status: 403 });
+  }
+
+  if (
+    url.origin === "https://bedrock-runtime.us-west-2.amazonaws.com" &&
+    url.pathname === "/openai/v1/chat/completions"
+  ) {
+    const decoded = Schema.decodeUnknownOption(
+      Schema.fromJsonString(
+        Schema.Struct({
+          model: Schema.Literal("openai.gpt-oss-20b-1:0"),
+          stream: Schema.Literal(true),
+        }),
+      ),
+    )(new TextDecoder().decode(call.body));
+
+    if (
+      Option.isNone(decoded) ||
+      new Headers([...call.headers].map(([name, value]) => [name, value])).get("authorization") !==
+        "Bearer bedrock-fixture-only"
+    ) {
+      return Response.json(REFUSED, { status: 403 });
+    }
+
+    const chunk = {
+      choices: [{ index: 0, delta: { content: "Second model" }, finish_reason: "stop" }],
+    };
+
+    return new Response(`data: ${JSON.stringify(chunk)}\n\ndata: [DONE]\n\n`, {
+      headers: { "content-type": "text/event-stream" },
+    });
+  }
+
+  if (
+    url.origin === "https://bedrock-runtime.us-west-2.amazonaws.com" &&
+    url.pathname === "/anthropic/v1/messages"
+  ) {
+    const headers = new Headers([...call.headers].map(([name, value]) => [name, value]));
+
+    const decoded = Schema.decodeUnknownOption(
+      Schema.fromJsonString(
+        Schema.Struct({
+          model: Schema.Literals([
+            "global.anthropic.claude-sonnet-5",
+            "global.anthropic.claude-sonnet-5-5",
+          ]),
+          stream: Schema.Literal(true),
+        }),
+      ),
+    )(new TextDecoder().decode(call.body));
+
+    if (
+      Option.isNone(decoded) ||
+      headers.get("x-api-key") !== "bedrock-fixture-only" ||
+      headers.get("anthropic-version") !== "2023-06-01"
+    ) {
+      return Response.json(REFUSED, { status: 403 });
+    }
+
+    const asked = Option.getOrThrow(askedOf(new TextDecoder().decode(call.body)));
+
+    return new Response(await answer(turnOf(asked)), {
+      headers: { "content-type": "text/event-stream" },
+    });
+  }
+
   if (url.host !== MODEL_HOST) {
     return mcpServer(url, call.method, call.body) ?? (await github(call)) ?? unscripted(call);
   }

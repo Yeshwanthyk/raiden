@@ -1,8 +1,40 @@
 # raiden
 
-A personal coding agent that runs on your own Cloudflare account. Each chat is a Durable Object
+A personal coding agent that runs locally or on your own Cloudflare account. Each chat is a Durable Object
 that holds the agent and its files. Choose a GitHub repository when you need a checkout.
-Cloudflare Access restricts browser access to your email.
+On Cloudflare, Access restricts browser access to your email.
+
+## Run locally
+
+Use Node 22.18 or newer and pnpm. From this checkout run
+
+```sh
+pnpm install --frozen-lockfile
+pnpm local
+```
+
+Open the loopback URL printed by Vite. In **Settings → Model providers**, connect a provider.
+Choose a model under **Default models** or in the composer, then start a **No project** Thread
+or Captain. No Cloudflare account, deployment, AWS profile or GitHub checkout is required.
+
+- **Ollama** uses the model tag you enter on the machine running Raiden at
+  `127.0.0.1:11434`. Use an installed, tool-capable text model with a 32K context.
+  Save sends a short test. Use a locally hosted model to keep inference on the machine.
+- **Amazon Bedrock** works locally and on Cloudflare. Enter a region and a Bedrock API key.
+  Save checks `bedrock:ListFoundationModels` without sending a prompt. Use the model picker
+  to switch between Claude global inference profiles and GPT-OSS models with that key.
+  The picker lists supported models from the pinned Pi catalog. AWS region, model permissions
+  and streaming access determine which requests succeed. Global profiles can route across regions.
+- **ChatGPT, Anthropic and OpenCode Go** also send requests directly to their providers.
+  Workers AI, the Claude subscription container and remote Cloudflare bindings require a deployment.
+
+Local mode runs the same Worker, Home and Session objects, pi-durable harness, tool registry
+and web UI with local Cloudflare emulation. Keep the server on loopback. It uses a local owner
+without Access login and stores sessions, files and provider secrets under
+`~/.local/share/raiden` in the local emulator's SQLite and file storage. Protect this directory.
+Stop with Ctrl+C and rerun the same command to resume. Set `RAIDEN_LOCAL_STATE` to an absolute
+directory for an isolated instance. Local and deployed data are separate. GitHub, MCP servers
+and other network tools still contact their configured services when used.
 
 ## Set up raiden in 5 minutes
 

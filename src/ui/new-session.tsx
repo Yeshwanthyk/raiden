@@ -7,6 +7,7 @@ import { parseGithubLink, Repo } from "../protocol/repo.ts";
 import type { Row } from "../protocol/home.ts";
 import { captainName, captainSubtitle, crewOf, displayName } from "../protocol/list.ts";
 import type { Rows } from "../protocol/list.ts";
+import { unlocked } from "../providers/contract.ts";
 import type { ModelChoice } from "../providers/contract.ts";
 import { Ui } from "../session/state.ts";
 import { CaptainAvatar } from "./captain.tsx";
@@ -215,7 +216,7 @@ export const NewSession = ({
     (defaults !== undefined || defaultsError !== undefined) &&
     (models !== undefined || modelsError !== undefined);
 
-  const model =
+  const model: ModelChoice =
     picked ??
     startingModel((defaults ?? FIRST_DEFAULTS)[kind === "captain" ? "captain" : "thread"], models);
 
@@ -249,7 +250,8 @@ export const NewSession = ({
 
   const attachments = useAttachments({ ...PAGE, session });
 
-  const sendable = draft.trim() !== "" && attachments.ready && modelReady && !sending;
+  const locked = models !== undefined && !unlocked(models, model.provider);
+  const sendable = !locked && draft.trim() !== "" && attachments.ready && modelReady && !sending;
 
   const attach = (picked: ReadonlyArray<Picked>) => {
     if (!sending) {
@@ -611,6 +613,11 @@ export const NewSession = ({
               </div>
             </form>
           </div>
+          {locked ? (
+            <p className="composer-note">
+              <Link to="/settings">Connect a model in Settings to start.</Link>
+            </p>
+          ) : null}
           {filled !== "" ? (
             <p className="composer-note">
               <Icon name="check" size={13} />
@@ -634,8 +641,9 @@ export const NewSession = ({
                 <span className="first-run-text">
                   <span className="first-run-label">Configure models and skills</span>
                   <span className="first-run-sub">
-                    Workers AI is ready now. Add ChatGPT, Claude, Anthropic or OpenCode Go in
-                    Settings.
+                    {models?.local
+                      ? "Run locally with Ollama or connect Amazon Bedrock, ChatGPT, Anthropic or OpenCode Go."
+                      : "Workers AI is ready now. Add Amazon Bedrock, ChatGPT, Claude, Anthropic or OpenCode Go in Settings."}
                   </span>
                 </span>
                 <Icon name="chevronRight" size={14} className="first-run-chevron" />

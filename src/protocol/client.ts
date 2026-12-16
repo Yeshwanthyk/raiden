@@ -418,8 +418,12 @@ export const beginChatgpt = (origin: Origin) => models(origin, ...homeApi.beginC
 
 export const forgetChatgpt = (origin: Origin) => models(origin, "/api/models/chatgpt", "DELETE");
 
-export const storeKey = (origin: Origin, vendor: Vendor, key: string) =>
-  models(origin, `/api/models/keys/${vendor}`, "PUT", JSON.stringify({ key }));
+export const storeKey = (
+  origin: Origin,
+  vendor: Vendor,
+  key: string,
+  bedrock?: { region: string },
+) => models(origin, `/api/models/keys/${vendor}`, "PUT", JSON.stringify({ key, ...bedrock }));
 
 export const scanSecrets = (origin: Origin, sources: Readonly<Record<string, string>>) =>
   call(origin, SECRETS_SCAN, "POST", json(ScanAnswer), SECRETS_SCAN, JSON.stringify({ sources }));
