@@ -6,7 +6,7 @@ On Cloudflare, Access restricts browser access to your email.
 
 ## Try the Rune desktop prototype on macOS
 
-Web and desktop use the same Raiden account and server. Desktop runs from this checkout with
+Web and desktop share the sessions on each Raiden server. Desktop runs from this checkout with
 Node 24, pnpm, Xcode command line tools, Rust 1.99.1 via rustup and cloudflared.
 
 ```sh
@@ -15,9 +15,16 @@ rustup toolchain install 1.99.1
 pnpm desktop
 ```
 
-Raiden reads the CLI configuration or `RAIDEN_URL`. In the sidebar, open **… → Sign in to Cloudflare**
-to authorize the native client through your browser. The menu shows the target host. The sliders
-open **Settings → Model providers**. Provider keys stay with that installation.
+Choose a saved server or enter its HTTPS address and click **Sign in with Cloudflare**.
+Finish in your browser. The CLI configuration or `RAIDEN_URL` supplies a suggested address.
+Rune waits for your selection each time it opens. Each server uses its own Cloudflare Access
+session through cloudflared. Use **… → Sign in to Cloudflare** to sign in again.
+
+Click the server name under **New session** to switch, add another server or disconnect.
+Unsent drafts and attachments stay with their server until you quit. Rune saves only addresses
+in `~/.config/raiden/servers.json` (under `XDG_CONFIG_HOME` when set). The × beside an inactive
+server removes its shortcut. Disconnecting or forgetting a server leaves Cloudflare credentials
+intact. The sliders open **Settings → Model providers** on the selected server.
 
 Rune renders the session list, open Desk questions, recent chat, model selection and composer.
 Attach an image or video with the paperclip or drag it in. You can also paste a screenshot.
@@ -26,10 +33,10 @@ Use **… → Open full web app** to continue the same conversation with full hi
 attachments, diffs, previews and PR review. Settings and New Box also open this view.
 It runs Raiden’s web UI in WebKit with its own Cloudflare Access session. Sign in there if prompted.
 **Back to native** closes the web view. Save any edits there before switching.
-`pnpm desktop:web` starts in this view.
+`pnpm desktop:web` opens this view after you connect.
 
 For development only, run `pnpm local` and point the same client at the printed loopback URL,
-for example `RAIDEN_URL=http://127.0.0.1:5173 pnpm desktop`. This uses separate local data.
+for example `RAIDEN_URL=http://127.0.0.1:5173 pnpm desktop`. Click **Connect** for separate local data.
 The desktop app starts no server. To test native interactions without credentials, run
 `rustup run 1.99.1 cargo test --manifest-path desktop/Cargo.toml --locked`.
 Capture a fixture with `pnpm desktop --scene image --theme dark --snap /tmp/raiden.png`.

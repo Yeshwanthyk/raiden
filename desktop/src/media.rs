@@ -62,11 +62,15 @@ pub fn attach(s: &mut State, path: PathBuf, paste: Option<tempfile::NamedTempFil
         _paste: paste,
     });
     if !video {
+        let generation = s.servers.generation;
         let id = s.current.clone();
         if let Some(handle) = s.handle.clone() {
             std::thread::spawn(move || {
                 let thumb = thumbnail(&path);
                 handle.update(move |s, _| {
+                    if s.servers.generation != generation {
+                        return;
+                    }
                     if let Some(file) = s
                         .files
                         .get_mut(&id)
@@ -87,6 +91,7 @@ pub fn dropped(s: &mut State, paths: &[PathBuf], _: &mut Tx) {
     }
 }
 pub fn pick(s: &mut State, tx: &mut Tx) {
+    let generation = s.servers.generation;
     let id = s.current.clone();
     let options = FileDialogOptions {
         title: "Attach images or videos".into(),
@@ -97,6 +102,7 @@ pub fn pick(s: &mut State, tx: &mut Tx) {
         &["png", "jpg", "jpeg", "webp", "gif", "mov", "mp4", "webm"],
     );
     tx.open_files(options, move |s: &mut State, result, tx| match result {
+        _ if generation != s.servers.generation => {}
         Ok(Some(paths)) if s.current == id => dropped(s, &paths, tx),
         Err(error) => s.error = error.to_string(),
         _ => {}

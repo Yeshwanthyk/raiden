@@ -199,3 +199,154 @@ fn cloudflare_login_is_separate_from_provider_settings() {
     settle(&mut app);
     assert!(app.find("login").is_none());
 }
+
+#[test]
+fn server_picker_requires_a_choice_and_validates_origins() {
+    use servers::Server;
+    for input in [
+        "",
+        "ftp://files.com",
+        "http://remote.example",
+        "https://name:secret@server.example",
+        "raiden.example/?key=secret",
+        "example.com/path",
+        "host#oops",
+        "//host",
+        "https://",
+    ] {
+        assert_eq!(Server::parse(input), None, "{input}");
+    }
+    let url = Server::parse(" Raiden.Example:443/ ").unwrap();
+    assert_eq!(url.url(), "https://raiden.example");
+    let mut app = render(scenes::servers);
+    assert!(!app.state.connected);
+    assert!(app.state.servers.active.is_none());
+    tap(&mut app, "address");
+    app.paste("raiden.example");
+    settle(&mut app);
+    tap(&mut app, "connect");
+    assert!(app.state.logging_in);
+    assert_eq!(app.state.servers.active.as_ref(), Some(&url));
+    tap(&mut app, "cancel-connect");
+    assert!(app.state.servers.active.is_none());
+    tap(&mut app, "connect-1");
+    assert_eq!(app.state.host, "127.0.0.1:5173");
+    assert!(app.state.local);
+    assert!(!app.state.logging_in);
+}
+
+#[test]
+fn servers_persist_only_after_connect_and_can_be_forgotten() {
+    let temp = tempfile::tempdir().unwrap();
+    let file = temp.path().join("servers.json");
+    let load = || servers::Servers::read(Some(file.clone()), Some("https://work.example"));
+    let mut app = render(|_| {});
+    app.update(|s, _| s.servers = load());
+    settle(&mut app);
+    assert_eq!(app.state.servers.input.text, "https://work.example");
+    assert!(app.state.servers.active.is_none());
+    tap(&mut app, "connect");
+    assert!(!file.exists());
+    app.update(|s, tx| s.apply(Event::Sidebar(Sidebar::default()), tx));
+    assert_eq!(
+        std::fs::read_to_string(&file).unwrap(),
+        r#"["https://work.example"]"#
+    );
+    app.update(|s, _| s.servers = load());
+    settle(&mut app);
+    assert_eq!(app.state.servers.input.text, "");
+    tap(&mut app, "forget-0");
+    assert!(load().saved.is_empty());
+}
+
+#[test]
+fn switching_servers_isolates_drafts_and_rejects_late_events() {
+    let mut app = render(scenes::servers);
+    tap(&mut app, "connect-0");
+    let old = app.state.servers.generation;
+    app.update(|s, tx| {
+        s.apply(Event::Sidebar(Sidebar::default()), tx);
+        scenes::image(s);
+        s.navigate("thread".into(), false);
+        s.draft.insert("First server draft");
+    });
+    settle(&mut app);
+    tap(&mut app, "servers");
+    tap(&mut app, "connect-1");
+    app.update(|s, tx| {
+        s.apply(Event::Sidebar(Sidebar::default()), tx);
+        s.navigate("thread".into(), false);
+        bridge::deliver(
+            s,
+            tx,
+            old,
+            Ok(Event::Chat(bridge::Chat {
+                id: "thread".into(),
+                ..Default::default()
+            })),
+        );
+        bridge::deliver(
+            s,
+            tx,
+            old,
+            Ok(Event::Web {
+                url: "https://raiden.example.com".into(),
+            }),
+        );
+        bridge::deliver(
+            s,
+            tx,
+            old,
+            Ok(Event::Problem {
+                message: "old error".into(),
+            }),
+        );
+    });
+    assert!(app.state.chat.is_none() && app.state.site.is_none());
+    assert!(app.state.error.is_empty());
+    assert!(app.state.list.items.is_empty() && app.state.models.is_empty());
+    assert!(app.state.draft.text.is_empty() && app.state.files.is_empty());
+    app.state.draft.insert("Second server draft");
+    settle(&mut app);
+    tap(&mut app, "servers");
+    tap(&mut app, "connect-0");
+    app.update(|s, tx| {
+        s.apply(
+            Event::Problem {
+                message: "Sign in again".into(),
+            },
+            tx,
+        )
+    });
+    settle(&mut app);
+    assert_eq!(app.state.servers.message, "Sign in again");
+    assert!(app.state.servers.choosing && !app.state.connected);
+    tap(&mut app, "connect");
+    app.update(|s, tx| s.apply(Event::Sidebar(Sidebar::default()), tx));
+    assert!(app.state.has_files());
+    app.state.navigate("thread".into(), false);
+    assert_eq!(app.state.draft.text, "First server draft");
+    app.state.sending = Some(("thread".into(), "sending".into()));
+    app.state.choose_server();
+    assert!(!app.state.servers.choosing);
+}
+
+#[test]
+fn separate_windows_merge_saved_servers_without_restoring_forgotten_ones() {
+    let dir = tempfile::tempdir().unwrap();
+    let load = || servers::Servers::read(Some(dir.path().join("servers.json")), None);
+    let mut a = load();
+    let mut b = load();
+    let one = servers::Server::parse("one.example").unwrap();
+    let two = servers::Server::parse("two.example").unwrap();
+    a.active = Some(one.clone());
+    a.remember().unwrap();
+    b.active = Some(two.clone());
+    b.remember().unwrap();
+    assert_eq!(load().saved, [two.clone(), one.clone()]);
+    b.forget(&one);
+    let three = servers::Server::parse("three.example").unwrap();
+    a.active = Some(three.clone());
+    a.remember().unwrap();
+    assert_eq!(load().saved, [three, two]);
+}

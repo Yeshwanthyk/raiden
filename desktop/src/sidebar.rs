@@ -298,6 +298,7 @@ fn menu(t: &Theme, dark: bool, s: &State) -> El {
             if dark { "sun" } else { "moon" },
             if dark { "Light mode" } else { "Dark mode" },
         ),
+        ("globe", "Switch server"),
         ("box", "New Box"),
         ("external", "Open full web app"),
         ("sidebar", "Hide sidebar"),
@@ -305,6 +306,7 @@ fn menu(t: &Theme, dark: bool, s: &State) -> El {
     ] {
         panel = panel.child(
             action(&format!("menu-{key}"), title, t)
+                .disabled(key == "globe" && (s.sending.is_some() || s.logging_in))
                 .w_full()
                 .h(32.)
                 .px(8.)
@@ -316,6 +318,7 @@ fn menu(t: &Theme, dark: bool, s: &State) -> El {
                     match key {
                         "sun" | "moon" => s.dark = Some(!dark),
                         "sidebar" => s.collapsed = true,
+                        "globe" => s.choose_server(),
                         "box" => s.web("box"),
                         "external" => s.full(),
                         _ => s.refresh(),
@@ -385,6 +388,30 @@ pub fn sidebar(s: &State, t: &Theme, dark: bool) -> El {
                 .child(grow())
                 .child(circle("more", "More", 30., t).on_press(|s: &mut State| s.menu = !s.menu)),
         )
+        .child(if s.host.is_empty() {
+            el()
+        } else {
+            action("servers", "Switch server", t)
+                .w(t.sidebar - 24.)
+                .ml(12.)
+                .h(30.)
+                .gap(7.)
+                .px(10.)
+                .disabled(s.sending.is_some() || s.logging_in)
+                .child(glyph(
+                    if s.local { "monitor" } else { "globe" },
+                    14.,
+                    t.muted,
+                ))
+                .child(
+                    label(&s.host, 12., 500., t.muted)
+                        .grow(1.)
+                        .min_w(0.)
+                        .truncate(),
+                )
+                .child(glyph("chevronDown", 12., t.muted))
+                .on_press(State::choose_server)
+        })
         .child(sessions(s, t))
         .child(el().w_full().h(1.).fill(t.border))
         .child(
