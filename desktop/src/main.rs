@@ -2,6 +2,7 @@
 
 mod bridge;
 mod chooser;
+mod markdown;
 mod media;
 mod scenes;
 mod servers;
@@ -227,15 +228,19 @@ fn main() {
             ("servers", scenes::servers),
             ("home", scenes::home),
             ("chat", scenes::chat),
+            ("markdown", scenes::markdown),
             ("image", scenes::image),
             ("desk", scenes::desk),
         ],
         ..AppSpec::new("Raiden", (1100., 790.), State::default, view::view)
     });
-    let app = app.chrome(rune::Chrome {
-        full_size_content: false,
-        ..rune::Chrome::DEFAULT
-    });
+    // Match the web client’s -webkit-font-smoothing: antialiased.
+    let app = app
+        .font_smoothing(rune::FontSmoothing::Off)
+        .chrome(rune::Chrome {
+            full_size_content: false,
+            ..rune::Chrome::DEFAULT
+        });
     if std::env::args().skip(1).any(|arg| arg.starts_with("--")) {
         app.run();
         return;

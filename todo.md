@@ -37,6 +37,7 @@ Build the entire desktop interface in [Rune](https://github.com/anomalyco/rune).
 - [x] Share sidebar status and Captain identity with web. Use the web SVGs, palettes, portraits and animated mascot. Check the macOS title bar in a real window.
 - [x] Add the native composer, attachment strip, upload, chat stream, open Desk questions, model choices, per-thread drafts and full web view.
 - [x] Choose a server on launch, sign in through Cloudflare per server and switch from the sidebar. Keep drafts, attachments and late replies isolated across servers.
+- [x] Render streaming and completed Markdown replies in Rune. Match web typography, spacing and code blocks, and keep original Markdown available to copy.
 - [ ] Verify interactive Cloudflare login in both clients, WebKit popups, downloads, credential expiry and authenticated previews on the live host.
 - [ ] Match the full web sidebar and composer, including settled trees, Boxes, keyboard commands, project search, effort controls, attachment lightbox, rich message history and queued edits.
 - [ ] Capture the current React app in light and dark modes at matching window sizes. Use the same fixtures for loading, streaming, empty, error, waiting and settled states. Preserve the existing layout, typography, line wrapping, spacing, colors, shadows, icons, avatars and motion.
@@ -45,6 +46,11 @@ Build the entire desktop interface in [Rune](https://github.com/anomalyco/rune).
 - [ ] Cover the remaining screens and flows, including project-free and GitHub chats, Captains, crew settlement, diffs, PRs, previews and settings. Check Cloudflare Access, reconnects, uploads, preview isolation, keyboard focus, selection, clipboard, accessibility and reduced motion on real devices.
 - [ ] Replay identical actions on each build. Compare resulting state, accessibility trees and screenshots with the same data, fonts, scale, viewport and theme. Block releases on missing behavior or unexplained visual differences. Review baseline changes side by side. Allow platform-specific window controls outside the content area.
 - [ ] Measure startup time, input latency, frame times and memory with long streaming conversations and large diffs. Compare against the current web app on the same hardware.
+
+### Raiden for iPhone and iPad
+
+- [ ] Choose and remember multiple Raiden servers. Keep each server’s Cloudflare session separate.
+- [ ] Use the deployed mobile interface for chat, Desk, attachments and Settings. Test switching, errors, safe areas and keyboard handling on iPhone and iPad.
 
 ### Private Captain skills
 

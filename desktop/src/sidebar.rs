@@ -2,9 +2,9 @@ use crate::{
     State,
     bridge::Item,
     theme::{Theme, avatar, glyph},
-    view::{action, appear, button, grow, label, scroll},
+    view::{action, appear, button, grow, label, sans, scroll},
 };
-use rune::{Color, El, TextStyle, Tx, col, el, row, text_input, tok::motion};
+use rune::{Color, El, Tx, col, el, row, text_input, tok::motion};
 
 fn tone(item: &Item, t: &Theme) -> Color {
     match item.tone.as_str() {
@@ -123,7 +123,7 @@ fn sessions(s: &State, t: &Theme) -> El {
                 .radius(10.)
                 .child(glyph("search", 16., t.muted))
                 .child(
-                    text_input(&s.search, TextStyle::new(13., 400.).lh(18.))
+                    text_input(&s.search, sans(13., 400., 18.))
                         .key("query")
                         .label("Search sessions")
                         .single_line()

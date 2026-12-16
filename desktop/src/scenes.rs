@@ -53,12 +53,16 @@ pub fn chat(s: &mut State) {
         model: "claude-haiku-4-5".into(),
         lines: vec![
             Line {
+                id: 1,
+                rendered: None,
                 role: "user".into(),
                 text: prompt,
                 failed: false,
                 files: Vec::new(),
             },
             Line {
+                id: 2,
+                rendered: None,
                 role: "assistant".into(),
                 text: s.list.items[0].summary.clone(),
                 failed: false,
@@ -90,4 +94,27 @@ pub fn servers(s: &mut State) {
         .into_iter()
         .map(|url| crate::servers::Server::parse(url).unwrap())
         .collect();
+}
+
+pub fn markdown(s: &mut State) {
+    chat(s);
+    let chat = s.chat.as_mut().unwrap();
+    chat.lines[0].text = "Can you summarize the rollout?".into();
+    chat.lines[1].text = r#"## Rollout plan
+
+The **desktop client** now shares the `session` protocol with [Raiden web](https://example.com).
+
+- Check the sidebar and **composer** at narrow widths.
+- Keep unsent drafts on their original server.
+
+| Client | Connection |
+| --- | --- |
+| Rune | Cloudflare Access |
+| Web | Browser session |
+
+```ts
+const ready = clients.every(client => client.connected);
+console.log(ready);
+```"#
+        .into();
 }

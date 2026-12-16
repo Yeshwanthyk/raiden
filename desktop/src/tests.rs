@@ -350,3 +350,75 @@ fn separate_windows_merge_saved_servers_without_restoring_forgotten_ones() {
     a.remember().unwrap();
     assert_eq!(load().saved, [three, two]);
 }
+
+#[test]
+fn markdown_links_and_copy_controls_use_source_text() {
+    let mut app = render(scenes::markdown);
+    settle(&mut app);
+    let markdown = app.state.chat.as_ref().unwrap().lines[1].text.clone();
+    tap(&mut app, "copy-code-answer-2-0");
+    let copied = app.take_copy_request().unwrap();
+    assert_eq!(
+        copied.content().text().trim_end(),
+        "const ready = clients.every(client => client.connected);\nconsole.log(ready);"
+    );
+    tap(&mut app, "copy-answer-2");
+    assert_eq!(app.take_copy_request().unwrap().content().text(), markdown);
+    tap(&mut app, "https://example.com");
+    assert_eq!(app.take_url_requests(), ["https://example.com"]);
+}
+
+#[test]
+fn only_assistant_web_links_are_interactive_including_during_streaming() {
+    let mut app = render(scenes::chat);
+    app.update(|s, _| {
+        let chat = s.chat.as_mut().unwrap();
+        chat.lines[0].text = "[literal](https://owner.example)".into();
+        chat.lines[1].text = "[file](file:///tmp/test) [unsafe](javascript:alert) [credentials](https://user:password@example.com)".into();
+        chat.stream = "[Docs](https://docs.example)\n\n```rs\nlet x = 1;".into();
+    });
+    settle(&mut app);
+    for url in [
+        "https://owner.example",
+        "file:///tmp/test",
+        "javascript:alert",
+        "https://user:password@example.com",
+    ] {
+        assert!(app.find(url).is_none(), "{url}");
+    }
+    assert!(app.find("copy-stream-captain").is_none());
+    tap(&mut app, "https://docs.example");
+    assert_eq!(app.take_url_requests(), ["https://docs.example"]);
+    app.update(|s, _| {
+        let chat = s.chat.as_mut().unwrap();
+        chat.lines[1].text = format!("{}\n```", std::mem::take(&mut chat.stream));
+    });
+    settle(&mut app);
+    tap(&mut app, "copy-code-answer-2-0");
+    assert_eq!(
+        app.take_copy_request().unwrap().content().text().trim_end(),
+        "let x = 1;"
+    );
+}
+
+#[test]
+fn formatted_patch_and_original_answer_copy_independently() {
+    let mut app = render(scenes::chat);
+    let patch = "--- a/x\n+++ b/x\n@@ -1 +1 @@\n-before\n+after";
+    app.update(|s, _| {
+        let line = &mut s.chat.as_mut().unwrap().lines[1];
+        line.text = format!("Changes\n\n{patch}");
+        line.rendered = Some(format!("Changes\n\n```diff\n{patch}\n```"));
+    });
+    settle(&mut app);
+    tap(&mut app, "copy-answer-2");
+    assert_eq!(
+        app.take_copy_request().unwrap().content().text(),
+        format!("Changes\n\n{patch}")
+    );
+    tap(&mut app, "copy-diff-answer-2-0");
+    assert_eq!(
+        app.take_copy_request().unwrap().content().text().trim_end(),
+        patch
+    );
+}

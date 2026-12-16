@@ -23,6 +23,7 @@ import {
 } from "../src/protocol/client.ts";
 import type { Origin } from "../src/protocol/client.ts";
 import { toolVerb, transcript } from "../src/protocol/conversation.ts";
+import { fenceDiffs } from "../src/protocol/markdown.ts";
 import { slotOf, slotToneOf, subtitleOf } from "../src/protocol/sidebar.ts";
 import { asksOf, workingOf } from "../src/protocol/desk.ts";
 import type { Row } from "../src/protocol/home.ts";
@@ -160,15 +161,24 @@ const stream = (origin: Origin, id: string) => {
       type: "chat",
       id,
       busy: chat.busy,
-      stream: chat.streaming,
+      stream: fenceDiffs(chat.streaming),
       failure: chat.failure ?? "",
       model: current?.model ?? "",
-      lines: chat.lines.slice(-200).map((line) => ({
-        role: line.role,
-        text: line.tool === undefined ? line.text : toolVerb(line.tool) + " " + line.tool.name,
-        files: line.files.map((file) => file.name),
-        failed: line.tool?.failed ?? false,
-      })),
+      lines: chat.lines.slice(-200).map((line) => {
+        const text =
+          line.tool === undefined ? line.text : toolVerb(line.tool) + " " + line.tool.name;
+
+        const rendered = line.role === "assistant" ? fenceDiffs(text) : text;
+
+        return {
+          id: line.id,
+          role: line.role,
+          text,
+          rendered: rendered === text ? null : rendered,
+          files: line.files.map((file) => file.name),
+          failed: line.tool?.failed ?? false,
+        };
+      }),
     });
   });
   socket.addEventListener("close", () => {

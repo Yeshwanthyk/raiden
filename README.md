@@ -28,7 +28,8 @@ intact. The sliders open **Settings → Model providers** on the selected server
 
 Rune renders the session list, open Desk questions, recent chat, model selection and composer.
 Attach an image or video with the paperclip or drag it in. You can also paste a screenshot.
-The native view shows the latest 200 entries as plain text, tool summaries and attachment names.
+The native view shows the latest 200 entries with Markdown replies, tool summaries and attachment
+names. Copy a code block on its own or use the copy icon under the reply for the original Markdown.
 Use **… → Open full web app** to continue the same conversation with full history, rendered
 attachments, diffs, previews and PR review. Settings and New Box also open this view.
 It runs Raiden’s web UI in WebKit with its own Cloudflare Access session. Sign in there if prompted.
