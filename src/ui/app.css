@@ -1184,6 +1184,12 @@ kbd {
   overflow-wrap: anywhere;
 }
 
+.captain-row > .captain-sub:not([data-failed], [data-waiting]) {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
 .captain-row > .captain-side {
   grid-template-rows: auto;
   grid-auto-flow: row;
@@ -5787,7 +5793,8 @@ button.diff-line:active:not(:disabled) {
   }
 
   .thread-inner {
-    padding: var(--header-space) 6px 44px 16px;
+    padding: var(--header-space) 6px 18px 16px;
+    gap: 18px;
   }
 
   .fork-crumb {
@@ -5814,6 +5821,52 @@ button.diff-line:active:not(:disabled) {
   .composer-tray {
     padding: 4px;
     border-radius: 26px;
+  }
+
+  .chat .composer textarea {
+    min-height: 38px;
+    padding: 10px 14px 4px;
+    max-height: 28dvh;
+  }
+
+  .chat .composer-bar {
+    padding: 2px 6px 6px;
+  }
+
+  .chat .composer-wrap:has(textarea:focus) {
+    padding-block: 2px 4px;
+  }
+
+  .chat .composer-tray:has(textarea:focus) .session-state[data-merged="true"] {
+    display: none;
+  }
+
+  @media (max-height: 500px) {
+    .rail,
+    .rail-top {
+      gap: 4px;
+    }
+
+    .rail {
+      padding-block: 4px;
+    }
+
+    .rail-pill:not(:has([aria-expanded="true"])) {
+      min-height: 0;
+      overflow-y: auto;
+      overscroll-behavior: contain;
+      grid-auto-rows: 40px;
+      border-radius: 22px;
+      scrollbar-width: none;
+    }
+
+    .rail .rail-button {
+      height: 40px;
+    }
+
+    .rail-search {
+      flex: none;
+    }
   }
 
   .composer-bar {
@@ -8530,6 +8583,28 @@ button.diff-line:active:not(:disabled) {
   gap: 5px;
 }
 
+.post-actions.reply-actions {
+  gap: 8px;
+  margin: 2px 0 0;
+}
+
+.reply-actions > button:not(.post-more) {
+  gap: 6px;
+  padding-inline: 14px;
+  border-radius: 12px;
+  background: var(--hover);
+  font-weight: 560;
+}
+
+.reply-actions > .post-reply:not([data-sent]) {
+  color: var(--signal);
+  background: color-mix(in srgb, var(--signal) 9%, transparent);
+}
+
+.reply-actions > button:enabled:active {
+  background: var(--selected);
+}
+
 .post-actions > button:disabled {
   opacity: 0.5;
 }
@@ -8850,6 +8925,16 @@ button.diff-line:active:not(:disabled) {
   }
 }
 
+@media (any-pointer: coarse) {
+  .desk-post .post-actions > :is(button, a),
+  .desk-post .desk-option,
+  .desk-post .desk-actions .button,
+  .post-threads a {
+    min-width: 44px;
+    min-height: 44px;
+  }
+}
+
 @container (max-width: 460px) {
   .desk-post {
     gap: 10px;
@@ -8874,15 +8959,46 @@ button.diff-line:active:not(:disabled) {
     font-size: 12px;
   }
 
+  .post-main > .desk-options:not(:has(small)):has(> :nth-child(2):last-child) {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+  }
+
+  .post-main > .desk-options:not(:has(small)) .desk-option {
+    text-align: center;
+    overflow-wrap: anywhere;
+  }
+
+  .post-actions.reply-actions > button:not(.post-more) {
+    flex: 1 1 auto;
+    min-height: 44px;
+    padding-inline: 8px;
+    font-size: 14px;
+  }
+
+  .post-actions.reply-actions:has(> :nth-child(4)),
+  .post-actions.reply-actions:has(> button:nth-child(2):last-child:not(.post-more)) {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+  }
+
+  .post-actions.reply-actions:has(> :nth-child(4)) .post-more {
+    width: 100%;
+    background: var(--hover);
+    border-radius: 12px;
+  }
+
   .post-actions {
-    gap: 0 14px;
+    gap: 0 16px;
   }
 
   .post-actions > :is(button, a),
   .post-threads a,
   .desk-post .desk-actions .button,
   .desk-post .desk-option {
-    min-height: 42px;
+    min-height: 44px;
+    min-width: 44px;
   }
 
   .desk-post .desk-reply textarea {
@@ -10116,9 +10232,13 @@ button.diff-line:active:not(:disabled) {
 }
 
 @media (max-width: 767px) {
+  .desk-page:has(textarea:focus) .desk-mobile-foot {
+    display: none;
+  }
+
   .desk-mobile-foot {
     flex: none;
-    justify-content: start;
+    justify-content: center;
     padding: 8px 10px max(8px, env(safe-area-inset-bottom));
     border-top: 1px solid var(--line);
     background: var(--bg);

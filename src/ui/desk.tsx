@@ -1292,14 +1292,14 @@ const AskCard = ({
     return (
       <>
         {options.length === 0 ? null : <div className="desk-options">{options}</div>}
-        <div className="post-actions">
-          <button type="button" disabled={busy} onClick={onExpand}>
+        <div className="post-actions reply-actions">
+          <button type="button" className="post-reply" disabled={busy} onClick={onExpand}>
             <Icon name="chat" size={16} />{" "}
             {closed ? "View question" : text ? "Edit draft" : "Reply"}
           </button>
           {canSkip ? (
             <button type="button" disabled={busy} onClick={() => onLater(ask)}>
-              Later
+              <Icon name="defer" size={16} /> Later
             </button>
           ) : null}
         </div>
@@ -1688,7 +1688,7 @@ const PostActions = ({
           ))}
         </div>
       ) : null}
-      <div className="post-actions">
+      <div className="post-actions reply-actions">
         {source && Ui.guards.waiting(source.ui) ? (
           <Link to="/desk" search={{ item: `${source.id}:${source.ui.call ?? source.rev}` }}>
             <Icon name="chat" size={16} /> Answer question
@@ -1696,6 +1696,7 @@ const PostActions = ({
         ) : canReply ? (
           <button
             ref={replyButton}
+            className="post-reply"
             data-sent={(sent && !draft) || undefined}
             title={sent ? "Reply again" : undefined}
             type="button"
@@ -1984,7 +1985,7 @@ const BriefPost = ({
         >
           {canSkip ? (
             <button type="button" disabled={saving} onClick={() => skip()}>
-              Later
+              <Icon name="defer" size={16} /> Later
             </button>
           ) : null}
           <button type="button" className="post-review" disabled={saving} onClick={() => finish()}>

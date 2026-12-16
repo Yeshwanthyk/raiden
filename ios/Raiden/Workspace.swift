@@ -28,7 +28,7 @@ struct Workspace: View {
         }
       }
       .navigationBarTitleDisplayMode(.inline)
-      .toolbar(.visible, for: .navigationBar)
+      .toolbar(browser.showsServerBar ? .visible : .hidden, for: .navigationBar)
       .toolbar {
         ToolbarItem(placement: .principal) {
           Text(browser.address).font(.subheadline.weight(.medium))
@@ -67,6 +67,9 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate {
   // SwiftUI can cache the navigation destination after its page is dismissed.
   // Only the mounted view should keep this server's WebKit profile in use.
   private(set) weak var view: WKWebView?
+  private var location: NSKeyValueObservation?
+  @Published private(set) var inWorkspace = false
+  var showsServerBar: Bool { !inWorkspace || failure != nil }
   private var history: NSKeyValueObservation?
   @Published private(set) var canGoBack = false
   let server: Server
@@ -88,6 +91,12 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate {
     let page = WKWebView(frame: .zero, configuration: config)
     page.navigationDelegate = self
     view = page
+    location = page.observe(\.url, options: [.initial, .new]) { [weak self] _, _ in
+      Task { @MainActor in
+        guard let self else { return }
+        self.inWorkspace = self.server.hasWorkspaceNavigation(self.view?.url)
+      }
+    }
     history = page.observe(\.canGoBack, options: [.initial, .new]) { [weak self] _, _ in
       Task { @MainActor in
         guard let self else { return }

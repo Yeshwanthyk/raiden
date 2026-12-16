@@ -308,6 +308,7 @@ export const CaptainDetails = ({
       </span>
       <span
         className="captain-sub"
+        data-waiting={Ui.guards.waiting(row.ui) || undefined}
         data-failed={markOf(row, true, now) === "failed" || undefined}
         title={subtitle}
       >

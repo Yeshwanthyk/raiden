@@ -7,6 +7,15 @@ struct Server: Identifiable, Hashable {
   let origin: URL
   let name: String
 
+  func hasWorkspaceNavigation(_ url: URL?) -> Bool {
+    guard let url, url.scheme == origin.scheme, url.host == origin.host, url.port == origin.port
+    else {
+      return false
+    }
+    return ["/desk", "/settings", "/new", "/b/new"].contains(url.path)
+      || url.path.hasPrefix("/s/") || url.path.hasPrefix("/b/")
+  }
+
   func pageError(_ url: URL, status: Int) -> String? {
     guard (500...599).contains(status),
       url.scheme == origin.scheme, url.host == origin.host, url.port == origin.port,
