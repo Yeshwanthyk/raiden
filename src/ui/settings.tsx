@@ -1,4 +1,3 @@
-import { Link } from "@tanstack/react-router";
 import { Option, Predicate, Schema } from "effect";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { Origin } from "../protocol/client.ts";
@@ -1307,11 +1306,8 @@ export const Settings = () => {
   const reading = useReading();
 
   return (
-    <div className="page">
+    <div className="page settings-page">
       <header className="header">
-        <Link to="/" className="back icon-button pressable mobile-only" aria-label="Sessions">
-          <Icon name="chevronLeft" />
-        </Link>
         <SidebarButton />
         <div className="header-title">
           <h1>Settings</h1>

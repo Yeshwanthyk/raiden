@@ -303,8 +303,45 @@ final class ServerTests: XCTestCase {
     let samples = try XCTUnwrap(times as? [Double])
     XCTAssertFalse(browser.showsServerBar)
     XCTAssertEqual(samples.count, 13)
+    try await checkPhoneTabs(page)
     print(
       "Raiden chat switches (ms) listing=\(samples[0]) first=\(samples.dropFirst().prefix(2)) warm=\(samples.dropFirst(3))"
     )
+  }
+
+  @MainActor
+  private func checkPhoneTabs(_ page: WKWebView) async throws {
+    _ = try await page.callAsyncJavaScript(
+      """
+      if (innerWidth >= 768) return;
+      const tab = path => [...document.querySelectorAll('nav[aria-label="Views"] a')]
+        .find(link => link.pathname === path && link.offsetWidth);
+      const visit = async (link) => {
+        const path = link.pathname;
+        link.click();
+        const deadline = performance.now() + 5000;
+        while (location.pathname !== path || !tab(path)?.matches('[aria-current="page"]')) {
+          if (performance.now() > deadline) throw Error('Tab did not activate ' + path);
+          await new Promise(requestAnimationFrame);
+        }
+        await new Promise(requestAnimationFrame);
+      };
+      const position = path => {
+        const rect = tab(path).getBoundingClientRect();
+        if (rect.height < 44 || rect.width < 44) throw Error('Small target ' + path);
+        return [rect.x, innerHeight - rect.bottom, rect.width, rect.height].join(',');
+      };
+      await visit(document.querySelector('a[aria-label="Sessions"]'));
+      const home = position('/');
+      const desk = position('/desk');
+      await visit(tab('/desk'));
+      if (home !== position('/') || desk !== position('/desk'))
+        throw Error('Tabs moved from ' + home + ' to ' + position('/'));
+      const settings = position('/settings');
+      await visit(tab('/settings'));
+      await visit(tab('/'));
+      if (home !== position('/') || desk !== position('/desk') || settings !== position('/settings'))
+        throw Error('Tabs moved on return from Settings');
+      """, arguments: [:], in: nil, contentWorld: .page)
   }
 }

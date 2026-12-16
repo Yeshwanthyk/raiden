@@ -5486,6 +5486,7 @@ button.diff-line:active:not(:disabled) {
   .app,
   .app[data-sidebar="closed"] {
     grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr);
   }
 
   .app[data-route="chat"] .sidebar,
@@ -5548,17 +5549,12 @@ button.diff-line:active:not(:disabled) {
     font-size: 17px;
   }
 
-  .sidebar-foot {
-    padding: 8px 10px max(8px, env(safe-area-inset-bottom));
-  }
-
   .sidebar-new {
     min-height: 44px;
   }
 
   .round-button,
-  .sidebar-top .round-button,
-  .sidebar-foot .round-button {
+  .sidebar-top .round-button {
     width: 40px;
     height: 40px;
   }
@@ -10209,17 +10205,8 @@ button.diff-line:active:not(:disabled) {
 }
 
 @media (max-width: 767px) {
-  .sidebar-tabs {
-    --segmented-h: 36px;
-  }
-
   .desk-option kbd {
     display: none;
-  }
-
-  .sidebar-tabs .segmented-option {
-    padding: 0 14px;
-    font-size: 15px;
   }
 
   .desk-reply textarea {
@@ -10232,22 +10219,67 @@ button.diff-line:active:not(:disabled) {
 }
 
 @media (max-width: 767px) {
-  .desk-page:has(textarea:focus) .desk-mobile-foot {
+  .mobile-tabs {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    border-top: 1px solid var(--line);
+    padding: 4px 0 max(4px, env(safe-area-inset-bottom));
+    background: var(--bg);
+  }
+
+  .mobile-tabs a {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 2px;
+    min-height: 46px;
+    font-size: 11px;
+    font-weight: 560;
+    line-height: 1.2;
+    color: var(--muted);
+    text-decoration: none;
+  }
+
+  .mobile-tabs a[aria-current="page"] {
+    color: var(--signal);
+  }
+
+  .mobile-tabs a:active {
+    opacity: 0.65;
+  }
+
+  .mobile-desk-icon {
+    position: relative;
+    display: flex;
+  }
+
+  .mobile-desk-icon .sidebar-tab-count {
+    position: absolute;
+    left: calc(100% - 4px);
+    top: -2px;
+    box-shadow: 0 0 0 2px var(--bg);
+  }
+
+  .main:has(textarea:focus, input:focus) + .mobile-tabs {
     display: none;
   }
 
-  .desk-mobile-foot {
-    flex: none;
-    justify-content: center;
-    padding: 8px 10px max(8px, env(safe-area-inset-bottom));
-    border-top: 1px solid var(--line);
-    background: var(--bg);
+  .desk-page > .header,
+  .settings-page > .header {
+    height: calc(52px + env(safe-area-inset-top));
+    padding-inline: 18px 10px;
+    gap: 4px;
   }
-  .sidebar-tabs .segmented-option {
-    min-height: 44px;
+
+  .settings-page .header-title h1 {
+    font-size: 17px;
   }
-  .sidebar-tabs {
-    --segmented-h: 44px;
+
+  .sidebar-top .icon-button,
+  .desk-page > .header .icon-button {
+    width: 44px;
+    height: 44px;
   }
 }
 

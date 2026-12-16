@@ -41,7 +41,7 @@ import { captainsOf, crewOf, displayName } from "../protocol/list.ts";
 import type { Rows } from "../protocol/list.ts";
 import { CaptainAvatar } from "./captain.tsx";
 import { Amber, Icon, Spinner } from "./icon.tsx";
-import { ago, markOf, SidebarButton, ViewSwitch, useLayout, useNow } from "./layout.tsx";
+import { ago, markOf, SidebarButton, useLayout, useNow } from "./layout.tsx";
 import { DeskHtml } from "./html-render.tsx";
 import { Markdown } from "./markdown.tsx";
 import { GLIDE, Reveal, still } from "./motion.tsx";
@@ -110,9 +110,6 @@ export const Desk = ({ item }: { item: string | undefined }) => {
   return (
     <div className="page desk-page">
       <header className="header">
-        <Link to="/" className="back icon-button pressable mobile-only" aria-label="Sessions">
-          <Icon name="chevronLeft" />
-        </Link>
         <SidebarButton />
         <div className="header-title">
           <h1>Desk</h1>
@@ -148,9 +145,6 @@ export const Desk = ({ item }: { item: string | undefined }) => {
           now={now}
         />
       </main>
-      <footer className="desk-mobile-foot mobile-only">
-        <ViewSwitch asking={blockers.length} />
-      </footer>
     </div>
   );
 };
