@@ -422,3 +422,69 @@ fn formatted_patch_and_original_answer_copy_independently() {
         patch
     );
 }
+
+#[test]
+#[ignore = "release timing probe: run with --ignored --nocapture"]
+fn switch_large_chats() {
+    let mut app = render(scenes::home);
+    let mut samples = Vec::new();
+    for i in 0..12 {
+        let id = if i % 2 == 0 { "captain" } else { "thread" };
+        let chat = bridge::Chat {
+            id: id.into(),
+            lines: (0..200).map(|n| bridge::Line {
+                id: n,
+                role: if n % 2 == 0 { "user" } else { "assistant" }.into(),
+                text: format!("{id} pass {n}\n\n**Notes**\n\n- Review the schedule\n- Verify the reply\n\n```ts\nconst active = sessions.get(id)\n```"),
+                files: vec![], rendered: None, failed: false
+            }).collect(),
+            ..Default::default()
+        };
+        let start = std::time::Instant::now();
+        app.update(|s, tx| {
+            s.navigate(id.into(), false);
+            s.apply(Event::Chat(chat), tx);
+        });
+        app.frame(1. / 60.);
+        let elapsed = start.elapsed();
+        let loaded = app.state.chat.as_ref().unwrap();
+        assert_eq!(loaded.id, id);
+        assert_eq!(loaded.lines.len(), 200);
+        assert!(app.find("full-chat").is_some());
+        if i >= 3 {
+            samples.push(elapsed);
+        }
+    }
+    samples.sort();
+    println!(
+        "200-line Rune switches excluding transport, 9 samples, 0 errors: {samples:?}, median {:?}",
+        samples[4]
+    );
+}
+
+#[test]
+fn recent_chats_are_read_only_bounded_and_server_local() {
+    let mut app = render(scenes::home);
+    for i in 0..8 {
+        let id = format!("thread-{i}");
+        app.state.navigate(id.clone(), false);
+        app.update(|s, tx| {
+            s.apply(
+                Event::Chat(bridge::Chat {
+                    id,
+                    ..Default::default()
+                }),
+                tx,
+            )
+        });
+    }
+    app.state.navigate("thread-6".into(), false);
+    assert_eq!(app.state.recent_chats.len(), 6);
+    assert_eq!(app.state.visible_chat().unwrap().id, "thread-6");
+    app.state.draft.insert("test");
+    assert!(!app.state.can_send());
+    app.state.navigate("thread-0".into(), false);
+    assert!(app.state.visible_chat().is_none());
+    app.state.leave_server();
+    assert!(app.state.recent_chats.is_empty());
+}

@@ -32,6 +32,7 @@ struct State {
     current: String,
     desk: bool,
     chat: Option<bridge::Chat>,
+    recent_chats: std::collections::VecDeque<bridge::Chat>,
     drafts: HashMap<String, TextEdit>,
     draft: TextEdit,
     repo: TextEdit,
@@ -94,6 +95,7 @@ impl State {
             return;
         }
         self.error.clear();
+        self.recent_chats.clear();
         self.logging_in = true;
         self.request(json!({"op":"login"}));
         if !self.current.is_empty() {
@@ -109,6 +111,12 @@ impl State {
             self.request(json!({"op":"open","id":self.current}));
         }
     }
+    // Cached text is for display only. Controls wait for the new live snapshot.
+    fn visible_chat(&self) -> Option<&bridge::Chat> {
+        self.chat
+            .as_ref()
+            .or_else(|| self.recent_chats.iter().find(|c| c.id == self.current))
+    }
     fn navigate(&mut self, id: String, desk: bool) {
         self.picker = false;
         self.desk = desk;
@@ -120,7 +128,20 @@ impl State {
         self.drafts
             .insert(self.current.clone(), std::mem::take(&mut self.draft));
         self.draft = self.drafts.remove(&id).unwrap_or_default();
-        self.chat = None;
+        if let Some(chat) = self.chat.take()
+            && !chat.busy
+            && chat.failure.is_empty()
+            && chat.stream.is_empty()
+            && chat
+                .lines
+                .iter()
+                .map(|line| line.text.len() + line.rendered.as_ref().map_or(0, String::len))
+                .sum::<usize>()
+                <= 1_000_000
+        {
+            self.recent_chats.push_front(chat);
+            self.recent_chats.truncate(6);
+        }
         self.current = id;
         self.request(json!({"op":"open","id":self.current}));
     }
@@ -137,6 +158,12 @@ impl State {
             Event::Sidebar(list) => {
                 self.logging_in = false;
                 self.server_ready();
+                self.recent_chats.retain(|chat| {
+                    list.items
+                        .iter()
+                        .chain(&list.crew)
+                        .any(|row| row.id == chat.id)
+                });
                 self.list = list;
                 self.connected = true;
             }
@@ -146,6 +173,7 @@ impl State {
                     if self.chat.is_none() {
                         tx.scroll_to_bottom("messages");
                     }
+                    self.recent_chats.retain(|c| c.id != chat.id);
                     self.chat = Some(chat);
                 }
             }

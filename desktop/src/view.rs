@@ -397,7 +397,7 @@ fn chat(s: &State, t: &Theme, width: f32, dark: bool) -> El {
         .pt(9.)
         .pb(34.)
         .px(20.);
-    if let Some(chat) = &s.chat {
+    if let Some(chat) = s.visible_chat() {
         for (n, line) in chat.lines.iter().enumerate() {
             for (k, file) in line.files.iter().enumerate() {
                 body = body.child(button(&format!("file-{n}-{k}"), file, t).on_press(State::full));
