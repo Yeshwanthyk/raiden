@@ -4,6 +4,7 @@ import { failure } from "../cli/client.ts";
 import type { CliFailure } from "../cli/client.ts";
 import { connect, output, say } from "../cli/common.ts";
 import { parseModel } from "../cli/sessions.ts";
+import { costPerOutcome, efficiency } from "./efficiency.ts";
 import { Recording, recordingOf } from "./recording.ts";
 import { rebuilt, runTask } from "./run.ts";
 import { MEASURES, score, totals } from "./score.ts";
@@ -12,6 +13,7 @@ import { taskNamed, tasks } from "./tasks.ts";
 const USAGE = [
   "node eval/main.ts tasks",
   "node eval/main.ts score <recording.json>",
+  "node eval/main.ts compare <before.json> <after.json> [more pairs...]",
   "node eval/main.ts run <task> --side before|after --model <model> --go",
 ].join("\n  ");
 
@@ -31,7 +33,7 @@ const scored = (recording: Recording) => {
   }));
 
   return output(
-    { verdicts, totals: spent, sessions: used },
+    { verdicts, totals: spent, sessions: used, efficiency: efficiency(recording) },
     [
       ...MEASURES.map((measure) => {
         const { result, why } = verdicts[measure];
@@ -45,7 +47,7 @@ const scored = (recording: Recording) => {
   );
 };
 
-const scoreFile = Effect.fn("eval.score")(function* (file: string) {
+const load = Effect.fn("eval.load")(function* (file: string) {
   const fs = yield* FileSystem.FileSystem;
 
   const text = yield* fs
@@ -54,8 +56,46 @@ const scoreFile = Effect.fn("eval.score")(function* (file: string) {
 
   return yield* Option.match(recordingOf(text), {
     onNone: () => Effect.fail(usage(`${file} is not a recording`)),
-    onSome: scored,
+    onSome: Effect.succeed,
   });
+});
+
+const compare = Effect.fn("eval.compare")(function* (files: ReadonlyArray<string>) {
+  if (files.length === 0 || files.length % 2 !== 0) {
+    return yield* usage("Supply before and after pairs.");
+  }
+
+  const runs = yield* Effect.forEach(files, load);
+  const ids = new Set(runs.map((run) => run.captain));
+
+  if (ids.size !== runs.length) {
+    return yield* usage("Each run needs a distinct Captain.");
+  }
+
+  const before = runs.filter((_, i) => i % 2 === 0);
+  const after = runs.filter((_, i) => i % 2 === 1);
+
+  for (const [index, one] of before.entries()) {
+    const two = after[index];
+
+    if (
+      !two ||
+      one.side !== "before" ||
+      two.side !== "after" ||
+      !one.task ||
+      !one.commit ||
+      !one.model ||
+      one.task !== two.task ||
+      one.commit !== two.commit ||
+      one.model !== two.model
+    ) {
+      return yield* usage("Match each before/after pair by task, fixture commit and model.");
+    }
+  }
+
+  const summary = { before: costPerOutcome(before), after: costPerOutcome(after) };
+
+  return output({ ...summary, runs: runs.map(efficiency) }, JSON.stringify(summary, null, 2));
 });
 
 const flag = (args: ReadonlyArray<string>, name: string) => {
@@ -141,12 +181,14 @@ const chosen =
         tasks.map(({ id, open }) => `${id}\n${open}`).join("\n\n"),
       )
     : command === "score" && rest[0] !== undefined
-      ? scoreFile(rest[0])
-      : command === "run"
-        ? run(rest)
-        : command === "rebuild"
-          ? rebuild(rest)
-          : Effect.fail(usage("Unknown command"));
+      ? load(rest[0]).pipe(Effect.flatMap(scored))
+      : command === "compare"
+        ? compare(rest)
+        : command === "run"
+          ? run(rest)
+          : command === "rebuild"
+            ? rebuild(rest)
+            : Effect.fail(usage("Unknown command"));
 
 const report = (error: CliFailure) =>
   say(`${error.message}\n  ${error.hint}`).pipe(

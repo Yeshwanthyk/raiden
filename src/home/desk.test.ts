@@ -196,3 +196,13 @@ it("withdraws only the open calls in settled trees and ignores duplicates", asyn
     ).toStrictEqual([{ session: "one" }, { session: "two" }]);
   });
 });
+
+it("keeps guidance scoped when a crew exceeds the SQL parameter limit", async () => {
+  await withDesk("crew-guidance", (desk) => {
+    desk.feedback("s127", "review", "noise", "Skip routine restarts", NOW);
+    desk.feedback("outside", "review", "noise", "Private note", NOW);
+    const guidance = desk.guidance(Array.from({ length: 128 }, (_, i) => "s" + i));
+    expect(guidance).toContain("Skip routine restarts");
+    expect(guidance).not.toContain("Private note");
+  });
+});

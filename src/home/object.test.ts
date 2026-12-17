@@ -1136,6 +1136,102 @@ describe("Captain, Thread and Subagent tiers", () => {
     }
   });
 
+  it("drops cached crew access when membership changes", async () => {
+    await place("cap-before", { kind: "captain" });
+    await place("cap-after", { kind: "captain" });
+    await spawn("cap-before", "changing-child", "session");
+
+    await runInDurableObject(home(), (instance, state) => {
+      expect(instance.crew("cap-before")).toMatchObject([{ id: "changing-child" }]);
+      expect(instance.crew("cap-after")).toEqual([]);
+      expect(instance.crewMeta("cap-before", "changing-child")?.id).toBe("changing-child");
+      state.storage.sql.exec(
+        "UPDATE sessions SET parent = 'cap-after' WHERE id = 'changing-child'",
+      );
+      expect(instance.crewMeta("cap-before", "changing-child")).toBeNull();
+      expect(instance.crewMeta("cap-after", "changing-child")?.id).toBe("changing-child");
+      expect(instance.crew("cap-before")).toEqual([]);
+      expect(instance.crew("cap-after")).toMatchObject([{ id: "changing-child" }]);
+    });
+  });
+
+  it("only probes the model when enabled and shares the result before allocation", async () => {
+    await place("cap-denied", { kind: "captain" });
+    await runInDurableObject(home(), (_, state) => {
+      state.storage.sql.exec(
+        "INSERT OR REPLACE INTO vault_keys (vendor, value, updated) VALUES ('opencode-go', 'go-disabled', 0)",
+      );
+    });
+
+    const results = await Promise.all(
+      ["first", "next"].map(async (id) =>
+        home().spawnChild("cap-denied", id, "spawn:" + id, id, "Work", "session", {
+          provider: "opencode-go",
+          model: "deepseek-v4-pro",
+        }),
+      ),
+    );
+
+    if (!("RAIDEN_PROBE_GO" in env && env.RAIDEN_PROBE_GO === "1")) {
+      for (const result of results) {
+        expect(result.ok).toBe(true);
+        expect(result).not.toHaveProperty("probe");
+      }
+
+      return;
+    }
+
+    expect(
+      results.filter((result) => "probe" in result && result.probe !== undefined),
+    ).toHaveLength(1);
+
+    for (const result of results) {
+      expect(result).toMatchObject({
+        ok: false,
+        reason: expect.stringContaining("confirm access"),
+      });
+    }
+
+    expect(await home().crew("cap-denied")).toEqual([]);
+
+    const changed = await SELF.fetch(`${ORIGIN}/api/models/keys/opencode-go`, {
+      method: "PUT",
+      body: JSON.stringify({ key: "go-enabled" }),
+    });
+
+    expect(changed.status).toBe(200);
+    await changed.text();
+
+    const start = (id: string) =>
+      home().spawnChild("cap-denied", id, "spawn:" + id, id, "Work", "session", {
+        provider: "opencode-go",
+        model: "deepseek-v4-pro",
+      });
+
+    expect(await start("granted")).toMatchObject({ ok: true, probe: { totalTokens: 9 } });
+    expect(await start("same-key")).toMatchObject({ ok: true });
+    expect(await start("warm")).not.toHaveProperty("probe");
+  });
+
+  it("directs repeat work to the original Thread and replays only its own request", async () => {
+    await place("cap-reuse", { kind: "captain" });
+
+    const request = (id: string) =>
+      home().spawnChild("cap-reuse", id, "spawn:" + id, "Prices", "Work", "session", undefined, {
+        assignment: { objective: "Work", originals: [] },
+        text: "Work",
+        files: [],
+      });
+
+    expect(await request("prices-one")).toMatchObject({ ok: true });
+    expect(await request("prices-one")).toMatchObject({ ok: true, accepted: false });
+    expect(await request("prices-two")).toMatchObject({
+      ok: false,
+      reason: expect.stringContaining("prices-one"),
+    });
+    expect(await home().crew("cap-reuse")).toMatchObject([{ id: "prices-one" }]);
+  });
+
   it("refuses a child on a model whose provider isn't signed in, and creates no row", async () => {
     await place("cap-locked", { kind: "captain" });
 

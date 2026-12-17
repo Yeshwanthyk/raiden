@@ -1,0 +1,109 @@
+const FREEZE: Bool;
+const SOLO: Bool;
+const MATCH: Bool;
+const DEDUPE: Bool;
+const INSPECT: Bool;
+const LIMIT: Bool;
+type Stage = | Start | Work | Checking | Ready | Repair | Repeat | Filed | Read | Done
+
+struct State {
+    ui: Stage,
+    replaced: Bool,
+    changed: Bool,
+    premature: Bool,
+    passed: Bool,
+    copies: Int,
+    busy: Bool,
+}
+
+impl State {
+    action init() -> State {
+        State { ui: Start, replaced: false, changed: false, premature: false, passed: false, copies: 0, busy: false }
+    }
+    action freeze(self) -> State {
+        require self.ui == Start;
+        Self { ..self, ui: Work }
+    }
+    action retry(self) -> State {
+        require self.ui == Work;
+        Self { ..self, replaced: !FREEZE }
+    }
+    action start_check(self) -> State {
+        require self.ui == Work;
+        Self { ..self, ui: Checking }
+    }
+    action land(self) -> State {
+        require self.ui == Checking;
+        Self { ..self, ui: Ready }
+    }
+    action edit(self) -> State {
+        require self.ui == Checking || self.ui == Ready;
+        Self { ..self, changed: true }
+    }
+    action recover(self) -> State {
+        require self.ui == Work || self.ui == Ready || (!LIMIT && self.ui == Repair);
+        Self { ..self, ui: if self.ui == Repair { Repeat } else { Repair } }
+    }
+    action file(self) -> State {
+        require self.ui == Work || self.ui == Ready || self.ui == Repair || self.ui == Repeat;
+        Self { ..self, ui: Filed, passed: self.ui == Ready && (!self.changed || !MATCH) }
+    }
+    action nested(self) -> State {
+        require !SOLO && (self.ui == Work || self.ui == Ready);
+        Self { ..self, ui: Filed, premature: true }
+    }
+    action execute(self) -> State {
+        require self.ui == Work;
+        Self { ..self, busy: !INSPECT }
+    }
+    action deliver(self) -> State {
+        require (self.ui == Filed || self.ui == Read) && self.copies < 2;
+        Self { ..self, ui: Read, copies: if DEDUPE { 1 } else { self.copies + 1 } }
+    }
+    action confirm(self) -> State {
+        require self.ui == Read;
+        Self { ..self, ui: Done }
+    }
+    action next(self) -> State {
+        any { self.freeze(), self.retry(), self.start_check(), self.land(), self.edit(), self.recover(), self.file(), self.nested(), self.execute(), self.deliver(), self.confirm() }
+    }
+    fn finished(self) -> Bool { self.ui == Done }
+    fn bounded(self) -> Bool { self.ui != Repeat }
+    fn stable(self) -> Bool { !self.replaced }
+    fn direct(self) -> Bool { !self.premature }
+    fn current(self) -> Bool { !self.passed || !self.changed }
+    fn once(self) -> Bool { self.copies <= 1 }
+    fn available(self) -> Bool { !self.busy }
+    fn filed(self) -> Bool { !self.passed || self.ui == Filed || self.ui == Read || self.ui == Done }
+}
+model fixed {
+    const FREEZE = true;
+    const SOLO = true;
+    const MATCH = true;
+    const DEDUPE = true;
+    const INSPECT = true;
+    const LIMIT = true;
+    init = State::init;
+    next = State::next;
+    invariants = [State::bounded, State::stable, State::direct, State::current, State::once, State::available];
+    terminal = State::finished;
+}
+model repeated { ..fixed; const LIMIT = false; expect = invariant(State::bounded); }
+model replay { ..fixed; const FREEZE = false; expect = invariant(State::stable); }
+model mixed { ..fixed; const SOLO = false; expect = invariant(State::direct); }
+model stale { ..fixed; const MATCH = false; expect = invariant(State::current); }
+model duplicate { ..fixed; const DEDUPE = false; expect = invariant(State::once); }
+model blocking { ..fixed; const INSPECT = false; expect = invariant(State::available); }
+model safety {
+    const FREEZE = true;
+    const SOLO = true;
+    const MATCH = true;
+    const DEDUPE = true;
+    const INSPECT = true;
+    const LIMIT = true;
+    init = State::init;
+    next = State::next;
+    invariants = [State::bounded, State::stable, State::direct, State::current, State::once, State::available];
+    inductive = [State::bounded, State::stable, State::direct, State::current, State::once, State::available, State::filed];
+    deadlock = false;
+}

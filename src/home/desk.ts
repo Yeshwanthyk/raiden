@@ -362,8 +362,8 @@ export const openDesk = (sql: SqlStorage) => {
 
       const notes = sql
         .exec(
-          `SELECT COALESCE((SELECT text FROM desk_events q WHERE q.session = f.session AND q.call = f.call AND q.kind IN ('asked', 'brief') ORDER BY q.seq LIMIT 1), f.call) AS question, f.text AS note FROM desk_events f WHERE f.kind = 'feedback' AND f.verdict = 'noise' AND f.session IN (${sessions.map(() => "?").join(", ")}) ORDER BY f.seq DESC LIMIT ?`,
-          ...sessions,
+          `SELECT COALESCE((SELECT text FROM desk_events q WHERE q.session = f.session AND q.call = f.call AND q.kind IN ('asked', 'brief') ORDER BY q.seq LIMIT 1), f.call) AS question, f.text AS note FROM desk_events f WHERE f.kind = 'feedback' AND f.verdict = 'noise' AND f.session IN (SELECT value FROM json_each(?)) ORDER BY f.seq DESC LIMIT ?`,
+          JSON.stringify(sessions),
           GUIDANCE_NOTES,
         )
         .toArray()

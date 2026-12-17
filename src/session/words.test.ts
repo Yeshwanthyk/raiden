@@ -51,10 +51,13 @@ describe("the owner's words in a brief", () => {
     expect(text).toContain("\nlast");
   });
 
-  it("keeps the newest message whole however long it is", () => {
+  it("omits an oversized newest message whole and discloses the omission", () => {
     const long = "x".repeat(WORDS_BYTES + 1);
 
-    expect(brief("Go", [said("old"), said(long)], []).text).toContain(`\n${long}`);
+    const sent = brief("Go", [said("old"), said(long, [tile("a", "a.png")])], []);
+    expect(sent.text).not.toContain(long);
+    expect(sent.text).toContain("2 older messages left out");
+    expect(sent.files).toStrictEqual([]);
   });
 
   it("sends the parent's files first, then the owner's newest, and says what stayed behind", () => {

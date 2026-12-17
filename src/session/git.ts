@@ -188,18 +188,14 @@ export const unshipped = async (checkout: Checkout, base: string) => {
   }
 };
 
-const patchOf = async (checkout: Checkout, base: string) => {
-  const found = await checkout.fresh();
+export const savedDiff = (checkout: Checkout, base: string, row = checkout.saved()) => {
+  if (row === undefined || row.stale !== 0 || row.note !== null) {
+    return Diff.cases.unreadable.make({ reason: "not_ready" });
+  }
 
-  if (found.head === base && found.changes === 0) {
+  if (row.head === base && row.changes === 0) {
     return Diff.cases.clean.make({});
   }
-
-  if (found.base !== base) {
-    await checkout.wake();
-  }
-
-  const row = found.base === base ? found : await checkout.fresh();
 
   if (row.base !== base) {
     return Diff.cases.unreadable.make({ reason: "failed" });
@@ -212,6 +208,18 @@ const patchOf = async (checkout: Checkout, base: string) => {
   const patch = checkout.patch(row);
 
   return patch === "" ? Diff.cases.clean.make({}) : Diff.cases.changed.make({ patch });
+};
+
+const patchOf = async (checkout: Checkout, base: string) => {
+  const found = await checkout.fresh();
+
+  if (found.base !== base && !(found.head === base && found.changes === 0)) {
+    await checkout.wake();
+
+    return savedDiff(checkout, base, await checkout.fresh());
+  }
+
+  return savedDiff(checkout, base, found);
 };
 
 export const diff = async (checkout: Checkout, base: string) => {

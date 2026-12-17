@@ -653,3 +653,16 @@ describe("charts on the Desk", () => {
     expect((await chartOf("charted", 9)).status).toBe(404);
   });
 });
+
+it.each([
+  `call codemode ${JSON.stringify({ code: `await tools.ask_owner(${JSON.stringify(QUESTION)}); return "continued";` })}`,
+  `with-status\n${ASK}`,
+])("leaves Desk clear when rejecting %s", async (message) => {
+  const id = message.startsWith("with-status") ? "mixed-ask" : "nested-ask";
+  await seed(id, null);
+  await say(id, "m1", message);
+  const lines = await shows(id, SETTLED, 1);
+  expect(lines.find((line) => line.tool)?.tool?.failed).toBe(true);
+  await say(id, "m2", ASK);
+  await shows(id, WAITING, 2);
+});

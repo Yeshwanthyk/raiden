@@ -1,3 +1,4 @@
+import type { Usage } from "@earendil-works/pi-ai";
 import type { ToolRegistration } from "@earendil-works/pi-durable";
 import { Option, Schema, Struct } from "effect";
 import { Call } from "../protocol/desk.ts";
@@ -8,6 +9,9 @@ import { Effort, effortFor, modelNamed, MODELS, unmatched } from "../providers/c
 import type { ModelChoice } from "../providers/contract.ts";
 import { PATCH_BYTES, READ_BYTES, sizeOf } from "./read.ts";
 import { isWorking, Ui } from "./state.ts";
+import { requirements } from "./handoff.ts";
+import type { Requirements } from "./handoff.ts";
+import { within } from "../core/within.ts";
 import { SEND } from "./words.ts";
 import { fail, say, toolParameters } from "./result.ts";
 
@@ -19,18 +23,27 @@ export type SubagentSummary = {
   readonly model: ModelChoice;
   readonly backend: string;
   readonly excerpt: string;
+  readonly evidence?: {
+    readonly state: string;
+    readonly revision: string | null;
+    readonly operation: string;
+    readonly call: string | null;
+  };
 };
 
 export type SpawnKind = Exclude<SessionKind, "captain">;
 
-export type Spawned =
+export type Spawned = { readonly probe?: Usage | undefined } & (
   | {
       readonly ok: true;
       readonly id: string;
       readonly title: string;
       readonly accepted: boolean;
+      readonly backend?: string;
+      readonly model?: ModelChoice;
     }
-  | { readonly ok: false; readonly title: string; readonly reason: string };
+  | { readonly ok: false; readonly title: string; readonly reason: string }
+);
 
 const FileStat = Schema.Struct({
   path: Schema.String,
@@ -63,13 +76,17 @@ export type ChildRead =
     }
   | { readonly ok: false; readonly detail: string };
 
-export type ReadAt = { readonly before?: number | undefined; readonly call?: string | undefined };
+export type ReadAt = {
+  readonly report?: number | undefined;
+  readonly before?: number | undefined;
+  readonly call?: string | undefined;
+};
 
 const Delivery = Schema.Literals(["steer", "queue"]);
 
 export type Delivery = typeof Delivery.Type;
 
-type Enclosed = {
+type Enclosed = Requirements & {
   readonly words: number;
   readonly files: ReadonlyArray<string>;
 };
@@ -226,9 +243,13 @@ const cleanSparse = (paths: ReadonlyArray<string> | undefined) => {
 const MODEL_NAMES = MODELS.map((each) => `${each.provider}/${each.model}`);
 
 const childFields = {
+  ...requirements,
   kind: Schema.optionalKey(SpawnAs),
   model: Schema.optionalKey(
-    Schema.String.annotate({ enum: MODEL_NAMES }).check(Schema.isMaxLength(160)),
+    Schema.String.check(Schema.isMaxLength(160)).annotate({
+      identifier: "ChildModel",
+      enum: MODEL_NAMES,
+    }),
   ),
   effort: Schema.optionalKey(Effort),
   words: Words,
@@ -262,6 +283,7 @@ const StatusArgs = Schema.Struct({
 const ChildId = Schema.String.check(Schema.isNonEmpty(), Schema.isMaxLength(64));
 
 const SendArgs = Schema.Struct({
+  ...requirements,
   id: ChildId,
   message: Schema.String.check(Schema.isNonEmpty(), Schema.isMaxLength(20_000)),
   delivery: Schema.optionalKey(Delivery),
@@ -293,6 +315,7 @@ const DiffArgs = Schema.Struct({
 });
 
 const ReadArgs = Schema.Struct({
+  report: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThan(0))),
   id: ChildId,
   before: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
   call: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(128))),
@@ -353,6 +376,13 @@ const modelOf = (own: ModelChoice, spec: string | undefined, effort: Effort | un
 const runsOn = ({ provider, model, effort }: ModelChoice) =>
   `${provider}/${model}${effort === undefined ? "" : `, effort ${effort}`}`;
 
+const requested = ({ scope, success, check, inherit }: Requirements) => ({
+  ...(scope === undefined ? undefined : { scope }),
+  ...(success === undefined ? undefined : { success }),
+  ...(check === undefined ? undefined : { check }),
+  ...(inherit === undefined ? undefined : { inherit }),
+});
+
 export const runSpawn = async (
   host: SubagentHost,
   args: Parameters<typeof spawnOf>[0],
@@ -374,12 +404,20 @@ export const runSpawn = async (
     return fail("Sparse checkout requires a project.");
   }
 
+  if (
+    projectFree &&
+    (params.check !== undefined || params.tasks?.some((task) => task.check !== undefined))
+  ) {
+    return fail("Repository checks require a project.");
+  }
+
   const list =
     params.tasks !== undefined && params.tasks.length > 0
       ? params.tasks
       : params.prompt !== undefined && params.prompt.trim() !== ""
         ? [
             {
+              ...params,
               title: params.title?.trim() || firstLine(params.prompt).slice(0, 50),
               prompt: params.prompt,
               kind: params.kind,
@@ -406,6 +444,8 @@ export const runSpawn = async (
     const kind = KIND[task.kind ?? params.kind ?? "subagent"];
 
     return {
+      ...requested(params),
+      ...requested(task),
       title: task.title,
       prompt: task.prompt,
       kind,
@@ -436,8 +476,35 @@ export const runSpawn = async (
 
   const outcomes = await host.spawn(callId, tasks);
 
+  const probes = outcomes.flatMap((item) => (item.probe === undefined ? [] : [item.probe]));
+
+  const usage = probes.reduce<Usage | undefined>(
+    (sum, next) =>
+      sum === undefined
+        ? next
+        : {
+            input: sum.input + next.input,
+            output: sum.output + next.output,
+            cacheRead: sum.cacheRead + next.cacheRead,
+            cacheWrite: sum.cacheWrite + next.cacheWrite,
+            totalTokens: sum.totalTokens + next.totalTokens,
+            cost: {
+              input: sum.cost.input + next.cost.input,
+              output: sum.cost.output + next.cost.output,
+              cacheRead: sum.cost.cacheRead + next.cost.cacheRead,
+              cacheWrite: sum.cost.cacheWrite + next.cost.cacheWrite,
+              total: sum.cost.total + next.cost.total,
+              totalFromProvider:
+                sum.cost.totalFromProvider === true && next.cost.totalFromProvider === true,
+            },
+          },
+    undefined,
+  );
+
+  const expense = usage === undefined ? {} : { usage };
+
   const spawned = outcomes.flatMap((each, index) => {
-    const on = tasks[index]?.model;
+    const on = each.ok ? (each.model ?? tasks[index]?.model) : undefined;
 
     return each.ok ? [{ ...each, on: on === undefined ? "" : ` · ${runsOn(on)}` }] : [];
   });
@@ -447,7 +514,7 @@ export const runSpawn = async (
   const refusals = `${refused.length} not started:\n${refused.join("\n")}`;
 
   if (spawned.length === 0) {
-    return fail(refusals);
+    return { ...fail(refusals), ...expense };
   }
 
   const [first] = tasks;
@@ -459,12 +526,12 @@ export const runSpawn = async (
 
   const lines = spawned.map(
     (item) =>
-      `- ${item.id} · ${item.title}${item.on} (${item.accepted ? "started" : "already started"})`,
+      `- ${item.id} · ${item.title}${item.on} (${item.accepted ? "started" : "already started"})${item.backend === undefined ? "" : ` · ${item.backend}`}`,
   );
 
   const report = `Spawned ${spawned.length} ${noun}. Each will report back automatically when done:\n${lines.join("\n")}`;
 
-  return say(refused.length === 0 ? report : `${report}\n${refusals}`);
+  return { ...say(refused.length === 0 ? report : `${report}\n${refusals}`), ...expense };
 };
 
 export const runStatus = async (host: SubagentHost, args: Parameters<typeof statusOf>[0]) => {
@@ -603,11 +670,19 @@ export const runRead = async (host: SubagentHost, args: Parameters<typeof readOf
     return fail("Provide `id`, and `before` or `call`.");
   }
 
-  const { before, call } = decoded.value;
+  const { before, call, report } = decoded.value;
+
+  if (report !== undefined && (before !== undefined || call !== undefined)) {
+    return fail("Read a report separately from transcript pages and tool calls.");
+  }
 
   const id = decoded.value.id.trim();
 
-  const read = await host.read(id, { before, call });
+  const read = await host.read(id, {
+    before,
+    call,
+    ...(report === undefined ? undefined : { report }),
+  });
 
   if (read === null) {
     return notYours(id);
@@ -630,6 +705,7 @@ export const runSend = async (
   host: SubagentHost,
   args: Parameters<typeof sendOf>[0],
   callId: string,
+  projectFree = false,
 ) => {
   const decoded = sendOf(args);
 
@@ -637,11 +713,15 @@ export const runSend = async (
     return fail("Provide `id` and `message`.");
   }
 
+  if (projectFree && decoded.value.check !== undefined) {
+    return fail("Repository checks require a project.");
+  }
+
   const { id, message, delivery = "steer", words = 0, files = [] } = decoded.value;
 
   const result = await host.send(
     id.trim(),
-    { message, delivery, words, files },
+    { message, delivery, words, files, ...requested(decoded.value) },
     `${SEND}${callId}`,
   );
 
@@ -688,7 +768,16 @@ const SPARSE_PROPERTY =
 
 const CREW_ID = "Id of a Thread or Subagent below you, as subagent_status lists it.";
 
+const Conditions = {
+  scope: "Work and files this child owns. Guidance only.",
+  success: "Observable criteria for accepting the result.",
+  check: "Exact command to run alone at the repo root. The host records the checked revision.",
+  inherit:
+    "Forward up to this many of the latest original owner messages granted in your active assignment. Default zero.",
+};
+
 const SpawnLabels = {
+  ...Conditions,
   title: "Short 2-6 word label for a single child.",
   prompt: "Self-contained instructions for a single child.",
   words: WORDS_SPAWN,
@@ -705,14 +794,14 @@ const SpawnParameters = toolParameters(SpawnArgs, SpawnLabels);
 
 const WorkspaceSpawnParameters = toolParameters(
   Schema.Struct({
-    ...SpawnArgs.mapFields(Struct.omit(["sparse"])).fields,
+    ...SpawnArgs.mapFields(Struct.omit(["sparse", "check"])).fields,
     tasks: Schema.optionalKey(
-      Schema.Array(SpawnTask.mapFields(Struct.omit(["sparse"]))).check(
+      Schema.Array(SpawnTask.mapFields(Struct.omit(["sparse", "check"]))).check(
         Schema.isMaxLength(MAX_BATCH),
       ),
     ),
   }),
-  Struct.omit(SpawnLabels, ["sparse"]),
+  Struct.omit(SpawnLabels, ["sparse", "check"]),
 );
 
 const StatusParameters = toolParameters(StatusArgs, {
@@ -727,16 +816,25 @@ const DiffParameters = toolParameters(DiffArgs, {
 
 const ReadParameters = toolParameters(ReadArgs, {
   id: CREW_ID,
+  report: "Full report number from an abridged handoff.",
   before: "Entry to read older than.",
   call: "One tool call's id.",
 });
 
-const SendParameters = toolParameters(SendArgs, {
+const SendLabels = {
+  ...Conditions,
   id: CREW_ID,
   message: "Follow-up or steering instruction.",
   delivery: "steer (default) joins the running turn; queue waits for it to end.",
   words: "How many of the owner's latest messages to attach word for word; 0 by default.",
-});
+};
+
+const SendParameters = toolParameters(SendArgs, SendLabels);
+
+const WorkspaceSendParameters = toolParameters(
+  SendArgs.mapFields(Struct.omit(["check"])),
+  Struct.omit(SendLabels, ["check"]),
+);
 
 const CancelParameters = toolParameters(CancelArgs, {
   id: CREW_ID,
@@ -746,6 +844,80 @@ const SettleParameters = toolParameters(SettleArgs, {
   id: CREW_ID,
   ids: "Use instead of id for several finished sessions. Each result names its target.",
   settled: "true (default) settles; false unsettles it and everything above it.",
+});
+
+const Query = Schema.Struct({
+  ids: Schema.Array(ChildId).check(Schema.isMinLength(1), Schema.isMaxLength(MAX_BATCH)),
+  evidence: Schema.optionalKey(Schema.Boolean),
+});
+
+const queryOf = Schema.decodeUnknownOption(Query);
+
+const Snapshot = Schema.Struct({
+  version: Schema.Literal(1),
+  rows: Schema.Array(
+    Schema.Struct({
+      id: Schema.String,
+      status: Schema.String,
+      updated: Schema.NullOr(Schema.Number),
+      settled: Schema.Boolean,
+      revision: Schema.NullOr(Schema.String),
+      operation: Schema.NullOr(Schema.String),
+      check: Schema.NullOr(Schema.String),
+      call: Schema.NullOr(Schema.String),
+    }),
+  ),
+});
+
+export const snapshotOf = async (host: SubagentHost, query: typeof Query.Type) => {
+  const crew = new Map((await host.crew()).map((row) => [row.id, row]));
+
+  const rows = await Promise.all(
+    [...new Set(query.ids)].map(async (id) => {
+      const row = crew.get(id);
+
+      const inspect = row !== undefined && query.evidence === true;
+      const summary = inspect ? await within(host.inspect(id), 1500).catch(() => null) : null;
+      const evidence = summary?.evidence;
+
+      return {
+        id,
+        status: row === undefined ? "unavailable" : stateOf(row).slice(0, 300),
+        updated: row?.updated ?? null,
+        settled: row?.settled === true,
+        revision: evidence?.revision ?? null,
+        operation: evidence?.operation ?? null,
+        check: inspect ? (evidence?.state ?? "unverified") : null,
+
+        call: evidence?.call ?? null,
+      };
+    }),
+  );
+
+  return { version: 1, rows } satisfies typeof Snapshot.Type;
+};
+
+const snapshotTool: (host: SubagentHost) => ToolRegistration = (host) => ({
+  name: "subagent_snapshot",
+  description:
+    "One published crew snapshot for 1 to 8 descendant ids. Set evidence to include bounded saved-check observations. Missing or busy children cannot confirm a pass.",
+  callers: ["tools"],
+
+  parameters: toolParameters(Query, {}),
+  structuredOutputSchema: Schema.toJsonSchemaDocument(Snapshot).schema,
+
+  replay: "safe",
+  execute: async (args) => {
+    const query = queryOf(args);
+
+    if (Option.isNone(query)) {
+      return fail("Choose one to eight children.");
+    }
+
+    const structuredOutput = await within(snapshotOf(host, query.value), 2500);
+
+    return { structuredOutput, output: [] };
+  },
 });
 
 export const createSubagentTools = (host: SubagentHost, projectFree = false) => {
@@ -790,9 +962,9 @@ export const createSubagentTools = (host: SubagentHost, projectFree = false) => 
     name: "subagent_send",
     description:
       "Message a Thread or Subagent below you. It joins its running turn at the next step, or starts one. queue waits for the turn to end. Also restarts a finished one and unsettles a settled one. Its report goes to the session that started it.",
-    parameters: SendParameters,
+    parameters: projectFree ? WorkspaceSendParameters : SendParameters,
     replay: "safe",
-    execute: async (args, api) => runSend(host, args, api.callId),
+    execute: async (args, api) => runSend(host, args, api.callId, projectFree),
   };
 
   const reviewTool: ToolRegistration = {
@@ -847,6 +1019,7 @@ export const createSubagentTools = (host: SubagentHost, projectFree = false) => 
   return [
     spawnTool,
     statusTool,
+    snapshotTool(host),
     ...(projectFree ? [] : [diffTool]),
     readTool,
     sendTool,

@@ -1,3 +1,5 @@
+import type { Usage } from "@earendil-works/pi-ai";
+import type { Assignment } from "../session/handoff.ts";
 import { createAI } from "agents/models/pi-ai";
 import { generateSubtitle } from "./subtitle.ts";
 import { DurableObject } from "cloudflare:workers";
@@ -27,7 +29,7 @@ import { isWorking, Ui } from "../session/state.ts";
 import { notInCrew, unfinished } from "../session/subagents.ts";
 import type { Published } from "../session/state.ts";
 import { answer, BadBody, Busy, Conflict, NoKey, Unforkable } from "./contract.ts";
-import { testCall } from "../providers/catalog.ts";
+import { probeModel, testCall } from "../providers/catalog.ts";
 import { bridgesOf } from "../providers/bridges.ts";
 import {
   afterRenew,
@@ -1148,6 +1150,52 @@ export class Home extends DurableObject<Env> {
     return Response.json({ id, accepted: forked.accepted }, { status: 202 });
   }
 
+  #access = new Map<
+    string,
+    { until: number; pending: Promise<{ reason?: string; usage?: Usage }> }
+  >();
+
+  async #checkGo(model: string, credential: string) {
+    const result = await this.#edge.runPromise(
+      Effect.result(probeModel("opencode-go", credential, model)),
+    );
+
+    if (Result.isFailure(result)) {
+      return { reason: "Model access could not be checked." };
+    }
+
+    const { stopReason, usage } = result.success;
+
+    return stopReason === "stop" || stopReason === "length"
+      ? { usage }
+      : {
+          reason: `Could not confirm access to opencode-go/${model}. Check access or select another model.`,
+          usage,
+        };
+  }
+
+  async #goAccess(model: string, credential: string) {
+    const prior = this.#access.get(model);
+    const fresh = prior === undefined || prior.until <= Date.now();
+
+    const held = fresh
+      ? { until: Date.now() + 300_000, pending: this.#checkGo(model, credential) }
+      : prior;
+
+    this.#access.set(model, held);
+    const result = await held.pending;
+
+    if (this.#access.get(model) !== held || credential !== this.#vault.key("opencode-go")) {
+      return { reason: "Model credentials changed. Retry the assignment." };
+    }
+
+    if (result.reason !== undefined) {
+      held.until = Math.min(held.until, Date.now() + 30_000);
+    }
+
+    return fresh ? result : { reason: result.reason };
+  }
+
   async spawnChild(
     parentId: string,
     childId: string,
@@ -1156,7 +1204,11 @@ export class Home extends DurableObject<Env> {
     text: string,
     childKind: ChildKind = "subagent",
     model?: ModelChoice,
-    brief: { readonly text: string; readonly files: ReadonlyArray<string> } = { text, files: [] },
+    brief: {
+      readonly text: string;
+      readonly files: ReadonlyArray<string>;
+      readonly assignment?: Assignment;
+    } = { text, files: [] },
     sparse?: ReadonlyArray<string>,
   ) {
     const parent = this.#row(parentId);
@@ -1175,13 +1227,75 @@ export class Home extends DurableObject<Env> {
       return { ok: false, reason: "Sparse checkout requires a project." } as const;
     }
 
-    const hash = await digest(parent.repo, text);
+    const hash =
+      brief.assignment === undefined
+        ? await digest(parent.repo, text)
+        : await digest(
+            parent.repo,
+            JSON.stringify([childKind, text, brief.text, brief.assignment, sparse]),
+            model,
+            { parent: parentId, title },
+            brief.files,
+          );
+
+    let probe: Usage | undefined;
+
+    if (model !== undefined && this.#creation(childId, key, hash) === "fresh") {
+      if (!offered(model.provider, model.model) || unmatched(model) !== undefined) {
+        return { ok: false, reason: "Unsupported child model or effort." } as const;
+      }
+
+      if (
+        model.provider === "opencode-go" &&
+        "RAIDEN_PROBE_GO" in this.env &&
+        this.env.RAIDEN_PROBE_GO === "1"
+      ) {
+        const credential = this.#vault.key(model.provider);
+
+        if (credential === null) {
+          return { ok: false, reason: lockedOut(model.provider) } as const;
+        }
+
+        const access = await this.#goAccess(model.model, credential);
+        probe = "usage" in access ? access.usage : undefined;
+
+        if (access.reason !== undefined) {
+          return { ok: false, reason: access.reason, probe } as const;
+        }
+      }
+    }
 
     const creation = this.#creation(childId, key, hash);
 
     if (creation === "fresh") {
       if (model !== undefined && !unlocked(this.models(), model.provider)) {
         return { ok: false, reason: lockedOut(model.provider) } as const;
+      }
+
+      const current = this.#row(parentId);
+
+      if (current === undefined || Ui.guards.deleted(current.ui) || current.repo !== parent.repo) {
+        return { ok: false, reason: "Parent session unavailable.", probe } as const;
+      }
+
+      if (childKind === "session" && brief.assignment !== undefined && title.trim() !== "") {
+        const name = title.trim().slice(0, 60).toLowerCase();
+
+        const existing = this.children(parentId).find(
+          (row) =>
+            row.kind === "session" &&
+            !row.settled &&
+            !Ui.guards.deleted(row.ui) &&
+            row.title?.toLowerCase() === name,
+        );
+
+        if (existing !== undefined) {
+          return {
+            ok: false,
+            reason: `Open Thread ${existing.id} has that title. For related work use subagent_send with that id. Use a distinct title for separate work.`,
+            probe,
+          } as const;
+        }
       }
 
       this.#register(key, hash, {
@@ -1207,9 +1321,15 @@ export class Home extends DurableObject<Env> {
       childKind,
       brief.files,
       sparse,
+      brief.assignment,
     );
 
-    return { ok: true, id: childId, accepted: receipt.accepted } as const;
+    return {
+      ok: true,
+      id: childId,
+      accepted: receipt.accepted,
+      ...(probe === undefined ? undefined : { probe }),
+    } as const;
   }
 
   children(parentId: string) {
@@ -1225,8 +1345,22 @@ export class Home extends DurableObject<Env> {
     return row !== undefined && row.parent === parentId ? row : null;
   }
 
+  #rosters = new Map<string, { changes: number; rows: Array<Row>; members: Map<string, Row> }>();
+
+  #changes() {
+    return Number(this.ctx.storage.sql.exec("SELECT total_changes() AS n").one().n);
+  }
+
   crew(id: string) {
-    return this.ctx.storage.sql
+    const changes = this.#changes();
+
+    const prior = this.#rosters.get(id);
+
+    if (prior?.changes === changes) {
+      return prior.rows;
+    }
+
+    const rows = this.ctx.storage.sql
       .exec(
         "WITH RECURSIVE crew(id) AS (SELECT id FROM sessions WHERE id = ? UNION SELECT s.id FROM sessions s JOIN crew c ON s.parent = c.id) SELECT s.* FROM crew c JOIN sessions s ON s.id = c.id WHERE c.id <> ?",
         id,
@@ -1236,11 +1370,27 @@ export class Home extends DurableObject<Env> {
       .flatMap((raw) => Option.toArray(this.#decode(raw)))
       .filter((row) => !Ui.guards.deleted(row.ui))
       .toSorted((a, b) => b.updated - a.updated);
+
+    if (rows.length <= 256) {
+      if (this.#rosters.size >= 4 && prior === undefined) {
+        this.#rosters.clear();
+      }
+
+      this.#rosters.set(id, { changes, rows, members: new Map(rows.map((row) => [row.id, row])) });
+    }
+
+    return rows;
   }
 
   crewMeta(id: string, memberId: string) {
     if (memberId === id) {
       return null;
+    }
+
+    const prior = this.#rosters.get(id);
+
+    if (prior !== undefined && prior.changes === this.#changes()) {
+      return prior.members.get(memberId) ?? null;
     }
 
     const [raw] = this.ctx.storage.sql
@@ -1315,6 +1465,33 @@ export class Home extends DurableObject<Env> {
     return this.#checks.active(id);
   }
 
+  #publishRow(row: Row) {
+    if (this.#rosters.size === 0 || Ui.guards.deleted(row.ui)) {
+      this.#write(row);
+
+      return;
+    }
+
+    const before = this.#changes();
+    this.#write(row);
+    const after = this.#changes();
+
+    for (const roster of this.#rosters.values()) {
+      if (roster.changes !== before) {
+        continue;
+      }
+
+      if (roster.members.has(row.id)) {
+        roster.members.set(row.id, row);
+        roster.rows = roster.rows
+          .map((member) => (member.id === row.id ? row : member))
+          .sort((a, b) => b.updated - a.updated);
+      }
+
+      roster.changes = after;
+    }
+  }
+
   publish(
     id: string,
     incoming: Published,
@@ -1351,7 +1528,11 @@ export class Home extends DurableObject<Env> {
         settled: active ? false : stored.settled,
       };
 
-      this.#write(row);
+      if (Ui.guards.deleted(stored.ui)) {
+        this.#write(row);
+      } else {
+        this.#publishRow(row);
+      }
 
       if (taskModel) {
         this.#checks.progress(row, excerpt, taskModel);
@@ -1716,6 +1897,7 @@ export class Home extends DurableObject<Env> {
   async #key(request: Request, vendor: Vendor) {
     if (request.method === "DELETE") {
       this.#vault.dropKey(vendor);
+      this.#access.clear();
 
       return Response.json(this.models());
     }
@@ -1752,6 +1934,7 @@ export class Home extends DurableObject<Env> {
     }
 
     this.#vault.putKey(vendor, tested.success);
+    this.#access.clear();
 
     return Response.json(this.models());
   }

@@ -1,5 +1,5 @@
 import { Option, Predicate, Schema } from "effect";
-import { CHILD_REPORT } from "../src/protocol/conversation.ts";
+import { CHILD_REPORT, REPORT_RETRY } from "../src/protocol/conversation.ts";
 import { readFiles } from "../src/files/media.ts";
 import { Row } from "../src/protocol/home.ts";
 
@@ -89,6 +89,7 @@ export const Recording = Schema.Struct({
   tree: Schema.optional(Tree),
   check: Schema.optional(Schema.NullOr(Check)),
   usage: Schema.Struct({ tokens: Schema.Number, dollars: Schema.Number }),
+  elapsedMs: Schema.optionalKey(Schema.Number),
   minutes: Schema.Number,
   ended: Schema.Literals(["quiet", "time", "spawned", "saved"]),
 });
@@ -118,6 +119,7 @@ const Message = Schema.Struct({
       input: Schema.optional(Schema.Number),
       output: Schema.optional(Schema.Number),
       cacheRead: Schema.optional(Schema.Number),
+      cacheWrite: Schema.optional(Schema.Number),
       totalTokens: Schema.optional(Schema.Number),
       cost: Schema.optional(
         Schema.Struct({
@@ -224,6 +226,10 @@ export const entriesOf = (seen: Seen, sentByOwner: ReadonlyArray<string>, child:
     const line = { id: raw.id, at, sent: null, text, files: tiles.length, tool: null };
 
     if (raw.kind === "pi.user" || raw.kind.startsWith("raiden.")) {
+      if (raw.kind === "pi.user" && text === REPORT_RETRY) {
+        return [];
+      }
+
       const bare = text.replace(MARK, "");
 
       const owner =
@@ -292,7 +298,16 @@ export const usageOf = (seen: Seen) => {
     .flatMap(({ usage }) => (usage === undefined ? [] : [usage]));
 
   return {
-    tokens: spent.reduce((sum, usage) => sum + (usage.totalTokens ?? 0), 0),
+    tokens: spent.reduce(
+      (sum, usage) =>
+        sum +
+        (usage.totalTokens ??
+          (usage.input ?? 0) +
+            (usage.output ?? 0) +
+            (usage.cacheRead ?? 0) +
+            (usage.cacheWrite ?? 0)),
+      0,
+    ),
     input: spent.reduce((sum, usage) => sum + (usage.input ?? 0), 0),
     output: spent.reduce((sum, usage) => sum + (usage.output ?? 0), 0),
     cached: spent.reduce((sum, usage) => sum + (usage.cacheRead ?? 0), 0),

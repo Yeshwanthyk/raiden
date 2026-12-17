@@ -11,6 +11,7 @@ import { nextMove } from "./owner.ts";
 import type { Scene } from "./owner.ts";
 import { entriesOf, modelsOf, see, UNSEEN, usageOf } from "./recording.ts";
 import type { Checkout, Entry, OwnerMessage, Recording, Session } from "./recording.ts";
+import { familyOrder, efficiency, costPerOutcome } from "./efficiency.ts";
 import { crowded } from "./run.ts";
 import { MEASURES, score, totals } from "./score.ts";
 import type { Measure } from "./score.ts";
@@ -1365,5 +1366,46 @@ describe("crew evidence", () => {
       ),
       { numRuns: 60, seed: 9 },
     );
+  });
+});
+
+describe("crew efficiency", () => {
+  it("discovers grandchild first listings, excluding unrelated sessions", () => {
+    const leaf = { ...kid, id: "leaf", parent: kid.id };
+    expect(
+      familyOrder([leaf, kid, captain, { ...kid, id: "other", parent: "outside" }], [captain.id]),
+    ).toEqual([captain, kid, leaf]);
+  });
+
+  it("keeps failed attempts in the numerator and withholds incomplete ratios", () => {
+    const sessions = good.sessions.map((session) => ({
+      ...session,
+      usage: {
+        tokens: 5,
+        input: 2,
+        output: 2,
+        cached: 1,
+        dollars: 0.05,
+        billed: false,
+        replies: 1,
+      },
+    }));
+
+    const success = { ...good, sessions, elapsedMs: 5600 };
+    const failed = { ...success, ended: "time" as const };
+    expect(efficiency(success)).toMatchObject({
+      verified: true,
+      firstActionMs: 2000,
+      complete: true,
+    });
+    expect(costPerOutcome([success, failed])).toMatchObject({
+      verified: 1,
+      attempts: 2,
+      tokensPerVerified: 20,
+      dollarsPerVerified: 0.2,
+      msPerVerified: 11_200,
+    });
+    expect(costPerOutcome([failed]).tokensPerVerified).toBeNull();
+    expect(costPerOutcome([success, good]).tokensPerVerified).toBeNull();
   });
 });

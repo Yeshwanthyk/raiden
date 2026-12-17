@@ -456,3 +456,33 @@ describe("reading a child", () => {
     ).toMatchObject({ ok: false, detail: "No call nope in this child's transcript." });
   });
 });
+
+it("freezes the first assignment before delivery and keeps later owner corrections separate", async () => {
+  const id = "assignment-parent";
+  await seed(id, null, { text: "Original owner words", operationId: "initial" });
+  await settled(id, 1);
+  const target = env.Session.getByName(id);
+
+  const first = await target.enclose("recipient", "Build", 1, [], "spawn:batch:0", {
+    scope: "A",
+    success: "Check passes",
+    check: "npm test",
+  });
+
+  if (!first.ok) {
+    throw new Error(first.detail);
+  }
+
+  expect(first.text).toContain("Scope: A");
+  expect(first.assignment.originals[0]?.text).toBe("Original owner words");
+  await evictDurableObject(target);
+  await say(id, "m2", "Later correction");
+  await settled(id, 2);
+  expect(await target.enclose("recipient", "Build", 1, [], "spawn:batch:0")).toStrictEqual(first);
+  expect(await target.enclose("another", "Build", 1, [], "spawn:batch:0")).toMatchObject({
+    ok: false,
+  });
+  expect(await target.enclose("recipient", "Fix", 1, [], "send:next")).toMatchObject({
+    text: expect.stringContaining("Later correction"),
+  });
+});

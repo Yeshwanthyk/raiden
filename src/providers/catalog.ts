@@ -233,27 +233,7 @@ export const testCall = Effect.fnUntraced(function* (id: Vendor, key: string, br
     return key;
   }
 
-  const trial = createModels();
-
-  trial.setProvider(vendor(id, async () => key, bridges));
-
-  const model = trial.getModel(id, test);
-
-  if (model === undefined) {
-    return yield* new TestUnfinished({ vendor: name, reason: `no ${test} model` });
-  }
-
-  const answer = yield* Effect.promise(async () =>
-    trial.completeSimple(
-      model,
-      { messages: [{ role: "user", content: "Say hi.", timestamp: Date.now() }] },
-      {
-        maxTokens: TEST_MAX_TOKENS,
-        signal: AbortSignal.timeout(timeoutMs),
-        sessionId: crypto.randomUUID(),
-      },
-    ),
-  );
+  const answer = yield* probeModel(id, key, test, bridges);
 
   const reason = reasonOf(answer.errorMessage ?? answer.stopReason);
 
@@ -266,4 +246,34 @@ export const testCall = Effect.fnUntraced(function* (id: Vendor, key: string, br
   }
 
   return key;
+});
+
+export const probeModel = Effect.fnUntraced(function* (
+  id: Vendor,
+  key: string,
+  test: string,
+  bridges?: Bridges,
+) {
+  const { name, timeoutMs } = VENDORS[id];
+  const trial = createModels();
+
+  trial.setProvider(vendor(id, async () => key, bridges));
+
+  const model = trial.getModel(id, test);
+
+  if (model === undefined) {
+    return yield* new TestUnfinished({ vendor: name, reason: `no ${test} model` });
+  }
+
+  return yield* Effect.promise(async () =>
+    trial.completeSimple(
+      model,
+      { messages: [{ role: "user", content: "Say hi.", timestamp: Date.now() }] },
+      {
+        maxTokens: TEST_MAX_TOKENS,
+        signal: AbortSignal.timeout(timeoutMs),
+        sessionId: crypto.randomUUID(),
+      },
+    ),
+  );
 });
