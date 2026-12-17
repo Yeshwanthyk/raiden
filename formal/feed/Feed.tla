@@ -260,6 +260,7 @@ RejectRecheck == /\ pending = "recheck"
 
 StaleApply == /\ pending = "recheck" /\ ui = "checking" /\ status = "open"
              /\ version = pendingVersion /\ version < 6 /\ Recheck /\ source /= cardSource
+          /\ ~paused
              /\ pending' = "none"
              /\ pendingVersion' = 0
              /\ ui' = "stale"
@@ -272,7 +273,7 @@ StaleApply == /\ pending = "recheck" /\ ui = "checking" /\ status = "open"
 
 Attempt == /\ pending = "recheck" /\ ui = "checking" /\ status = "open"
           /\ version = pendingVersion /\ version < 6
-          /\ ~expired
+          /\ ~expired /\ ~paused
           /\ (~Recheck \/ source = cardSource)
           /\ recheckSource' = source
           /\ persisted' = Persist
@@ -286,7 +287,7 @@ Attempt == /\ pending = "recheck" /\ ui = "checking" /\ status = "open"
                          badFresh, badTerminal, lateEffect, expired>>
 
 ApplyAbort == /\ pending = "recheck"
-             /\ (status /= "open" \/ version /= pendingVersion \/ expired)
+             /\ (status /= "open" \/ version /= pendingVersion \/ expired \/ paused)
              /\ pending' = "none"
              /\ pendingVersion' = 0
              /\ ui' = (IF ui = "checking" THEN (IF snooze THEN "snoozed" ELSE "open") ELSE ui)
@@ -296,7 +297,7 @@ ApplyAbort == /\ pending = "recheck"
                             lateEffect, expired>>
 
 \* Access or expiry changed while syncing attempted state: stale, nothing sent.
-AbortStale == /\ pending = "sync" /\ expired /\ version < 6
+AbortStale == /\ pending = "sync" /\ (expired \/ paused) /\ version < 6
               /\ pending' = "none"
               /\ pendingVersion' = 0
               /\ persisted' = FALSE
@@ -309,7 +310,7 @@ AbortStale == /\ pending = "sync" /\ expired /\ version < 6
                              badFresh, badTerminal, lateEffect, expired>>
 
 Dispatch == /\ pending = "sync"
-            /\ ~expired
+            /\ ~expired /\ ~paused
             /\ version = pendingVersion + (IF persisted THEN 1 ELSE 0)
             /\ sends < 2
             /\ sends' = sends + 1
@@ -365,6 +366,18 @@ Unconfirmed == /\ pending = "invoke"
                               draft, snooze, sends, recheckSource, badInfer, badRecheck,
                               badFresh, badTerminal, lateEffect, expired>>
 
+Pause == /\ ui /= "gone" /\ run = "idle" /\ ~paused
+        /\ ((status /= "open" /\ status /= "done") \/ version < 6)
+        /\ paused' = TRUE
+        /\ checkpoint' = 0
+        /\ status' = (IF status = "open" \/ status = "done" THEN "stale" ELSE status)
+        /\ ui' = (IF (status = "open" \/ status = "done") /\ ui /= "gone" THEN "stale" ELSE ui)
+        /\ version' = (IF status = "open" \/ status = "done" THEN version + 1 ELSE version)
+        /\ wake' = (IF status = "open" \/ status = "done" THEN (IF Clear THEN FALSE ELSE wake) ELSE wake)
+        /\ UNCHANGED <<source, observed, run, failures, cardSource, draft, snooze, expired,
+                       pending, pendingVersion, persisted, sends, recheckSource, badInfer,
+                       badRecheck, badFresh, badTerminal, lateEffect>>
+
 Delete == /\ ui /= "gone" /\ pending = "none" /\ run = "idle"
           /\ ui' = "gone"
           /\ status' = "none"
@@ -389,7 +402,7 @@ Next == SourceChange \/ Age \/ StartScheduled \/ StartManual \/ Quiet \/ Infer \
         \/ Alarm \/ DoneCard \/ Restore \/ RestoreTerminal \/ ApplyStart
         \/ RejectRecheck \/ StaleApply \/ Attempt \/ ApplyAbort \/ AbortStale
         \/ Dispatch \/ RestartCheck \/ RestartSend \/ Applied \/ Unconfirmed
-        \/ Delete \/ Done
+        \/ Pause \/ Delete \/ Done
 
 NoInference == ~badInfer
 Rechecked == ~badRecheck

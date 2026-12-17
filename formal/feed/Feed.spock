@@ -201,7 +201,7 @@ impl State {
 
     action staleApply(self) -> State {
         require self.pending == Rechecking && self.ui == Checking && self.status == OpenCard
-            && self.version == self.pendingVersion && self.version < 6 && RECHECK
+            && self.version == self.pendingVersion && self.version < 6 && RECHECK && !self.paused
             && self.source != self.cardSource;
         Self { ..self, pending: NoPending, pendingVersion: 0, ui: Stale, status: StaleCard,
                version: self.version + 1, wake: if CLEAR { false } else { self.wake } }
@@ -209,7 +209,7 @@ impl State {
 
     action attempt(self) -> State {
         require self.pending == Rechecking && self.ui == Checking && self.status == OpenCard
-            && self.version == self.pendingVersion && self.version < 6 && !self.expired
+            && self.version == self.pendingVersion && self.version < 6 && !self.expired && !self.paused
             && (!RECHECK || self.source == self.cardSource);
         Self { ..self, recheckSource: self.source, persisted: PERSIST, pending: Syncing,
                ui: Sending, status: if PERSIST { UnknownCard } else { OpenCard },
@@ -219,13 +219,13 @@ impl State {
 
     action applyAbort(self) -> State {
         require self.pending == Rechecking
-            && (self.status != OpenCard || self.version != self.pendingVersion || self.expired);
+            && (self.status != OpenCard || self.version != self.pendingVersion || self.expired || self.paused);
         Self { ..self, pending: NoPending, pendingVersion: 0,
                ui: if self.ui == Checking { if self.snooze { Snoozed } else { Open } } else { self.ui } }
     }
 
     action abortStale(self) -> State {
-        require self.pending == Syncing && self.expired && self.version < 6;
+        require self.pending == Syncing && (self.expired || self.paused) && self.version < 6;
         Self { ..self, pending: NoPending, pendingVersion: 0, persisted: false,
                status: StaleCard, ui: Stale, version: self.version + 1,
                wake: if CLEAR { false } else { self.wake } }
@@ -233,7 +233,7 @@ impl State {
 
     action dispatch(self) -> State {
         let attempted = if self.persisted { self.pendingVersion + 1 } else { self.pendingVersion };
-        require self.pending == Syncing && !self.expired && self.version == attempted && self.sends < 2;
+        require self.pending == Syncing && !self.expired && !self.paused && self.version == attempted && self.sends < 2;
         Self { ..self, sends: self.sends + 1, pending: Invoking,
                badRecheck: self.badRecheck || (self.recheckSource != self.cardSource) }
     }
@@ -267,6 +267,16 @@ impl State {
                wake: if CLEAR { false } else { self.wake } }
     }
 
+    action pause(self) -> State {
+        let retiring = self.status == OpenCard || self.status == DoneCard;
+        require self.ui != Gone && self.run == Idle && !self.paused && (!retiring || self.version < 6);
+        Self { ..self, paused: true, checkpoint: 0,
+               status: if retiring { StaleCard } else { self.status },
+               ui: if retiring && self.ui != Gone { Stale } else { self.ui },
+               version: if retiring { self.version + 1 } else { self.version },
+               wake: if retiring { if CLEAR { false } else { self.wake } } else { self.wake } }
+    }
+
     action delete(self) -> State {
         require self.ui != Gone && self.pending == NoPending && self.run == Idle;
         Self { ..self, ui: Gone, status: NoCard, checkpoint: 0, failures: 0, paused: false,
@@ -281,7 +291,8 @@ impl State {
               self.alarm(), self.doneCard(), self.restore(), self.restoreTerminal(),
               self.applyStart(), self.rejectRecheck(), self.staleApply(), self.attempt(),
               self.applyAbort(), self.abortStale(), self.dispatch(), self.restartCheck(),
-              self.restartSend(), self.applied(), self.unconfirmed(), self.delete() }
+              self.restartSend(), self.applied(), self.unconfirmed(), self.pause(),
+              self.delete() }
     }
 
     fn terminal(self) -> Bool { self.ui == Gone }
@@ -311,8 +322,8 @@ impl State {
         let idle = self.pending == NoPending || self.run == Idle;
         let rechecking = self.pending != Rechecking
             || (self.sends == 0 && !self.persisted
-                && (self.status == OpenCard || self.status == DoneCard)
-                && (self.ui == Checking || self.ui == Open || self.ui == Snoozed || self.ui == Done));
+                && (self.status == OpenCard || self.status == DoneCard || self.status == StaleCard)
+                && (self.ui == Checking || self.ui == Open || self.ui == Snoozed || self.ui == Done || self.ui == Stale));
         let syncing = self.pending != Syncing
             || (self.sends == 0 && self.persisted && self.status == UnknownCard && self.ui == Sending
                 && self.version == self.pendingVersion + 1 && self.recheckSource == self.cardSource);
