@@ -234,6 +234,7 @@ export const TENSES = new Map<string, readonly [string, string]>([
   ["box_create", ["Creating Box", "Created Box"]],
   ["box_exec", ["Running", "Ran"]],
   ["box_serve", ["Starting", "Started"]],
+  ["box_app", ["Checking app", "Checked app"]],
   ["box_fetch", ["Fetching", "Fetched"]],
   ["box_sql", ["Querying", "Queried"]],
   ["box_call", ["Calling", "Called"]],

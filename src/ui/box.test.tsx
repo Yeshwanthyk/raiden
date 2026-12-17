@@ -222,8 +222,19 @@ describe("Box page with an app", () => {
 });
 
 describe("Box page without an app", () => {
-  it("asks for one through the composer, by the Box's id and repo", async () => {
+  it("offers an explicit server open without starting a container on mount", async () => {
     const page = await screen({ state: "empty" });
+    expect(page).toContain("Open server");
+    expect(page).toContain('action="/api/boxes/box_board/preview-link/5173?open=1"');
+    expect(page).not.toContain("build an app");
+    expect(page).not.toContain("<iframe");
+  });
+
+  it("asks for one through the composer, by the Box's id and repo", async () => {
+    const page = await screen({ state: "empty" }, undefined, {
+      ...SESSIONS,
+      boxes: new Map([[BOX.id, { ...BOX, command: "  " }]]),
+    });
 
     expect(textOf(page)).toContain("This Box has no app yet");
     expect(page).toContain("<code>/workspace/app/index.html</code>");

@@ -317,7 +317,7 @@ export const boxOf = (workspace: Workspace, container: Pick<Box, "destroy" | "fe
     fetchPort: container.fetchPort,
   }) satisfies Box;
 
-const readyOf = async (
+export const readyOf = async (
   box: Pick<Box, "fetchPort">,
   port: number,
   ended: Promise<number>,

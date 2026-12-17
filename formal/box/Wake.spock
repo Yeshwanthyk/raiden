@@ -1,0 +1,90 @@
+const PROBE: Bool;
+const OWN: Bool;
+const JOIN: Bool;
+const BUSY: Bool;
+type Phase = | Asleep | App | Starting | Live | Retry | Gone
+
+struct State {
+    ui: Phase,
+    launched: Int,
+    serving: Bool,
+    pending: Bool,
+    stale: Bool,
+    tabs: Int,
+    interrupted: Bool,
+}
+
+impl State {
+    action init() -> State {
+        State { ui: Asleep, launched: 0, serving: false, pending: false,
+                stale: false, tabs: 0, interrupted: false }
+    }
+    action page(self) -> State {
+        require self.ui == Asleep;
+        Self { ..self, ui: App }
+    }
+    action open(self) -> State {
+        require self.ui == Asleep || self.ui == Retry;
+        Self { ..self, ui: Starting, launched: 1, tabs: 1, pending: true, serving: !PROBE }
+    }
+    action second(self) -> State {
+        require self.ui == Starting && self.tabs == 1;
+        Self { ..self, tabs: 2, launched: if JOIN && self.pending { self.launched } else { self.launched + 1 } }
+    }
+    action stop(self) -> State {
+        require self.ui == Starting || self.ui == Live;
+        Self { ..self, ui: Retry, launched: 0, tabs: 0, serving: false, pending: false,
+               stale: self.stale || self.ui == Starting }
+    }
+    action late(self) -> State {
+        require self.stale;
+        Self { ..self, stale: false, pending: OWN && self.pending }
+    }
+    action finish(self, ok: Bool) -> State {
+        require self.ui == Starting && self.pending;
+        Self { ..self, ui: if ok { Live } else { Retry }, serving: ok, pending: false, launched: 0, tabs: 0 }
+    }
+    action sleep(self) -> State {
+        require self.ui == Live || self.ui == App || (self.ui == Starting && !BUSY);
+        Self { ..self, ui: Asleep, serving: false, pending: false, launched: 0, tabs: 0,
+               interrupted: self.interrupted || self.ui == Starting }
+    }
+    action remove(self) -> State {
+        require self.ui != Gone;
+        Self { ..self, ui: Gone, serving: false, pending: false, launched: 0, tabs: 0 }
+    }
+    action next(self) -> State {
+        any { self.page(), self.open(), self.second(), self.stop(), self.late(),
+              self.finish(true), self.finish(false), self.sleep(), self.remove() }
+    }
+    fn terminal(self) -> Bool { self.ui == Gone }
+    fn probed(self) -> Bool { !self.serving || self.ui == Live }
+    fn owned(self) -> Bool { self.ui != Starting || self.pending }
+    fn shared(self) -> Bool { self.launched <= 1 }
+    fn protected(self) -> Bool { !self.interrupted }
+}
+model fixed {
+    const PROBE = true;
+    const OWN = true;
+    const JOIN = true;
+    const BUSY = true;
+    init = State::init;
+    next = State::next;
+    invariants = [State::probed, State::owned, State::shared, State::protected];
+    terminal = State::terminal;
+}
+model early { ..fixed; const PROBE = false; }
+model stale { ..fixed; const OWN = false; }
+model double { ..fixed; const JOIN = false; }
+model idle { ..fixed; const BUSY = false; }
+model safety {
+    const PROBE = true;
+    const OWN = true;
+    const JOIN = true;
+    const BUSY = true;
+    init = State::init;
+    next = State::next;
+    invariants = [State::probed, State::owned, State::shared, State::protected];
+    inductive = [State::probed, State::owned, State::shared, State::protected];
+    deadlock = false;
+}

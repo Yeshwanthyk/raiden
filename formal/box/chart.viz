@@ -1,0 +1,28 @@
+== graph Opening a Box
+view: states
+[*] -> asleep
+asleep: Container asleep
+app: Published app opens
+starting: Waiting for a probe
+live: Server can answer
+retry: Stopped or failed
+gone: Deleted
+early: Serving before an answer
+  fails: Probed
+asleep -> app: static
+app -> asleep: leave
+asleep -> starting: open server
+starting -> live: answered
+starting -> retry: stop or fail
+live -> retry: stop
+live -> asleep: idle
+retry -> starting: retry
+asleep -> gone: delete
+app -> gone: delete
+starting -> gone: delete
+live -> gone: delete
+retry -> gone: delete
+course: asleep => app | Learner | The page opens without waking the container.
+tabs: asleep > starting > live => asleep | Two tabs | Concurrent opens share one launch. Idle sleep follows use.
+again: asleep > starting > retry > starting => live | Retry | Only the current launch can report ready.
+delete: asleep > starting => gone | Delete | A late probe cannot revive a deleted Box.

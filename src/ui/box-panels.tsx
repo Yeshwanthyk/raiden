@@ -276,7 +276,9 @@ export const ServerRow = ({
         <span className="mono box-command" title={server.command}>
           :{server.port} · {server.command}
         </span>
-        <span className="quiet">{serving ? "Serving" : "Stopped"}</span>
+        <span className="quiet">
+          {serving ? "Serving" : server.state === "starting" ? "Starting" : "Stopped"}
+        </span>
         <div className="box-server-actions">
           <button
             type="button"
@@ -287,20 +289,15 @@ export const ServerRow = ({
             Logs
           </button>
           {serving ? (
-            <>
-              <button
-                type="button"
-                className="button pressable"
-                disabled={busy}
-                onClick={onPreview}
-              >
-                Preview
-              </button>
-              <button type="button" className="button pressable" disabled={busy} onClick={onStop}>
-                <Icon name="stop" size={12} />
-                <span>Stop</span>
-              </button>
-            </>
+            <button type="button" className="button pressable" disabled={busy} onClick={onPreview}>
+              Preview
+            </button>
+          ) : null}
+          {server.state !== "stopped" ? (
+            <button type="button" className="button pressable" disabled={busy} onClick={onStop}>
+              <Icon name="stop" size={12} />
+              <span>Stop</span>
+            </button>
           ) : null}
         </div>
       </div>
