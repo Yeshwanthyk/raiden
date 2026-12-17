@@ -9,6 +9,7 @@ import { transcript } from "../protocol/conversation.ts";
 import { reportsIn } from "../protocol/report.ts";
 import { LiveFrame } from "../protocol/session.ts";
 import type { SessionKind } from "../protocol/home.ts";
+import { openWorkspace, ROOT } from "./workspace.ts";
 import { Event, Ui } from "./state.ts";
 
 const ORIGIN = "https://raiden.test";
@@ -538,6 +539,189 @@ const tool = async (session: string) => {
 
   return lines.find(({ role }) => role === "tool");
 };
+
+const start = async (
+  id: string,
+  text: string,
+  kind: SessionKind = "session",
+  repo?: string | null,
+) =>
+  SELF.fetch(`${ORIGIN}/api/sessions`, {
+    method: "POST",
+    headers: { "idempotency-key": id },
+    body: JSON.stringify({
+      id,
+      text,
+      repo,
+      kind,
+      model: { provider: "anthropic", model: "claude-haiku-4-5" },
+    }),
+  });
+
+const read = async (id: string) =>
+  runInDurableObject(env.Session.getByName(id), async (_, state) =>
+    openWorkspace(state.storage).fs.readFile(`${ROOT}/notes/plan.txt`, "utf8"),
+  );
+
+describe("project-free crews", () => {
+  it("refuses malformed repositories, paired runners and repository-only endpoints", async () => {
+    expect((await start("bad-repo", "hello", "session", "")).status).toBe(400);
+    const id = "without-project";
+
+    const runner = await SELF.fetch(`${ORIGIN}/api/sessions`, {
+      method: "POST",
+      headers: { "idempotency-key": id },
+      body: JSON.stringify({ id, text: "hello", runner: "laptop" }),
+    });
+
+    expect(runner.status).toBe(400);
+    expect((await start(id, "hello")).status).toBe(202);
+    await settled(id, 1);
+
+    for (const path of ["changes", "pr", "sandbox", "preview-start"]) {
+      const response = await SELF.fetch(`${ORIGIN}/api/sessions/${id}/${path}`, {
+        method: path === "preview-start" ? "POST" : "GET",
+      });
+
+      expect(response.status, path).toBe(409);
+    }
+  });
+
+  it("drains the first prompt once, persists files across eviction and copies them into an independent fork", async () => {
+    const id = "local-root";
+    const text = 'call write {"path":"notes/plan.txt","content":"first"}';
+    const created = await start(id, text);
+    expect(await created.json()).toMatchObject({ accepted: true });
+    await settled(id, 1);
+    expect((await tool(id))?.tool).toMatchObject({ failed: false });
+    await evictDurableObject(env.Session.getByName(id));
+    expect(await read(id)).toBe("first");
+    expect(await (await start(id, text, "session", null)).json()).toMatchObject({
+      accepted: false,
+    });
+    expect((await start(id, text, "session", REPO)).status).toBe(409);
+    await settled(id, 1);
+    await runInDurableObject(env.Session.getByName(id), async (_, state) => {
+      const { fs } = openWorkspace(state.storage);
+      await fs.mkdir(`${ROOT}/empty`);
+
+      for (let i = 0; i < 130; i += 1) {
+        await fs.writeFile(`${ROOT}/notes/${i}.txt`, String(i), { mode: 0o755 });
+      }
+
+      await fs.writeFile(`${ROOT}/notes/large`, new Uint8Array(1024 * 1024 + 1).fill(42));
+    });
+    const fork = "local-fork";
+
+    const response = await SELF.fetch(`${ORIGIN}/api/sessions/fork`, {
+      method: "POST",
+      headers: { "idempotency-key": "copy" },
+      body: JSON.stringify({ id: fork, from: id }),
+    });
+
+    expect(await response.json()).toMatchObject({ accepted: true });
+    expect(await read(fork)).toBe("first");
+    await runInDurableObject(env.Session.getByName(fork), async (_, state) => {
+      const { fs } = openWorkspace(state.storage);
+      expect((await fs.stat(`${ROOT}/empty`)).isDirectory).toBe(true);
+      expect(await fs.find(`${ROOT}/notes`)).toHaveLength(132);
+      expect((await fs.stat(`${ROOT}/notes/129.txt`)).mode & 0o777).toBe(0o755);
+      expect((await fs.stat(`${ROOT}/notes/large`)).size).toBe(1024 * 1024 + 1);
+    });
+    await pick(fork);
+    await send(fork, "next", 'call write {"path":"notes/plan.txt","content":"second"}');
+    await settled(fork, 2);
+    expect(await read(fork)).toBe("second");
+    expect(await read(id)).toBe("first");
+  });
+
+  it("runs a Captain, Thread and Subagent without creating a project or sharing the Captain's workspace", async () => {
+    const id = "local-captain";
+    const home = env.Home.getByName(OWNER);
+    const task = { title: "Plan", kind: "thread", prompt: "Make a plan", words: 0 };
+    const started = await start(id, `call subagent_spawn ${JSON.stringify(task)}`, "captain", null);
+    expect(started.status).toBe(202);
+
+    const mixed = await SELF.fetch(`${ORIGIN}/api/sessions`, {
+      method: "POST",
+      headers: { "idempotency-key": "mixed" },
+      body: JSON.stringify({ id: "mixed", parent: id, repo: REPO, text: "hello" }),
+    });
+
+    expect(mixed.status).toBe(400);
+
+    const thread = await vi.waitFor(async () => {
+      const crew = await home.crew(id);
+      expect(crew).toMatchObject([{ repo: null, kind: "session", parent: id }]);
+
+      return crew[0]?.id ?? "";
+    }, WAIT);
+
+    await settled(thread, 1);
+    await settled(id, 2);
+    await evictDurableObject(env.Session.getByName(thread));
+    await send(thread, "spawn", 'call subagent_spawn {"title":"Notes","prompt":"Summarize"}');
+    await vi.waitFor(async () => {
+      expect(await home.crew(thread)).toMatchObject([
+        { repo: null, parent: thread, kind: "subagent" },
+      ]);
+    }, WAIT);
+    await settled(thread, 3);
+    const file = "c".repeat(32);
+    await env.FILES.put(`sessions/${thread}/${file}`, "proof", {
+      httpMetadata: { contentType: "video/mp4" },
+      customMetadata: { name: "proof.mp4" },
+    });
+    await send(thread, "proof", `call report ${done("Ready.", file)}`);
+    await vi.waitFor(async () => {
+      expect(await env.FILES.head(`sessions/${id}/${file}`)).not.toBeNull();
+    }, WAIT);
+    await settled(thread, 4);
+    const listing = await SELF.fetch(`${ORIGIN}/api/sessions`);
+    expect(await listing.json()).toMatchObject({
+      projects: [],
+      sessions: expect.arrayContaining([
+        expect.objectContaining({ id, title: "Captain", repo: null }),
+      ]),
+    });
+    await runInDurableObject(env.Session.getByName(id), async (_, state) => {
+      await openWorkspace(state.storage).fs.writeFile(`${ROOT}/private.txt`, "captain");
+    });
+
+    for (const child of await home.crew(id)) {
+      const found = await runInDurableObject(env.Session.getByName(child.id), async (_, state) =>
+        openWorkspace(state.storage).fs.find(ROOT, "private.txt"),
+      );
+
+      expect(found).toEqual([]);
+    }
+
+    expect(await home.settleCrew(id, thread, true)).toMatchObject({ ok: true });
+  });
+
+  it.each(["link_pr", "container", "serve", "box_list", "subagent_diff", "skill"])(
+    "gates %s on the first turn and after reopening",
+    async (name) => {
+      const id = `local-${name}`;
+      const call = `call ${name} {"name":"repo-setup"}`;
+      expect((await start(id, call)).status).toBe(202);
+      await settled(id, 1);
+      await evictDurableObject(env.Session.getByName(id));
+      await send(id, "again", call);
+      await settled(id, 2);
+
+      const results = (await look(id)).lines
+        .filter((line) => line.role === "tool")
+        .map((line) => line.tool?.output);
+
+      const blocked = expect.stringContaining(
+        name === "skill" ? "requires a project" : "not available",
+      );
+
+      expect(results).toEqual([blocked, blocked]);
+    },
+  );
+});
 
 describe("a Captain with a Thread's Subagent", () => {
   it("lists, refuses to settle while it works, and settles it when it is done", async () => {

@@ -93,6 +93,7 @@ const rowOf = (raw: Readonly<Record<string, SqlStorageValue>>) =>
     (row) =>
       ({
         ...row,
+        repo: row.repo === "" ? null : row.repo,
         settled: row.settled === true || row.settled === 1,
       }) satisfies Row,
   );
@@ -121,7 +122,7 @@ type Placed = {
 };
 
 export const digest = async (
-  repo: string,
+  repo: Row["repo"],
   text: string,
   model?: ModelChoice,
   placed: Placed = {},
@@ -402,17 +403,21 @@ export class Home extends DurableObject<Env> {
     return row;
   }
 
-  #leads(id: string) {
+  #leads(id: string, repo: Row["repo"]) {
     const row = this.#row(id);
 
-    return row?.kind === "captain" && !Ui.guards.deleted(row.ui);
+    return (
+      row?.kind === "captain" &&
+      !Ui.guards.deleted(row.ui) &&
+      (repo === null) === (row.repo === null)
+    );
   }
 
   #write(row: Row) {
     this.ctx.storage.sql.exec(
       "INSERT OR REPLACE INTO sessions (id, repo, prompt, title, rev, ui, updated, parent, kind, settled, forkedFrom, runner, activity, summary, avatar, spend) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
       row.id,
-      row.repo,
+      row.repo ?? "",
       row.prompt,
       row.title,
       row.rev,
@@ -573,6 +578,10 @@ export class Home extends DurableObject<Env> {
 
     if (repo === undefined) {
       return "";
+    }
+
+    if (repo === null) {
+      return this.#desk.guidance([session]);
     }
 
     const peers = this.ctx.storage.sql
@@ -879,7 +888,21 @@ export class Home extends DurableObject<Env> {
       return answer(new BadBody());
     }
 
-    const { id, repo: typed, text, kind, title, parent, model, runner, files = [] } = body.value;
+    const {
+      id,
+      repo: typed = null,
+      text,
+      kind,
+      title,
+      parent,
+      model,
+      runner,
+      files = [],
+    } = body.value;
+
+    if (typed === null && runner !== undefined && runner !== null) {
+      return Response.json({ error: "A paired runner requires a project." }, { status: 400 });
+    }
 
     if (runner !== undefined && runner !== null && !this.#runners.known(runner)) {
       return refuse(new NoRunner({ name: runner }));
@@ -921,13 +944,20 @@ export class Home extends DurableObject<Env> {
     const creation = this.#creation(id, key.value, hash);
 
     if (creation === "fresh") {
-      if (parent !== undefined && parent !== null && (kind === "captain" || !this.#leads(parent))) {
+      if (
+        parent !== undefined &&
+        parent !== null &&
+        (kind === "captain" || !this.#leads(parent, typed))
+      ) {
         return answer(new BadBody());
       }
 
-      const repo = this.#spelled(typed);
+      const repo = typed === null ? null : this.#spelled(typed);
 
-      this.ctx.storage.sql.exec("INSERT OR IGNORE INTO projects (repo) VALUES (?)", repo);
+      if (repo !== null) {
+        this.ctx.storage.sql.exec("INSERT OR IGNORE INTO projects (repo) VALUES (?)", repo);
+      }
+
       this.#register(key.value, hash, {
         id,
         repo,
@@ -1057,6 +1087,10 @@ export class Home extends DurableObject<Env> {
 
     if (refused !== undefined) {
       return { ok: false, reason: refused } as const;
+    }
+
+    if (parent.repo === null && sparse !== undefined) {
+      return { ok: false, reason: "Sparse checkout requires a project." } as const;
     }
 
     const hash = await digest(parent.repo, text);
@@ -1279,7 +1313,9 @@ export class Home extends DurableObject<Env> {
   }
 
   tokenForProxy(id: string) {
-    return { repo: this.#row(id)?.repo ?? null, token: this.#vault.token() };
+    const repo = this.#row(id)?.repo ?? null;
+
+    return { repo, token: repo === null ? null : this.#vault.token() };
   }
 
   repo(id: string) {

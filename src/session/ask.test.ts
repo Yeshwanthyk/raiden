@@ -188,6 +188,33 @@ beforeEach(async () => {
 });
 
 describe("asking the owner", () => {
+  it("resumes a project-free Captain with the explicit Desk answer after eviction", async () => {
+    const id = "local-desk";
+
+    const response = await SELF.fetch(`${ORIGIN}/api/sessions`, {
+      method: "POST",
+      headers: { "idempotency-key": id },
+      body: JSON.stringify({
+        id,
+        kind: "captain",
+        text: ASK,
+        model: { provider: "anthropic", model: "claude-haiku-4-5" },
+      }),
+    });
+
+    expect(response.status).toBe(202);
+    await shows(id, WAITING, 1);
+    const { ui } = await shown(id);
+    const call = Ui.guards.waiting(ui) ? (ui.call ?? "") : "";
+    await evictDurableObject(env.Session.getByName(id));
+    expect(await answer("old", "tool_msg_0", "Green", id)).toMatchObject({ status: 409 });
+    expect(await answer("now", call, "Blue", id)).toMatchObject({
+      status: 202,
+      body: { accepted: true },
+    });
+    await shows(id, SETTLED, 2);
+  });
+
   it("ends the turn, shows as waiting, and stays asked after an eviction", async () => {
     await seed("asks", null);
     await say("asks", "m1", ASK);

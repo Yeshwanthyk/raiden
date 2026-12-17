@@ -14,6 +14,7 @@ export const SKILLS_DIR = ".raiden/skills";
 export type PromptContext = { readonly instructions: string; readonly skills: Live | null };
 
 export type SkillHost = {
+  readonly projectFree?: boolean;
   readonly context: () => Promise<PromptContext>;
   readonly bundle: (key: string) => Promise<string | undefined>;
   readonly files: Pick<Files, "land">;
@@ -52,17 +53,21 @@ const BUILT_IN = [
   },
 ];
 
-const listed = ({ skills }: PromptContext) => {
+const listed = ({ skills }: PromptContext, projectFree = false) => {
   const synced = skills?.skills ?? [];
+
+  if (projectFree) {
+    return synced.filter((skill) => skill.name !== REPO_SETUP);
+  }
 
   return [...BUILT_IN.filter((own) => !synced.some((skill) => skill.name === own.name)), ...synced];
 };
 
-const skillsText = (context: PromptContext) =>
+const skillsText = (context: PromptContext, projectFree = false) =>
   [
     "Skills hold instructions and files for particular tasks. When a task matches a skill, call the skill tool with its name before you start, then follow the SKILL.md it returns.",
     "",
-    ...listed(context).map((skill) => `- ${skill.name}: ${skill.description}`),
+    ...listed(context, projectFree).map((skill) => `- ${skill.name}: ${skill.description}`),
   ].join("\n");
 
 export const createSkillSections = (host: SkillHost) => {
@@ -84,7 +89,11 @@ export const createSkillSections = (host: SkillHost) => {
 
       pending = undefined;
 
-      return context.then(skillsText);
+      const available = await context;
+
+      return listed(available, host.projectFree).length === 0
+        ? undefined
+        : skillsText(available, host.projectFree);
     },
   } satisfies PromptSection;
 
@@ -99,7 +108,7 @@ export const createSkillSections = (host: SkillHost) => {
     },
   } satisfies PromptSection;
 
-  return [owner, repo, skills];
+  return host.projectFree ? [owner, skills] : [owner, repo, skills];
 };
 
 const LOCKED = "The workspace is locked while a pull commits or a fork copies it.";
@@ -119,12 +128,16 @@ export const loadSkill = async (host: SkillHost, asked: Option.Option<typeof Ski
 
   const name = asked.value.name;
 
+  if (host.projectFree && name === REPO_SETUP) {
+    return fail("Repository setup requires a project.");
+  }
+
   if (skills === null || !skills.skills.some((skill) => skill.name === name)) {
     const own = BUILT_IN.find((skill) => skill.name === name);
 
     return own === undefined
       ? fail(
-          `There is no skill named ${name}. Skills: ${listed(context)
+          `There is no skill named ${name}. Skills: ${listed(context, host.projectFree)
             .map((skill) => skill.name)
             .join(", ")}.`,
         )

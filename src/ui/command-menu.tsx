@@ -177,7 +177,7 @@ export const CommandMenu = ({
     for (const row of all) {
       const title = displayName(row);
 
-      const haystack = `${title} ${row.repo} ${row.prompt}`.toLowerCase();
+      const haystack = `${title} ${row.repo ?? "No project"} ${row.prompt}`.toLowerCase();
 
       if (needle !== "" && !haystack.includes(needle)) {
         continue;
@@ -186,7 +186,7 @@ export const CommandMenu = ({
       const item: Command = {
         id: row.id,
         label: title,
-        detail: `${row.repo} · ${formatAgo(row.updated)}`,
+        detail: `${row.repo ?? "No project"} · ${formatAgo(row.updated)}`,
         section: openCaptains.has(row.id)
           ? "Open Captains"
           : isWorking(row.ui)

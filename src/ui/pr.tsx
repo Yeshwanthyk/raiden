@@ -62,12 +62,16 @@ export const useKnownPr = (session: string) => {
   return useSyncExternalStore(subscribe, read, read);
 };
 
-export const usePr = (endpoint: Endpoint, moment: string) => {
+export const usePr = (endpoint: Endpoint, moment: string | undefined) => {
   const [loaded, setLoaded] = useState<LoadedPrs>({ state: "loading" });
 
   const [tick, setTick] = useState(0);
 
   useEffect(() => {
+    if (moment === undefined) {
+      return;
+    }
+
     let current = true;
 
     void (async () => {

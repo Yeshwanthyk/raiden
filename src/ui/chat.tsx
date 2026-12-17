@@ -1279,7 +1279,9 @@ export const Chat = ({
 
   const [note, setNote] = useState<string>();
 
-  const [panel, setPanel] = useState(sourcePanel);
+  const [selectedPanel, setPanel] = useState(sourcePanel);
+  const project = row !== undefined && row.repo !== null;
+  const panel = project ? selectedPanel : undefined;
 
   const [expanded, setExpanded] = useState(false);
 
@@ -1293,7 +1295,7 @@ export const Chat = ({
 
   const gliding = useRef(false);
 
-  const diffState = useChanges(endpoint, row?.rev);
+  const diffState = useChanges(endpoint, project ? row.rev : undefined);
 
   const isCaptain = row?.kind === "captain";
 
@@ -1433,7 +1435,7 @@ export const Chat = ({
 
   const moment = `${settled}:${row?.ui._tag ?? ""}:${row?.rev ?? ""}`;
 
-  const sandbox = useSandbox(endpoint, moment);
+  const sandbox = useSandbox(endpoint, project ? moment : undefined);
 
   const sandboxState =
     row !== undefined && Ui.guards.running_command(row.ui)
@@ -1442,7 +1444,7 @@ export const Chat = ({
         ? "on"
         : "off";
 
-  const prState = usePr(endpoint, moment);
+  const prState = usePr(endpoint, project ? moment : undefined);
 
   const { pr } = prState;
 
@@ -1910,7 +1912,7 @@ export const Chat = ({
                   onSendFeedback={sendFeedback}
                 />
               ) : null}
-              {panel === "boxes" && row !== undefined ? <BoxesPanel repo={row.repo} /> : null}
+              {panel === "boxes" && project ? <BoxesPanel repo={row.repo} /> : null}
             </div>
           </aside>
         )}

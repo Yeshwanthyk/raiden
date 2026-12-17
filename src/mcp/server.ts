@@ -188,13 +188,17 @@ export const mcp = async (
     ),
     tool(
       "create_session",
-      "Start a raiden coding session on a GitHub repository (owner/repo) with a prompt. Follow it with read_session.",
+      "Start a raiden session with a prompt. Omit repo for a private workspace or pass owner/repo for a GitHub project. Follow it with read_session.",
       Schema.Struct({ repo: CreateSession.fields.repo, text: Text, key: Key }),
       false,
       async ({ repo, text: prompt, key }) => {
         const id = key === undefined ? `mcp-${crypto.randomUUID()}` : await sessionIdFor(key);
 
-        return passThrough(...homeApi.create, { id, repo, text: prompt }, keyed(key ?? id));
+        return passThrough(
+          ...homeApi.create,
+          { id, repo: repo ?? null, text: prompt },
+          keyed(key ?? id),
+        );
       },
     ),
     tool(

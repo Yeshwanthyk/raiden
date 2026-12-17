@@ -122,7 +122,7 @@ const PickUp = ({ items, rows, now }: { items: ReadonlyArray<Row>; rows: Rows; n
         {items.map((row, index) => {
           const mark = markOf(row, false, now);
 
-          const repo = row.repo.split("/").at(-1) ?? row.repo;
+          const repo = row.repo?.split("/").at(-1) ?? "No project";
 
           return (
             <li key={row.id} className="pickup-row" onPointerEnter={under}>
@@ -168,7 +168,7 @@ const PickUp = ({ items, rows, now }: { items: ReadonlyArray<Row>; rows: Rows; n
 type Attempt = {
   readonly id: string;
   readonly key: string;
-  readonly repo: string;
+  readonly repo: Row["repo"];
   readonly text: string;
   readonly kind: "session" | "captain";
   readonly title: string | undefined;
@@ -225,7 +225,8 @@ export const NewSession = ({
 
   const [machine, setMachine] = useState("");
 
-  const runner = runners?.some((each) => each.name === machine) === true ? machine : null;
+  const runner =
+    repo.trim() !== "" && runners?.some((each) => each.name === machine) === true ? machine : null;
 
   const [written, setWritten] = useState<string>();
 
@@ -327,14 +328,19 @@ export const NewSession = ({
   const send = async () => {
     const text = draft.trim();
 
-    const target = repoOf(repo.trim());
+    const target =
+      repo.trim() === "" && prompt === undefined ? Option.some(null) : repoOf(repo.trim());
 
     if (!sendable) {
       return;
     }
 
     if (Option.isNone(target)) {
-      setNote("Pick a repository as owner/name.");
+      setNote(
+        prompt === undefined
+          ? "Enter a repository as owner/name or choose No project."
+          : "Enter a repository as owner/name.",
+      );
 
       return;
     }
@@ -403,7 +409,7 @@ export const NewSession = ({
         },
         attempt.key,
       );
-      rememberRepo(attempt.repo);
+      rememberRepo(attempt.repo ?? "");
       failed.current = undefined;
       await navigate({ to: "/s/$sessionId", params: { sessionId: attempt.id } });
     } catch (error) {
@@ -433,7 +439,7 @@ export const NewSession = ({
 
   const problem = note ?? attachments.failure;
 
-  const suggested = repo.trim() === "" ? "Platform" : captainName(repo.trim());
+  const suggested = captainName(repo.trim() || null);
 
   return (
     <div className="page">
@@ -525,6 +531,7 @@ export const NewSession = ({
                 <RepoPicker
                   value={repo}
                   known={projects}
+                  optional={prompt === undefined}
                   onChange={(next) => {
                     setRepo(fromLink(next));
                     setFilled("");
@@ -573,7 +580,7 @@ export const NewSession = ({
                     Captain
                   </button>
                 </div>
-                {runners === undefined || runners.length === 0 ? null : (
+                {repo.trim() === "" || runners === undefined || runners.length === 0 ? null : (
                   <label className="runner-picker" data-runner={runner ?? "cloud"}>
                     <Icon name="terminal" size={13} />
                     <select

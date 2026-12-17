@@ -171,7 +171,7 @@ import { openEvents } from "./events.ts";
 import { reasonOf } from "./refusal.ts";
 import { BOX_EVENT, brief, DESK, REPORT, REVIEW, SEND, SPAWN, spokenByOwner } from "./words.ts";
 import type { Said } from "./words.ts";
-import { createWorkspaceTools, openWorkspace } from "./workspace.ts";
+import { createWorkspaceTools, openLocalWorkspace, openWorkspace } from "./workspace.ts";
 import { runnerBox } from "./runner.ts";
 import { IDLE_MS } from "../box/idle.ts";
 import { containerSandbox, NO_SANDBOX } from "./sandbox.ts";
@@ -348,11 +348,7 @@ const originOf = Schema.decodeUnknownOption(
   Schema.Struct({ origin: Schema.String, key: Schema.String }),
 );
 
-type Forking = {
-  readonly repo: string;
-  readonly defaultBranch: string;
-  readonly base: string;
-};
+type Forking = Pick<typeof Phase.cases.ready.Type, "repo" | "defaultBranch" | "base">;
 
 const runnerRowOf = Schema.decodeUnknownOption(
   Schema.Struct({ runner: Schema.NullOr(Schema.String) }),
@@ -498,7 +494,7 @@ export class Session extends DurableObject<Env> {
     base: () => {
       const { phase } = this.#log.state();
 
-      return Phase.guards.ready(phase) ? phase.base : undefined;
+      return Phase.guards.ready(phase) ? (phase.base ?? undefined) : undefined;
     },
     quiet: () => !BUSY.has(held(this.#log.state()) ?? "free"),
     legacy: () => this.#legacy(),
@@ -512,6 +508,20 @@ export class Session extends DurableObject<Env> {
   });
 
   #files = openFiles(this.#checkout);
+
+  #local: ReturnType<typeof openLocalWorkspace> | undefined;
+
+  #workspace() {
+    this.#local ??= openLocalWorkspace(this.ctx.storage);
+
+    return this.#local;
+  }
+
+  #projectFree() {
+    const { phase } = this.#log.state();
+
+    return Phase.guards.ready(phase) && phase.repo === null;
+  }
 
   #lock = lockHost({
     state: () => this.#log.state(),
@@ -627,7 +637,7 @@ export class Session extends DurableObject<Env> {
 
     const writable = () => Decision.guards.go(this.#decide(Command.cases.write.make({})));
 
-    const skills = {
+    const sharedSkills = {
       context: async () => env.Home.getByName(OWNER).promptContext(),
       bundle: async (key) => env.FILES.get(key).then(async (object) => object?.text()),
       files: this.#files,
@@ -639,89 +649,93 @@ export class Session extends DurableObject<Env> {
       writable: () => held(this.#log.state()) === "free",
     } satisfies SkillHost;
 
-    const subagents = createSubagentTools({
-      isCaptain: () => this.#kind() === "captain",
-      own: () => this.#own(),
-      subagentDefault: async () => env.Home.getByName(OWNER).subagentDefault(),
-      spawn: async (callId, tasks) => {
-        const parentId = this.ctx.id.name ?? "";
+    const subagents = (projectFree: boolean) =>
+      createSubagentTools(
+        {
+          isCaptain: () => this.#kind() === "captain",
+          own: () => this.#own(),
+          subagentDefault: async () => env.Home.getByName(OWNER).subagentDefault(),
+          spawn: async (callId, tasks) => {
+            const parentId = this.ctx.id.name ?? "";
 
-        const results: Array<Spawned> = [];
+            const results: Array<Spawned> = [];
 
-        for (const [index, task] of tasks.entries()) {
-          const childId = await childIdOf(parentId, callId, index);
+            for (const [index, task] of tasks.entries()) {
+              const childId = await childIdOf(parentId, callId, index);
 
-          const sent = await this.enclose(childId, task.prompt, task.words, task.files);
+              const sent = await this.enclose(childId, task.prompt, task.words, task.files);
 
-          if (!sent.ok) {
-            results.push({ ok: false, title: task.title, reason: sent.detail });
-            continue;
-          }
+              if (!sent.ok) {
+                results.push({ ok: false, title: task.title, reason: sent.detail });
+                continue;
+              }
 
-          const answer = await env.Home.getByName(OWNER).spawnChild(
-            parentId,
-            childId,
-            `${SPAWN}${callId}:${index}`,
-            task.title,
-            task.prompt,
-            task.kind,
-            task.model,
-            { text: sent.text, files: sent.files },
-            task.sparse,
-          );
+              const answer = await env.Home.getByName(OWNER).spawnChild(
+                parentId,
+                childId,
+                `${SPAWN}${callId}:${index}`,
+                task.title,
+                task.prompt,
+                task.kind,
+                task.model,
+                { text: sent.text, files: sent.files },
+                task.sparse,
+              );
 
-          results.push({ ...answer, title: task.title });
-        }
+              results.push({ ...answer, title: task.title });
+            }
 
-        return results;
-      },
-      crew: async () => env.Home.getByName(OWNER).crew(this.ctx.id.name ?? ""),
-      inspect: async (childId) => {
-        const meta = await env.Home.getByName(OWNER).crewMeta(this.ctx.id.name ?? "", childId);
+            return results;
+          },
+          crew: async () => env.Home.getByName(OWNER).crew(this.ctx.id.name ?? ""),
+          inspect: async (childId) => {
+            const meta = await env.Home.getByName(OWNER).crewMeta(this.ctx.id.name ?? "", childId);
 
-        if (meta === null) {
-          return null;
-        }
+            if (meta === null) {
+              return null;
+            }
 
-        return env.Session.getByName(childId).summary(meta.title ?? meta.prompt);
-      },
-      diff: async (childId, path) => this.childDiff(childId, path),
-      read: async (childId, at) => this.childRead(childId, at),
-      send: async (childId, { message, delivery, words, files }, key) => {
-        const meta = await env.Home.getByName(OWNER).crewMeta(this.ctx.id.name ?? "", childId);
+            return env.Session.getByName(childId).summary(meta.title ?? meta.prompt);
+          },
+          diff: async (childId, path) => this.childDiff(childId, path),
+          read: async (childId, at) => this.childRead(childId, at),
+          send: async (childId, { message, delivery, words, files }, key) => {
+            const meta = await env.Home.getByName(OWNER).crewMeta(this.ctx.id.name ?? "", childId);
 
-        if (meta === null) {
-          return { ok: false, detail: notInCrew(childId) };
-        }
+            if (meta === null) {
+              return { ok: false, detail: notInCrew(childId) };
+            }
 
-        const sent = await this.enclose(childId, message, words, files);
+            const sent = await this.enclose(childId, message, words, files);
 
-        return sent.ok
-          ? env.Session.getByName(childId).deliver(sent.text, key, delivery, sent.files)
-          : sent;
-      },
-      review: async ({ id, call, answer }) => {
-        const parent = this.ctx.id.name ?? "";
-        const child = await env.Home.getByName(OWNER).childMeta(parent, id);
+            return sent.ok
+              ? env.Session.getByName(childId).deliver(sent.text, key, delivery, sent.files)
+              : sent;
+          },
+          review: async ({ id, call, answer }) => {
+            const parent = this.ctx.id.name ?? "";
+            const child = await env.Home.getByName(OWNER).childMeta(parent, id);
 
-        return child === null || Ui.guards.deleted(child.ui)
-          ? { ok: false, detail: "Review only a direct child's question." }
-          : env.Session.getByName(id).reviewQuestion(parent, call, answer);
-      },
-      cancel: async (childId) => {
-        const parentId = this.ctx.id.name ?? "";
+            return child === null || Ui.guards.deleted(child.ui)
+              ? { ok: false, detail: "Review only a direct child's question." }
+              : env.Session.getByName(id).reviewQuestion(parent, call, answer);
+          },
+          cancel: async (childId) => {
+            const parentId = this.ctx.id.name ?? "";
 
-        const meta = await env.Home.getByName(OWNER).crewMeta(parentId, childId);
+            const meta = await env.Home.getByName(OWNER).crewMeta(parentId, childId);
 
-        if (meta === null) {
-          return { ok: false, detail: notInCrew(childId) };
-        }
+            if (meta === null) {
+              return { ok: false, detail: notInCrew(childId) };
+            }
 
-        return env.Session.getByName(childId).cancelChild(parentId);
-      },
-      settle: async (targets, settled) =>
-        env.Home.getByName(OWNER).settleCrew(this.ctx.id.name ?? "", targets, settled),
-    });
+            return env.Session.getByName(childId).cancelChild(parentId);
+          },
+          settle: async (targets, settled) =>
+            env.Home.getByName(OWNER).settleCrew(this.ctx.id.name ?? "", targets, settled),
+        },
+        projectFree,
+      );
 
     const boxesHost = createBoxesHost(
       () => this.#repo(),
@@ -758,29 +772,39 @@ export class Session extends DurableObject<Env> {
       conversation: async () => this.#harness.conversation(ROOT_SESSION),
     });
 
-    const install = () =>
+    const install = () => {
+      const projectFree = this.#projectFree();
+      const files = projectFree ? this.#workspace() : this.#files;
+      const skills = { ...sharedSkills, files, projectFree };
+
       this.#registry.install({
         name: "raiden",
         sections: [
           {
             key: "preamble",
             render: () =>
-              `${PREAMBLE} ${MEMORY_PREAMBLE} ${this.#kind() === "subagent" ? SUBAGENT_GITHUB : GITHUB} ${this.#crew()}`,
+              projectFree
+                ? `${this.#workspacePrompt()} ${MEMORY_PREAMBLE}`
+                : `${PREAMBLE} ${MEMORY_PREAMBLE} ${this.#kind() === "subagent" ? SUBAGENT_GITHUB : GITHUB} ${this.#crew()}`,
             tag: false,
           },
           ...createSkillSections(skills),
-          createSetupSection({ sets: () => this.#sets(), last: () => this.#setup() }),
-          createBoxesSection(boxesHost),
+          ...(projectFree
+            ? []
+            : [
+                createSetupSection({ sets: () => this.#sets(), last: () => this.#setup() }),
+                createBoxesSection(boxesHost),
+              ]),
           ...(this.#kind() === "subagent" ? [] : [createModelsSection(choosing)]),
           createDeskSection(async () => this.#guidance()),
         ],
         hooks: memory.hooks,
         tools: [
-          ...createWorkspaceTools(this.#files.fs, writable),
+          ...createWorkspaceTools(files.fs, writable),
           ...memory.tools,
           createSkillTool(skills),
-          ...createBoxTools(boxesHost),
-          ...(this.#kind() === "subagent" ? [] : subagents),
+          ...(projectFree ? [] : createBoxTools(boxesHost)),
+          ...(this.#kind() === "subagent" ? [] : subagents(projectFree)),
           createScreenshotTool({
             browser: env.BROWSER,
             target: publicTarget,
@@ -789,23 +813,29 @@ export class Session extends DurableObject<Env> {
             save: async (file, png) => saveScreenshot(env.FILES, ctx.id.name ?? "", file, png),
             processor: this.#images,
           }),
-          createBrowseTool({
-            browser: env.BROWSER,
-            preview: async (port, path) => this.#previewFor(port, path),
-            fileFor: async (callId) => callFile(ctx.id.name ?? "", callId),
-            save: async (file, capture) => saveCapture(env.FILES, ctx.id.name ?? "", file, capture),
-            processor: this.#images,
-          }),
-          ...this.#execs.tools,
-          this.#attachTool(),
-          this.#linkTool("link_pr"),
-          this.#linkTool("unlink_pr"),
+          ...(projectFree
+            ? []
+            : [
+                createBrowseTool({
+                  browser: env.BROWSER,
+                  preview: async (port, path) => this.#previewFor(port, path),
+                  fileFor: async (callId) => callFile(ctx.id.name ?? "", callId),
+                  save: async (file, capture) =>
+                    saveCapture(env.FILES, ctx.id.name ?? "", file, capture),
+                  processor: this.#images,
+                }),
+                ...this.#execs.tools,
+                this.#attachTool(),
+                this.#linkTool("link_pr"),
+                this.#linkTool("unlink_pr"),
+              ]),
           this.#parent() === null ? createAskTool(asking) : createReportTool(reporting),
           ...(this.#kind() === "subagent"
             ? []
             : [createBriefTool(briefing), createTrackTool(tracking), createHtmlRenderTool()]),
         ],
       });
+    };
 
     this.#install = Option.some(install);
     install();
@@ -916,7 +946,7 @@ export class Session extends DurableObject<Env> {
   #repo() {
     const phase = this.#log.state().phase;
 
-    return "repo" in phase ? phase.repo : undefined;
+    return "repo" in phase ? (phase.repo ?? undefined) : undefined;
   }
 
   #pr() {
@@ -1227,6 +1257,11 @@ export class Session extends DurableObject<Env> {
 
     if (Decision.guards.append(decision)) {
       this.#log.append(decision.events, "user", op);
+
+      if (Command.guards.create(command) && this.#projectFree() && Option.isSome(this.#install)) {
+        this.#install.value();
+      }
+
       this.#publish(Command.guards.link_pr(command) || Command.guards.unlink_pr(command));
       await this.#kick();
     }
@@ -1255,6 +1290,29 @@ export class Session extends DurableObject<Env> {
 
   #sparse() {
     return decodeSparse(this.#tier()?.sparse ?? null);
+  }
+
+  #workspacePrompt() {
+    const kind = this.#kind();
+
+    const role = {
+      captain:
+        "You are a Captain. Delegate workstreams to Threads and focused tasks to Subagents with subagent_spawn. Track progress, read reports and settle finished work with subagent_settle.",
+      session: "You are a Thread. You can delegate focused tasks to Subagents with subagent_spawn.",
+      subagent: "You are a Subagent. Complete the task in your brief.",
+    }[kind];
+
+    const reporting =
+      this.#parent() === null
+        ? "Use ask_owner for decisions and post_brief for outcomes worth putting on Desk."
+        : `End with report. If blocked, ask your parent first. Only request owner review when the parent cannot decide. ${OWNERS_WIN}`;
+
+    const review =
+      kind === "subagent"
+        ? ""
+        : "Use subagent_decide to answer or escalate child questions. The owner answers escalations directly.";
+
+    return `You are raiden. ${role} This chat has a private, persistent /workspace for files. There is no repository, terminal or dev server. Each child has its own files. Include the relevant context when delegating. ${review} ${reporting}`;
   }
 
   #crew() {
@@ -1312,9 +1370,9 @@ export class Session extends DurableObject<Env> {
         return { ok: false, reason: "not_ready" } as const;
       }
 
-      const saved = await this.#checkout.flushed();
+      const saved = phase.repo === null ? null : await this.#checkout.flushed();
 
-      if (saved === undefined || saved.note !== null) {
+      if (saved === undefined || (saved !== null && saved.note !== null)) {
         return { ok: false, reason: "not_ready" } as const;
       }
 
@@ -1350,7 +1408,7 @@ export class Session extends DurableObject<Env> {
     from: string,
     key: string,
     forking: Forking,
-    saved: Saved,
+    saved: Saved | null,
     entries: ReadonlyArray<EntryRecord>,
   ) {
     await this.#lifecycle.start();
@@ -1381,9 +1439,14 @@ export class Session extends DurableObject<Env> {
 
     const source = this.env.Session.getByName(from);
 
-    await this.#checkout.adopt(saved, branchOf(id), async (kind, at) =>
-      source.savedParts(saved.gen, kind, at),
-    );
+    if (saved === null) {
+      await this.#workspace().adopt(async (offset) => source.workspaceEntries(id, offset));
+    } else {
+      await this.#checkout.adopt(saved, branchOf(id), async (kind, at) =>
+        source.savedParts(saved.gen, kind, at),
+      );
+    }
+
     await copyFiles(this.env.FILES, from, id);
 
     const conversation = await this.#harness.conversation(ROOT_SESSION);
@@ -1397,13 +1460,17 @@ export class Session extends DurableObject<Env> {
 
     const forked = Event.cases.forked.make({
       ...forking,
-      branch: branchOf(id),
+      branch: forking.repo === null ? null : branchOf(id),
       key,
       forkedFrom: from,
     });
 
     if (fold(this.#log.state(), forked) !== this.#log.state()) {
       this.#log.append([forked], "fork", key);
+
+      if (this.#projectFree() && Option.isSome(this.#install)) {
+        this.#install.value();
+      }
     }
 
     await this.#inspect();
@@ -1411,6 +1478,21 @@ export class Session extends DurableObject<Env> {
     await this.#kick();
 
     return { ok: true, accepted: true } as const;
+  }
+
+  async workspaceEntries(child: string, offset: number) {
+    const { phase } = this.#log.state();
+
+    if (
+      !Phase.guards.ready(phase) ||
+      phase.repo !== null ||
+      !Lock.guards.fork(phase.lock) ||
+      phase.lock.fork !== child
+    ) {
+      throw new Error("This workspace is no longer being forked.");
+    }
+
+    return this.#workspace().page(offset);
   }
 
   savedParts(gen: number, kind: Part, from: number) {
@@ -1442,6 +1524,12 @@ export class Session extends DurableObject<Env> {
       return undefined;
     }
 
+    const { repo, branch, base, defaultBranch } = phase;
+
+    if (repo === null || branch === null || base === null || defaultBranch === null) {
+      return undefined;
+    }
+
     this.#old ??= openLegacy(
       openWorkspace(this.ctx.storage, async (input, init) =>
         this.ctx.exports
@@ -1449,8 +1537,6 @@ export class Session extends DurableObject<Env> {
           .fetch(input, init),
       ),
     );
-
-    const { repo, branch, base, defaultBranch } = phase;
 
     return { repo, branch, base, defaultBranch, old: this.#old } satisfies Legacy;
   }
@@ -1503,7 +1589,7 @@ export class Session extends DurableObject<Env> {
   }
 
   async begin(
-    repo: string,
+    repo: string | null,
     text: string,
     key: string,
     parent?: string,
@@ -1514,6 +1600,10 @@ export class Session extends DurableObject<Env> {
     sparse?: ReadonlyArray<string>,
   ) {
     await this.#lifecycle.start();
+
+    if (repo === null && Phase.guards.new(this.#log.state().phase)) {
+      await this.#workspace().fs.mkdir(ROOT, { recursive: true });
+    }
 
     const parentId = parent === undefined || parent === "" ? null : parent;
 
@@ -1537,7 +1627,7 @@ export class Session extends DurableObject<Env> {
         this.#execs = this.#execsFor(runnerName);
       }
 
-      if (Option.isSome(this.#install)) {
+      if (repo !== null && Option.isSome(this.#install)) {
         this.#install.value();
       }
     }
@@ -1553,7 +1643,7 @@ export class Session extends DurableObject<Env> {
     const decision = await this.#apply(
       Command.cases.create.make({
         repo,
-        branch: branchOf(id),
+        branch: repo === null ? null : branchOf(id),
         prompt:
           files.length === 0
             ? { text: asked, operationId: key }
@@ -1573,7 +1663,8 @@ export class Session extends DurableObject<Env> {
 
     const runner = this.#runner();
 
-    const cloud = Option.isSome(this.#execs.container) ? "cloud" : "unavailable";
+    const cloud =
+      !this.#projectFree() && Option.isSome(this.#execs.container) ? "cloud" : "unavailable";
 
     return {
       id: this.ctx.id.name ?? "",
@@ -1615,7 +1706,7 @@ export class Session extends DurableObject<Env> {
 
     const { phase } = this.#log.state();
 
-    if (!Phase.guards.ready(phase)) {
+    if (!Phase.guards.ready(phase) || phase.base === null) {
       return ChildDiff.cases.unreadable.make({ reason: "not_ready" });
     }
 
@@ -2078,7 +2169,7 @@ export class Session extends DurableObject<Env> {
       return { detail: "No session started this one, so nothing reads its report." };
     }
 
-    const found = await this.readDiff().catch(() => undefined);
+    const found = this.#projectFree() ? undefined : await this.readDiff().catch(() => undefined);
 
     const stat =
       found !== undefined && ChildDiff.guards.changed(found)
@@ -2368,9 +2459,10 @@ export class Session extends DurableObject<Env> {
 
         const phase = this.#log.state().phase;
 
-        this.#git = Phase.guards.ready(phase)
-          ? await inspect(this.#checkout, phase.base)
-          : { changes: false, ahead: false };
+        this.#git =
+          Phase.guards.ready(phase) && phase.base !== null
+            ? await inspect(this.#checkout, phase.base)
+            : { changes: false, ahead: false };
       });
 
       this.#unread = Option.some(read);
@@ -2457,7 +2549,12 @@ export class Session extends DurableObject<Env> {
       await this.#harness.session().submit(input, { operationId });
       this.#log.append([Event.cases.drained.make({ operationId })], "drain");
       this.#follow(operationId);
-    } else if (job === "commit" && Phase.guards.ready(phase) && Lock.guards.commit(phase.lock)) {
+    } else if (
+      job === "commit" &&
+      Phase.guards.ready(phase) &&
+      phase.base !== null &&
+      Lock.guards.commit(phase.lock)
+    ) {
       const key = phase.lock.ship;
 
       const made = await commit(this.#checkout, phase.base, this.#title(`raiden ${id}`));
@@ -2471,7 +2568,13 @@ export class Session extends DurableObject<Env> {
         "commit",
       );
       await this.#inspect();
-    } else if (job === "push" && Phase.guards.ready(phase) && Ship.guards.pushing(phase.ship)) {
+    } else if (
+      job === "push" &&
+      Phase.guards.ready(phase) &&
+      phase.repo !== null &&
+      phase.branch !== null &&
+      Ship.guards.pushing(phase.ship)
+    ) {
       const { ship: key, head } = phase.ship;
 
       const pushed = await push(
@@ -3229,9 +3332,10 @@ export class Session extends DurableObject<Env> {
   async #changes() {
     const phase = this.#log.state().phase;
 
-    const found = Phase.guards.ready(phase)
-      ? await diff(this.#checkout, phase.base)
-      : Diff.cases.clean.make({});
+    const found =
+      Phase.guards.ready(phase) && phase.base !== null
+        ? await diff(this.#checkout, phase.base)
+        : Diff.cases.clean.make({});
 
     const changes = { diff: Diff.guards.changed(found) ? found.patch : "" } satisfies Changes;
 
@@ -3876,6 +3980,15 @@ export class Session extends DurableObject<Env> {
     await this.#lifecycle.start();
 
     const post = request.method === "POST";
+
+    if (
+      this.#projectFree() &&
+      /\/(?:changes|pr|setup|sandbox|preview-start|preview-link\/[^/]+|preview-stop\/[^/]+)$/u.test(
+        url.pathname,
+      )
+    ) {
+      return refuse("This action requires a project.", 409);
+    }
 
     const link = PREVIEW_LINK.exec(url.pathname);
 

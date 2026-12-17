@@ -8,20 +8,19 @@
 - [x] Wait for short workspace contention during preview setup and launch. Distinguish unavailable repositories, share overlapping starts and cancel abandoned waits.
 - [ ] Verify a live preview during a real build and pull on raiden-eval. Check restart, cancellation, timeout and recovery on a slow sandbox.
 
+## Project-free Threads and Captains
+
+- [x] Compare ky-durable and use a persistent workspace independent of GitHub.
+- [x] Allow a workspace without a project in Home, the API, CLI and new chat picker. Give Captains a default name and group unassigned Threads without creating a fake repository.
+- [x] Start directly in a ready, empty workspace. Preserve separate Session storage, inherit the mode in children and retain attachment, report, question and settlement behavior.
+- [x] Omit repository instructions, setup, GitHub, PR, diff, shipping and repo-bound Box operations. Test first turn, delegation, reload, fork and old repository sessions.
+- [x] Check MCP create and retry with omitted or null repo, explicit Desk replies after eviction, paged fork copies and the picker in light and dark modes on desktop and phone widths.
+
+Use **No project**, `raiden new "prompt"` or `raiden new --captain "prompt"`. A fork copies files. Each child starts empty.
+
 ## Next, in order
 
-### Project-free Threads and Captains
-
-- [x] Compare ky-durable. Its workspace can exist independently of GitHub. Raiden requires a repository at creation and waits for a clone or head probe before the first prompt.
-- [ ] Allow a workspace without a project in Home, the API, CLI and new chat picker. Give Captains a default name and group unassigned Threads without creating a fake repository.
-- [ ] Start directly in a ready, empty workspace. Preserve separate Session storage, inherit the mode in children and retain attachment, report, question and settlement behavior.
-- [ ] Omit repository instructions, setup, GitHub, PR, diff, shipping and repo-bound Box operations. Test first turn, delegation, reload, fork and old repository sessions.
-
-### Private Captain skills
-
-- [x] Compare ky’s usage counters, restricted review after substantive turns, version history, pinning and stale-skill handling. Its specialists share skills.
-- [ ] Keep owner-installed skills separate. Store learned skills and versions under the Captain identity. Check both prompt discovery and direct name lookup. Exclude other Captains, children, forks and standalone Threads.
-- [ ] Count successful uses, review useful turns once, patch an existing skill first and avoid recursive reviews. Protect pinned and owner-written skills. Support inspect, undo and deletion.
+Ship each finished feature in its own tested PR. Stack it on an open dependency so the diff covers only that feature.
 
 ### MCP for Claude Code and T3 Code
 
@@ -29,10 +28,27 @@
 - [ ] Try a CLI stdio bridge that reuses Access login. Verify initialization, discovery, authentication failure and reconnection in both clients.
 - [ ] Support Captain and Thread creation, crew filtering, progress, explicit call-bound answers and settlement. Test retry keys and conflicts. Restrict outbound tool access before exposing run_code.
 
-### Automations, discuss last
+### Simple automations, discuss before building
 
 - [ ] Decide the smallest useful schedule with the owner. Scotty supports calendar, interval and event triggers. Start the discussion with one time zone, one recurring prompt and one existing Captain or Thread.
 - [ ] Agree on delivery, pause, run now, missed runs, overlapping work and cancellation before implementation.
+
+### Full native Rune desktop with Raiden’s web design
+
+After MCP and automations, build the entire desktop interface in [Rune](https://github.com/anomalyco/rune). Raiden’s current web app defines how every screen looks and behaves. Rune owns layout, text, drawing, input, scrolling and animation. Reserve embedded browser content for actual site previews and sandboxed HTML.
+
+- [ ] Capture the current React app in light and dark modes at matching window sizes. Use the same fixtures for loading, streaming, empty, error, waiting and settled states. Preserve the existing layout, typography, line wrapping, spacing, colors, shadows, icons, avatars and motion.
+- [ ] Share one set of design tokens and assets. Start with [app.css](src/ui/app.css), [motion.tsx](src/ui/motion.tsx), [theme.ts](src/ui/theme.ts) and [icon.tsx](src/ui/icon.tsx). Generate Rust and CSS values together and fail CI on stale output.
+- [ ] Pin a Rune revision. Start with the sidebar, streaming chat, composer and Desk. Test the same Rune views on native desktop and [web via WebAssembly](https://github.com/anomalyco/rune/blob/dev/WEB.md). Keep React live while comparing both builds against the original. Decide on a web migration only after parity and performance checks pass.
+- [ ] Cover the remaining screens and flows, including project-free and GitHub chats, Captains, crew settlement, diffs, PRs, previews and settings. Check Cloudflare Access, reconnects, uploads, preview isolation, keyboard focus, selection, clipboard, accessibility and reduced motion on real devices.
+- [ ] Replay identical actions on each build. Compare resulting state, accessibility trees and screenshots with the same data, fonts, scale, viewport and theme. Block releases on missing behavior or unexplained visual differences. Review baseline changes side by side. Allow platform-specific window controls outside the content area.
+- [ ] Measure startup time, input latency, frame times and memory with long streaming conversations and large diffs. Compare against the current web app on the same hardware.
+
+### Private Captain skills
+
+- [x] Compare ky’s usage counters, restricted review after substantive turns, version history, pinning and stale-skill handling. Its specialists share skills.
+- [ ] Keep owner-installed skills separate. Store learned skills and versions under the Captain identity. Check both prompt discovery and direct name lookup. Exclude other Captains, children, forks and standalone Threads.
+- [ ] Count successful uses, review useful turns once, patch an existing skill first and avoid recursive reviews. Protect pinned and owner-written skills. Support inspect, undo and deletion.
 
 ## Continuing checks
 

@@ -156,6 +156,60 @@ const pullDown = (key: string, observed: Observed = idle) => [
   on(pulledAt(key)),
 ];
 
+it("replays project-free starts once and never acquires a repository lock", () => {
+  fc.assert(
+    fc.property(
+      fc.string({ minLength: 1 }),
+      fc.uuid(),
+      fc.array(
+        fc.constantFrom(
+          exec("e"),
+          serve,
+          preview,
+          restart,
+          link("pr"),
+          Command.cases.unlink_pr.make({ key: "u", number: 34 }),
+          prAction,
+          pull("p"),
+        ),
+        { minLength: 1 },
+      ),
+      (text, key, attempts) => {
+        const start = Command.cases.create.make({
+          repo: null,
+          branch: null,
+          key,
+          prompt: { text, operationId: key },
+        });
+
+        const result = decide(initial, idle, start);
+        assert(Decision.guards.append(result));
+        const state = result.events.reduce(fold, initial);
+        expect(owed(state)).toEqual(["drain"]);
+        expect(result.events.reduce(fold, state)).toEqual(state);
+        expect(label(decide(state, idle, start))).toBe("duplicate");
+        const active = fold(state, drained(key));
+        expect(label(decide(active, idle, write))).toBe("go");
+
+        for (const operation of attempts) {
+          expect(label(decide(active, idle, operation))).toBe("refuse:no_project");
+        }
+
+        for (const stale of [
+          Event.cases.exec_started.make({ exec: key, command: text }),
+          Event.cases.ship_started.make({ key, machine: "laptop" }),
+          linked(key),
+        ]) {
+          expect(fold(active, stale)).toBe(active);
+        }
+
+        expect(invariants(active)).toEqual([]);
+        expect(owed(active)).toEqual([]);
+      },
+    ),
+  );
+});
+
 const ready = fold(apply(initial, cmd(create, "append")).state, cloned);
 
 const pulledFrom = (from: State) =>

@@ -186,7 +186,11 @@ const Status = ({
         type="button"
         className="rail-button pressable"
         aria-label="Status"
-        title={`${CONNECTION[connection]} · sandbox ${SANDBOX_LABEL[sandbox].toLowerCase()}`}
+        title={
+          row?.repo === null
+            ? CONNECTION[connection]
+            : `${CONNECTION[connection]} · sandbox ${SANDBOX_LABEL[sandbox].toLowerCase()}`
+        }
         aria-expanded={open}
         onClick={() => setOpen((value) => !value)}
       >
@@ -202,21 +206,30 @@ const Status = ({
             <span>Connection</span>
             <span>{CONNECTION[connection]}</span>
           </div>
-          <div className="status-row">
-            <span>Sandbox</span>
-            <span>{SANDBOX_LABEL[sandbox]}</span>
-          </div>
-          {row === undefined ? null : (
+          {row?.repo === null ? (
             <div className="status-row">
-              <span>Project</span>
-              <span className="mono">{row.repo}</span>
+              <span>Workspace</span>
+              <span>No project</span>
             </div>
+          ) : (
+            <>
+              <div className="status-row">
+                <span>Sandbox</span>
+                <span>{SANDBOX_LABEL[sandbox]}</span>
+              </div>
+              {row === undefined ? null : (
+                <div className="status-row">
+                  <span>Project</span>
+                  <span className="mono">{row.repo}</span>
+                </div>
+              )}
+              <div className="status-row">
+                <span>Branch</span>
+                <span className="mono">{branch}</span>
+              </div>
+              {setup}
+            </>
           )}
-          <div className="status-row">
-            <span>Branch</span>
-            <span className="mono">{branch}</span>
-          </div>
-          {setup}
           <div className="status-pills">{children}</div>
         </div>
       ) : null}
@@ -277,7 +290,7 @@ export const Rail = ({
         />
         <Link
           to="/new"
-          search={{ repo: row?.repo }}
+          search={{ repo: row?.repo === null ? "" : row?.repo }}
           className="round-button pressable desktop-only"
           aria-label="New session"
           title="New session"
@@ -308,56 +321,60 @@ export const Rail = ({
           </Link>
         )}
         {crew}
-        <button
-          type="button"
-          className="rail-button pressable changes-button"
-          aria-label="Changes"
-          title={
-            diffFiles > 0
-              ? `Changes (${diffFiles} ${diffFiles === 1 ? "file" : "files"})`
-              : "Changes"
-          }
-          aria-pressed={panel === "changes"}
-          onClick={() => onPanel("changes")}
-        >
-          <Icon name="diff" size={18} />
-          {diffFiles > 0 ? <span className="rail-count tabular">{diffFiles}</span> : null}
-        </button>
-        <button
-          type="button"
-          className="rail-button pressable"
-          aria-label="PR"
-          title={hasPulls ? "Pull requests" : "No pull request yet"}
-          aria-pressed={panel === "pr"}
-          disabled={!hasPulls}
-          onClick={() => onPanel("pr")}
-        >
-          {shipping ? <Spinner size={16} /> : <Icon name="branch" size={18} />}
-          {pr === undefined ? null : (
-            <span className="rail-badge" data-pr={pr.state}>
-              <ChecksDot rollup={pr.checksRollup} />
-            </span>
-          )}
-        </button>
-        <button
-          type="button"
-          className="rail-button pressable"
-          aria-label="Preview"
-          title={
-            previewNotes > 0
-              ? `Preview (${previewNotes} ${previewNotes === 1 ? "annotation" : "annotations"})`
-              : "Preview"
-          }
-          aria-pressed={panel === "preview"}
-          onClick={() => onPanel("preview")}
-        >
-          <Icon name="globe" size={18} />
-          {previewNotes > 0 ? (
-            <span className="rail-count tabular">{previewNotes}</span>
-          ) : serving ? (
-            <span className="rail-dot preview-live-dot" aria-hidden="true" />
-          ) : null}
-        </button>
+        {row?.repo === null ? null : (
+          <>
+            <button
+              type="button"
+              className="rail-button pressable changes-button"
+              aria-label="Changes"
+              title={
+                diffFiles > 0
+                  ? `Changes (${diffFiles} ${diffFiles === 1 ? "file" : "files"})`
+                  : "Changes"
+              }
+              aria-pressed={panel === "changes"}
+              onClick={() => onPanel("changes")}
+            >
+              <Icon name="diff" size={18} />
+              {diffFiles > 0 ? <span className="rail-count tabular">{diffFiles}</span> : null}
+            </button>
+            <button
+              type="button"
+              className="rail-button pressable"
+              aria-label="PR"
+              title={hasPulls ? "Pull requests" : "No pull request yet"}
+              aria-pressed={panel === "pr"}
+              disabled={!hasPulls}
+              onClick={() => onPanel("pr")}
+            >
+              {shipping ? <Spinner size={16} /> : <Icon name="branch" size={18} />}
+              {pr === undefined ? null : (
+                <span className="rail-badge" data-pr={pr.state}>
+                  <ChecksDot rollup={pr.checksRollup} />
+                </span>
+              )}
+            </button>
+            <button
+              type="button"
+              className="rail-button pressable"
+              aria-label="Preview"
+              title={
+                previewNotes > 0
+                  ? `Preview (${previewNotes} ${previewNotes === 1 ? "annotation" : "annotations"})`
+                  : "Preview"
+              }
+              aria-pressed={panel === "preview"}
+              onClick={() => onPanel("preview")}
+            >
+              <Icon name="globe" size={18} />
+              {previewNotes > 0 ? (
+                <span className="rail-count tabular">{previewNotes}</span>
+              ) : serving ? (
+                <span className="rail-dot preview-live-dot" aria-hidden="true" />
+              ) : null}
+            </button>
+          </>
+        )}
         <Status
           row={row}
           branch={`raiden/${session.slice(0, 8)}`}

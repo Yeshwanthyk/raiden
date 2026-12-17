@@ -552,15 +552,21 @@ const Fold = ({
 
   return (
     <details className="fold-group" open data-repo={group.repo}>
-      <summary className="fold-toggle" title={group.repo}>
+      <summary className="fold-toggle" title={group.repo ?? "No project"}>
         <Icon name="chevronRight" size={12} className="fold-chevron" />
-        <span className="fold-name">{shortRepo(group.repo)}</span>
+        <span className="fold-name">
+          {group.repo === null ? "No project" : shortRepo(group.repo)}
+        </span>
         <Link
           to="/new"
-          search={{ repo: group.repo }}
+          search={{ repo: group.repo ?? "" }}
           className="fold-new pressable"
-          aria-label={`New session in ${group.repo}`}
-          title={`New session in ${group.repo}`}
+          aria-label={
+            group.repo === null ? "New session without a project" : `New session in ${group.repo}`
+          }
+          title={
+            group.repo === null ? "New session without a project" : `New session in ${group.repo}`
+          }
           onClick={(event) => event.stopPropagation()}
         >
           <Icon name="plus" size={13} />
@@ -910,7 +916,13 @@ export const Sidebar = ({
           </Link>
         ) : null}
         {folds.map((group) => (
-          <Fold key={group.repo} group={group} rows={sessions.rows} current={current} now={now} />
+          <Fold
+            key={group.repo ?? ""}
+            group={group}
+            rows={sessions.rows}
+            current={current}
+            now={now}
+          />
         ))}
         {settled.length > 0 ? (
           <details className="fold-group settled-group">

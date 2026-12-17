@@ -8,7 +8,7 @@ import type { State as Modeled } from "./sync.types.ts";
 
 type Ready = typeof Phase.cases.ready.Type;
 
-type Bound = { readonly repo: string; readonly branch: string; readonly defaultBranch: string };
+type Bound = Pick<Ready, "repo" | "branch" | "defaultBranch">;
 
 const free = Lock.cases.free.make({});
 const idle = Ship.cases.idle.make({});
@@ -57,7 +57,7 @@ const linkInto = (prs: Ready["prs"], pr: (typeof prs)[number]) => {
 const working = (ready: Ready, observed: Observed) =>
   observed.busy || ready.prompt !== undefined || ready.turns.length > 0;
 
-const opened = (bound: Bound, base: string, prs: Ready["prs"], prompt?: Ready["prompt"]) =>
+const opened = (bound: Bound, base: Ready["base"], prs: Ready["prs"], prompt?: Ready["prompt"]) =>
   Phase.cases.ready.make({
     repo: bound.repo,
     branch: bound.branch,
@@ -87,19 +87,18 @@ export const fold: (state: State, event: Event) => State = (state, event) => {
   const phase = state.phase;
 
   return Event.match(event, {
-    created: (created) =>
-      Phase.guards.new(phase)
-        ? to(
-            state,
-            Phase.cases.cloning.make({
-              repo: created.repo,
-              branch: created.branch,
-              prompt: created.prompt,
-              attempt: 1,
-            }),
-            created.key,
-          )
-        : state,
+    created: ({ repo, branch, prompt, key }) => {
+      if (!Phase.guards.new(phase) || (repo === null) !== (branch === null)) {
+        return state;
+      }
+
+      const next =
+        repo === null || branch === null
+          ? opened({ repo: null, branch: null, defaultBranch: null }, null, [], prompt)
+          : Phase.cases.cloning.make({ repo, branch, prompt, attempt: 1 });
+
+      return to(state, next, key);
+    },
     cloned: (cloned) =>
       Phase.guards.cloning(phase)
         ? to(
@@ -149,7 +148,7 @@ export const fold: (state: State, event: Event) => State = (state, event) => {
     answered: ({ call }) => (state.asking?.call === call ? answeredIn(state) : state),
     exec_started: (started) =>
       inReady(state, (ready) =>
-        Lock.guards.free(ready.lock)
+        ready.repo !== null && Lock.guards.free(ready.lock)
           ? {
               ...ready,
               lock: Lock.cases.exec.make({ exec: started.exec, command: started.command }),
@@ -178,7 +177,10 @@ export const fold: (state: State, event: Event) => State = (state, event) => {
       inReady(
         state,
         (ready) =>
-          machine === undefined || !Lock.guards.free(ready.lock) || Ship.guards.pushing(ready.ship)
+          ready.repo === null ||
+          machine === undefined ||
+          !Lock.guards.free(ready.lock) ||
+          Ship.guards.pushing(ready.ship)
             ? undefined
             : { ...ready, lock: Lock.cases.commit.make({ ship: key, machine }), ship: idle },
         key,
@@ -226,7 +228,9 @@ export const fold: (state: State, event: Event) => State = (state, event) => {
         (ready) => {
           const prs = linkInto(ready.prs, pr);
 
-          return pulling(ready) || state.keys.includes(key) ? undefined : { ...ready, prs };
+          return ready.repo === null || pulling(ready) || state.keys.includes(key)
+            ? undefined
+            : { ...ready, prs };
         },
         key,
       ),
@@ -244,6 +248,9 @@ export const fold: (state: State, event: Event) => State = (state, event) => {
       ),
     pulled: (pulled) =>
       inReady(state, (ready) =>
+        ready.repo !== null &&
+        ready.branch !== null &&
+        ready.defaultBranch !== null &&
         Ship.guards.pushing(ready.ship) &&
         ready.ship.ship === pulled.key &&
         Lock.guards.free(ready.lock) &&
@@ -285,7 +292,12 @@ export const fold: (state: State, event: Event) => State = (state, event) => {
           : undefined,
       ),
     forked: (forked) =>
-      Phase.guards.new(phase) ? to(state, opened(forked, forked.base, []), forked.key) : state,
+      Phase.guards.new(phase) &&
+      [forked.branch, forked.base, forked.defaultBranch].every(
+        (field) => (field === null) === (forked.repo === null),
+      )
+        ? to(state, opened(forked, forked.base, []), forked.key)
+        : state,
     woke: (woke) =>
       Phase.guards.cloning(phase)
         ? to(
@@ -331,6 +343,21 @@ export const decide: (state: State, observed: Observed, command: Command) => Dec
     return Command.guards.delete(command) ? duplicate : refuse("deleted");
   }
 
+  if (
+    Phase.guards.ready(phase) &&
+    phase.repo === null &&
+    (Command.guards.exec(command) ||
+      Command.guards.serve(command) ||
+      Command.guards.preview(command) ||
+      Command.guards.sandbox(command) ||
+      Command.guards.link_pr(command) ||
+      Command.guards.unlink_pr(command) ||
+      Command.guards.pr(command) ||
+      Command.guards.pull(command))
+  ) {
+    return refuse("no_project");
+  }
+
   const blocked = (ready: Ready) => {
     if (working(ready, observed)) {
       return refuse("busy");
@@ -344,6 +371,10 @@ export const decide: (state: State, observed: Observed, command: Command) => Dec
 
   return Command.match(command, {
     create: (create) => {
+      if ((create.repo === null) !== (create.branch === null)) {
+        return refuse("conflict");
+      }
+
       if (Phase.guards.new(phase)) {
         return append(
           Event.cases.created.make({

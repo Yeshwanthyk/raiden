@@ -12,10 +12,14 @@ export const SANDBOX_LABEL = {
   off: "Asleep",
 } satisfies Record<SandboxState, string>;
 
-export const useSandbox = (endpoint: Endpoint, moment: string) => {
+export const useSandbox = (endpoint: Endpoint, moment: string | undefined) => {
   const [status, setStatus] = useState<SandboxStatus>();
 
   useEffect(() => {
+    if (moment === undefined) {
+      return;
+    }
+
     let current = true;
 
     void (async () => {
