@@ -138,15 +138,13 @@ export const openDesk = (sql: SqlStorage) => {
       .toArray()
       .map((row) => String(row["call"]));
 
-  const withdraw = (session: string, at: number, why: string) => {
-    const open = openAsks(session);
-
-    for (const call of open) {
-      log({ session, call, kind: "withdrawn", text: why }, at);
-    }
-
-    return open.length > 0;
-  };
+  const withdraw = (sessions: ReadonlyArray<string>, at: number, why: string) =>
+    sql.exec(
+      "INSERT INTO desk_events (at, session, call, kind, text) SELECT DISTINCT ?, a.session, a.call, 'withdrawn', ? FROM desk_events a WHERE a.session IN (SELECT value FROM json_each(?)) AND a.kind = 'asked' AND NOT EXISTS (SELECT 1 FROM desk_events b WHERE b.session = a.session AND b.call = a.call AND b.kind IN ('answered', 'withdrawn'))",
+      at,
+      why,
+      JSON.stringify(sessions),
+    ).rowsWritten > 0;
 
   return {
     activeTrack: (sessions: ReadonlyArray<string>) =>

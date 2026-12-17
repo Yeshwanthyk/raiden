@@ -1,5 +1,6 @@
 import type { ToolRegistration } from "@earendil-works/pi-durable";
 import { Option, Schema } from "effect";
+import { Call } from "../protocol/desk.ts";
 import { FILE, MAX_FILES } from "../files/media.ts";
 import type { Row, SessionKind } from "../protocol/home.ts";
 import { firstLine } from "../protocol/list.ts";
@@ -98,9 +99,12 @@ export type SubagentHost = {
     message: Enclosed & { readonly message: string; readonly delivery: Delivery },
     key: string,
   ) => Promise<{ readonly ok: boolean; readonly detail: string }>;
+  readonly review: (
+    request: typeof Review.Type,
+  ) => Promise<{ readonly ok: boolean; readonly detail: string }>;
   readonly cancel: (childId: string) => Promise<{ readonly ok: boolean; readonly detail: string }>;
   readonly settle: (
-    childId: string,
+    targets: string | ReadonlyArray<string>,
     settled: boolean,
   ) => Promise<{ readonly ok: boolean; readonly detail: string }>;
 };
@@ -126,7 +130,8 @@ const stateOf = (row: Row) =>
   Ui.match(row.ui, {
     new: () => "starting",
     cloning: () => "cloning",
-    ready: () => "idle",
+    ready: ({ screening }) =>
+      screening === undefined ? "idle" : `waiting for parent review of ${screening}`,
     running_turn: () => "working",
     running_command: ({ command }) => `running ${firstLine(command)}`,
     settled: () => "idle",
@@ -139,7 +144,11 @@ const stateOf = (row: Row) =>
     deleted: () => "deleted",
   });
 
-export const unfinished = ({ ui }: Row) => {
+export const unfinished = ({ ui }: Pick<Row, "ui">) => {
+  if (Ui.guards.ready(ui) && ui.screening !== undefined) {
+    return "is waiting for its parent to answer or escalate a question";
+  }
+
   if (Ui.guards.waiting(ui)) {
     return "is waiting for the owner's answer";
   }
@@ -262,6 +271,23 @@ const SendArgs = Schema.Struct({
   files: Files,
 });
 
+const Review = Schema.Union([
+  Schema.Struct({
+    id: ChildId,
+    call: Call,
+    action: Schema.Literal("escalate"),
+    answer: Schema.optionalKey(Schema.Never),
+  }),
+  Schema.Struct({
+    id: ChildId,
+    call: Call,
+    action: Schema.Literal("answer"),
+    answer: Schema.String.check(Schema.isPattern(/\S/u), Schema.isMaxLength(20_000)),
+  }),
+]);
+
+const reviewOf = Schema.decodeUnknownOption(Review);
+
 const DiffArgs = Schema.Struct({
   id: ChildId,
   path: Schema.optionalKey(Schema.String.check(Schema.isNonEmpty(), Schema.isMaxLength(1024))),
@@ -276,7 +302,15 @@ const ReadArgs = Schema.Struct({
 
 const CancelArgs = Schema.Struct({ id: ChildId });
 
-const SettleArgs = Schema.Struct({ id: ChildId, settled: Schema.optionalKey(Schema.Boolean) });
+const SettleId = ChildId.check(Schema.isPattern(/\S/u));
+
+const SettleArgs = Schema.Struct({
+  id: Schema.optionalKey(SettleId),
+  ids: Schema.optionalKey(
+    Schema.Array(SettleId).check(Schema.isMinLength(1), Schema.isMaxLength(MAX_BATCH)),
+  ),
+  settled: Schema.optionalKey(Schema.Boolean),
+});
 
 const spawnOf = Schema.decodeUnknownOption(SpawnArgs);
 
@@ -623,13 +657,19 @@ export const runCancel = async (host: SubagentHost, args: Parameters<typeof canc
 export const runSettle = async (host: SubagentHost, args: Parameters<typeof settleOf>[0]) => {
   const decoded = settleOf(args);
 
-  if (Option.isNone(decoded)) {
-    return fail("Provide `id`, and `settled` false to unsettle.");
+  if (
+    Option.isNone(decoded) ||
+    (decoded.value.id === undefined) === (decoded.value.ids === undefined)
+  ) {
+    return fail(`Provide one id or 1–${MAX_BATCH} ids. Set settled to false to reopen.`);
   }
 
-  const { id, settled = true } = decoded.value;
+  const { id, ids, settled = true } = decoded.value;
 
-  const result = await host.settle(id.trim(), settled);
+  const result = await host.settle(
+    id === undefined ? (ids ?? []).map((target) => target.trim()) : id.trim(),
+    settled,
+  );
 
   return say(result.detail, !result.ok);
 };
@@ -684,6 +724,7 @@ const CancelParameters = toolParameters(CancelArgs, {
 
 const SettleParameters = toolParameters(SettleArgs, {
   id: CREW_ID,
+  ids: "Use instead of id for several finished branches. Each result names its target.",
   settled: "true (default) settles; false unsettles it and everything above it.",
 });
 
@@ -733,6 +774,37 @@ export const createSubagentTools = (host: SubagentHost) => {
     execute: async (args, api) => runSend(host, args, api.callId),
   };
 
+  const reviewTool: ToolRegistration = {
+    name: "subagent_decide",
+    description:
+      "Review a direct child's request for the owner. Answer from the owner's instructions or repository when possible. Otherwise escalate the original question to Desk. Only the owner can answer after escalation. A normal message never closes it.",
+    parameters: {
+      type: "object",
+      properties: {
+        id: { type: "string", description: CREW_ID },
+        call: { type: "string", description: "Review call from the blocked report." },
+        action: { type: "string", enum: ["answer", "escalate"] },
+        answer: { type: "string", description: "Required for answer. Omit for escalate." },
+      },
+      required: ["id", "call", "action"],
+      additionalProperties: false,
+    },
+    replay: "safe",
+    execute: async (args) => {
+      const request = reviewOf(args);
+
+      if (Option.isNone(request)) {
+        return fail(
+          "Give the child's id, call and action. Include an answer only for action answer.",
+        );
+      }
+
+      const result = await host.review(request.value);
+
+      return say(result.detail, !result.ok);
+    },
+  };
+
   const cancelTool: ToolRegistration = {
     name: "subagent_cancel",
     description:
@@ -745,7 +817,7 @@ export const createSubagentTools = (host: SubagentHost) => {
   const settleTool: ToolRegistration = {
     name: "subagent_settle",
     description:
-      "Settle a finished Thread or Subagent below you: it leaves the owner's active list and its sandbox sleeps, with everything below it. Its chat, branch and changes are kept. Refused while it or anything below it is working or waiting for the owner. settled false brings it back; so does a message.",
+      "Settle finished Threads or Subagents below you once shipped or their answers are used. Send id or batch ids in one call. Each tree is checked independently. Work or pending questions block that tree only. Settling hides the tree and sleeps its sandboxes, keeping chats, branches and changes. Set settled false to reopen.",
     parameters: SettleParameters,
     replay: "safe",
     execute: async (args) => runSettle(host, args),
@@ -757,6 +829,7 @@ export const createSubagentTools = (host: SubagentHost) => {
     diffTool,
     readTool,
     sendTool,
+    reviewTool,
     cancelTool,
     settleTool,
   ] satisfies ReadonlyArray<ToolRegistration>;

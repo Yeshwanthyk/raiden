@@ -119,20 +119,14 @@ const sceneOf = (held: Held, captain: string, still: boolean) => {
 
   const working = all.some(isWorking);
 
-  const own = held.known.get(captain);
-
-  const lines = own === undefined ? [] : entriesOf(own.seen, said(held), false);
-
   return {
     quiet: still && !working,
-    waiting: own?.states.at(-1)?.ui === "waiting",
     asks: all.flatMap(({ row }) =>
       Ui.guards.waiting(row.ui) && row.ui.call !== undefined
         ? [{ id: row.id, call: row.ui.call }]
         : [],
     ),
     captain,
-    said: lines.findLast((entry) => entry.role === "assistant")?.text ?? "",
     children: all.flatMap(({ row, seen }) =>
       row.id === captain
         ? []
@@ -152,9 +146,24 @@ const act = Effect.fn("eval.act")(function* (origin: Origin, move: Move) {
     return yield* asked(async () => interrupt(endpoint));
   }
 
-  return yield* "call" in move
-    ? asked(async () => answerAsk(endpoint, { call: move.call, text: move.say }, key))
-    : asked(async () => submit(endpoint, move.say, key));
+  if (move.step === "more") {
+    return yield* asked(async () => submit(endpoint, move.say, key));
+  }
+
+  const result = yield* asked(async () =>
+    answerAsk(endpoint, { call: move.call, text: move.say }, key),
+  );
+
+  if (!result.sent) {
+    return yield* failure(
+      "eval_answer",
+      result.error,
+      "Check the recorded question and its call",
+      2,
+    );
+  }
+
+  return result.receipt;
 });
 
 const noted = Effect.fn("eval.noted")(function* (origin: Origin, log: Log, id: string) {

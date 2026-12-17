@@ -1,3 +1,4 @@
+import fc from "fast-check";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import type { Cursor } from "@earendil-works/pi-durable";
 import { describe, expect, it } from "vitest";
@@ -310,4 +311,42 @@ describe("a transcript page", () => {
       /earlier bytes\]\n[^]*last line$/u,
     );
   });
+});
+
+it("paginates mixed tool calls and Unicode entries once without splitting a turn", () => {
+  fc.assert(
+    fc.property(
+      fc.array(fc.integer({ min: 50, max: 3000 }), { minLength: 18, maxLength: 45 }),
+      (sizes) => {
+        const lines = sizes.flatMap((n, i) => [
+          line(i + 1, "assistant", "界".repeat(n)),
+          tool(i + 1, `tool-${i + 1}`, "ok"),
+        ]);
+
+        const found: Array<number> = [];
+        let cursor = sizes.length + 1;
+
+        while (cursor > 1) {
+          const chunk = page(lines.filter((item) => item.id < cursor));
+          expect(size(chunk.text)).toBeLessThanOrEqual(READ_BYTES);
+          expect(chunk.text).not.toContain("�");
+
+          const ids = [...chunk.text.matchAll(/^#(\d+) assistant/gmu)].map((match) =>
+            Number(match[1]),
+          );
+
+          expect(
+            [...chunk.text.matchAll(/call tool-(\d+)/gu)].map((match) => Number(match[1])),
+          ).toEqual(ids);
+          found.push(...ids);
+          const next = chunk.before ?? 1;
+          expect(next).toBeLessThan(cursor);
+          cursor = next;
+        }
+
+        expect(found).toEqual(sizes.map((_, i) => i + 1).toReversed());
+      },
+    ),
+    { numRuns: 40, seed: 25 },
+  );
 });

@@ -1,3 +1,4 @@
+import fc from "fast-check";
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
@@ -134,5 +135,61 @@ describe("desk tracks", () => {
       expect(view.tracks.map((each) => each.session)).toEqual(["keep"]);
       expect(view.events.every((each) => each.session === "keep")).toBe(true);
     });
+  });
+});
+
+it("keeps the highest card revision and its omitted fields across replays, then deletes only that session", async () => {
+  await withDesk("desk-replay", (desk) => {
+    desk.track("other", "initial", posted("work", 1), NOW);
+    fc.assert(
+      fc.property(fc.array(fc.nat(20), { minLength: 2, maxLength: 16 }), (versions) => {
+        desk.track("owner", "seed", posted("work", 1, { title: "revision 1", note: "keep" }), NOW);
+        let highest = 1;
+
+        for (const [index, version] of versions.entries()) {
+          const rev = version + 1;
+          expect(
+            desk.track(
+              "owner",
+              String(index),
+              posted("work", rev, { title: `revision ${rev}` }),
+              NOW + index,
+            ),
+          ).toBe(rev > highest ? "tracked" : "older");
+          highest = Math.max(rev, highest);
+        }
+
+        const current = desk.view(NOW + 20);
+        expect(current.tracks.find((track) => track.id === "owner/work")).toMatchObject({
+          title: `revision ${highest}`,
+          note: "keep",
+        });
+        expect(
+          current.events.filter((event) => event.session === "owner" && event.kind === "track"),
+        ).toHaveLength(1);
+        desk.remove("owner");
+        expect(desk.view(NOW + 20).tracks.map((track) => track.id)).toEqual(["other/work"]);
+      }),
+      { numRuns: 40, seed: 58 },
+    );
+  });
+});
+
+it("withdraws only the open calls in settled trees and ignores duplicates", async () => {
+  await runInDurableObject(env.Home.getByName("desk-settle-batch"), (_, state) => {
+    const desk = openDesk(state.storage.sql);
+
+    for (const id of ["one", "two", "answered", "other"]) {
+      desk.asked(id, "call", "Which?", NOW);
+    }
+
+    desk.answered("answered", "call", "desk", NOW + 1);
+    expect(desk.withdraw(["one", "one", "two", "answered"], NOW + 2, "settled")).toBe(true);
+    expect(desk.withdraw(["one", "two"], NOW + 3, "settled")).toBe(false);
+    expect(
+      state.storage.sql
+        .exec("SELECT session FROM desk_events WHERE kind = 'withdrawn' ORDER BY session")
+        .toArray(),
+    ).toStrictEqual([{ session: "one" }, { session: "two" }]);
   });
 });

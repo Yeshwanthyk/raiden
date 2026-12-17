@@ -4,9 +4,18 @@ import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import type { Row } from "../protocol/home.ts";
 import { reportsIn } from "../protocol/report.ts";
-import { closing, filesIn, openReports, owesReport, rendered, runReport } from "./report.ts";
+import {
+  closing,
+  filesIn,
+  openReports,
+  owesReport,
+  rendered,
+  runReport,
+  standing,
+} from "./report.ts";
 import type { Report, Stated } from "./report.ts";
-import { Ui } from "./state.ts";
+import { Event, Ui } from "./state.ts";
+import { openLog } from "./log.ts";
 
 const CHILD = {
   id: "child-1",
@@ -428,5 +437,142 @@ describe("the reports a child owes", () => {
         { numRuns: 300, seed: 1 },
       );
     });
+  });
+});
+
+it("never drops later reports when a frozen batch contains an unknown row and its receipt is lost", async () => {
+  await runInDurableObject(env.Session.getByName("bad-batch"), (_, state) => {
+    const { sql } = state.storage;
+    fc.assert(
+      fc.property(
+        fc.integer({ min: 2, max: 18 }),
+        fc.nat(16),
+        fc.boolean(),
+        (length, offset, redeliver) => {
+          sql.exec("DROP TABLE IF EXISTS reports");
+          sql.exec("DROP TABLE IF EXISTS answers");
+          const store = openReports(sql);
+          const bad = offset % (length - 1);
+
+          for (let i = 0; i < length; i++) {
+            store.state(
+              String(i),
+              { status: "done", summary: String(i), proof: [passed(file(String(i % 8)))] },
+              [],
+              i,
+            );
+          }
+
+          sql.exec("UPDATE reports SET data = ? WHERE id = ?", '{"status":"future"}', String(bad));
+          const got: Array<string> = [];
+
+          for (let i = 0; i < length && store.owed(); i++) {
+            const batch = store.batch();
+
+            if (batch === undefined) {
+              throw new Error("Owed reports have no batch");
+            }
+
+            expect(batch.reports.length).toBeLessThanOrEqual(8);
+            expect(filesIn(batch.reports).length).toBeLessThanOrEqual(4);
+
+            if (redeliver) {
+              expect(openReports(sql).batch()).toEqual(batch);
+            }
+
+            got.push(...batch.reports.map(labelOf));
+            store.ack(batch.id);
+            store.ack(batch.id);
+          }
+
+          expect(store.owed()).toBe(false);
+          expect(got).toEqual(
+            Array.from({ length }, (_, i) =>
+              i === bad ? "It filed a report this build cannot read." : String(i),
+            ),
+          );
+        },
+      ),
+      { numRuns: 50, seed: 1152 },
+    );
+  });
+});
+
+it("separates an older result from an unanswered follow-up or a new answer", () => {
+  fc.assert(
+    fc.property(fc.nat(100), fc.boolean(), fc.boolean(), (at, message, answer) => {
+      const report = { at, report: { status: "ended", text: "old result" } } as const;
+
+      const lines = [
+        { id: at, role: "assistant", text: "past" } as const,
+        ...(message ? [{ id: at + 1, role: "user", text: "new instruction" } as const] : []),
+        ...(answer ? [{ id: at + 2, role: "assistant", text: "new result" } as const] : []),
+      ];
+
+      const status = standing(report, lines);
+      expect(status.includes("Last report:")).toBe(message || answer);
+      expect(status).toContain("old result");
+
+      if (answer) {
+        expect(status.indexOf("new result")).toBeLessThan(status.indexOf("old result"));
+      } else if (message) {
+        expect(status).toContain("not answered");
+      }
+    }),
+    { numRuns: 60, seed: 115 },
+  );
+});
+
+it("preserves owner context through log replay and excludes every internal sender", async () => {
+  await runInDurableObject(env.Session.getByName("context-replay"), (_, state) => {
+    const { sql } = state.storage;
+    fc.assert(
+      fc.property(
+        fc.boolean(),
+        fc.array(
+          fc.constantFrom(
+            "owner:",
+            "send:desk:",
+            "send:review:",
+            "send:",
+            "spawn:",
+            "box-event:",
+            "subagent-report:",
+          ),
+          { maxLength: 45 },
+        ),
+        (owner, prefixes) => {
+          sql.exec("DELETE FROM events");
+          const log = openLog(sql);
+          const operationId = owner ? "first" : "spawn:first";
+          log.append(
+            [
+              Event.cases.created.make({
+                repo: "x/y",
+                branch: "head",
+                key: "key",
+                prompt: { text: "First", operationId },
+              }),
+            ],
+            "agent",
+            operationId,
+          );
+          const expected = owner ? ["first"] : [];
+
+          for (const [index, prefix] of prefixes.entries()) {
+            const key = prefix + index;
+            log.append([Event.cases.submitted.make({ operationId: key })], "user", key);
+
+            if (prefix === "owner:" || prefix === "send:desk:") {
+              expected.unshift(key);
+            }
+          }
+
+          expect(log.ownerKeys()).toEqual(expected);
+          expect(openLog(sql).ownerKeys()).toEqual(expected);
+        },
+      ),
+      { numRuns: 50, seed: 413 },
+    );
   });
 });

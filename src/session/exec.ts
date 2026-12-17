@@ -56,11 +56,14 @@ export type Call = typeof Args.Type;
 
 export const ServeArgs = Schema.Struct({ ...Args.fields, command: Schema.optional(Schema.String) });
 
+const sameServe = Schema.toEquivalence(ServeArgs);
+
 const serveArgsOf = Schema.decodeUnknownOption(ServeArgs);
 
 export type ServeCall = typeof ServeArgs.Type;
 
 type Wait = {
+  readonly queueMs?: number | undefined;
   readonly wait?: number;
   readonly signal?: AbortSignal | undefined;
   readonly api?: Output;
@@ -178,9 +181,9 @@ export type Box = {
 
 export type ExecHost = {
   readonly writable: () => boolean;
-  readonly take: (exec: string, command: string) => Promise<boolean>;
+  readonly take: (exec: string, command: string, wait?: Wait) => Promise<boolean>;
   readonly release: (exec: string, outcome: typeof ExecOutcome.Type) => void;
-  readonly serve: <A>(start: () => Promise<A>) => Promise<Option.Option<A>>;
+  readonly serve: <A>(start: () => Promise<A>, wait?: Wait) => Promise<Option.Option<A>>;
 };
 
 export type Server = {
@@ -211,6 +214,7 @@ type Live = {
 export type Output = { readonly output: (chunk: string) => void };
 
 type Turn = {
+  readonly queueMs?: number | undefined;
   readonly exec: string;
   readonly command: string;
   readonly name: string;
@@ -457,32 +461,89 @@ export const lockHost = (log: {
 }) => {
   const chain = serial();
 
-  const host: ExecHost = {
-    writable: () => Decision.guards.go(log.decide(Command.cases.write.make({}))),
-    take: async (exec, command) =>
-      chain(async () => {
-        const decision = log.decide(Command.cases.exec.make({ exec, command }));
+  const waiting = new Set<() => void>();
 
-        if (!Decision.guards.append(decision)) {
-          return false;
+  const changed = () => {
+    if (waiting.size === 0 || held(log.state()) === "exec") {
+      return;
+    }
+
+    for (const resume of waiting) {
+      resume();
+    }
+  };
+
+  const admit = async <A>(
+    command: Command,
+    limits: Wait | undefined,
+    claim: (decision: Decision) => Promise<Option.Option<A>>,
+  ) => {
+    let deadline: AbortSignal | undefined;
+    const signal = limits?.signal;
+
+    for (;;) {
+      const result = await chain(async () => {
+        if (signal?.aborted || deadline?.aborted) {
+          return { done: Option.none<A>() };
         }
 
-        log.append(decision.events, exec);
+        const decision = log.decide(command);
 
-        return true;
-      }),
+        if (limits?.queueMs === undefined || !Decision.guards.wait(decision)) {
+          return { done: await claim(decision) };
+        }
+
+        deadline ??= AbortSignal.timeout(limits.queueMs);
+        const until = deadline;
+        const next = Promise.withResolvers<void>();
+
+        const resume = () => {
+          waiting.delete(resume);
+          signal?.removeEventListener("abort", resume);
+          until.removeEventListener("abort", resume);
+          next.resolve();
+        };
+
+        waiting.add(resume);
+        signal?.addEventListener("abort", resume, { once: true });
+        until.addEventListener("abort", resume, { once: true });
+
+        return { retry: next.promise };
+      });
+
+      if ("done" in result) {
+        return result.done;
+      }
+
+      await result.retry;
+    }
+  };
+
+  const host: ExecHost = {
+    writable: () => Decision.guards.go(log.decide(Command.cases.write.make({}))),
+    take: async (exec, command, limits) =>
+      Option.isSome(
+        await admit(Command.cases.exec.make({ exec, command }), limits, async (decision) => {
+          if (!Decision.guards.append(decision)) {
+            return Option.none();
+          }
+
+          log.append(decision.events, exec);
+
+          return Option.some(exec);
+        }),
+      ),
     release: (exec, outcome) => {
       const ended = Event.cases.exec_ended.make({ exec, outcome });
 
       if (fold(log.state(), ended) !== log.state()) {
         log.append([ended], exec);
+        changed();
       }
     },
-    serve: async (start) =>
-      chain(async () =>
-        Decision.guards.go(log.decide(Command.cases.serve.make({ command: "" })))
-          ? Option.some(await start())
-          : Option.none(),
+    serve: async (start, limits) =>
+      admit(Command.cases.serve.make({ command: "" }), limits, async (decision) =>
+        Decision.guards.go(decision) ? Option.some(await start()) : Option.none(),
       ),
   };
 
@@ -508,7 +569,7 @@ export const lockHost = (log: {
       (held(log.state()) ?? "free") === "free" ? Option.some(await work()) : Option.none(),
     );
 
-  return { host, preview, rest };
+  return { host, preview, rest, changed };
 };
 
 export const tailOf = (lines: ReadonlyArray<string>, text: string) =>
@@ -519,6 +580,13 @@ export const tailOf = (lines: ReadonlyArray<string>, text: string) =>
       .filter((line) => line !== "")
       .map((line) => (line.length > LINE ? `${line.slice(0, LINE)}…` : line)),
   ].slice(-TAIL);
+
+const previewBlocked = (signal: AbortSignal | undefined) =>
+  fail(
+    signal?.aborted
+      ? "Preview start canceled."
+      : "The workspace is still busy. Start the preview again when it is free.",
+  );
 
 const EXPIRED =
   "it ran past its deadline and its output never closed, so raiden stopped it, settled its changes and freed the workspace";
@@ -644,16 +712,18 @@ export const createExecTools = (
     };
 
     const turn = async (
-      { exec, command, name, api, signal }: Turn,
+      { exec, command, name, api, signal, queueMs }: Turn,
       start: () => Promise<Run>,
       ended: (code: number) => Reply,
     ) => {
       live.set(exec, { started: Date.now(), killed: Option.none(), claimed: false });
 
-      if (!(await host.take(exec, command))) {
+      if (!(await host.take(exec, command, { queueMs, signal }))) {
         live.delete(exec);
 
-        return fail("Another command or a pull holds the workspace; try again when it ends.");
+        return queueMs !== undefined
+          ? previewBlocked(signal)
+          : fail("Another command or a pull holds the workspace; try again when it ends.");
       }
 
       try {
@@ -702,7 +772,7 @@ export const createExecTools = (
       prepare: NonNullable<Box["setup"]>,
       reason: string,
       exec: string,
-      { api, signal }: Pick<Turn, "api" | "signal">,
+      { api, signal, queueMs }: Pick<Turn, "api" | "signal" | "queueMs">,
       taken: () => void = () => undefined,
     ) => {
       const at = Date.now();
@@ -721,7 +791,7 @@ export const createExecTools = (
       let code: number | null = null;
 
       const reply = await turn(
-        { exec, command: SETUP, name: "Setup", api: told, signal },
+        { exec, command: SETUP, name: "Setup", api: told, signal, queueMs },
         async () => {
           began = true;
           taken();
@@ -750,7 +820,7 @@ export const createExecTools = (
       return { reply, tail };
     };
 
-    const prepared = async (exec: string, at: Pick<Turn, "api" | "signal">) => {
+    const prepared = async (exec: string, at: Pick<Turn, "api" | "signal" | "queueMs">) => {
       const due =
         box.setup === undefined
           ? Option.none<string>()
@@ -843,7 +913,7 @@ export const createExecTools = (
       };
     };
 
-    const serve = async (call: ServeCall, limits: Wait = {}) => {
+    const startServer = async (call: ServeCall, limits: Wait) => {
       const open = portOf(String(call.port ?? PREVIEW_PORT));
 
       if (Option.isNone(open)) {
@@ -877,6 +947,7 @@ export const createExecTools = (
           ? Option.none()
           : await prepared(crypto.randomUUID(), {
               api: limits.api ?? SILENT,
+              queueMs: limits.queueMs,
               signal: limits.signal,
             });
 
@@ -938,10 +1009,12 @@ export const createExecTools = (
         };
 
         return start;
-      });
+      }, limits);
 
       if (Option.isNone(started)) {
-        return fail("A command holds the workspace; start the server when it ends.");
+        return limits.queueMs !== undefined
+          ? previewBlocked(limits.signal)
+          : fail("A command holds the workspace; start the server when it ends.");
       }
 
       if (started.value.kind === "lost") {
@@ -982,6 +1055,31 @@ export const createExecTools = (
       served.set(port, listed);
 
       return ready(listed, before === undefined ? "Started" : "Restarted", limits);
+    };
+
+    const launches = serial();
+
+    const serve = async (call: ServeCall, limits: Wait = {}) => {
+      if (limits.queueMs === undefined || !call.command?.trim()) {
+        return startServer(call, limits);
+      }
+
+      const port = call.port ?? PREVIEW_PORT;
+      const previous = served.get(port);
+
+      return launches(async () => {
+        if (limits.signal?.aborted) {
+          return previewBlocked(limits.signal);
+        }
+
+        const current = served.get(port);
+
+        return current !== previous &&
+          current?.state === "serving" &&
+          sameServe(current.call, { ...call, command: call.command?.trim(), port })
+          ? ready(current, "Waited for", limits)
+          : startServer(call, limits);
+      });
     };
 
     const deadline = async (exec: string, now: number) => {

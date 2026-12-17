@@ -1372,6 +1372,7 @@ describe("shared Boxes", () => {
 const STATES = [
   Ui.cases.new.make({}),
   Ui.cases.cloning.make({}),
+  Ui.cases.ready.make({ screening: "pending" }),
   Ui.cases.ready.make({}),
   Ui.cases.running_turn.make({}),
   Ui.cases.running_command.make({ command: "npm test" }),
@@ -1430,7 +1431,13 @@ const openOf = (generated: Tree, member: number) =>
   [member, ...below(generated, member)].filter((index) => {
     const tag = tagOf(generated, index);
 
-    return tag === "waiting" || BUSY.has(tag);
+    const ui = STATES[generated.states[index] ?? 0];
+
+    return (
+      tag === "waiting" ||
+      BUSY.has(tag) ||
+      (ui !== undefined && Ui.guards.ready(ui) && ui.screening !== undefined)
+    );
   });
 
 const plant = (sql: SqlStorage, generated: Tree) => {
@@ -1505,6 +1512,69 @@ describe("settling a crew member", () => {
         }),
         { numRuns: 400, seed: 1 },
       );
+    });
+  });
+
+  it("settles exactly the safe targets in mixed, overlapping and repeated batches", async () => {
+    await runInDurableObject(env.Home.getByName("batch-settle-property"), (home, state) => {
+      const { sql } = state.storage;
+      fc.assert(
+        fc.property(tree, (generated) => {
+          plant(sql, generated);
+          const targets = [...generated.states.keys()];
+          const ids = targets.map(node);
+
+          const allowed = targets
+            .flatMap((member) =>
+              expectedOf({ ...generated, member }).kind === "settled" ? [node(member)] : [],
+            )
+            .toSorted();
+
+          const caller = node(generated.caller);
+          const result = home.settleCrew(caller, [...ids, node(generated.member)], true);
+          expect(result.ok).toBe(false);
+          expect(result.detail.split("\n")).toHaveLength(ids.length);
+          expect(settledIn(sql)).toStrictEqual(allowed);
+          const writes = () => sql.exec("SELECT total_changes() AS count").one()["count"];
+          const before = writes();
+          expect(home.settleCrew(caller, ids, true)).toStrictEqual(result);
+          expect(writes()).toBe(before);
+          home.settleCrew(caller, allowed, false);
+          expect(settledIn(sql)).toStrictEqual([]);
+        }),
+        { numRuns: 100, seed: 24 },
+      );
+    });
+  });
+
+  it("reopens a settled Thread on fresh work or a pending decision below it, never on stale publishes", async () => {
+    await runInDurableObject(env.Home.getByName("settle-wake-race"), (home, state) => {
+      const idle = STATES.findIndex((ui) => Ui.guards.settled(ui));
+
+      plant(state.storage.sql, {
+        parents: [0, 1, 0],
+        states: [idle, idle, idle, idle],
+        caller: 0,
+        member: 1,
+      });
+
+      let rev = 0;
+
+      for (const ui of [
+        Ui.cases.running_turn.make({}),
+        Ui.cases.ready.make({ screening: "q" }),
+        Ui.cases.waiting.make({ question: "Which?" }),
+      ]) {
+        expect(home.settleCrew(node(0), [node(1), node(3)], true).ok).toBe(true);
+        expect(home.publish(node(2), { rev, ui }).resting).toBe(true);
+        rev++;
+        expect(home.publish(node(2), { rev, ui }).resting).toBe(false);
+        expect(home.resting(node(1))).toBe(false);
+        expect(home.resting(node(3))).toBe(true);
+        expect(home.settleCrew(node(0), node(1), true).ok).toBe(false);
+        rev++;
+        home.publish(node(2), { rev, ui: Ui.cases.settled.make({}) });
+      }
     });
   });
 
@@ -1690,5 +1760,118 @@ describe("settling a crew member", () => {
     const again = await SELF.fetch(`${ORIGIN}/api/sessions/${parentId}`, { method: "DELETE" });
 
     expect(again.status).toBe(404);
+  });
+});
+
+describe("crew authorization", () => {
+  it("exposes exactly the live descendants to every caller, including across deleted ancestors", async () => {
+    await runInDurableObject(env.Home.getByName("crew-authority-property"), (home, state) => {
+      fc.assert(
+        fc.property(tree, (generated) => {
+          plant(state.storage.sql, generated);
+          const indices = [...generated.states.keys(), -1];
+
+          for (const caller of indices) {
+            const members = below(generated, caller)
+              .filter((index) => tagOf(generated, index) !== "deleted")
+              .toReversed();
+
+            const listed = home.crew(node(caller));
+            expect(listed.map(({ id }) => id)).toStrictEqual(members.map(node));
+
+            for (const member of indices) {
+              const id = node(member);
+              expect(home.crewMeta(node(caller), id)).toStrictEqual(
+                listed.find((row) => row.id === id) ?? null,
+              );
+            }
+          }
+        }),
+        { numRuns: 60, seed: 408 },
+      );
+    });
+  });
+});
+
+it("ignores stale crew publishes and keeps spend across UI-only updates", async () => {
+  await runInDurableObject(env.Home.getByName("crew-publish"), (home, state) => {
+    fc.assert(
+      fc.property(
+        tree,
+        fc.array(fc.record({ rev: fc.integer({ min: 1, max: 9 }), paid: fc.boolean() }), {
+          minLength: 2,
+          maxLength: 12,
+        }),
+        (generated, updates) => {
+          plant(state.storage.sql, generated);
+          const child = node(1);
+          let latest = 0;
+          let tokens = 0;
+
+          for (const [index, { rev, paid }] of updates.entries()) {
+            const spent = paid ? { dollars: 1, tokens: index + 1, estimated: true } : undefined;
+            home.publish(child, { rev, ui: Ui.cases.ready.make({}) }, undefined, spent);
+
+            if (rev > latest) {
+              latest = rev;
+
+              if (paid) {
+                tokens = index + 1;
+              }
+            }
+
+            const row = home.childMeta(node(0), child);
+            expect([row?.rev, row?.spend?.tokens ?? 0]).toEqual([latest, tokens]);
+          }
+        },
+      ),
+      { seed: 402, numRuns: 40 },
+    );
+  });
+});
+
+it("never reuses stale crew access or card content across same-revision changes", async () => {
+  await runInDurableObject(env.Home.getByName("crew-refresh"), (home, state) => {
+    const { sql } = state.storage;
+    fc.assert(
+      fc.property(
+        tree,
+        fc.array(
+          fc.record({
+            title: fc.string({ maxLength: 30 }),
+            move: fc.boolean(),
+            deleted: fc.boolean(),
+            settled: fc.boolean(),
+          }),
+          { minLength: 2, maxLength: 10 },
+        ),
+        (generated, changes) => {
+          plant(sql, generated);
+          const root = node(0);
+          const child = node(1);
+
+          for (const { title, move, deleted, settled } of changes) {
+            const ui = deleted ? Ui.cases.deleted.make({}) : Ui.cases.ready.make({});
+            sql.exec(
+              "UPDATE sessions SET title=?, parent=?, settled=?, ui=? WHERE id=?",
+              title,
+              move ? null : root,
+              settled ? 1 : 0,
+              JSON.stringify(ui),
+              child,
+            );
+            const row = home.crewMeta(root, child);
+            expect(home.crew(root).find(({ id }) => id === child) ?? null).toStrictEqual(row);
+
+            if (move || deleted) {
+              expect(row).toBeNull();
+            } else {
+              expect(row).toMatchObject({ title, settled, ui });
+            }
+          }
+        },
+      ),
+      { numRuns: 50, seed: 501 },
+    );
   });
 });

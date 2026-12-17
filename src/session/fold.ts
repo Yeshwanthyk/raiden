@@ -145,8 +145,7 @@ export const fold: (state: State, event: Event) => State = (state, event) => {
           ? { ...ready, turns: ready.turns.filter((turn) => turn !== ended.operationId) }
           : undefined,
       ),
-    asked: ({ call, asked }) =>
-      Phase.guards.ready(phase) ? { ...state, asking: { call, asked } } : state,
+    asked: ({ _tag, ...asking }) => (Phase.guards.ready(phase) ? { ...state, asking } : state),
     answered: ({ call }) => (state.asking?.call === call ? answeredIn(state) : state),
     exec_started: (started) =>
       inReady(state, (ready) =>
@@ -403,16 +402,16 @@ export const decide: (state: State, observed: Observed, command: Command) => Dec
         ? refuse("not_failed")
         : append(Event.cases.submitted.make({ operationId: rerun.key }));
     },
-    ask: ({ call, asked }) => {
+    ask: ({ _tag, ...question }) => {
       if (!Phase.guards.ready(phase)) {
         return gate(phase);
       }
 
-      if (state.asking?.call === call) {
+      if (state.asking?.call === question.call) {
         return duplicate;
       }
 
-      return append(Event.cases.asked.make({ call, asked }));
+      return append(Event.cases.asked.make(question));
     },
     stop: () => (Phase.guards.ready(phase) ? go : gate(phase)),
     set_model: () => (Phase.guards.pulled(phase) ? refuse("pulled") : go),
@@ -582,6 +581,10 @@ const readyView = (ready: Ready, asking: State["asking"], observed: Observed) =>
 
   if (Ship.guards.failed(ready.ship)) {
     return Ui.cases.error.make({ cause: "ship", detail: ready.ship.reason });
+  }
+
+  if (asking?.screening) {
+    return Ui.cases.ready.make({ screening: asking.call });
   }
 
   if (asking !== undefined) {

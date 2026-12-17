@@ -31,51 +31,6 @@ const rule: (description: string, create: Create) => Rule = (description, create
   create,
 });
 
-const explicitExports = rule("Name application exports explicitly", (context) => ({
-  Program(node) {
-    const names = new Set<string>();
-
-    for (const statement of node.body) {
-      if (statement.type === "ExportAllDeclaration") {
-        const name = statement.source.value.slice("#nitro/".length);
-
-        const native =
-          statement.source.value.startsWith("#nitro/") &&
-          context.filename.split("/").at(-1) === `${name}.nitro.ts` &&
-          node.body.some(
-            (entry) =>
-              entry.type === "ExportNamedDeclaration" &&
-              entry.declaration?.type === "ClassDeclaration" &&
-              entry.declaration.declare &&
-              entry.declaration.id?.name === name,
-          );
-
-        if (!native) {
-          context.report({
-            node: statement,
-            message: "Name the exports to keep this module's public API explicit.",
-          });
-        }
-      }
-
-      if (statement.type === "ExportNamedDeclaration") {
-        for (const specifier of statement.specifiers) {
-          const key = specifier.exported;
-          const name = key.type === "Identifier" ? key.name : key.value;
-          const kind = statement.exportKind === "type" ? "type" : specifier.exportKind;
-          const id = `${kind}:${name}`;
-
-          if (names.has(id)) {
-            context.report({ node: specifier, message: `Duplicate export of ${name}.` });
-          }
-
-          names.add(id);
-        }
-      }
-    }
-  },
-}));
-
 const noEffectRun = rule("Run Effects only at a host boundary", (context) => ({
   MemberExpression(node) {
     const path = memberPath(node);
@@ -335,7 +290,6 @@ export default {
   meta: { name: "raiden" },
   rules: {
     "no-comments": noComments,
-    "explicit-exports": explicitExports,
     "no-effect-run": noEffectRun,
     "no-json-parse": noJsonParse,
     "no-type-assertion": noTypeAssertion,

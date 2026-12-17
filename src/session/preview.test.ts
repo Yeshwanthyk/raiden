@@ -98,6 +98,16 @@ describe("preview origin", () => {
     expect(Option.getOrThrow((await mint("pv-status")).link).server).toBeUndefined();
   });
 
+  it("distinguishes a repository that is not ready from a busy preview", async () => {
+    const run = await SELF.fetch(`${APP}/api/sessions/pv-not-ready/preview-start`, {
+      method: "POST",
+      body: JSON.stringify({ command: "vite" }),
+    });
+
+    expect(run.status).toBe(409);
+    expect(await run.text()).toContain("the repository is not ready");
+  });
+
   it("reports no setup before one ran, and refuses to run one before the repository is ready", async () => {
     const status = await SELF.fetch(`${APP}/api/sessions/pv-setup/sandbox`);
 

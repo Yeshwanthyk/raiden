@@ -1,0 +1,23 @@
+title Who answers a child's question?
+== graph A child needs a decision
+view: states
+tone parent: Parent
+tone owner: Owner
+tone complete: Resolved
+[*] -> request
+request: Child reports blocked
+screen: Parent reviews the question {parent}
+desk: Owner sees the original question {owner}
+done: Child receives the answer {complete}
+early: Question bypasses review
+  fails: Screened
+lost: Ordinary message clears the question
+  fails: Explicit
+twice: Both answers win
+  fails: Once
+request -> screen: report
+screen -> desk: escalate
+screen -> done: parent answers
+desk -> done: owner answers
+local: request > screen => done | Parent knows | The answer is in the instructions.
+owner: request > screen > desk => done | Only you know | The parent escalates. You answer the child directly.

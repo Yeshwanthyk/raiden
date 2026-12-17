@@ -226,6 +226,7 @@ export const TENSES = new Map<string, readonly [string, string]>([
   ["html_render", ["Rendering", "Rendered"]],
   ["skill", ["Loading", "Loaded"]],
   ["subagent_spawn", ["Spawning", "Spawned"]],
+  ["subagent_decide", ["Reviewing question", "Reviewed question"]],
   ["subagent_send", ["Messaging", "Messaged"]],
   ["subagent_status", ["Checking", "Checked"]],
   ["subagent_cancel", ["Cancelling", "Cancelled"]],

@@ -1,0 +1,86 @@
+const GATE: Bool;
+const BIND: Bool;
+const UNIQUE: Bool;
+type Stage = | Request | Screen | Desk | Done
+
+struct State {
+    ui: Stage,
+    reviewed: Bool,
+    silent: Bool,
+    answers: Int,
+    pending: Bool,
+}
+
+impl State {
+    action init() -> State {
+        State { ui: Request, reviewed: false, silent: false, answers: 0, pending: false }
+    }
+    action report(self) -> State {
+        require self.ui == Request;
+        Self { ..self, ui: if GATE { Screen } else { Desk } }
+    }
+    action escalate(self) -> State {
+        require self.ui == Screen && !self.pending;
+        Self { ..self, ui: Desk, reviewed: true }
+    }
+    action begin(self) -> State {
+        require (self.ui == Screen || self.ui == Desk) && !self.pending;
+        Self { ..self, pending: true }
+    }
+    action finish(self) -> State {
+        require self.pending;
+        let n = if UNIQUE && self.ui == Done { self.answers } else { self.answers + 1 };
+        Self { ..self, ui: Done, pending: false, answers: n }
+    }
+    action retry(self) -> State {
+        require self.ui == Desk && self.pending;
+        Self { ..self, ui: Done, answers: self.answers + 1 }
+    }
+    action steer(self) -> State {
+        require self.ui == Screen || self.ui == Desk;
+        Self { ..self, ui: if BIND { self.ui } else { Done }, silent: !BIND }
+    }
+    action next(self) -> State {
+        any { self.report(), self.escalate(), self.begin(), self.finish(), self.retry(), self.steer() }
+    }
+    fn finished(self) -> Bool { self.ui == Done && !self.pending }
+    fn screened(self) -> Bool { self.ui != Desk || self.reviewed }
+    fn explicit(self) -> Bool { !self.silent }
+    fn once(self) -> Bool { self.answers <= 1 }
+    fn count(self) -> Bool { self.answers == if self.ui == Done { 1 } else { 0 } }
+}
+
+model fixed {
+    const GATE = true;
+    const BIND = true;
+    const UNIQUE = true;
+    init = State::init;
+    next = State::next;
+    invariants = [State::screened, State::explicit, State::once];
+    terminal = State::finished;
+}
+model direct {
+    ..fixed;
+    const GATE = false;
+    expect = invariant(State::screened);
+}
+model message {
+    ..fixed;
+    const BIND = false;
+    expect = invariant(State::explicit);
+}
+model double {
+    ..fixed;
+    const UNIQUE = false;
+    expect = invariant(State::once);
+}
+model safety {
+    const GATE = true;
+    const BIND = true;
+    const UNIQUE = true;
+    init = State::init;
+    next = State::next;
+    invariants = [State::screened, State::explicit, State::once];
+    inductive = [State::count, State::screened, State::explicit];
+    deadlock = false;
+}

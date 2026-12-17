@@ -10,6 +10,10 @@ export const SPAWN = "spawn:";
 
 export const SEND = "send:";
 
+export const DESK = "desk:";
+
+export const REVIEW = "send:review:";
+
 export const REPORT = "subagent-report:";
 
 export const BOX_EVENT = "box-event:";
@@ -21,6 +25,7 @@ export type Said = {
 };
 
 export const spokenByOwner = (key: string) =>
+  key.startsWith(`${SEND}${DESK}`) ||
   ![SPAWN, SEND, REPORT, BOX_EVENT].some((prefix) => key.startsWith(prefix));
 
 export const DESCRIBE = "describe:";
@@ -28,7 +33,7 @@ export const DESCRIBE = "describe:";
 export const MCP = "mcp:";
 
 export const ownersOwn = (key: string) =>
-  spokenByOwner(key) && ![DESCRIBE, MCP].some((prefix) => key.startsWith(prefix));
+  spokenByOwner(key) && ![DESCRIBE, MCP, SEND].some((prefix) => key.startsWith(prefix));
 
 const encoder = new TextEncoder();
 
