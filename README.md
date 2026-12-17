@@ -48,6 +48,22 @@ Open [Raiden.xcodeproj](ios/Raiden.xcodeproj) in Xcode. Select the Raiden scheme
 or iPad running iOS or iPadOS 17 or later. Press Run. For a physical device, choose your team
 under **Signing & Capabilities** and set a unique bundle identifier.
 
+A free [Xcode Personal Team](https://developer.apple.com/help/account/basics/about-your-developer-account)
+can install a development build for seven days. To install or renew from a Mac, connect and
+unlock the device, trust the Mac and enable Developer Mode. Use the same device UDID, team
+and bundle identifier on each run. The script asks Xcode to register that device if needed,
+installs the app and prints the signing profile’s expiration.
+
+```sh
+xcrun devicectl list devices
+./ios/install.sh DEVICE_UDID TEAM_ID BUNDLE_ID
+```
+
+To skip weekly signing, open your server in iPhone Safari, sign in and choose
+**Share → Add to Home Screen → Open as Web App**. Repeat for each server. The native
+picker manages several servers in one app. Both options use your existing Cloudflare
+and model accounts. Hosting and inference charges still apply where applicable.
+
 Enter the HTTPS address of your Raiden server, tap **Connect** and complete Cloudflare Access
 in the app. Use the email code option if your identity provider blocks embedded browsers.
 The SwiftUI picker saves each address with a separate WebKit profile. Chat, Desk, attachments

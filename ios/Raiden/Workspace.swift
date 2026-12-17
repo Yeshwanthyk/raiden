@@ -9,7 +9,7 @@ struct Workspace: View {
   }
 
   var body: some View {
-    WebContent(webView: browser.view)
+    WebContent(browser: browser)
       .overlay {
         if let failure = browser.failure {
           ContentUnavailableView {
@@ -17,7 +17,7 @@ struct Workspace: View {
           } description: {
             Text(failure)
           } actions: {
-            Button("Try again") { browser.start() }.buttonStyle(.borderedProminent)
+            Button("Try again") { browser.retry() }.buttonStyle(.borderedProminent)
           }
           .background(.background)
         }
@@ -36,47 +36,73 @@ struct Workspace: View {
         }
         ToolbarItem(placement: .topBarTrailing) {
           Menu("Server actions", systemImage: "ellipsis.circle") {
-            Button("Reload", systemImage: "arrow.clockwise") { browser.view.reload() }
-            Button("Go back", systemImage: "arrow.backward") { browser.view.goBack() }
+            Button("Reload", systemImage: "arrow.clockwise") { browser.view?.reload() }
+            Button("Go back", systemImage: "arrow.backward") { browser.view?.goBack() }
               .disabled(!browser.canGoBack)
             Button("Open \(browser.server.name)", systemImage: "house") { browser.start() }
           }
         }
       }
-      .onAppear { if browser.view.url == nil { browser.start() } }
   }
 }
 
 private struct WebContent: UIViewRepresentable {
-  let webView: WKWebView
-  func makeUIView(context: Context) -> WKWebView { webView }
+  let browser: Browser
+
+  func makeUIView(context: Context) -> WKWebView {
+    let view = browser.makeView()
+    browser.start()
+    return view
+  }
+
   func updateUIView(_ view: WKWebView, context: Context) {}
-  static func dismantleUIView(_ view: WKWebView, coordinator: ()) { view.stopLoading() }
+  static func dismantleUIView(_ view: WKWebView, coordinator: ()) {
+    view.navigationDelegate = nil
+    view.stopLoading()
+  }
 }
 
 @MainActor
 final class Browser: NSObject, ObservableObject, WKNavigationDelegate {
-  let view: WKWebView
+  // SwiftUI can cache the navigation destination after its page is dismissed.
+  // Only the mounted view should keep this server's WebKit profile in use.
+  private(set) weak var view: WKWebView?
+  private var history: NSKeyValueObservation?
+  @Published private(set) var canGoBack = false
   let server: Server
   @Published private(set) var address: String
   @Published private(set) var loading = false
-  @Published private(set) var canGoBack = false
   @Published private(set) var failure: String?
+  private var retryURL: URL?
 
   init(_ server: Server) {
     self.server = server
     self.address = server.name
+    super.init()
+  }
+
+  func makeView() -> WKWebView {
     let config = WKWebViewConfiguration()
     config.websiteDataStore = WKWebsiteDataStore(forIdentifier: server.id)
     config.allowsInlineMediaPlayback = true
-    self.view = WKWebView(frame: .zero, configuration: config)
-    super.init()
-    view.navigationDelegate = self
+    let page = WKWebView(frame: .zero, configuration: config)
+    page.navigationDelegate = self
+    view = page
+    history = page.observe(\.canGoBack, options: [.initial, .new]) { [weak self] _, _ in
+      Task { @MainActor in
+        guard let self else { return }
+        self.canGoBack = self.view?.canGoBack ?? false
+      }
+    }
+    return page
   }
 
   func start() {
-    failure = nil
-    view.load(URLRequest(url: server.origin))
+    view?.load(URLRequest(url: server.origin))
+  }
+
+  func retry() {
+    view?.load(URLRequest(url: retryURL ?? server.origin))
   }
 
   func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction) async
@@ -99,8 +125,22 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate {
     return .allow
   }
 
+  // Only retry a failed workspace page. Cloudflare and identity providers render
+  // their own login and denial pages, and preview failures belong to the frame.
+  func webView(_ webView: WKWebView, decidePolicyFor navigation: WKNavigationResponse) async
+    -> WKNavigationResponsePolicy
+  {
+    guard navigation.isForMainFrame, let response = navigation.response as? HTTPURLResponse,
+      let url = response.url, let message = server.pageError(url, status: response.statusCode)
+    else { return .allow }
+    retryURL = url
+    fail(message)
+    return .cancel
+  }
+
   func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
     failure = nil
+    retryURL = nil
     loading = true
   }
 
@@ -112,7 +152,6 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate {
 
   func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
     loading = false
-    canGoBack = webView.canGoBack
   }
 
   func webView(
@@ -131,8 +170,10 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate {
   }
 
   private func navigationFailed(_ error: Error) {
+    // Cancelling an HTTP error response may also deliver a WebKit policy error.
+    guard retryURL == nil else { return }
     if (error as? URLError)?.code == .cancelled {
-      loading = view.isLoading
+      loading = view?.isLoading ?? false
     } else {
       fail(error.localizedDescription)
     }

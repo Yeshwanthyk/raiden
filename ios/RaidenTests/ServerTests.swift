@@ -54,10 +54,10 @@ final class ServerTests: XCTestCase {
       HTTPCookie(properties: [
         .name: "test", .value: "a", .domain: ".example.com", .path: "/",
       ]))
-    let first = Browser(a)
-    let second = Browser(b)
-    let storeA = first.view.configuration.websiteDataStore
-    let storeB = second.view.configuration.websiteDataStore
+    let first = Browser(a).makeView()
+    let second = Browser(b).makeView()
+    let storeA = first.configuration.websiteDataStore
+    let storeB = second.configuration.websiteDataStore
     XCTAssertEqual(storeA.identifier, a.id)
     XCTAssertEqual(storeB.identifier, b.id)
     await storeA.httpCookieStore.setCookie(cookie)
@@ -90,6 +90,39 @@ final class ServerTests: XCTestCase {
   }
 
   @MainActor
+  func testDismissedPageReleasesItsProfile() async throws {
+    let server = try XCTUnwrap(Server("example.com"))
+    let browser = Browser(server)
+    autoreleasepool {
+      let page = browser.makeView()
+      XCTAssertTrue(browser.view === page)
+    }
+    for _ in 0..<40 where browser.view != nil {
+      try await Task.sleep(for: .milliseconds(50))
+    }
+    XCTAssertNil(browser.view)
+    try await WKWebsiteDataStore.remove(forIdentifier: server.id)
+  }
+
+  func testLoginAndPreviewErrorsStayWithTheirPage() throws {
+    let server = try XCTUnwrap(Server("raiden.example.com"))
+    let chat = server.origin.appending(path: "s/example")
+    XCTAssertTrue(server.pageError(chat, status: 503)?.contains("503") == true)
+    for code in [200, 302, 401, 403, 404, 429] {
+      XCTAssertNil(server.pageError(chat, status: code))
+    }
+    for address in [
+      "https://team.cloudflareaccess.com/cdn-cgi/access/login",
+      "https://raiden.example.com/cdn-cgi/access/callback",
+      "https://preview.raiden.example.com", "https://raiden.example.com:8443",
+      "http://raiden.example.com",
+    ] {
+      let url = try XCTUnwrap(URL(string: address))
+      XCTAssertNil(server.pageError(url, status: 502))
+    }
+  }
+
+  @MainActor
   func testWorkspaceLoads() async throws {
     let env = ProcessInfo.processInfo.environment
     guard let address = env["RAIDEN_TEST_SERVER"] else {
@@ -97,24 +130,61 @@ final class ServerTests: XCTestCase {
     }
     let server = try XCTUnwrap(Server(address))
     let browser = Browser(server)
+    let page = browser.makeView()
     browser.start()
     let deadline = ContinuousClock.now + .seconds(25)
     while ContinuousClock.now < deadline {
       if let error = browser.failure { return XCTFail(error) }
-      if !browser.view.isLoading, browser.view.url != nil {
+      if !page.isLoading, page.url != nil {
         if server.origin.scheme == "https" {
           XCTAssertTrue(browser.address.hasSuffix(".cloudflareaccess.com"))
-          XCTAssertTrue(browser.view.url?.path.hasPrefix("/cdn-cgi/access/") == true)
+          XCTAssertTrue(page.url?.path.hasPrefix("/cdn-cgi/access/") == true)
           return
         }
         XCTAssertEqual(browser.address, server.name)
-        let ready = try await browser.view.evaluateJavaScript(
+        let ready = try await page.evaluateJavaScript(
           "Boolean(document.getElementById('root')?.childElementCount)"
         )
-        if ready as? Bool == true { return }
+        if ready as? Bool == true {
+          try await checkLocalPages(browser, page)
+          return
+        }
       }
       try await Task.sleep(for: .milliseconds(100))
     }
     XCTFail("Neither the Raiden workspace nor the Access login loaded")
+  }
+
+  // Only navigate an explicitly selected local test server. Never create sessions
+  // or send credentials to an external provider as part of the smoke test.
+  @MainActor
+  private func checkLocalPages(_ browser: Browser, _ page: WKWebView) async throws {
+    let pages = [
+      ("/new", "textarea[aria-label='First message']"),
+      ("/new?kind=captain", "input[aria-label='Captain name']"),
+      ("/desk", "[aria-label='Search Desk and sessions']"),
+      ("/settings", "[aria-label='Model providers']"),
+      ("/b/new", "textarea[aria-label='First message']"),
+    ]
+    for (path, selector) in pages {
+      let url = try XCTUnwrap(URL(string: path, relativeTo: browser.server.origin)?.absoluteURL)
+      page.load(URLRequest(url: url))
+      let deadline = ContinuousClock.now + .seconds(15)
+      var found = false
+      while ContinuousClock.now < deadline {
+        if let error = browser.failure { return XCTFail(error) }
+        if !page.isLoading, page.url == url {
+          let result = try await page.callAsyncJavaScript(
+            "return !!document.querySelector(selector)", arguments: ["selector": selector],
+            in: nil, contentWorld: .page)
+          if result as? Bool == true {
+            found = true
+            break
+          }
+        }
+        try await Task.sleep(for: .milliseconds(100))
+      }
+      XCTAssertTrue(found, "Missing \(selector) at \(path)")
+    }
   }
 }

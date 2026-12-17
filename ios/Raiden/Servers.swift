@@ -7,6 +7,14 @@ struct Server: Identifiable, Hashable {
   let origin: URL
   let name: String
 
+  func pageError(_ url: URL, status: Int) -> String? {
+    guard (500...599).contains(status),
+      url.scheme == origin.scheme, url.host == origin.host, url.port == origin.port,
+      !url.path.hasPrefix("/cdn-cgi/")
+    else { return nil }
+    return "Server error (HTTP \(status)). Try again in a moment."
+  }
+
   init?(_ input: String, id: UUID = UUID()) {
     let address = input.trimmingCharacters(in: .whitespacesAndNewlines)
     let full = address.contains("://") ? address : "https://" + address
