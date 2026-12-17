@@ -520,6 +520,14 @@ fn boxes_target_the_selected_box_and_keep_creation_separate() {
     let mut app = render(scenes::activity);
     let (send, recv) = mpsc::channel();
     app.state.out = Some(send);
+    assert!(app.find("box-box_web").is_none());
+    tap(&mut app, "boxes");
+    app.update(|s, _| s.box_query.insert("paper"));
+    settle(&mut app);
+    assert!(app.find("box-box_docs").is_some());
+    assert!(app.find("box-box_web").is_none());
+    tap(&mut app, "close-boxes");
+    tap(&mut app, "boxes");
     tap(&mut app, "box-box_web");
     assert_eq!(
         recv.try_recv().unwrap(),

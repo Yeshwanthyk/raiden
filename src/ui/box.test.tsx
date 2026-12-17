@@ -38,7 +38,7 @@ import {
   NEW_BOX_PROMPT,
 } from "./box.tsx";
 import type { BoxApp } from "./box.tsx";
-import { BoxesSection, Sidebar } from "./layout.tsx";
+import { BoxesPicker, Sidebar } from "./layout.tsx";
 import { NewSession } from "./new-session.tsx";
 import { SessionsContext } from "./sessions.tsx";
 import type { Sessions } from "./sessions.tsx";
@@ -674,26 +674,29 @@ describe("New Box", () => {
 });
 
 describe("Sidebar Boxes", () => {
-  it("lists Boxes after the session groups", async () => {
+  it("keeps one Boxes entry outside the scrolling session list", async () => {
     const page = await sidebar(SESSIONS);
-
-    const at = ["Add a Captain", THREAD.title, ">Boxes<", "/b/box_board"].map((text) =>
-      page.indexOf(text),
-    );
-
-    expect(at).not.toContain(-1);
-    expect(at.toSorted((a, b) => a - b)).toEqual(at);
+    expect(page.indexOf(">Boxes<")).toBeGreaterThan(page.indexOf("</nav>"));
+    expect(page).not.toContain("/b/box_board");
   });
 
-  it("is pinned open with its own New Box link", async () => {
-    const section = await render(<BoxesSection boxes={SESSIONS.boxes} />, SESSIONS, "/");
+  it("opens a searchable picker with its own New Box link", async () => {
+    const section = await render(
+      <BoxesPicker boxes={SESSIONS.boxes} onClose={idle} />,
+      SESSIONS,
+      "/",
+    );
 
-    expect(section).not.toContain("<details");
+    expect(section).toContain("Find a Box or project");
     expect(section).toMatch(/<a [^>]*aria-label="New Box"[^>]*href="\/b\/new"/u);
   });
 
   it("names the Box, its home repo and how many more share it", async () => {
-    const section = await render(<BoxesSection boxes={SESSIONS.boxes} />, SESSIONS, "/");
+    const section = await render(
+      <BoxesPicker boxes={SESSIONS.boxes} onClose={idle} />,
+      SESSIONS,
+      "/",
+    );
 
     expect(section).toContain(">board</span>");
     expect(section).toContain('title="acme/docs-site, acme/api, globex/web"');
@@ -702,20 +705,18 @@ describe("Sidebar Boxes", () => {
   });
 
   it("marks the open Box", async () => {
-    const section = await render(<BoxesSection boxes={SESSIONS.boxes} />, SESSIONS, "/b/box_board");
+    const section = await render(
+      <BoxesPicker boxes={SESSIONS.boxes} onClose={idle} />,
+      SESSIONS,
+      "/b/box_board",
+    );
 
     expect(section).toMatch(
       /<a [^>]*box-row[^>]*aria-current="page"|aria-current="page"[^>]*box-row/u,
     );
   });
 
-  it("omits the Boxes section when there are no Boxes", async () => {
-    const empty = await sidebar({ ...SESSIONS, boxes: new Map() });
-
-    expect(empty).not.toContain(">Boxes<");
-    expect(empty).not.toContain("box-row");
-    expect(await sidebar({ ...SESSIONS, boxes: new Map(), loaded: false })).not.toContain(
-      ">Boxes<",
-    );
+  it("keeps creation reachable even when the directory is empty", async () => {
+    expect(await sidebar({ ...SESSIONS, boxes: new Map() })).toContain(">Boxes<");
   });
 });

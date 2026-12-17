@@ -8,7 +8,7 @@ import { attachToPr, fileUrl, prAction, pullRequests } from "../protocol/client.
 import type { Row } from "../protocol/home.ts";
 import { displayName } from "../protocol/list.ts";
 import { PrEntry } from "../protocol/session.ts";
-import type { PrAnswer, PrList, PrStatus } from "../protocol/session.ts";
+import type { PrAnswer, PrStatus } from "../protocol/session.ts";
 import { Icon } from "./icon.tsx";
 import {
   Checks,
@@ -25,12 +25,9 @@ import {
   Threads,
   Timeline,
 } from "./pr-parts.tsx";
+import { matchesPull, pullIndex } from "./pr-index.ts";
+import type { LoadedPrs, Pull, PullSelection } from "./pr-index.ts";
 import { quoteThreads } from "./review-quote.ts";
-
-type LoadedPrs =
-  | { readonly state: "loading" }
-  | { readonly state: "failed"; readonly detail: string }
-  | { readonly state: "loaded"; readonly list: PrList };
 
 const known = new Map<string, PrStatus>();
 
@@ -62,6 +59,26 @@ export const useKnownPr = (session: string) => {
   return useSyncExternalStore(subscribe, read, read);
 };
 
+const loadPulls = async (
+  endpoint: Endpoint,
+  current: () => boolean,
+  publish: (loaded: LoadedPrs) => void,
+) => {
+  try {
+    const list = await pullRequests(endpoint);
+
+    if (current()) {
+      const latest = list.entries.find(({ number }) => number === list.latest);
+      remember(endpoint.session, PrEntry.guards.available(latest) ? latest.pr : null);
+      publish({ state: "loaded", list });
+    }
+  } catch (error) {
+    if (current()) {
+      publish({ state: "failed", detail: String(error) });
+    }
+  }
+};
+
 export const usePr = (endpoint: Endpoint, moment: string | undefined) => {
   const [loaded, setLoaded] = useState<LoadedPrs>({ state: "loading" });
 
@@ -74,22 +91,7 @@ export const usePr = (endpoint: Endpoint, moment: string | undefined) => {
 
     let current = true;
 
-    void (async () => {
-      try {
-        const list = await pullRequests(endpoint);
-
-        if (current) {
-          const latest = list.entries.find(({ number }) => number === list.latest);
-
-          remember(endpoint.session, PrEntry.guards.available(latest) ? latest.pr : null);
-          setLoaded({ state: "loaded", list });
-        }
-      } catch (error) {
-        if (current) {
-          setLoaded({ state: "failed", detail: String(error) });
-        }
-      }
-    })();
+    void loadPulls(endpoint, () => current, setLoaded);
 
     return () => {
       current = false;
@@ -312,49 +314,90 @@ const Attach = ({
   );
 };
 
-const EntryLabel = ({ entry }: { entry: PrEntry }) => (
-  <>
-    <span className="tabular">#{entry.number}</span>
-    {PrEntry.guards.available(entry) ? (
-      <>
-        <span>{WORD[entry.pr.state]}</span>
-        <ChecksDot rollup={entry.pr.checksRollup} />
-      </>
-    ) : (
-      <span>Status unavailable</span>
-    )}
-  </>
+const useCrewPulls = (endpoint: Endpoint, crew: ReadonlyArray<Row>, tick: number) => {
+  const [results, setResults] = useState<ReadonlyMap<string, LoadedPrs>>(new Map());
+  const requests = useRef(new Map<string, { rev: number; tick: number }>());
+
+  useEffect(() => () => requests.current.clear(), []);
+
+  useEffect(() => {
+    const ids = new Set(crew.map((row) => row.id));
+
+    for (const id of requests.current.keys()) {
+      if (!ids.has(id)) {
+        requests.current.delete(id);
+      }
+    }
+
+    for (const { id, rev } of crew) {
+      const previous = requests.current.get(id);
+
+      if (previous?.rev === rev && previous.tick === tick) {
+        continue;
+      }
+
+      const request = { rev, tick };
+      requests.current.set(id, request);
+      void loadPulls(
+        { ...endpoint, session: id },
+        () => requests.current.get(id) === request,
+        (loaded) => setResults((before) => new Map(before).set(id, loaded)),
+      );
+    }
+  }, [endpoint, crew, tick]);
+
+  return results;
+};
+
+const Source = ({ row }: { row: Row }) => (
+  <Link
+    to="/s/$sessionId"
+    params={{ sessionId: row.id }}
+    className="pr-source"
+    title={displayName(row)}
+  >
+    <Icon name="thread" size={12} />
+    <span>{displayName(row)}</span>
+  </Link>
 );
 
-const ChildPulls = ({ endpoint, row, tick }: { endpoint: Endpoint; row: Row; tick: number }) => {
-  const source = useMemo(() => ({ ...endpoint, session: row.id }), [endpoint, row.id]);
-  const { loaded } = usePr(source, `${row.rev}:${tick}`);
+const PullRow = ({ pull, choose }: { pull: Pull; choose: () => void }) => {
+  const { entry, local, sources } = pull;
+  const pr = PrEntry.guards.available(entry) ? entry.pr : undefined;
+  const finished = pr?.state === "merged" || pr?.state === "closed";
 
-  if (loaded.state === "loaded" && loaded.list.entries.length === 0) {
-    return null;
-  }
+  const label = [local ? "This session" : "", ...sources.map(displayName)]
+    .filter(Boolean)
+    .join(", ");
 
   return (
-    <div className="pr-workstream">
-      <Link to="/s/$sessionId" params={{ sessionId: row.id }} className="pr-workstream-name">
-        {displayName(row)}
-      </Link>
-      {loaded.state === "loading" ? <span className="quiet">Loading…</span> : null}
-      {loaded.state === "failed" ? <span className="quiet">{loaded.detail}</span> : null}
-      {loaded.state === "loaded"
-        ? loaded.list.entries.map((entry) => (
-            <a
-              key={entry.number}
-              className="pill pr-link-choice pressable"
-              href={entry.url}
-              target="_blank"
-              rel="noreferrer"
-              title={PrEntry.guards.available(entry) ? entry.pr.title : entry.detail}
-            >
-              <EntryLabel entry={entry} />
-            </a>
-          ))
-        : null}
+    <div className="pr-item">
+      <button
+        type="button"
+        className="pr-pick"
+        onClick={choose}
+        title={finished ? `${pr.title} · ${label}` : undefined}
+        aria-label={`#${entry.number} ${pr?.title ?? ""} · ${pr ? WORD[pr.state] : "Status unavailable"} · ${label}`}
+      >
+        <span className="pr-item-title">{pr?.title || "Pull request"}</span>
+        <span className="pr-item-state" data-pr={pr?.state}>
+          {pr && !finished ? <ChecksDot rollup={pr.checksRollup} /> : null}
+          {pr ? WORD[pr.state] : "Unavailable"}
+        </span>
+      </button>
+      <div className="pr-sources">
+        <a
+          className="tabular"
+          href={entry.url}
+          target="_blank"
+          rel="noreferrer"
+          aria-label={`Open #${entry.number} on GitHub`}
+        >
+          #{entry.number} <Icon name="external" size={11} />
+        </a>
+        {!finished && local ? <span>This session</span> : null}
+        {finished ? null : sources.map((row) => <Source key={row.id} row={row} />)}
+      </div>
     </div>
   );
 };
@@ -365,6 +408,8 @@ export const PrPanel = ({
   media,
   now,
   crew,
+  selected,
+  onSelect,
   onRefresh,
   onSend,
 }: {
@@ -373,25 +418,39 @@ export const PrPanel = ({
   media: ReadonlyArray<Tile>;
   now: number;
   crew: ReadonlyArray<Row>;
+  selected: PullSelection | undefined;
+  onSelect: (selection: PullSelection | undefined) => void;
   onRefresh: () => void;
-  onSend: (message: string) => Promise<void>;
+  onSend: (session: string, message: string) => Promise<void>;
 }) => {
-  const [selected, setSelected] = useState<number>();
   const [tick, setTick] = useState(0);
-  const list = loaded.state === "loaded" ? loaded.list : undefined;
-  const active = list?.entries.find(({ number }) => number === selected) ?? list?.entries[0];
+
+  const results = useCrewPulls(endpoint, crew, tick);
+  const index = useMemo(() => pullIndex(loaded, crew, results), [loaded, crew, results]);
+  const single = crew.length === 0 && index.count === 1;
+  const session = selected?.session ?? endpoint.session;
+  const local = session === endpoint.session;
+  const source = local ? undefined : crew.find((row) => row.id === session);
+  const owner = local ? loaded : source && results.get(session);
+  const entries = owner?.state === "loaded" ? owner.list.entries : [];
+
+  const active =
+    single && local ? entries[0] : entries.find((entry) => entry.number === selected?.number);
+
+  const target = useMemo(() => ({ ...endpoint, session }), [session, endpoint]);
 
   const refresh = () => {
     onRefresh();
     setTick((value) => value + 1);
   };
 
-  const [removed, setRemoved] = useState<number>();
+  const [removed, setRemoved] = useState<PrEntry>();
   const [busy, setBusy] = useState(false);
   const [detail, setError] = useState<string>();
   const keys = useRef(new Map<string, string>());
 
-  const change = async (action: "link" | "unlink", number: number) => {
+  const change = async (action: "link" | "unlink", entry: PrEntry) => {
+    const { number } = entry;
     const name = `${action}:${number}`;
     const key = keys.current.get(name) ?? crypto.randomUUID();
 
@@ -402,9 +461,9 @@ export const PrPanel = ({
     try {
       await prAction(endpoint, { action, number }, key);
       keys.current.delete(name);
-      setRemoved(action === "unlink" ? number : undefined);
-      setSelected(action === "link" ? number : undefined);
-      refresh();
+      setRemoved(action === "unlink" ? entry : undefined);
+      onSelect(action === "link" ? { session: endpoint.session, number } : undefined);
+      onRefresh();
     } catch (error) {
       if (Predicate.hasProperty(error, "status")) {
         keys.current.delete(name);
@@ -418,45 +477,9 @@ export const PrPanel = ({
 
   return (
     <section className="pr-panel" aria-label="Pull requests">
-      {crew.length > 0 || active !== undefined || loaded.state === "failed" ? (
-        <div className="pr-workstreams" data-detail={PrEntry.guards.available(active) || undefined}>
-          <div className="pr-workstream">
-            <span className="pr-workstream-name">This session</span>
-            <button type="button" className="button pressable" onClick={refresh}>
-              <Icon name="refresh" size={12} /> Refresh
-            </button>
-            {list?.entries.map((entry) => (
-              <button
-                key={entry.number}
-                type="button"
-                className="pill pr-link-choice pressable"
-                aria-pressed={entry.number === active?.number}
-                title={PrEntry.guards.available(entry) ? entry.pr.title : entry.detail}
-                onClick={() => setSelected(entry.number)}
-              >
-                <EntryLabel entry={entry} />
-              </button>
-            ))}
-            {active === undefined ? null : (
-              <button
-                type="button"
-                className="button pressable"
-                disabled={busy}
-                title="Remove this session’s link without changing the pull request on GitHub"
-                onClick={() => void change("unlink", active.number)}
-              >
-                Unlink #{active.number}
-              </button>
-            )}
-          </div>
-          {crew.map((row) => (
-            <ChildPulls key={row.id} endpoint={endpoint} row={row} tick={tick} />
-          ))}
-        </div>
-      ) : null}
       {removed === undefined ? null : (
         <div className="notice pr-note" role="status">
-          Unlinked #{removed} from this session.{" "}
+          Unlinked #{removed.number} from this session.{" "}
           <button
             type="button"
             className="button pressable"
@@ -472,41 +495,162 @@ export const PrPanel = ({
           {detail}
         </div>
       )}
-      {PrEntry.guards.available(active) ? (
-        <PrDetail
-          key={active.number}
-          endpoint={endpoint}
-          pr={active.pr}
-          actionable={active.number === list?.latest}
-          media={media}
-          now={now}
-          onRefresh={refresh}
-          onSend={onSend}
-        />
-      ) : (
-        <div className="changes-empty quiet">
-          {active === undefined ? (
-            loaded.state === "failed" ? (
-              loaded.detail
-            ) : loaded.state === "loading" ? (
-              "Loading…"
+      <PullDirectory
+        index={index}
+        session={endpoint.session}
+        onSelect={onSelect}
+        refresh={refresh}
+        hidden={!!active}
+      />
+      {active ? (
+        <>
+          <div className="pr-toolbar">
+            {single ? null : (
+              <button type="button" className="pr-back" onClick={() => onSelect(undefined)}>
+                <Icon name="chevronLeft" size={14} /> All PRs
+              </button>
+            )}
+            {source ? (
+              <Source row={source} />
             ) : (
-              "No pull request linked in this session."
-            )
+              <>
+                <span className="quiet">This session</span>
+                <button
+                  type="button"
+                  className="pr-unlink"
+                  disabled={busy}
+                  title="Remove this session’s link without changing the pull request on GitHub"
+                  onClick={() => void change("unlink", active)}
+                >
+                  Unlink #{active.number}
+                </button>
+              </>
+            )}
+          </div>
+          {PrEntry.guards.available(active) ? (
+            <PrDetail
+              key={active.url}
+              endpoint={target}
+              pr={active.pr}
+              actionable={owner?.state === "loaded" && active.number === owner.list.latest}
+              media={source ? undefined : media}
+              now={now}
+              onRefresh={refresh}
+              onSend={(message) => onSend(target.session, message)}
+            />
           ) : (
-            <>
+            <div className="changes-empty quiet">
               <a href={active.url} target="_blank" rel="noreferrer">
                 #{active.number}
-              </a>{" "}
-              · {active.detail}{" "}
+              </a>
+              {" · "}
+              {active.detail}{" "}
               <button type="button" className="button pressable" onClick={refresh}>
                 Refresh
               </button>
-            </>
+            </div>
           )}
-        </div>
-      )}
+        </>
+      ) : null}
     </section>
+  );
+};
+
+const PullDirectory = ({
+  index,
+  session,
+  onSelect,
+  refresh,
+  hidden,
+}: {
+  index: ReturnType<typeof pullIndex>;
+  session: string;
+  onSelect: (selection: PullSelection) => void;
+  refresh: () => void;
+  hidden: boolean;
+}) => {
+  const [expanded, setExpanded] = useState(false);
+  const [query, setQuery] = useState("");
+
+  const searchable = expanded && index.history.length > 5;
+
+  const matches = searchable
+    ? index.history.filter((pull) => matchesPull(pull, query))
+    : index.history;
+
+  const renderRow = (pull: Pull) => (
+    <PullRow
+      key={pull.entry.url}
+      pull={pull}
+      choose={() => onSelect({ session: pull.owner?.id ?? session, number: pull.entry.number })}
+    />
+  );
+
+  return (
+    <div className="pr-browser" hidden={hidden}>
+      <div className="pr-toolbar">
+        <strong>Active</strong>
+        <span className="tab-count tabular">{index.active.length}</span>
+        <button
+          type="button"
+          className="icon-button pressable"
+          aria-label="Refresh pull requests"
+          title="Refresh pull requests"
+          onClick={refresh}
+        >
+          <Icon name="refresh" size={15} />
+        </button>
+      </div>
+      <div className="pr-directory" data-scroll>
+        {index.active.map(renderRow)}
+        {index.loading ? (
+          <div className="changes-empty quiet" role="status">
+            Loading pull requests…
+          </div>
+        ) : null}
+        {!index.loading &&
+        !index.active.length &&
+        !index.unknown.length &&
+        !index.failures.length ? (
+          <div className="changes-empty quiet">
+            {index.history.length ? "No open pull requests." : "No linked pull requests."}
+          </div>
+        ) : null}
+        {index.unknown.map(renderRow)}
+        {index.failures.map(({ row, detail: reason }) => (
+          <div className="pr-item" key={row?.id ?? "session"}>
+            {row ? <Source row={row} /> : <strong>This session</strong>}
+            <div className="quiet">{reason}</div>
+          </div>
+        ))}
+        {index.history.length ? (
+          <details
+            className="pr-history"
+            open={expanded}
+            onToggle={(event) => setExpanded(event.currentTarget.open)}
+          >
+            <summary>
+              <Icon name="chevronRight" size={13} className="fold-chevron" />
+              Merged &amp; closed <span className="tab-count tabular">{index.history.length}</span>
+            </summary>
+            {searchable ? (
+              <input
+                type="search"
+                className="pr-search"
+                placeholder="Find by number, title or thread"
+                aria-label="Search merged and closed pull requests"
+                value={query}
+                onChange={(event) => setQuery(event.target.value)}
+              />
+            ) : null}
+            {expanded ? matches.map(renderRow) : null}
+            {expanded && !matches.length ? (
+              <div className="changes-empty quiet">No matching pull requests.</div>
+            ) : null}
+          </details>
+        ) : null}
+      </div>
+    </div>
   );
 };
 
@@ -522,7 +666,7 @@ const PrDetail = ({
   endpoint: Endpoint;
   pr: PrStatus;
   actionable: boolean;
-  media: ReadonlyArray<Tile>;
+  media: ReadonlyArray<Tile> | undefined;
   now: number;
   onRefresh: () => void;
   onSend: (message: string) => Promise<void>;
@@ -627,7 +771,7 @@ const PrDetail = ({
               onSend={(threads) => send("threads", quoteThreads(pr, threads))}
             />
             <Comments pr={pr} now={now} />
-            {actionable && (pr.state === "open" || pr.state === "draft") ? (
+            {media && actionable && (pr.state === "open" || pr.state === "draft") ? (
               <Attach
                 endpoint={endpoint}
                 media={media}

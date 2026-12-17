@@ -197,6 +197,17 @@ export const settledRoots = (rows: Rows) =>
     .filter((row) => isRoot(row) && row.settled === true && !Ui.guards.deleted(row.ui))
     .toSorted(orderRow);
 
+export const retainOrder = <T>(
+  items: ReadonlyArray<T>,
+  rank: ReadonlyMap<string, number>,
+  key: (item: T) => string,
+  insert: "first" | "last" = "first",
+) => {
+  const next = insert === "first" ? -1 : rank.size;
+
+  return items.toSorted((a, b) => (rank.get(key(a)) ?? next) - (rank.get(key(b)) ?? next));
+};
+
 const newest = (a: Row, b: Row) => b.updated - a.updated;
 
 const alive = (row: Row) => !Predicate.isTagged(row.ui, "deleted");

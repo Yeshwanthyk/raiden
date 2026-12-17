@@ -24,18 +24,25 @@ import {
   settledRoots,
 } from "../protocol/list.ts";
 import type { Boxes, Group, Rows } from "../protocol/list.ts";
-import { blockersOf, deskItemId } from "../protocol/desk.ts";
+import { blockersOf, chainOf, deskItemId } from "../protocol/desk.ts";
 import type { Blocker } from "../protocol/desk.ts";
 import { slotOf, slotToneOf, subtitleOf } from "../protocol/sidebar.ts";
 import { Ui } from "../session/state.ts";
 import { CaptainAvatar, CaptainIdentityMenu } from "./captain.tsx";
 import { CommandMenu } from "./command-menu.tsx";
 import { DotGrid, Icon } from "./icon.tsx";
-import { glide, usePresence, useReorder, useRevisions } from "./motion.tsx";
+import { glide, usePresence, useStableOrder, useRevisions } from "./motion.tsx";
 import { usePopover } from "./popover.ts";
 import { useKnownPr } from "./pr.tsx";
 import { ChecksDot } from "./pr-parts.tsx";
-import { PAGE, seenRev, SessionsProvider, useSessions } from "./sessions.tsx";
+import {
+  DeskContext,
+  useDeskData,
+  PAGE,
+  seenRev,
+  SessionsProvider,
+  useSessions,
+} from "./sessions.tsx";
 import { useTheme } from "./theme.ts";
 
 const SHOWN = 5;
@@ -64,6 +71,7 @@ type LayoutState = {
   readonly showSidebar: () => void;
   readonly toggleSidebar: () => void;
   readonly search: () => void;
+  readonly openBoxes: () => void;
 };
 
 const LayoutContext = createContext<LayoutState>({
@@ -74,6 +82,7 @@ const LayoutContext = createContext<LayoutState>({
   showSidebar: () => undefined,
   toggleSidebar: () => undefined,
   search: () => undefined,
+  openBoxes: () => undefined,
 });
 
 export const useLayout = () => useContext(LayoutContext);
@@ -449,7 +458,7 @@ const Children = ({
 }) => {
   const [all, setAll] = useState(false);
 
-  const children = childrenOf(rows, parent);
+  const children = useStableOrder(childrenOf(rows, parent), (row) => row.id);
 
   const kids = children.filter((kid) => kid.settled !== true);
 
@@ -508,7 +517,12 @@ const Fold = ({
 }) => {
   const [all, setAll] = useState(false);
 
-  const shown = all ? group.rows : group.rows.slice(0, SHOWN);
+  const ordered = useStableOrder(group.rows, (row) => row.id);
+  const active = current === undefined ? undefined : rows.get(current);
+  const root = active && chainOf(rows, active)[0]?.id;
+
+  const shown =
+    all || ordered.slice(SHOWN).some((row) => row.id === root) ? ordered : ordered.slice(0, SHOWN);
 
   return (
     <details className="fold-group" open data-repo={group.repo}>
@@ -540,7 +554,7 @@ const Fold = ({
             <Children rows={rows} parent={row.id} current={current} now={now} />
           </div>
         ))}
-        {group.rows.length > SHOWN && !all ? (
+        {shown.length < group.rows.length ? (
           <button className="show-more" type="button" onClick={() => setAll(true)}>
             Show {group.rows.length - SHOWN} more
           </button>
@@ -608,43 +622,94 @@ const SidebarMenu = ({ onCollapse }: { onCollapse: () => void }) => {
   );
 };
 
-export const BoxesSection = ({ boxes }: { boxes: Boxes }) => {
-  const shown = sidebarBoxes(boxes);
+export const BoxesPicker = ({ boxes, onClose }: { boxes: Boxes; onClose: () => void }) => {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const [query, setQuery] = useState("");
+  const needle = query.trim().toLowerCase();
+
+  const shown = sidebarBoxes(boxes).filter((box) =>
+    [box.name, box.description, box.repo, ...box.projects].some((value) =>
+      value.toLowerCase().includes(needle),
+    ),
+  );
+
+  useLayoutEffect(() => {
+    dialog.current?.showModal();
+    dialog.current?.querySelector("input")?.focus({ preventScroll: true });
+  }, []);
 
   return (
-    <section className="boxes-section" aria-labelledby="sidebar-boxes">
-      <div className="sidebar-section boxes-head">
-        <h3 id="sidebar-boxes">Boxes</h3>
+    <dialog
+      ref={dialog}
+      className="visual-viewer boxes-picker"
+      aria-label="Boxes"
+      onClose={onClose}
+      onClick={(event) => {
+        if (event.target === event.currentTarget) {
+          dialog.current?.close();
+        }
+      }}
+    >
+      <div className="visual-viewer-head">
+        <h2>Boxes</h2>
+        <span className="desk-spacer" />
         <Link
           to="/b/new"
           search={{ repo: undefined }}
-          className="boxes-new pressable"
+          onClick={onClose}
+          className="button pressable"
           aria-label="New Box"
           title="New Box"
         >
-          <Icon name="plus" size={13} />
+          <Icon name="plus" size={13} /> New Box
         </Link>
-      </div>
-      {shown.map((box) => (
-        <Link
-          key={box.id}
-          to="/b/$boxId"
-          params={{ boxId: box.id }}
-          className="session-row box-row pressable"
+        <button
+          type="button"
+          className="icon-button"
+          aria-label="Close"
+          onClick={() => dialog.current?.close()}
         >
-          <Icon name="box" size={13} className="box-row-icon" />
-          <span className="title mono" title={box.description || box.name}>
-            {box.name}
-          </span>
-          <span className="slot" title={[box.repo, ...box.projects].join(", ")}>
-            <span className="box-row-repo">{shortRepo(box.repo)}</span>
-            {box.projects.length === 0 ? null : (
-              <span className="box-row-shared">{` +${box.projects.length}`}</span>
-            )}
-          </span>
-        </Link>
-      ))}
-    </section>
+          <Icon name="x" />
+        </button>
+      </div>
+      <input
+        type="search"
+        aria-label="Find a Box or project"
+        placeholder="Find a Box or project…"
+        value={query}
+        onChange={(event) => setQuery(event.target.value)}
+        onKeyDown={(event) => {
+          if (event.key === "Enter" && !event.nativeEvent.isComposing) {
+            dialog.current?.querySelector<HTMLAnchorElement>(".box-row")?.click();
+          }
+        }}
+      />
+      <div className="visual-viewer-body">
+        {shown.length === 0 ? (
+          <p className="quiet">{needle ? "No matching Boxes" : "No Boxes yet"}</p>
+        ) : null}
+        {shown.map((box) => (
+          <Link
+            key={box.id}
+            to="/b/$boxId"
+            params={{ boxId: box.id }}
+            onClick={onClose}
+            className="session-row box-row pressable"
+          >
+            <Icon name="box" size={13} className="box-row-icon" />
+            <span className="title mono" title={box.description || box.name}>
+              {box.name}
+            </span>
+            <span className="slot" title={[box.repo, ...box.projects].join(", ")}>
+              <span className="box-row-repo">{shortRepo(box.repo)}</span>
+              {box.projects.length === 0 ? null : (
+                <span className="box-row-shared">{` +${box.projects.length}`}</span>
+              )}
+            </span>
+          </Link>
+        ))}
+      </div>
+    </dialog>
   );
 };
 
@@ -791,7 +856,8 @@ export const Sidebar = ({
 
   const arriving = useArriving(sessions.loaded);
 
-  const list = useReorder(sessions.rows);
+  const { openBoxes } = useLayout();
+  const { boxId } = useParams({ strict: false });
 
   const [traveler, setTraveler] = useState(current);
 
@@ -799,15 +865,18 @@ export const Sidebar = ({
     setTraveler(current);
   }
 
-  const captains = captainsOf(sessions.rows);
+  const captains = useStableOrder(captainsOf(sessions.rows), (row) => row.id);
 
-  const folds = groups(sessions.rows, sessions.projects).flatMap((group) => {
-    const threads = group.rows.filter((row) => row.kind !== "captain");
+  const folds = useStableOrder(
+    groups(sessions.rows, sessions.projects).flatMap((group) => {
+      const threads = group.rows.filter((row) => row.kind !== "captain");
 
-    return threads.length === 0 ? [] : [{ ...group, rows: threads }];
-  });
+      return threads.length === 0 ? [] : [{ ...group, rows: threads }];
+    }),
+    (group) => group.repo ?? "",
+  );
 
-  const settled = settledRoots(sessions.rows);
+  const settled = useStableOrder(settledRoots(sessions.rows), (row) => row.id);
 
   const asking = blockers.length;
 
@@ -852,7 +921,6 @@ export const Sidebar = ({
         data-scroll
         data-arriving={arriving || undefined}
         aria-label="Session list"
-        ref={list}
       >
         {sessions.loaded ? null : <Waking lost={sessions.connection === "reconnecting"} />}
         {oldest === undefined ? null : (
@@ -959,10 +1027,19 @@ export const Sidebar = ({
             </div>
           </details>
         ) : null}
-        {sessions.loaded && sessions.boxes.size > 0 ? (
-          <BoxesSection boxes={sessions.boxes} />
-        ) : null}
       </nav>
+      <button
+        type="button"
+        className="boxes-launch pressable"
+        onClick={openBoxes}
+        aria-haspopup="dialog"
+        data-active={boxId !== undefined || undefined}
+      >
+        <Icon name="box" size={16} className="box-row-icon" />
+        Boxes
+        <span className="fold-count">{sessions.boxes.size}</span>
+        <Icon name="chevronRight" size={13} />
+      </button>
       <div className="sidebar-foot desktop-only">
         <ViewSwitch asking={asking} />
         <div className="sidebar-foot-actions">
@@ -1027,7 +1104,7 @@ const Shell = () => {
 
   const page = usePage();
 
-  const { rows } = useSessions();
+  const { rows, boxes, desk, loaded, connection } = useSessions();
 
   const pending = useMemo(() => blockersOf(rows), [rows]);
   const [answers, setAnswers] = useState<ReadonlyMap<string, "sending" | "sent">>(new Map());
@@ -1079,6 +1156,12 @@ const Shell = () => {
   const settling = useRef(false);
 
   const palette = usePresence(menu);
+  const [pickingBox, setPickingBox] = useState(false);
+  const wantsDesk = page === "/desk" || palette.mounted;
+
+  const data = useDeskData(
+    wantsDesk && (loaded || connection === "reconnecting") ? desk : undefined,
+  );
 
   useEffect(() => {
     try {
@@ -1100,7 +1183,11 @@ const Shell = () => {
     };
 
     const onKey = (event: KeyboardEvent) => {
-      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
+      if (
+        (event.metaKey || event.ctrlKey) &&
+        event.key.toLowerCase() === "k" &&
+        !document.querySelector("dialog[open]")
+      ) {
         clearChord();
         event.preventDefault();
         setMenu((open) => !open);
@@ -1202,42 +1289,48 @@ const Shell = () => {
   const route = ROUTES[page];
 
   return (
-    <LayoutContext
-      value={{
-        blockers,
-        answer,
-        answers,
-        sidebar,
-        showSidebar,
-        toggleSidebar,
-        search: openSearch,
-      }}
-    >
-      <div className="app" data-route={route} data-sidebar={sidebar ? "open" : "closed"}>
-        <Sidebar
-          blockers={blockers}
-          current={sessionId}
-          now={now}
-          onSearch={openSearch}
-          onCollapse={() => setSidebar(false)}
-        />
-        <div className="main">
-          <Outlet />
+    <DeskContext value={data}>
+      <LayoutContext
+        value={{
+          blockers,
+          answer,
+          answers,
+          sidebar,
+          showSidebar,
+          toggleSidebar,
+          search: openSearch,
+          openBoxes: () => setPickingBox(true),
+        }}
+      >
+        <div className="app" data-route={route} data-sidebar={sidebar ? "open" : "closed"}>
+          <Sidebar
+            blockers={blockers}
+            current={sessionId}
+            now={now}
+            onSearch={openSearch}
+            onCollapse={() => setSidebar(false)}
+          />
+          <div className="main">
+            <Outlet />
+          </div>
+          {route === "list" || route === "settings" ? (
+            <MobileTabs asking={blockers.length} />
+          ) : null}
         </div>
-        {route === "list" || route === "settings" ? <MobileTabs asking={blockers.length} /> : null}
-      </div>
-      {palette.mounted ? (
-        <CommandMenu
-          blockers={blockers}
-          state={palette.state}
-          sidebar={sidebar}
-          onToggleSidebar={toggleSidebar}
-          onClose={closeMenu}
-          renderMark={renderMark}
-          formatAgo={formatAgo}
-        />
-      ) : null}
-    </LayoutContext>
+        {pickingBox ? <BoxesPicker boxes={boxes} onClose={() => setPickingBox(false)} /> : null}
+        {palette.mounted ? (
+          <CommandMenu
+            blockers={blockers}
+            state={palette.state}
+            sidebar={sidebar}
+            onToggleSidebar={toggleSidebar}
+            onClose={closeMenu}
+            renderMark={renderMark}
+            formatAgo={formatAgo}
+          />
+        ) : null}
+      </LayoutContext>
+    </DeskContext>
   );
 };
 
