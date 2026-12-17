@@ -2,13 +2,12 @@ import { runInDurableObject, SELF } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { Schema } from "effect";
 import { describe, expect, it } from "vitest";
-import { addServer, openMcp, syncServer } from "../home/mcp.ts";
+import { addServer, executeMcp, openMcp, syncServer } from "../home/mcp.ts";
 import { OWNER } from "../home/object.ts";
 import { openVault } from "../home/vault.ts";
 import { McpServers } from "../protocol/mcp.ts";
 import type { Fetch } from "../providers/chatgpt.ts";
-import { callTool, eventData, replyFor } from "./client.ts";
-import { proxyCall } from "./proxy.ts";
+import { callTool } from "./client.ts";
 
 const ORIGIN = "https://raiden.test";
 
@@ -91,18 +90,21 @@ const tables = async (session: string) =>
       .join("\n"),
   );
 
-describe("MCP client", () => {
-  it("reads JSON-RPC replies from JSON and from SSE", () => {
-    const reply = '{"jsonrpc":"2.0","id":3,"result":{"ok":true}}';
+const stream: Fetch = async (input, init) => {
+  const response = await SELF.fetch(input, init);
 
-    expect(eventData(`event: message\ndata: ${reply}\n\ndata: \n\n`)).toStrictEqual([reply]);
-    expect(
-      replyFor(`id: 1\r\ndata: ${reply}\r\n\r\n`, "text/event-stream", 3)?.result,
-    ).toStrictEqual({
-      ok: true,
-    });
-    expect(replyFor(reply, "application/json", 3)?.result).toStrictEqual({ ok: true });
-    expect(replyFor(reply, "application/json", 4)).toBeUndefined();
+  if (response.status !== 200) {
+    return response;
+  }
+
+  return new Response("event: message\r\ndata: " + (await response.text()) + "\r\n\r\n", {
+    headers: { "content-type": "text/event-stream" },
+  });
+};
+
+describe("MCP client", () => {
+  it("reads JSON-RPC from streamed SSE responses", async () => {
+    expect((await add(stream, { name: "stream", url: SERVER_URL })).status).toBe(200);
   });
 
   it("adds a server after listing its tools and sends its token on every request", async () => {
@@ -155,7 +157,7 @@ describe("MCP client", () => {
     expect(refusalOf(answer.text).error).toContain("[redacted]");
     expect(answer.text).not.toContain(CANARY);
     expect((await listed()).servers.map((server) => server.name)).not.toContain("denied");
-    expect(await home().mcpForProxy("denied", "list_sessions")).toBeNull();
+    expect(await home().callMcp("denied", "list_sessions", {})).toMatchObject({ ok: false });
   });
 
   it("keeps the old tools and records the error when a refresh fails", async () => {
@@ -182,25 +184,32 @@ describe("MCP client", () => {
 
     expect(removed.status).toBe(200);
     expect(serversOf(removed.text).servers.map((server) => server.name)).not.toContain("gone");
-    expect(await home().mcpForProxy("gone", "list_sessions")).toBeNull();
+    expect(await home().callMcp("gone", "list_sessions", {})).toMatchObject({ ok: false });
   });
 
   it("calls a known tool through the proxy and refuses unknown ones", async () => {
     await add(raiden([]), { name: "calls", url: SERVER_URL, token: CANARY });
 
-    const target = await home().mcpForProxy("calls", "list_sessions");
-
-    expect(target).toStrictEqual({ url: SERVER_URL, token: CANARY });
-    expect(await home().mcpForProxy("calls", "drop_tables")).toBeNull();
-
     const seen: Array<string> = [];
 
-    const called = await proxyCall(raiden(seen), target, "list_sessions", {});
+    const called = await runInDurableObject(home(), async (_, state) =>
+      executeMcp(
+        raiden(seen),
+        openMcp(state.storage.sql),
+        openVault(state.storage.sql),
+        "external",
+        "external",
+        "calls",
+        "list_sessions",
+        {},
+      ),
+    );
 
+    expect(seen.length).toBeGreaterThan(0);
     expect(called).toMatchObject({ ok: true, isError: false });
     expect(seen.every((header) => header === `Bearer ${CANARY}`)).toBe(true);
 
-    expect(await proxyCall(raiden([]), null, "drop_tables", {})).toStrictEqual({
+    expect(await home().callMcp("calls", "drop_tables", {})).toStrictEqual({
       ok: false,
       reason: "raiden has no MCP tool named drop_tables.",
     });

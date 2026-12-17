@@ -1,8 +1,10 @@
+import { Permissions } from "./mcp.tsx";
 import { Option, Predicate, Schema } from "effect";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { PAGE } from "./sessions.tsx";
 import {
   addMcpServer,
+  reconnectMcp,
   beginChatgpt,
   dropKey,
   forgetChatgpt,
@@ -1013,12 +1015,21 @@ const reasonOf = <E,>(error: E) =>
 export const mcpDetail = (server: McpServer) =>
   [
     `${server.tools.length} ${server.tools.length === 1 ? "tool" : "tools"}`,
-    server.hasToken ? "token saved" : "no token",
+    server.needsAuth
+      ? "sign-in required"
+      : server.oauth
+        ? "OAuth"
+        : server.hasToken
+          ? "token saved"
+          : "no token",
     server.url,
   ].join(" · ");
 
 export const mcpReady = (name: string, url: string) =>
-  isName(name.trim()) && Option.isSome(serverUrl(url.trim()));
+  isName(name.trim()) &&
+  !name.includes("__") &&
+  !name.trim().endsWith("_") &&
+  Option.isSome(serverUrl(url.trim()));
 
 const useMcp = () => {
   const [status, setStatus] = useState<McpServers>();
@@ -1027,10 +1038,21 @@ const useMcp = () => {
 
   const run = useCallback(async (request: Promise<McpServers>) => {
     try {
-      setStatus(await request);
+      const result = await request;
+
+      if (result.authorizationUrl) {
+        window.location.assign(result.authorizationUrl);
+
+        return;
+      }
+
+      setStatus(result);
       setError(undefined);
     } catch (error_) {
       setError(reasonOf(error_));
+      void mcpServers(PAGE)
+        .then(setStatus)
+        .catch(() => undefined);
     }
   }, []);
 
@@ -1052,9 +1074,12 @@ const useMcp = () => {
     };
 
     void load();
+    const update = () => void load();
+    window.addEventListener("raiden-mcp", update);
 
     return () => {
       current = false;
+      window.removeEventListener("raiden-mcp", update);
     };
   }, []);
 
@@ -1080,6 +1105,11 @@ const McpRow = ({
       <div className="settings-text">
         <span className="settings-title">{server.name}</span>
         <span className="quiet">{mcpDetail(server)}</span>
+        <Permissions
+          key={JSON.stringify([server.updated, server.access])}
+          server={server}
+          run={run}
+        />
         {server.error === null ? null : (
           <span className="quiet mcp-error" data-mcp-error>
             {server.error}
@@ -1087,6 +1117,16 @@ const McpRow = ({
         )}
       </div>
       <div className="settings-control mcp-actions">
+        {server.oauth ? (
+          <button
+            type="button"
+            className="state-button pressable"
+            disabled={busy}
+            onClick={() => act(async () => reconnectMcp(PAGE, server.name))}
+          >
+            Reconnect
+          </button>
+        ) : null}
         <button
           type="button"
           className="state-button pressable"
@@ -1112,100 +1152,227 @@ const McpRow = ({
   );
 };
 
+export const suggestedName = (text: string) => {
+  const url = URL.parse(text);
+
+  return (
+    url?.protocol === "runner:"
+      ? url.pathname.slice(1)
+      : (url?.hostname.replace(/^(?:mcp|api)\./u, "").split(".")[0] ?? "")
+  )
+    .toLowerCase()
+    .replaceAll(/[^a-z0-9-]+/gu, "-")
+    .slice(0, 32);
+};
+
 export const McpAdd = ({ run }: { run: (request: Promise<McpServers>) => Promise<void> }) => {
-  const [name, setName] = useState("");
-
   const [url, setUrl] = useState("");
-
-  const [token, setToken] = useState("");
-
+  const [name, setName] = useState<string>();
   const [adding, setAdding] = useState(false);
+  const [headers, setHeaders] = useState(0);
+  const derived = name ?? suggestedName(url);
 
   return (
     <div className="settings-row skills-source">
       <div className="settings-text">
         <span className="settings-title">Add a server</span>
         <span className="quiet">
-          raiden lists its tools before saving. Agents call them as tools.mcp__name__tool in a code
-          mode script.
+          Paste an MCP URL. If sign-in is required, you’ll return here after authorization.
         </span>
       </div>
       <form
-        className="key-form skills-form"
+        className="mcp-stack"
         onSubmit={(event) => {
           event.preventDefault();
+          const form = event.currentTarget;
+          const data = new FormData(form);
+          const field = (key: string) => String(data.get(key) ?? "").trim();
+
+          const pairs = Array.from(
+            { length: headers },
+            (_, i) => [field("key" + i), field("value" + i)] as const,
+          );
+
+          const id = field("client");
           setAdding(true);
-
-          const trimmed = token.trim();
-
           void run(
             addMcpServer(PAGE, {
-              name: name.trim(),
               url: url.trim(),
-              token: trimmed === "" ? undefined : trimmed,
+              name: derived.trim(),
+              token: field("mcp-server-token") || undefined,
+              headers: pairs.length ? Object.fromEntries(pairs) : undefined,
+              client: id
+                ? { id, secret: field("secret") || undefined, issuer: field("issuer") }
+                : undefined,
+              sse: data.has("sse"),
+              access: {
+                agents: data.has("agents") ? "all" : "main",
+                external: data.has("external"),
+                tools: null,
+              },
+            }).then((result) => {
+              if (!result.authorizationUrl) {
+                form.reset();
+                setUrl("");
+                setName(undefined);
+                setHeaders(0);
+              }
+
+              return result;
             }),
-          )
-            .then(() => {
-              setToken("");
-            })
-            .finally(() => setAdding(false));
+          ).finally(() => setAdding(false));
         }}
       >
-        <label className="settings-field">
-          Server name
-          <input
-            name="mcp-server-name"
-            placeholder="name"
-            spellCheck={false}
-            autoCapitalize="off"
-            value={name}
-            onChange={(event) => setName(event.target.value)}
-          />
-        </label>
-        <label className="settings-field">
-          Server URL
-          <input
-            className="skills-repo"
-            name="mcp-server-url"
-            type="url"
-            placeholder="https://example.com/mcp"
-            spellCheck={false}
-            autoCapitalize="off"
-            value={url}
-            onChange={(event) => setUrl(event.target.value)}
-          />
-        </label>
-        <label className="settings-field">
-          Token (optional)
-          <input
-            type="password"
-            name="mcp-server-token"
-            placeholder="Token (optional)"
-            autoComplete="off"
-            value={token}
-            onChange={(event) => setToken(event.target.value)}
-          />
-        </label>
-        <button
-          type="submit"
-          className="state-button pressable"
-          data-mcp-add
-          disabled={adding || !mcpReady(name, url)}
-        >
-          {adding ? <Spinner size={12} /> : null}
-          {adding ? "Connecting" : "Add"}
-        </button>
+        <div className="key-form skills-form mcp-fields">
+          <label className="settings-field">
+            Server URL
+            <input
+              type="url"
+              name="mcp-server-url"
+              className="skills-repo"
+              placeholder="https://example.com/mcp"
+              spellCheck={false}
+              autoCapitalize="off"
+              value={url}
+              onChange={(event) => setUrl(event.target.value)}
+            />
+          </label>
+          <label className="settings-field">
+            Server name
+            <input
+              name="mcp-server-name"
+              placeholder="name"
+              spellCheck={false}
+              autoCapitalize="off"
+              value={derived}
+              onChange={(event) => setName(event.target.value || undefined)}
+            />
+          </label>
+          <button
+            className="state-button pressable"
+            type="submit"
+            data-mcp-add
+            disabled={adding || !mcpReady(derived, url)}
+          >
+            {adding ? <Spinner size={12} /> : null}
+            {adding ? "Connecting" : "Connect"}
+          </button>
+        </div>
+        <details className="mcp-options">
+          <summary>Advanced</summary>
+          <div className="mcp-stack">
+            <span className="quiet">
+              For local commands, use runner://runner-name/server-name with a configured paired
+              runner.
+            </span>
+            <label className="settings-field">
+              Token (optional)
+              <input
+                type="password"
+                name="mcp-server-token"
+                autoComplete="off"
+                placeholder="Bearer token or API key"
+              />
+            </label>
+            <label>
+              <input type="checkbox" name="sse" /> Legacy HTTP + SSE
+            </label>
+            <label>
+              <input type="checkbox" name="agents" /> Include subagents
+            </label>
+            <label>
+              <input type="checkbox" name="external" /> Share with clients of Raiden’s MCP server
+            </label>
+            <details>
+              <summary>Registered OAuth client</summary>
+              <div className="mcp-stack">
+                <span className="quiet">
+                  Register this callback with the provider
+                  <br />
+                  {typeof window === "undefined" ? "" : window.location.origin}/oauth/mcp/callback
+                </span>
+                <label className="settings-field">
+                  Issuer URL
+                  <input name="issuer" type="url" />
+                </label>
+                <label className="settings-field">
+                  Client ID
+                  <input name="client" autoComplete="off" />
+                </label>
+                <label className="settings-field">
+                  Client secret
+                  <input name="secret" type="password" autoComplete="off" />
+                </label>
+              </div>
+            </details>
+            {Array.from({ length: headers }, (_, i) => (
+              <div className="mcp-fields" key={"header" + i}>
+                <label className="settings-field">
+                  Header
+                  <input name={"key" + i} required />
+                </label>
+                <label className="settings-field">
+                  Value
+                  <input name={"value" + i} type="password" autoComplete="off" required />
+                </label>
+              </div>
+            ))}
+            <div className="mcp-actions">
+              <button
+                className="state-button"
+                type="button"
+                disabled={headers >= 12}
+                onClick={() => setHeaders(headers + 1)}
+              >
+                Add header
+              </button>
+              {headers > 0 ? (
+                <button
+                  className="state-button"
+                  type="button"
+                  onClick={() => setHeaders(headers - 1)}
+                >
+                  Remove last header
+                </button>
+              ) : null}
+            </div>
+          </div>
+        </details>
       </form>
     </div>
   );
 };
 
+const connectionOutcome = (result: string) => {
+  if (result === "connected") {
+    return "Server connected.";
+  }
+
+  if (result === "expired") {
+    return "Sign-in expired. Connect again.";
+  }
+
+  return "Sign-in didn’t finish. Check access and try again.";
+};
+
 const Mcp = () => {
   const { status, error, run } = useMcp();
+  const [outcome] = useState(() => new URLSearchParams(globalThis.location?.search).get("mcp"));
+  useEffect(() => {
+    if (outcome) {
+      document.getElementById("mcp")?.scrollIntoView();
+      window.history.replaceState(window.history.state, "", "/settings#mcp");
+    }
+  }, [outcome]);
 
   return (
-    <section className="settings-section" aria-label="MCP servers">
+    <section className="settings-section" id="mcp" aria-label="MCP servers">
       <h2 className="settings-heading">MCP servers</h2>
+      {outcome ? (
+        <div className="notice" role="status">
+          {connectionOutcome(outcome)}
+        </div>
+      ) : null}
       {error === undefined ? null : (
         <div className="notice" data-tone="error" data-mcp-refused role="alert">
           <Icon name="alert" size={14} />

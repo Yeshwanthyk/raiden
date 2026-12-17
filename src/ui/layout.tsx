@@ -1,3 +1,4 @@
+import { McpRequests } from "./mcp.tsx";
 import { Link, Outlet, useMatches, useNavigate, useParams } from "@tanstack/react-router";
 import {
   createContext,
@@ -1244,5 +1245,6 @@ const Shell = () => {
 export const Layout = () => (
   <SessionsProvider>
     <Shell />
+    <McpRequests />
   </SessionsProvider>
 );
