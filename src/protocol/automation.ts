@@ -8,6 +8,21 @@ const label = (max: number) =>
 const revision = Schema.Int.check(Schema.isGreaterThan(0));
 export const TASK_KEY = "automation-task:";
 
+export const TaskGate = Schema.Literals(["always", "commits", "activity", "failures", "custom"]);
+
+export type TaskGate = typeof TaskGate.Type;
+
+export const taskSettings = (gate: TaskGate | undefined, gateCode?: string) => {
+  if (!gate) {
+    return {};
+  }
+
+  return gate === "custom" && gateCode ? { gate, gateCode } : { gate };
+};
+
+const gate = Schema.optionalKey(TaskGate);
+const gateCode = Schema.optionalKey(label(4000));
+
 const mode = Schema.optionalKey(Schema.Literals(["task", "check"]));
 const days = Schema.Literals(["daily", "weekdays", "weekly"]);
 const time = Schema.String.check(Schema.isPattern(/^([01]\d|2[0-3]):[0-5]\d$/u));
@@ -24,6 +39,8 @@ export type RunModel = typeof RunModel.Type;
 
 export const AutomationArgs = Schema.Struct({
   mode,
+  gate,
+  gateCode,
   action: Schema.Literals([
     "list",
     "inspect",
@@ -55,6 +72,8 @@ export type AutomationArgs = typeof AutomationArgs.Type;
 
 export const Automation = Schema.Struct({
   mode,
+  gate,
+  gateCode,
   id: SessionId,
   revision,
   target: SessionId,
@@ -76,6 +95,8 @@ export type Automation = typeof Automation.Type;
 
 export const Run = Schema.Struct({
   mode,
+  gate,
+  gateKey: Schema.optionalKey(Schema.String),
   id: SessionId,
   automation: SessionId,
   revision,

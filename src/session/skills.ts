@@ -3,9 +3,10 @@ import { Option, Result, Schema } from "effect";
 import { Base64 } from "effect/encoding";
 import { bundleKey } from "../home/skills.ts";
 import type { Live } from "../home/skills.ts";
-import { Bundle, INSTRUCTIONS_BYTES, REPO_SETUP } from "../protocol/skills.ts";
+import { AUTOMATIONS, Bundle, INSTRUCTIONS_BYTES, REPO_SETUP } from "../protocol/skills.ts";
 import type { Edit, Files } from "./files.ts";
 import { ROOT } from "./root.ts";
+import AUTOMATION_MANUAL from "./skills/automations.md?raw";
 import MANUAL from "./skills/repo-setup.md?raw";
 import { fail, say, toolParameters } from "./result.ts";
 
@@ -51,16 +52,20 @@ const BUILT_IN = [
       "Create, repair or check a repository's .agents/setup and .agents/preview so raiden can install, test and preview it. Use when setup is missing something or fails, or when the user asks to set up, run or preview the repository.",
     manual: MANUAL,
   },
+  {
+    name: AUTOMATIONS,
+    description:
+      "Schedule recurring work, choose a gate or run model, manage an automation, or investigate a run.",
+    manual: AUTOMATION_MANUAL,
+  },
 ];
 
 const listed = ({ skills }: PromptContext, projectFree = false) => {
   const synced = skills?.skills ?? [];
 
-  if (projectFree) {
-    return synced.filter((skill) => skill.name !== REPO_SETUP);
-  }
+  const builtins = BUILT_IN.filter((own) => !synced.some((skill) => skill.name === own.name));
 
-  return [...BUILT_IN.filter((own) => !synced.some((skill) => skill.name === own.name)), ...synced];
+  return [...builtins, ...synced].filter((skill) => !projectFree || skill.name !== REPO_SETUP);
 };
 
 const skillsText = (context: PromptContext, projectFree = false) =>

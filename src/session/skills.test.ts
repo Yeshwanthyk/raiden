@@ -144,13 +144,34 @@ describe("skill tool", () => {
     await inCheckout("skills-missing", async (opened) => {
       expect(await loadSkill(hostOf(opened), Option.some({ name: "nope" }))).toMatchObject({
         isError: true,
-        output: [{ text: "There is no skill named nope. Skills: repo-setup, hello, other." }],
+        output: [
+          { text: "There is no skill named nope. Skills: repo-setup, automations, hello, other." },
+        ],
       });
       expect(await loadSkill(hostOf(opened, false), Option.some({ name: "hello" }))).toMatchObject({
         isError: true,
       });
       expect(await loadSkill(hostOf(opened), Option.none())).toMatchObject({ isError: true });
     });
+  });
+});
+
+it("advertises the automation guide with or without a project and without syncing skills", async () => {
+  await inCheckout("skills-automations", async (opened) => {
+    for (const projectFree of [true, false]) {
+      const host = {
+        ...hostOf(opened),
+        projectFree,
+        context: async () => ({ instructions: "", skills: null }),
+      };
+
+      const text = (await render(host)).find((section) => section.key === "skills")?.text;
+      expect(text).toContain("- automations: Schedule recurring work");
+      expect(text?.includes("repo-setup")).toBe(!projectFree);
+      const result = await loadSkill(host, Option.some({ name: "automations" }));
+      expect(result.isError).toBe(false);
+      expect(result.output[0]?.text).toContain("wakeAgent");
+    }
   });
 });
 

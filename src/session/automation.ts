@@ -12,11 +12,14 @@ export const automationTool = (manage: Manage) =>
   ({
     name: "automation",
     description:
-      "Schedule tasks and read-only checks. Use mode task to run work in a fresh Thread using the target's project, runner and tools. Give it self-contained instructions and verification steps. Use mode check only to monitor published activity. Only create, change or run automations at the owner's request. Use list or inspect for progress and results. A Captain can also manage its direct Threads' automations.",
+      "Load the automations skill for setup and run history. Schedule tasks and read-only checks. Use mode task to run work in a fresh Thread using the target's project, runner and tools. Give it self-contained instructions and verification steps. Use mode check only to monitor published activity. Only create, change or run automations at the owner's request. Use list or inspect for progress and results. A Captain can also manage its direct Threads' automations.",
     parameters: toolParameters(AutomationArgs, {
       action:
         "Create requires name, prompt, time, zone and model. Inspect returns history. Run now leaves the calendar unchanged. Delete and private are owner UI only.",
       mode: "Use task for work, check for read-only monitoring. Required on create.",
+      gate: "Task gate before any model call, including Run now. Use commits for new default-branch commits, activity for changed published facts, failures for changes to current errors, custom for JavaScript or always for every run. Choose a gate that fits the owner's request.",
+      gateCode:
+        "Custom gate only. JavaScript body with facts.sessions, facts.briefs and facts.tracks. Return true, false or {wakeAgent: boolean, key?: string}. No network, files or tools.",
       id: "Automation id from list. Omit on create.",
       revision:
         "Current rule revision required for every change, run or cancellation. Read with inspect.",

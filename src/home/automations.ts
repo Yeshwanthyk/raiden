@@ -1,5 +1,5 @@
 import { Schema } from "effect";
-import { Automation, Run, nextCheck } from "../protocol/automation.ts";
+import { Automation, Run, nextCheck, taskSettings } from "../protocol/automation.ts";
 import type { AutomationArgs, AutomationView } from "../protocol/automation.ts";
 import type { Row, Spend } from "../protocol/home.ts";
 import { deskItemId } from "../protocol/desk.ts";
@@ -15,6 +15,7 @@ import {
 import type { ModelsStatus } from "../providers/contract.ts";
 import { Ui } from "../session/state.ts";
 import { unfinished } from "../session/subagents.ts";
+import { evaluateGate } from "./gate.ts";
 import type { Finding } from "./check.ts";
 import { sha256 } from "../core/sha256.ts";
 
@@ -33,6 +34,7 @@ type Host = {
   resting: (id: string) => boolean;
   desk: () => DeskView;
   models: () => ModelsStatus;
+  githubToken: () => string | null;
   startTask: (rule: Automation, id: string, target: Row) => Promise<void>;
   stopTask: (id: string) => Promise<void>;
   evaluate: (rule: Automation, facts: string, signal: AbortSignal) => Promise<Finding>;
@@ -106,9 +108,22 @@ const prepare = (
     return "Use a valid IANA time zone like Asia/Kolkata.";
   }
 
+  const mode = args.mode ?? old?.mode ?? "check";
+  const gate = mode === "task" ? (args.gate ?? old?.gate ?? "always") : undefined;
+  const code = args.gateCode ?? old?.gateCode;
+
+  if (gate === "custom" && !code) {
+    return "Provide JavaScript for the custom gate.";
+  }
+
+  if ((!gate && args.gate) || (gate !== "custom" && args.gateCode)) {
+    return "Choose a task for a gate and a custom gate for JavaScript.";
+  }
+
   const rule: Automation = {
     ...calendar,
-    mode: args.mode ?? old?.mode ?? "check",
+    mode,
+    ...taskSettings(gate, code),
     id: old?.id ?? crypto.randomUUID(),
     revision: (old?.revision ?? 0) + 1,
     name,
@@ -287,6 +302,10 @@ export const openAutomations = (storage: DurableObjectStorage, host: Host) => {
         status === "quiet" ||
         status === "completed")
     ) {
+      if (status === "completed" && run.gateKey) {
+        sql.exec("UPDATE automations SET checkpoint=? WHERE id=?", run.gateKey, rule.id);
+      }
+
       const failures = status === "failed" || status === "unknown" ? rule.failures + 1 : 0;
 
       if (failures !== rule.failures) {
@@ -384,13 +403,19 @@ export const openAutomations = (storage: DurableObjectStorage, host: Host) => {
       return "Target unavailable or settled.";
     }
 
-    if (unfinished(row) && !(run.trigger === "manual" && Ui.guards.running_turn(row.ui))) {
+    if (
+      rule.mode !== "task" &&
+      unfinished(row) &&
+      !(run.trigger === "manual" && Ui.guards.running_turn(row.ui))
+    ) {
       return "Target busy or waiting for an answer.";
     }
 
     const ids = row.kind === "captain" ? host.crew(row.id) : [row.id];
 
-    const sessions = ids.slice(0, 100).flatMap((id) => {
+    const members = ids.slice(0, 100);
+
+    const sessions = (rule.mode === "task" ? members.toSorted() : members).flatMap((id) => {
       const member = host.row(id);
 
       if (!member || member.settled || Ui.guards.deleted(member.ui)) {
@@ -399,7 +424,9 @@ export const openAutomations = (storage: DurableObjectStorage, host: Host) => {
 
       const { title, activity, summary, ui } = member;
 
-      return [{ id, title, activity, summary, ui }];
+      const session = { id, title, activity, summary, ui };
+
+      return [rule.mode === "task" ? { ...session, rev: member.rev } : session];
     });
 
     const desk = host.desk();
@@ -419,7 +446,7 @@ export const openAutomations = (storage: DurableObjectStorage, host: Host) => {
       return "Crew snapshot exceeds the check limit.";
     }
 
-    return { facts, included };
+    return { facts, included, sessions };
   };
 
   const reserve = (rule: Automation, run: Run) => {
@@ -462,11 +489,53 @@ export const openAutomations = (storage: DurableObjectStorage, host: Host) => {
       return;
     }
 
+    let gateKey: string | undefined;
+
+    if (rule.gate && rule.gate !== "always") {
+      const result = await evaluateGate(rule, target, () => snapshot(rule, run), host.githubToken);
+
+      if (!current(run.id)) {
+        return;
+      }
+
+      if (read(rule.id)?.revision !== rule.revision || host.resting(rule.target)) {
+        finish(run, "skipped", "The automation changed during the gate.");
+
+        return;
+      }
+
+      if ("error" in result) {
+        finish(run, "failed", result.error);
+
+        return;
+      }
+
+      if ("quiet" in result) {
+        if (rule.gate === "failures") {
+          sql.exec("UPDATE automations SET checkpoint=NULL WHERE id=?", rule.id);
+        }
+
+        finish(run, "quiet", result.quiet);
+
+        return;
+      }
+
+      gateKey = result.key;
+      const [stored] = sql.exec("SELECT checkpoint FROM automations WHERE id=?", rule.id).toArray();
+
+      if (gateKey && stored?.checkpoint === gateKey) {
+        finish(run, "quiet", "Gate unchanged since the last completed task.");
+
+        return;
+      }
+    }
+
     if (!reserve(rule, run)) {
       return;
     }
 
-    const started = { ...run, source: run.id };
+    const dispatch = { ...run, source: run.id, detail: "Starting a new Thread…" };
+    const started = gateKey ? { ...dispatch, gateKey } : dispatch;
     update(started);
 
     try {
@@ -696,6 +765,7 @@ export const openAutomations = (storage: DurableObjectStorage, host: Host) => {
       id: crypto.randomUUID(),
       automation: rule.id,
       mode: rule.mode ?? "check",
+      ...taskSettings(rule.gate),
       revision: rule.revision,
       prompt: rule.prompt,
       choice: rule.choice,
@@ -704,7 +774,12 @@ export const openAutomations = (storage: DurableObjectStorage, host: Host) => {
       started: now,
       finished: null,
       status: "running",
-      detail: rule.mode === "task" ? "Starting a new Thread…" : "Checking published activity…",
+      detail:
+        rule.gate && rule.gate !== "always"
+          ? "Evaluating gate…"
+          : rule.mode === "task"
+            ? "Starting a new Thread…"
+            : "Checking published activity…",
       actual: null,
       brief: null,
       spend: null,
@@ -849,9 +924,17 @@ export const openAutomations = (storage: DurableObjectStorage, host: Host) => {
         return { error: rule };
       }
 
+      if (rule.gate === "commits" && !host.row(target)?.repo) {
+        return { error: "The new commits gate requires a project." };
+      }
+
       if (
         old &&
-        (rule.prompt !== old.prompt || rule.private !== old.private || rule.mode !== old.mode)
+        (rule.prompt !== old.prompt ||
+          rule.private !== old.private ||
+          rule.mode !== old.mode ||
+          rule.gate !== old.gate ||
+          rule.gateCode !== old.gateCode)
       ) {
         stop(old);
       }

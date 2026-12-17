@@ -1,7 +1,7 @@
 import { Link, useNavigate } from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
 import { automation } from "../protocol/client.ts";
-import { nextCheck } from "../protocol/automation.ts";
+import { nextCheck, TaskGate, taskSettings } from "../protocol/automation.ts";
 import type {
   Automation,
   AutomationArgs,
@@ -36,6 +36,22 @@ const cadence = (rule: Automation) =>
 
 const modelName = (choice: RunModel) =>
   choice.provider + "/" + (choice.tag ?? choice.model) + " · " + choice.effort;
+
+const gates = {
+  always: "Every time",
+  commits: "Default branch changes",
+  activity: "Published activity changes",
+  failures: "Failing sessions change",
+  custom: "Custom JavaScript",
+} satisfies Record<TaskGate, string>;
+
+const hints = {
+  commits: "Runs once, then only when the GitHub default branch points to a different commit.",
+  activity: "Runs once, then only when published session or Desk activity changes.",
+  failures: "Runs when at least one session is failing and the set of errors has changed.",
+  custom:
+    "Use facts.sessions, facts.briefs and facts.tracks. Return true, false or { wakeAgent: true, key: 'version' }. No network, files or tools.",
+};
 
 const outcomes = {
   completed: "Completed",
@@ -78,6 +94,39 @@ const Editor = ({
   const [revision] = useState(rule?.revision);
   const [target, setTarget] = useState(rule?.target ?? preset ?? "");
   const [mode, setMode] = useState<"task" | "check">(rule ? (rule.mode ?? "check") : "task");
+  const [gate, setGate] = useState<TaskGate>(rule?.gate ?? "always");
+
+  const [code, setCode] = useState(
+    rule?.gateCode ?? 'return facts.sessions.some(s => s.ui._tag === "error");',
+  );
+
+  const [prompt, setPrompt] = useState(rule?.prompt ?? "");
+  const [reading, setReading] = useState(false);
+  const [fileError, setFileError] = useState<string>();
+  const input = useRef<HTMLInputElement>(null);
+  const missingRepo = mode === "task" && gate === "commits" && !rows.get(target)?.repo;
+
+  const importFile = async (file: File) => {
+    setReading(true);
+    setFileError(undefined);
+
+    try {
+      const text = file.size <= 16_000 ? (await file.text()).trim() : "";
+
+      if (!text || text.length > 4000 || text.includes("\0")) {
+        setFileError("Choose a Markdown file with 1 to 4,000 characters.");
+
+        return;
+      }
+
+      setPrompt(text);
+    } catch {
+      setFileError("Could not read this Markdown file.");
+    } finally {
+      setReading(false);
+    }
+  };
+
   const [days, setDays] = useState<Automation["days"]>(rule?.days ?? "weekdays");
   const [weekday, setWeekday] = useState(rule?.weekday ?? 1);
   const [time, setTime] = useState(rule?.time ?? "09:00");
@@ -116,7 +165,8 @@ const Editor = ({
           mode,
           target,
           name: String(data.get("name")).trim(),
-          prompt: String(data.get("prompt")).trim(),
+          prompt: prompt.trim(),
+          ...taskSettings(mode === "task" ? gate : undefined, code.trim()),
           private: data.has("private"),
           model: choice.provider + "/" + choice.model,
           effort: effortFor(choice.provider, choice.model, choice.effort),
@@ -172,29 +222,101 @@ const Editor = ({
           <option value="check">Check activity · read only</option>
         </select>
       </label>
-      <label>
-        {mode === "task" ? "What should the agent do?" : "What should the model check?"}
-        <textarea
-          name="prompt"
-          rows={4}
-          maxLength={4000}
-          required
-          defaultValue={rule?.prompt}
-          placeholder={
-            mode === "task"
-              ? "Run the test suite, fix failures and verify the changes."
-              : "Flag newly failing Threads that still need attention."
-          }
-        />
-      </label>
+      <div className="check-instructions">
+        <div className="check-heading">
+          <label htmlFor="check-prompt">
+            {mode === "task" ? "What should the agent do?" : "What should the model check?"}
+          </label>
+          <button
+            type="button"
+            className="check-link"
+            disabled={reading}
+            onClick={() => input.current?.click()}
+          >
+            {prompt ? "Replace from .md" : "Import .md"}
+          </button>
+          <input
+            ref={input}
+            type="file"
+            hidden
+            accept=".md,.markdown,text/markdown"
+            onChange={(event) => {
+              const file = event.target.files?.[0];
+              event.target.value = "";
+
+              if (file) {
+                void importFile(file);
+              }
+            }}
+          />
+        </div>
+        <label>
+          <textarea
+            name="prompt"
+            rows={4}
+            maxLength={4000}
+            required
+            id="check-prompt"
+            value={prompt}
+            readOnly={reading}
+            onChange={(event) => setPrompt(event.target.value)}
+            placeholder={
+              mode === "task"
+                ? "Run the test suite, fix failures and verify the changes."
+                : "Flag newly failing Threads that still need attention."
+            }
+          />
+        </label>
+        {fileError ? <span role="alert">{fileError}</span> : null}
+      </div>
       {mode === "task" ? (
-        <p>
-          Each run starts a fresh Thread without the original chat or unsaved changes.{" "}
-          {target && !rows.get(target)?.repo
-            ? "This workspace supports file tools without a terminal."
-            : "The agent can edit files and run commands using the project’s runner."}{" "}
-          Connected tools may change external systems. Results go to Desk.
-        </p>
+        <>
+          <p>
+            Each run starts a fresh Thread without the original chat or unsaved changes.{" "}
+            {target && !rows.get(target)?.repo
+              ? "This workspace supports file tools without a terminal."
+              : "The agent can edit files and run commands using the project’s runner."}{" "}
+            Connected tools may change external systems. Results go to Desk.
+          </p>
+          <label>
+            Run when
+            <select
+              value={gate}
+              onChange={(event) => {
+                const value = TaskGate.literals.find((g) => g === event.target.value);
+
+                if (value) {
+                  setGate(value);
+                }
+              }}
+            >
+              {TaskGate.literals.map((g) => (
+                <option key={g} value={g} disabled={g === "commits" && !rows.get(target)?.repo}>
+                  {gates[g]}
+                </option>
+              ))}
+            </select>
+          </label>
+          {gate !== "always" ? (
+            <p>
+              {missingRepo ? "Choose a target with a GitHub project." : hints[gate]} Skips use zero
+              tokens, including Run now.
+            </p>
+          ) : null}
+          {gate === "custom" ? (
+            <label>
+              Gate code
+              <textarea
+                rows={4}
+                maxLength={4000}
+                required
+                value={code}
+                spellCheck={false}
+                onChange={(event) => setCode(event.target.value)}
+              />
+            </label>
+          ) : null}
+        </>
       ) : (
         <p>
           Reads published activity and Desk updates for this {tier}
@@ -295,7 +417,7 @@ const Editor = ({
         <button
           type="submit"
           className="check-button primary"
-          disabled={busy || !next || !target || locked || !status}
+          disabled={busy || reading || missingRepo || !next || !target || locked || !status}
         >
           {rule ? "Save changes" : "Create automation"}
         </button>
@@ -353,17 +475,20 @@ const History = ({
           {item.prompt && item.prompt !== rule.prompt ? (
             <span>Original instructions · {item.prompt}</span>
           ) : null}
+          {item.gate ? <span>Run when · {gates[item.gate]}</span> : null}
           <span>Saved model · {modelName(item.choice)}</span>
           <span>
             {item.actual
               ? "Ran on " + item.actual
               : item.status === "running"
                 ? "In progress"
-                : item.status === "unknown" ||
-                    item.status === "cancelled" ||
-                    item.status === "failed"
-                  ? "No usage returned"
-                  : "No model called"}
+                : item.mode === "task" && !item.source
+                  ? "No model called · 0 tokens"
+                  : item.status === "unknown" ||
+                      item.status === "cancelled" ||
+                      item.status === "failed"
+                    ? "No usage returned"
+                    : "No model called"}
             {item.spend ? " · " + item.spend.tokens.toLocaleString() + " tokens" : ""}
           </span>
           <span>
@@ -434,6 +559,13 @@ const Detail = ({
         {row ? displayName(row) : rule.target}
       </Link>
       <p>{rule.mode === "task" ? "Run a task · Fresh Thread" : "Check activity · Read only"}</p>
+      {rule.mode === "task" ? <p>Run when · {gates[rule.gate ?? "always"]}</p> : null}
+      {rule.gateCode ? (
+        <details>
+          <summary>Gate code</summary>
+          <pre className="check-prompt">{rule.gateCode}</pre>
+        </details>
+      ) : null}
       <p className="check-prompt">{rule.prompt}</p>
       <p>
         {cadence(rule)} at {rule.time} · {rule.zone}

@@ -116,6 +116,10 @@ schedule, time zone, model and effort. **Run a task** starts a fresh Thread with
 target’s project and runner. It can edit files, run project commands and use connected
 tools. **Check activity** reads published updates and flags changes without calling tools.
 
+Type `$automations` in chat for setup guidance, or use **Import .md** to copy instructions
+into the editor. **Run when** can gate tasks on a new default-branch commit, published
+activity, session errors or custom JavaScript. Quiet gates use zero model tokens.
+
 Use **Run now** to try a task. Expand a run to see the result and usage, then open its
 Thread for commands, files and diffs. Desk links back to the run. **Cancel run** requests
 a stop. Completed changes and external actions can persist. Local schedules require a

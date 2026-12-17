@@ -699,6 +699,44 @@ describe("project-free crews", () => {
     expect(await home.settleCrew(id, thread, true)).toMatchObject({ ok: true });
   });
 
+  it("loads the automation guide for the Captain, Thread and Subagent without giving the Subagent scheduling access", async () => {
+    const captain = "guide-captain";
+    const guide = 'call skill {"name":"automations"}';
+    const home = env.Home.getByName(OWNER);
+    expect((await start(captain, guide, "captain", null)).status).toBe(202);
+    await settled(captain, 1);
+
+    const spawn = async (parent: string, kind: string) => {
+      await send(
+        parent,
+        "spawn",
+        "call subagent_spawn " + JSON.stringify({ kind, title: "Guide", prompt: guide, words: 0 }),
+      );
+
+      return vi.waitFor(async () => {
+        const [child] = await home.crew(parent);
+        expect.assert(child);
+        await settled(child.id, 1);
+
+        return child.id;
+      }, WAIT);
+    };
+
+    const thread = await spawn(captain, "thread");
+    const worker = await spawn(thread, "subagent");
+
+    for (const id of [captain, thread, worker]) {
+      const lines = (await look(id)).lines;
+      expect(lines.some((line) => line.tool?.output?.includes("wakeAgent"))).toBe(true);
+    }
+
+    await send(worker, "attempt", 'call automation {"action":"list"}');
+    await settled(worker, 2);
+    expect(
+      (await look(worker)).lines.some((line) => line.tool?.output?.includes("not available")),
+    ).toBe(true);
+  });
+
   it.each(["link_pr", "container", "serve", "box_list", "subagent_diff", "skill"])(
     "gates %s on the first turn and after reopening",
     async (name) => {

@@ -291,6 +291,7 @@ export class Home extends DurableObject<Env> {
     resting: (id) => this.resting(id),
     desk: () => this.#desk.view(Date.now()),
     models: () => this.models(),
+    githubToken: () => this.#vault.token(),
     startTask: async (rule, id, target) => {
       const key = TASK_KEY + id;
 

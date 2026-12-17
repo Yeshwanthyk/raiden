@@ -112,6 +112,136 @@ const task = {
   model: "bedrock/global.anthropic.claude-sonnet-5",
 } satisfies AutomationArgs;
 
+const calls = async () =>
+  runInDurableObject(home(), (_, state) =>
+    state.storage.sql
+      .exec(
+        "SELECT (SELECT count(*) FROM automation_calls) AS calls, (SELECT count(*) FROM creates) AS threads",
+      )
+      .one(),
+  );
+
+describe("task gates", () => {
+  it("keeps false gates out of both the model budget and the Thread list, including Run now", async () => {
+    await seed();
+    const before = await calls();
+
+    const { id, revision } = ruleOf(
+      await command({
+        ...task,
+        gate: "custom",
+        gateCode: "return {wakeAgent: facts.sessions.some(s => s.id === 'other')};",
+      }),
+    );
+
+    await fire(id);
+    const quiet = (await finished(id, "quiet")).runs[0];
+    expect(quiet).toMatchObject({
+      gate: "custom",
+      spend: null,
+      actual: null,
+      brief: null,
+      detail: "Custom gate returned false.",
+    });
+    expect(quiet?.source).toBeUndefined();
+    await command({ action: "run", id, revision });
+    expect((await finished(id, "quiet")).runs).toHaveLength(2);
+    expect(await calls()).toEqual(before);
+  });
+
+  it("runs matching JavaScript once per key and fails closed on invalid output, loops and exceptions", async () => {
+    await seed();
+
+    const rule = ruleOf(
+      await command({
+        ...task,
+        gate: "custom",
+        gateCode:
+          "return {wakeAgent: facts.sessions.some(s => s.id === 'build'), key:'release-12'};",
+      }),
+    );
+
+    await fire(rule.id);
+    await finished(rule.id, "completed");
+    const before = await calls();
+    await fire(rule.id, 2000);
+    await finished(rule.id, "quiet");
+
+    for (const gateCode of [
+      'return "yes";',
+      'throw new Error("bad")',
+      "while(true){}",
+      'return await fetch("https://example.org");',
+    ]) {
+      const { id } = ruleOf(await command({ ...task, gate: "custom", gateCode }));
+      await fire(id);
+      expect((await finished(id, "failed")).runs[0]?.source).toBeUndefined();
+    }
+
+    expect(await calls()).toEqual(before);
+  });
+
+  it("checks the default branch before cloning and skips a duplicate commit", async () => {
+    await seed();
+    expect((await send({ ...task, gate: "commits" })).status).toBe(409);
+    await runInDurableObject(home(), (_, state) => {
+      state.storage.sql.exec(
+        "INSERT OR REPLACE INTO vault_secrets (kind, value, status, updated) VALUES ('github', 'scripted', 'active', 0)",
+      );
+      state.storage.sql.exec("UPDATE sessions SET repo='scripted/gated' WHERE id='release'");
+    });
+    const { id } = ruleOf(await command({ ...task, gate: "commits" }));
+    await fire(id);
+    expect((await finished(id, "completed")).runs[0]?.gateKey).toBe("a".repeat(40));
+    const before = await calls();
+    await fire(id, 2000);
+    await finished(id, "quiet");
+    expect(await calls()).toEqual(before);
+  });
+
+  it("compares published crew changes with the last completed task, including across a restart", async () => {
+    await seed();
+    const { id } = ruleOf(await command({ ...task, gate: "activity" }));
+    await fire(id);
+    await finished(id, "completed");
+    const before = await calls();
+    await expect(
+      runInDurableObject(home(), async (_, state) => {
+        await state.storage.sync();
+        state.abort("restart");
+      }),
+    ).rejects.toThrow("restart");
+    await fire(id, 2000);
+    await finished(id, "quiet");
+    expect(await calls()).toEqual(before);
+    await home().publish("build", {
+      rev: 1,
+      ui: Ui.cases.error.make({ cause: "run", detail: "new issue" }),
+    });
+    await fire(id, 4000);
+    await finished(id, "completed");
+  });
+
+  it("waits for a failure, ignores repeats and rearms after recovery", async () => {
+    await seed();
+    const { id } = ruleOf(await command({ ...task, gate: "failures" }));
+    const failure = Ui.cases.error.make({ cause: "run", detail: "broken" });
+    await fire(id);
+    await finished(id, "quiet");
+    await home().publish("build", { rev: 1, ui: failure });
+    await fire(id, 2000);
+    await finished(id, "completed");
+    await fire(id, 4000);
+    await finished(id, "quiet");
+    await home().publish("build", { rev: 2, ui: Ui.cases.ready.make({}) });
+    await fire(id, 6000);
+    await finished(id, "quiet");
+    await home().publish("build", { rev: 3, ui: failure });
+    await fire(id, 8000);
+    await finished(id, "completed");
+  });
+});
+
 describe("scheduled tasks", () => {
   it("writes a file in a fresh Thread on every due slot, with a linked result and no owner speech", async () => {
     await seed();

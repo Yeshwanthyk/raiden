@@ -297,3 +297,15 @@
 .check-model .model-menu .model-search {
   z-index: 2;
 }
+.check-instructions .check-heading {
+  margin-bottom: 6px;
+}
+.check-instructions button {
+  background: none;
+  border: none;
+  padding: 0;
+  cursor: pointer;
+}
+.check-instructions button:hover {
+  color: var(--ink);
+}

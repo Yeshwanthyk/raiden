@@ -8,13 +8,38 @@ Open **Desk → Automations → New automation** or **Actions → Automations** 
 
 > Every weekday at 09:00 Asia/Kolkata, run the project tests. Fix any failures, rerun the affected tests and leave a diff for me to review. Use OpenCode Go DeepSeek V4.1 Flash on high.
 
-Each occurrence starts a separate Thread with the target’s project and runner. A project run starts from a fresh checkout of the default branch. A project-free run gets a fresh file workspace without a shell. Neither copies the original chat, files or uncommitted work. This keeps the original chat free for other work and preserves each result for inspection.
+Each admitted task starts a separate Thread with the target’s project and runner. A project run starts from a fresh checkout of the default branch. A project-free run gets a fresh file workspace without a shell. Neither copies the original chat, files or uncommitted work. This keeps the original chat free for other work and preserves each result for inspection.
 
 The agent can use the available file, project and connected tools. Commands and external writes can have lasting effects. Only schedule work you want performed unattended. Task Threads cannot create more automations or delegate. A task can ask for a decision on Desk. That ends the scheduled run as **Needs input** and pauses the rule. Answer in the run Thread and resume the schedule when ready.
 
-**Run now** uses the same tools as a scheduled run. Expand a receipt and select **Open run Thread** to see the transcript, review changes and continue the work. **Completed** means the agent returned a final response. Check the report and diff for evidence that the task succeeded. A task runs even when the target’s published activity is unchanged.
+**Run now** uses the same tools as a scheduled run. Expand a receipt and select **Open run Thread** to see the transcript, review changes and continue the work. **Completed** means the agent returned a final response. Check the report and diff for evidence that the task succeeded. By default tasks run every time.
+
+### Run only when something changes
+
+Choose **Run when** to evaluate a deterministic gate before spending any model tokens. A false result or a repeat of the last completed key produces a **Quiet** receipt with zero tokens. It consumes no task allowance and starts no Thread. **Run now** honors the same gate.
+
+| Run when                   | Condition                                                                                                                      |
+| -------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| Every time                 | Run unconditionally. Use for fresh external data the other gates cannot observe.                                               |
+| Default branch changes     | Read the latest GitHub commit before checking out the project. Run once, then when the commit differs. Requires GitHub access. |
+| Published activity changes | Run once, then when the target’s published session state, revision or Desk facts change. A Captain includes its crew.          |
+| Failing sessions change    | Run for a changed, nonempty set of session errors. Seeing all errors clear resets the comparison.                              |
+| Custom JavaScript          | Evaluate a bounded function body on the same published facts. No network, files or tools.                                      |
+
+A custom gate can return a boolean or an object with `wakeAgent` and an optional nonempty string `key` up to 512 characters. For example, run once for each new revision of the first failing session.
+
+```js
+const failed = facts.sessions.find((s) => s.ui._tag === "error");
+return failed ? { wakeAgent: true, key: failed.id + "/" + failed.rev } : { wakeAgent: false };
+```
+
+The gate receives session IDs, titles, activity, summaries, UI state and revision in `facts.sessions`, brief titles in `facts.briefs` and track titles, statuses and steps in `facts.tracks`. The sandbox uses a fixed clock and random seed. Errors, invalid output and timeouts fail the run before inference. Three consecutive failures pause the rule. Only completed tasks advance the saved key. Editing the rule resets the comparison.
+
+Use **Import .md** to copy up to 4,000 characters into the instructions. Review and edit them before saving. The schedule stores the text. Reimport to pick up later file edits.
 
 ## Manage automations
+
+Type `$automations` in chat or ask for a schedule in plain language. The built-in [automations skill](../src/session/skills/automations.md) guides Captains and Threads through setup, gate selection and verification. Subagents can load it and propose settings to their parent. For example, ask “Run the tests on weekdays at 09:00 Asia/Kolkata only when the default branch changes. Use the same model as this chat.”
 
 You can also schedule a read-only check in chat.
 
@@ -42,7 +67,7 @@ Open an automation and expand any run. The receipt records the trigger, due and 
 | Quiet        | No change, no new finding or a repeat of an open finding.                                                                                        |
 | Brief posted | Desk accepted the finding.                                                                                                                       |
 | Skipped      | The target was unavailable, busy, waiting, already being checked or changed during evaluation. The time window or a limit can also cause a skip. |
-| Failed       | Check the provider connection, model or response. Three consecutive failures pause the schedule and post one warning.                            |
+| Failed       | Check the gate, provider connection, model or response. Three consecutive failures pause the schedule and post one warning.                      |
 | Interrupted  | The worker lost the result. The request is never automatically retried.                                                                          |
 | Cancelled    | A stop was requested. Commands, charges or external changes already made can persist.                                                            |
 
@@ -51,7 +76,7 @@ Open an automation and expand any run. The receipt records the trigger, due and 
 - **Daily, weekdays or weekly.** The saved time zone stays fixed when you travel. Effect Cron resolves daylight saving transitions. A repeated hour fires once. A missed wake can run once within ten minutes. Older slots are skipped without a backlog.
 - **One active run per target.** Tasks run separately even if the target chat is busy. Scheduled checks skip busy targets. An explicit manual snapshot may run during a chat turn so a Captain can request one. Both kinds of activity check skip open questions and recheck the facts before delivery.
 - **Pause** cancels outstanding work. **Resume** starts at the next future slot. **Run now** requires an active schedule and leaves that time alone. Settling a crew pauses its rules. Reopening a chat leaves those rules paused.
-- **Edits** apply to future runs. A model-only edit lets an active run finish on its original model. Changing the action, prompt or access cancels it. The server validates the provider and effort and never substitutes another model. After an Ollama tag change, edit and save to accept the new tag.
+- **Edits** apply to future runs. A model-only edit lets an active run finish on its original model. Changing the action, gate, prompt or access cancels it. The server validates the provider and effort and never substitutes another model. After an Ollama tag change, edit and save to accept the new tag.
 - **Per server** there are up to 32 saved rules and 100 task starts or check attempts combined in a rolling 24 hours. A task may make many model and tool calls. Home requests a stop after one hour and marks the run interrupted if no final response arrived. Deleting a rule does not reset the allowance. Checks accept up to 100 sessions and 48,000 characters of facts, request up to 4,096 output tokens and have a three-minute recovery deadline. There is no dollar cap.
 - **Local** schedules run while the server is up. Cloud schedules run in the deployed Worker. The two servers have separate rules and credentials.
 
@@ -61,7 +86,7 @@ Open an automation and expand any run. The receipt records the trigger, due and 
 
 For activity checks the [model call](../src/home/check.ts) runs outside the transaction. A second transaction rechecks the target, saves the receipt and checkpoint, and publishes the [Desk card](../src/home/desk.ts). An interrupted claim becomes visible as interrupted after the deadline.
 
-The [web client](../src/ui/automations.tsx) and [chat tool](../src/session/automation.ts) share the [request and response types](../src/protocol/automation.ts). The owner endpoint is `POST /api/automations`. Send `mode` as `task` or `check` on create. Legacy rules and API creates without a mode remain read-only. Use `list` or `inspect` for reads. Pass `id` and the current `revision` for changes to existing rules. Writes require an `Idempotency-Key`. The tool derives caller identity from the Session and uses the tool call ID as its key. Home checks scope again for every action.
+The [web client](../src/ui/automations.tsx) and [chat tool](../src/session/automation.ts) share the [request and response types](../src/protocol/automation.ts). The owner endpoint is `POST /api/automations`. Send `mode` as `task` or `check` on create. Tasks accept `gate` values `always` (default), `commits`, `activity`, `failures` or `custom`. Supply `gateCode` only for a custom gate. Legacy rules and API creates without a mode remain read-only. Use `list` or `inspect` for reads. Pass `id` and the current `revision` for changes to existing rules. Writes require an `Idempotency-Key`. The tool derives caller identity from the Session and uses the tool call ID as its key. Home checks scope again for every action.
 
 ## Evidence and release checks
 
