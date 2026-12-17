@@ -1,0 +1,49 @@
+== graph Watch and respond on Feed
+view: states
+tone done: Applied
+tone wait: Waiting
+tone kept: Checked or kept
+[*] -> watching
+watching: No card yet
+open: Card on Feed (expired or snoozed cards reject apply)
+snoozed: Snoozed until later {wait}
+checking: Rechecking the MCP source {wait}
+sending: Sending the saved payload {wait}
+applied: Applied once {done}
+unknown: Delivery unknown
+stale: Source or watch changed
+done: Marked done
+gone: Watch removed
+inferred: Model called on an unchanged source
+  fails: NoInference
+unverified: Action sent without a matching recheck
+  fails: Rechecked
+staleedit: Stale version accepted
+  fails: Fresh
+resent: Second dispatch for one card
+  fails: OneDispatch
+reopened: Terminal receipt overwritten
+  fails: TerminalReceipt
+latewrite: Late result changed state after timeout
+  fails: NoLateEffect
+armed: Wake armed on a non-open card
+  fails: WakeArmed
+watching -> open, gone
+open -> checking, snoozed, done, stale, gone
+snoozed -> open, done, stale, gone
+checking -> open, snoozed, done, stale, sending
+sending -> applied, unknown, stale
+done -> open, stale, gone
+stale -> open, gone
+applied -> gone
+unknown -> gone
+post: watching => open | Watch | A changed read posts a card.
+live: open > checking > sending => applied | Owner | Apply rechecks, saves unknown, sends once, records applied.
+stalecheck: open > checking => stale | Owner | Source changed before apply; card goes stale.
+crash: open > checking > sending => unknown | Crash | Restart leaves the attempted card unknown.
+snooze: open > snoozed => open | Owner | Snooze holds the card until the alarm wakes it.
+abortstale: open > checking > sending => stale | Access or expiry | Source expiry before dispatch marks the attempted card stale, nothing sent.
+reopen: done => open | Owner | Restore reopens a done card.
+recheck: open > checking => open | Crash | Restart during recheck leaves the card open.
+replace: stale => open | Watch | Next changed run posts a fresh card over a stale one.
+remove: open => gone | Owner | Delete removes the watch and its cards.
