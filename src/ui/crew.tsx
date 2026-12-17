@@ -14,7 +14,7 @@ import { Markdown } from "./markdown.tsx";
 import { Reveal } from "./motion.tsx";
 import { usePopover } from "./popover.ts";
 import { markSeen } from "./sessions.tsx";
-import { briefOf } from "./tools.tsx";
+import { briefOf } from "../protocol/activity.ts";
 
 const RECENT = 24 * 60 * 60 * 1000;
 

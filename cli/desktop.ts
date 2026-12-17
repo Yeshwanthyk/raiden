@@ -22,8 +22,9 @@ import {
   upload,
 } from "../src/protocol/client.ts";
 import type { Origin } from "../src/protocol/client.ts";
-import { toolVerb, transcript } from "../src/protocol/conversation.ts";
+import { transcript } from "../src/protocol/conversation.ts";
 import { fenceDiffs } from "../src/protocol/markdown.ts";
+import { desktopLine } from "./desktop-line.ts";
 import { slotOf, slotToneOf, subtitleOf } from "../src/protocol/sidebar.ts";
 import { asksOf, workingOf } from "../src/protocol/desk.ts";
 import type { Row } from "../src/protocol/home.ts";
@@ -33,10 +34,13 @@ import {
   crewOf,
   displayName,
   fold,
+  foldBoxes,
+  sidebarBoxes,
   groups,
+  initialRows,
   threadsOf,
 } from "../src/protocol/list.ts";
-import type { Rows } from "../src/protocol/list.ts";
+import type { Boxes, Rows } from "../src/protocol/list.ts";
 import { advance } from "../src/protocol/live.ts";
 import type { Held } from "../src/protocol/live.ts";
 import { choiceIn, MODELS, ModelChoice, unlocked } from "../src/providers/contract.ts";
@@ -47,7 +51,7 @@ const Command = Schema.Union([
   Schema.Struct({ op: Schema.Literal("login") }),
   Schema.Struct({
     op: Schema.Literal("web"),
-    route: Schema.Literals(["settings", "box", "desk", "home", "chat", "new"]),
+    route: Schema.Literals(["settings", "box", "newBox", "desk", "home", "chat", "new"]),
     id: Schema.String,
   }),
   Schema.Struct({ op: Schema.Literal("open"), id: Schema.String }),
@@ -84,7 +88,7 @@ const item = (row: Row) => ({
   call: Ui.guards.waiting(row.ui) ? (row.ui.call ?? null) : null,
 });
 
-const sidebar = (rows: Rows, projects: ReadonlyArray<string>) => {
+const sidebar = (rows: Rows, projects: ReadonlyArray<string>, boxes: Boxes) => {
   const captains = captainsOf(rows);
   const working = workingOf(rows);
 
@@ -108,6 +112,12 @@ const sidebar = (rows: Rows, projects: ReadonlyArray<string>) => {
 
   emit({
     type: "sidebar",
+    boxes: sidebarBoxes(boxes).map(({ id, name, repo, projects: shared }) => ({
+      id,
+      name,
+      repo,
+      shared: shared.length,
+    })),
     items: [...captains, ...roots].map(details),
     crew: captains.flatMap((captain) =>
       threadsOf(rows, captain.id)
@@ -164,21 +174,7 @@ const stream = (origin: Origin, id: string) => {
       stream: fenceDiffs(chat.streaming),
       failure: chat.failure ?? "",
       model: current?.model ?? "",
-      lines: chat.lines.slice(-200).map((line) => {
-        const text =
-          line.tool === undefined ? line.text : toolVerb(line.tool) + " " + line.tool.name;
-
-        const rendered = line.role === "assistant" ? fenceDiffs(text) : text;
-
-        return {
-          id: line.id,
-          role: line.role,
-          text,
-          rendered: rendered === text ? null : rendered,
-          files: line.files.map((file) => file.name),
-          failed: line.tool?.failed ?? false,
-        };
-      }),
+      lines: chat.lines.slice(-200).map(desktopLine),
     });
   });
   socket.addEventListener("close", () => {
@@ -244,6 +240,7 @@ const uploadFiles = async (
 const start = async (origin: Origin) => {
   const socket = new WebSocket(listUrl(origin), { headers: { ...origin.headers } });
   let rows: Rows = new Map();
+  let boxes: Boxes = new Map();
   let projects: ReadonlyArray<string> = [];
   let closed = false;
   let closeChat: (() => void) | undefined;
@@ -252,7 +249,7 @@ const start = async (origin: Origin) => {
 
   const timer = setInterval(() => {
     if (loaded) {
-      sidebar(rows, projects);
+      sidebar(rows, projects, boxes);
     }
   }, 30_000);
 
@@ -276,9 +273,12 @@ const start = async (origin: Origin) => {
     if (Option.isSome(frame)) {
       const next = fold(rows, frame.value);
 
-      if (rows !== next) {
+      const changed = foldBoxes(boxes, frame.value);
+
+      if (rows !== next || boxes !== changed) {
+        boxes = changed;
         rows = next;
-        sidebar(rows, projects);
+        sidebar(rows, projects, boxes);
       }
     }
   };
@@ -303,10 +303,11 @@ const start = async (origin: Origin) => {
       );
     });
     const listing = await listSessions(origin);
-    rows = new Map(listing.sessions.map((row) => [row.id, row]));
+    rows = initialRows(listing.sessions);
     projects = listing.projects;
+    boxes = new Map(listing.boxes?.map((box) => [box.id, box]));
     loaded = true;
-    sidebar(rows, projects);
+    sidebar(rows, projects, boxes);
     pending.splice(0).forEach(update);
   } catch (error) {
     close();
@@ -427,7 +428,8 @@ const handle = (line: string) => {
       if (command.op === "web") {
         const paths = {
           settings: "/settings",
-          box: "/b/new",
+          newBox: "/b/new",
+          box: "/b/" + encodeURIComponent(command.id),
           desk: "/desk",
           home: "/",
           chat: "/s/" + encodeURIComponent(command.id),

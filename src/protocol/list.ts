@@ -1,3 +1,4 @@
+import { Predicate } from "effect";
 import { Ui } from "../session/state.ts";
 import type { BoxRow } from "./box.ts";
 import { ListFrame } from "./home.ts";
@@ -14,9 +15,7 @@ const sameIdentity = (held: Row, next: Row) =>
   (held.activity ?? null) === next.activity &&
   (held.avatar ?? null) === next.avatar;
 
-export const merge = (rows: Rows, row: Row) => {
-  const held = rows.get(row.id);
-
+const mergedRow = (held: Row | undefined, row: Row) => {
   const settledChanged =
     held !== undefined &&
     row.settled !== undefined &&
@@ -41,10 +40,27 @@ export const merge = (rows: Rows, row: Row) => {
     (held.rev > row.rev ||
       (held.rev === row.rev && held.title !== null && sameIdentity(held, next)))
   ) {
-    return rows;
+    return held;
   }
 
-  return new Map(rows).set(row.id, next);
+  return next;
+};
+
+export const initialRows: (listing: ReadonlyArray<Row>) => Rows = (listing) => {
+  const rows = new Map<string, Row>();
+
+  for (const row of listing) {
+    rows.set(row.id, mergedRow(rows.get(row.id), row));
+  }
+
+  return rows;
+};
+
+export const merge = (rows: Rows, row: Row) => {
+  const held = rows.get(row.id);
+  const next = mergedRow(held, row);
+
+  return held === next ? rows : new Map(rows).set(row.id, next);
 };
 
 export const fold = (rows: Rows, frame: ListFrame) =>
@@ -66,6 +82,11 @@ export const foldBoxes = (boxes: Boxes, frame: ListFrame) =>
     boxRemoved: (removed) => new Map([...boxes].filter(([id]) => id !== removed.id)),
     desk: () => boxes,
   });
+
+export const sidebarBoxes = (boxes: Boxes) =>
+  [...boxes.values()].toSorted(
+    (a, b) => a.repo.localeCompare(b.repo) || a.name.localeCompare(b.name),
+  );
 
 export const boxesFor = (boxes: Boxes, repo: string) =>
   [...boxes.values()]
@@ -166,10 +187,39 @@ export const settledRoots = (rows: Rows) =>
 
 const newest = (a: Row, b: Row) => b.updated - a.updated;
 
-const alive = (row: Row) => !Ui.guards.deleted(row.ui);
+const alive = (row: Row) => !Predicate.isTagged(row.ui, "deleted");
 
-const below = (rows: Rows, parentId: string) =>
-  [...rows.values()].filter((row) => row.parent === parentId).toSorted(newest);
+const byParent = new WeakMap<Rows, Map<string, Array<Row>>>();
+
+const below = (rows: Rows, parentId: string) => {
+  let index = byParent.get(rows);
+
+  if (index === undefined) {
+    index = new Map<string, Array<Row>>();
+
+    for (const row of rows.values()) {
+      if (row.parent === null || row.parent === undefined) {
+        continue;
+      }
+
+      const children = index.get(row.parent);
+
+      if (children === undefined) {
+        index.set(row.parent, [row]);
+      } else {
+        children.push(row);
+      }
+    }
+
+    for (const children of index.values()) {
+      children.sort(newest);
+    }
+
+    byParent.set(rows, index);
+  }
+
+  return index.get(parentId) ?? [];
+};
 
 export const childrenOf = (rows: Rows, parentId: string) => below(rows, parentId).filter(alive);
 
@@ -184,10 +234,23 @@ export const threadsOf = (rows: Rows, captainId: string) =>
 export const subagentsOf = (rows: Rows, parentId: string) =>
   childrenOf(rows, parentId).filter((row) => row.kind === "subagent");
 
-export const crewOf = (rows: Rows, rootId: string) =>
-  below(rows, rootId)
-    .flatMap((child) => [child, ...below(rows, child.id)])
-    .filter(alive);
+export const crewOf = (rows: Rows, rootId: string) => {
+  const crew: Array<Row> = [];
+
+  for (const child of below(rows, rootId)) {
+    if (alive(child)) {
+      crew.push(child);
+    }
+
+    for (const member of below(rows, child.id)) {
+      if (alive(member)) {
+        crew.push(member);
+      }
+    }
+  }
+
+  return crew;
+};
 
 export const crewSpend: (rows: Rows, rootId: string) => Spend | null = (rows, rootId) => {
   const pending = new Set([rootId]);
@@ -254,7 +317,7 @@ export const captainSubtitle = (row: Row, crew: ReadonlyArray<Row>) => {
   const summary = row.activity?.trim() || row.summary?.trim() || "";
 
   if (summary !== "") {
-    return summary;
+    return summary.replace(/^\*\*([^*]+)\*\*(?=\s|$)/u, "$1");
   }
 
   const [thread] = crew

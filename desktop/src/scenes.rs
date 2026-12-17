@@ -57,7 +57,7 @@ pub fn chat(s: &mut State) {
                 rendered: None,
                 role: "user".into(),
                 text: prompt,
-                failed: false,
+                tool: None,
                 files: Vec::new(),
             },
             Line {
@@ -65,7 +65,7 @@ pub fn chat(s: &mut State) {
                 rendered: None,
                 role: "assistant".into(),
                 text: s.list.items[0].summary.clone(),
-                failed: false,
+                tool: None,
                 files: Vec::new(),
             },
         ],
@@ -117,4 +117,79 @@ const ready = clients.every(client => client.connected);
 console.log(ready);
 ```"#
         .into();
+}
+
+pub fn activity(s: &mut State) {
+    use super::bridge::{BoxRow, Tool};
+    chat(s);
+    s.list.items[0].summary = "Checking the inbox layout".into();
+    s.list.items[1].title = "Keyboard behavior".into();
+    s.list.items[1].repo = "acme/beacon".into();
+    s.list.items[1].slot = "now".into();
+    s.list.items[1].tone = "working".into();
+    s.list.items[1].status = "running".into();
+    s.list.boxes = vec![
+        BoxRow {
+            id: "box_docs".into(),
+            name: "docs".into(),
+            repo: "acme/beacon".into(),
+            shared: 2,
+        },
+        BoxRow {
+            id: "box_web".into(),
+            name: "web-preview".into(),
+            repo: "acme/beacon".into(),
+            shared: 0,
+        },
+    ];
+    let chat = s.chat.as_mut().unwrap();
+    chat.lines[0].text = "Check the inbox layout before we roll it out.".into();
+    chat.lines[1].text = "The layout passes. I’ll check the keyboard behavior next.".into();
+    chat.lines.splice(
+        1..1,
+        [
+            Tool {
+                call: "read".into(),
+                verb: "Read".into(),
+                target: "src/ui/inbox.tsx".into(),
+                detail: "export const Inbox = () => <Desk />;".into(),
+                ..Default::default()
+            },
+            Tool {
+                call: "test".into(),
+                verb: "Ran".into(),
+                target: "pnpm test inbox".into(),
+                command: true,
+                failure: "exit 1".into(),
+                tail: "Expected Reply to stay visible".into(),
+                detail: "pnpm test inbox\nExpected Reply to stay visible".into(),
+                ..Default::default()
+            },
+            Tool {
+                call: "edit".into(),
+                verb: "Edited".into(),
+                target: "src/ui/inbox.tsx".into(),
+                detail: "-  padding: 24px;\n+  padding: 12px;".into(),
+                ..Default::default()
+            },
+            Tool {
+                call: "retry".into(),
+                verb: "Ran".into(),
+                target: "pnpm test inbox".into(),
+                command: true,
+                detail: "pnpm test inbox\n✓ 12 tests passed in 238 ms".into(),
+                ..Default::default()
+            },
+        ]
+        .into_iter()
+        .map(|tool| Line {
+            id: 10,
+            role: "tool".into(),
+            text: String::new(),
+            rendered: None,
+            tool: Some(tool),
+            files: vec![],
+        }),
+    );
+    s.open_tool = Some("retry".into());
 }

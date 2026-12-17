@@ -369,6 +369,108 @@ fn desk(s: &State, t: &Theme) -> El {
         .items_center()
         .child(appear(queue))
 }
+fn activity(tool: &crate::bridge::Tool, index: usize, s: &State, t: &Theme) -> El {
+    let call = if tool.call.is_empty() {
+        format!("unnamed-{index}")
+    } else {
+        tool.call.clone()
+    };
+    let open = s.open_tool.as_ref() == Some(&call);
+    let failed = !tool.failure.is_empty();
+    let color = if failed {
+        t.danger
+    } else if tool.running {
+        t.working
+    } else {
+        t.quiet
+    };
+
+    let mut target = label(&tool.target, 13., 400., t.muted)
+        .grow(1.)
+        .min_w(0.)
+        .truncate();
+    if tool.command {
+        target = target.font(crate::markdown::mono(12.5, 18.));
+    }
+    let mut line = if tool.detail.is_empty() {
+        row().center_y()
+    } else {
+        let action_name = if open { "Hide details" } else { "Show details" };
+        action(
+            &format!("tool-{call}"),
+            &format!(
+                "{action_name}: {} {} {}",
+                tool.verb, tool.target, tool.failure
+            ),
+            t,
+        )
+        .on_press(move |s: &mut State| s.open_tool = (!open).then(|| call.clone()))
+    }
+    .w_full()
+    .h(30.)
+    .px(8.)
+    .gap(8.)
+    .child(
+        el().size(6., 6.)
+            .radius(3.)
+            .fill(if failed || tool.running {
+                color
+            } else {
+                t.border
+            }),
+    )
+    .child(label(&tool.verb, 13., 500., color))
+    .child(target);
+    if failed {
+        line = line.child(label(&tool.failure, 12., 500., t.danger));
+    }
+    if !tool.detail.is_empty() {
+        line = line.child(glyph(
+            if open { "chevronDown" } else { "chevronRight" },
+            12.,
+            t.quiet,
+        ));
+    }
+    let mut block = col().w_full().child(line);
+    if open && !tool.detail.is_empty() {
+        let mut detail = col()
+            .w_full()
+            .padding(12.)
+            .gap(6.)
+            .radius(10.)
+            .fill(t.raised)
+            .child(
+                text(tool.detail.clone())
+                    .font(crate::markdown::mono(12., 18.))
+                    .color(t.ink)
+                    .w_full()
+                    .wrap_anywhere()
+                    .selectable(true),
+            );
+        if tool.clipped {
+            detail = detail.child(
+                button(
+                    &format!("full-tool-{}", tool.call),
+                    "View full output in web app",
+                    t,
+                )
+                .on_press(State::full),
+            );
+        }
+        block = block.child(detail);
+    } else if !tool.tail.is_empty() {
+        block = block.child(
+            label(&tool.tail, 12., 400., color)
+                .font(crate::markdown::mono(12., 18.))
+                .w_full()
+                .pl(22.)
+                .pb(5.)
+                .truncate(),
+        );
+    }
+    block
+}
+
 fn chat(s: &State, t: &Theme, width: f32, dark: bool) -> El {
     // Rail, column gutters and transcript padding leave this much room for prose.
     let content_width = ((width - 64. - 32.).min(704.) - 40.).max(1.);
@@ -397,8 +499,21 @@ fn chat(s: &State, t: &Theme, width: f32, dark: bool) -> El {
         .pt(9.)
         .pb(34.)
         .px(20.);
-    if let Some(chat) = &s.chat {
-        for (n, line) in chat.lines.iter().enumerate() {
+    if let Some(chat) = s.visible_chat() {
+        let mut lines = chat.lines.iter().enumerate().peekable();
+        while let Some((n, line)) = lines.next() {
+            if let Some(tool) = &line.tool {
+                let mut work = col().w_full().gap(2.).child(activity(tool, n, s, t));
+                while let Some((index, next)) = lines
+                    .peek()
+                    .and_then(|(i, l)| l.tool.as_ref().map(|tool| (*i, tool)))
+                {
+                    work = work.child(activity(next, index, s, t));
+                    lines.next();
+                }
+                body = body.child(work);
+                continue;
+            }
             for (k, file) in line.files.iter().enumerate() {
                 body = body.child(button(&format!("file-{n}-{k}"), file, t).on_press(State::full));
             }
@@ -435,15 +550,10 @@ fn chat(s: &State, t: &Theme, width: f32, dark: bool) -> El {
                         },
                     )
                 }
-                _ => label(
-                    &line.text,
-                    13.,
-                    400.,
-                    if line.failed { t.danger } else { t.quiet },
-                )
-                .w_full()
-                .wrap_anywhere()
-                .selectable(true),
+                _ => label(&line.text, 13., 400., t.quiet)
+                    .w_full()
+                    .wrap_anywhere()
+                    .selectable(true),
             });
         }
         if !chat.stream.is_empty() {

@@ -14,7 +14,9 @@ import {
   spentLabel,
   tokensLabel,
   foldBoxes,
+  sidebarBoxes,
   groups,
+  initialRows,
   merge,
   ORPHANED_AFTER,
   orphaned,
@@ -143,6 +145,26 @@ const held = {
 const merged = (from: Row, next: Row) => merge(new Map([[from.id, from]]), next).get(next.id);
 
 describe("merge", () => {
+  it("builds a listing with the same defaults and revision rules as streamed rows", () => {
+    const listing = [
+      ...rows,
+      held,
+      { ...held, rev: 1, title: "Stale" },
+      { ...held, rev: 4, title: null },
+    ];
+
+    expect(initialRows(listing)).toStrictEqual(listing.reduce(merge, new Map<string, Row>()));
+  });
+
+  it("indexes an updated crew independently from its previous snapshot", () => {
+    const before = initialRows(rows);
+    const original = ids(crewOf(before, "captain"));
+    const after = merge(before, tier("new", "session", "captain", 0));
+
+    expect(ids(crewOf(after, "captain"))).toEqual(["new", ...original]);
+    expect(ids(crewOf(before, "captain"))).toEqual(original);
+  });
+
   it("keeps the title, summary and avatar a published row leaves out", () => {
     const published = row(Ui.cases.running_turn.make({}), 4, 0);
 
@@ -191,6 +213,12 @@ describe("captainSubtitle", () => {
 
   it("prefers the summary", () => {
     expect(captainSubtitle({ ...captain, summary: "  Shipped it  " }, rows)).toBe("Shipped it");
+  });
+
+  it("unwraps a leading bold label and preserves literal stars in the preview", () => {
+    const summary = "**Update** Match src/**/*.ts";
+
+    expect(captainSubtitle({ ...captain, summary }, rows)).toBe("Update Match src/**/*.ts");
   });
 
   it("falls back to its newest live titled thread", () => {
@@ -317,6 +345,24 @@ const box = (id: string, name: string, repo: string, projects: ReadonlyArray<str
   ({ ...boxFields, id, name, kind: "container", repo, guide: "", projects }) satisfies BoxRow;
 
 describe("Boxes", () => {
+  it("orders sidebar Boxes by project and name and drops removed Boxes", () => {
+    const rows = [
+      box("box_b", "a", "org/two", []),
+      box("box_c", "z", "org/one", []),
+      box("box_a", "a", "org/one", ["org/two"]),
+    ];
+
+    const before = new Map(rows.map((row) => [row.id, row]));
+
+    const after = foldBoxes(
+      before,
+      Option.getOrThrow(decodeListFrame('{"_tag":"boxRemoved","id":"box_a"}')),
+    );
+
+    expect(sidebarBoxes(before).map((row) => row.id)).toStrictEqual(["box_a", "box_c", "box_b"]);
+    expect(sidebarBoxes(after).map((row) => row.id)).toStrictEqual(["box_c", "box_b"]);
+  });
+
   it("decodes a Box row with guide and projects, and refuses ones out of bounds", () => {
     const decode = Schema.decodeUnknownOption(BoxRow);
 

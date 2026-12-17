@@ -7,7 +7,7 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
-import type { PointerEvent } from "react";
+import type { PointerEvent, RefObject } from "react";
 import type { Tile } from "../files/media.ts";
 import { baseType, kindOf, MAX_FILES, MAX_IMAGES } from "../files/media.ts";
 import type { Endpoint } from "../protocol/client.ts";
@@ -519,14 +519,54 @@ export const useAttachments = (endpoint: Endpoint) => {
   };
 };
 
+const fitDraft = (field: HTMLTextAreaElement) => {
+  field.style.height = "auto";
+  field.style.height = field.scrollHeight + "px";
+};
+
+export const useComposerSize = (ref: RefObject<HTMLTextAreaElement | null>, text: string) => {
+  useLayoutEffect(() => {
+    const field = ref.current;
+
+    if (field && !CSS.supports("field-sizing", "content")) {
+      fitDraft(field);
+    }
+  }, [ref, text]);
+
+  useLayoutEffect(() => {
+    const field = ref.current;
+
+    if (!field || CSS.supports("field-sizing", "content")) {
+      return;
+    }
+
+    let width = field.clientWidth;
+
+    const observer = new ResizeObserver(() => {
+      if (field.clientWidth !== width) {
+        width = field.clientWidth;
+        fitDraft(field);
+      }
+    });
+
+    observer.observe(field);
+
+    return () => observer.disconnect();
+  }, [ref]);
+};
+
 export const Strip = ({
   held,
   onRemove,
 }: {
   held: ReadonlyArray<Attached>;
   onRemove: (id: string) => void;
-}) =>
-  held.length === 0 ? null : (
+}) => {
+  const [preview, setPreview] = useState<string>();
+  const index = held.findIndex((item) => item.id === preview);
+  const item = held[index];
+
+  return held.length === 0 ? null : (
     <div className="prompt-images">
       {held.map((each) => (
         <figure
@@ -536,14 +576,21 @@ export const Strip = ({
           }
           title={each.failed ?? each.name}
         >
-          {each.kind === "video" ? (
-            <video src={each.preview} muted playsInline preload="metadata" />
-          ) : (
-            <img src={each.preview} alt={each.name} />
-          )}
           <button
             type="button"
-            className="pressable"
+            className="preview-attachment pressable"
+            aria-label={`Preview ${each.name}`}
+            onClick={() => setPreview(each.id)}
+          >
+            {each.kind === "video" ? (
+              <video src={each.preview} muted playsInline preload="metadata" />
+            ) : (
+              <img src={each.preview} alt={each.name} />
+            )}
+          </button>
+          <button
+            type="button"
+            className="remove-attachment pressable"
             aria-label={`Remove ${each.name}`}
             onClick={() => onRemove(each.id)}
           >
@@ -551,8 +598,19 @@ export const Strip = ({
           </button>
         </figure>
       ))}
+      {item === undefined ? null : (
+        <Lightbox
+          src={item.preview}
+          name={item.name}
+          video={item.kind === "video"}
+          previous={index > 0 ? () => setPreview(held[index - 1]?.id) : undefined}
+          next={index + 1 < held.length ? () => setPreview(held[index + 1]?.id) : undefined}
+          onClose={() => setPreview(undefined)}
+        />
+      )}
     </div>
   );
+};
 
 const RECORDING_TYPES = ["video/webm", "video/mp4"];
 

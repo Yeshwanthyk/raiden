@@ -98,6 +98,13 @@ struct ServerPicker: View {
         .frame(minHeight: 54)
         .contentShape(Rectangle())
       }
+      .contextMenu {
+        Button("Connect", systemImage: "arrow.right.circle") { selection = server }
+        Button("Copy address", systemImage: "doc.on.doc") {
+          UIPasteboard.general.string = server.origin.absoluteString
+        }
+        Button("Forget server", systemImage: "trash", role: .destructive) { removal = server }
+      }
       Divider().frame(height: 22)
       Button {
         removal = server

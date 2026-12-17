@@ -1,87 +1,29 @@
 import { useMemo, useState } from "react";
-import { patchOf, TENSES, toolVerb } from "../protocol/conversation.ts";
+import { activityOf, failedOf, OUTPUT_LINES } from "../protocol/activity.ts";
+import { patchOf } from "../protocol/conversation.ts";
 import type { Edited, Line, Tool } from "../protocol/conversation.ts";
 import { DiffLines, DiffStat, patchFiles } from "./diff-lines.tsx";
 import type { FileDiff } from "./diff-lines.tsx";
 import { DotGrid, Icon } from "./icon.tsx";
 import { Reveal } from "./motion.tsx";
 
-const COMMANDS = new Set(["shell", "container", "serve"]);
-
-const PATHS = new Set(["read", "write", "edit", "ls"]);
-
 const READS = new Set(["read", "ls", "find", "grep"]);
-
-const SHOWN = 40;
-
-const CLIP = 72;
-
-const SETUP = /^(?:(?:set|cd|export|source)\s(?:"[^"]*"|'[^']*'|[^;&|"'])*(?:&&|;|$)\s*)+/u;
-
-const NOISE = /\s+(?:\d|&)?>{1,2}\s*(?:&\d|\/(?:tmp|dev)\/[^\s;&|)]+)/gu;
-
-const briefLine = (line: string) => {
-  const step = line.replace(SETUP, "");
-
-  return (line.includes("<<") ? step : step.replaceAll(NOISE, "")).replace(/[\s;&|]+$/u, "");
-};
-
-const clip = (text: string) => `${text.slice(0, CLIP - 1).trimEnd()}…`;
-
-export const briefOf = (command: string) => {
-  const lines = command
-    .replaceAll(/\\\n\s*/gu, "")
-    .split("\n")
-    .flatMap((line) => {
-      const said = line.trim();
-
-      return said === "" || said.startsWith("#") ? [] : [said];
-    });
-
-  const steps = lines.flatMap((line) => {
-    const step = briefLine(line);
-
-    return step === "" ? [] : [step];
-  });
-
-  const first = steps[0] ?? lines[0] ?? command.trim();
-
-  if (first.length > CLIP) {
-    return clip(first);
-  }
-
-  return steps.length > 1 ? `${first} …` : first;
-};
-
-const targetOf = (line: Line, tool: Tool) => {
-  if (COMMANDS.has(tool.name)) {
-    return briefOf(line.text);
-  }
-
-  if (PATHS.has(tool.name)) {
-    return line.text.trim();
-  }
-
-  const flat = line.text.trim().replaceAll(/\s+/gu, " ");
-
-  return flat.length > CLIP ? clip(flat) : flat;
-};
 
 const Output = ({ text, fromEnd }: { text: string; fromEnd: boolean }) => {
   const [all, setAll] = useState(false);
 
   const lines = text.split("\n");
 
-  const cut = !all && lines.length > SHOWN + 2;
+  const cut = !all && lines.length > OUTPUT_LINES + 2;
 
-  const shown = fromEnd ? lines.slice(-SHOWN) : lines.slice(0, SHOWN);
+  const shown = fromEnd ? lines.slice(-OUTPUT_LINES) : lines.slice(0, OUTPUT_LINES);
 
   return (
     <>
       <pre>{cut ? shown.join("\n") : text}</pre>
-      {lines.length > SHOWN + 2 ? (
+      {lines.length > OUTPUT_LINES + 2 ? (
         <button type="button" className="tool-more" onClick={() => setAll((value) => !value)}>
-          {all ? "Show less" : `Show ${lines.length - SHOWN} more lines`}
+          {all ? "Show less" : `Show ${lines.length - OUTPUT_LINES} more lines`}
         </button>
       ) : null}
     </>
@@ -124,33 +66,13 @@ const Mark = ({ running }: { running: boolean }) => (
   </span>
 );
 
-const failedOf = (tool: Tool) => tool.failed || (tool.exit !== undefined && tool.exit !== 0);
-
 const ToolRow = ({ line, tool, focused }: { line: Line; tool: Tool; focused?: boolean }) => {
   const [toggle, setToggle] = useState<boolean>();
 
   const open = toggle ?? focused ?? false;
 
-  const command = COMMANDS.has(tool.name);
-
-  const output = tool.output.replace(/^\n+/u, "").trimEnd();
-
-  const brief = targetOf(line, tool);
-
-  const named =
-    command || brief === "" || TENSES.has(tool.name) ? brief : `${tool.name} · ${brief}`;
-
-  const target = named || tool.name;
-
-  const verb = toolVerb(tool);
-
-  const shortened = brief !== line.text.trim();
-
-  const failed = failedOf(tool);
-
-  const exit = tool.exit !== undefined && tool.exit !== 0 ? `exit ${tool.exit}` : undefined;
-
-  const failure = exit ?? (failed ? "failed" : undefined);
+  const { command, output, target, verb, shortened, failure } = activityOf(line, tool);
+  const failed = failure !== undefined;
 
   const { name, output: raw, patch, running } = tool;
 

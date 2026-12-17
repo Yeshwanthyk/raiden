@@ -1,4 +1,3 @@
-import { Link } from "@tanstack/react-router";
 import { Option, Predicate, Schema } from "effect";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { Origin } from "../protocol/client.ts";
@@ -39,6 +38,7 @@ import {
 } from "../providers/contract.ts";
 import type { ModelChoice, ModelsStatus, Vendor } from "../providers/contract.ts";
 import { Icon, Spinner } from "./icon.tsx";
+import { usePopover } from "./popover.ts";
 import { SidebarButton } from "./layout.tsx";
 import { ModelMenu } from "./model-picker.tsx";
 import { useReading } from "./reading.tsx";
@@ -1298,6 +1298,39 @@ const APPEARANCES: ReadonlyArray<{ readonly id: Appearance; readonly label: stri
   { id: "dark", label: "Dark" },
 ];
 
+const sections = [
+  ["agent-defaults", "Agent defaults"],
+  ["connections", "Connections"],
+  ["customization", "Customization"],
+] as const;
+
+const SectionMenu = () => {
+  const { open, setOpen, rootRef, mounted, menu } = usePopover();
+
+  return (
+    <div className="popover mobile-only" ref={rootRef}>
+      <button
+        type="button"
+        className="icon-button pressable"
+        aria-label="Jump to section"
+        aria-expanded={open}
+        onClick={() => setOpen(!open)}
+      >
+        <Icon name="list" size={20} />
+      </button>
+      {mounted ? (
+        <nav className="popover-menu" aria-label="Settings sections" data-align="end" {...menu}>
+          {sections.map(([id, label]) => (
+            <a key={id} className="popover-item" href={`#${id}`} onClick={() => setOpen(false)}>
+              {label}
+            </a>
+          ))}
+        </nav>
+      ) : null}
+    </div>
+  );
+};
+
 export const Settings = () => {
   const { status, error, run } = useModels(true);
 
@@ -1307,21 +1340,21 @@ export const Settings = () => {
   const reading = useReading();
 
   return (
-    <div className="page">
+    <div className="page settings-page">
       <header className="header">
-        <Link to="/" className="back icon-button pressable mobile-only" aria-label="Sessions">
-          <Icon name="chevronLeft" />
-        </Link>
         <SidebarButton />
         <div className="header-title">
           <h1>Settings</h1>
         </div>
+        <SectionMenu />
       </header>
       <main className="settings" data-scroll>
-        <nav className="settings-index" aria-label="Settings sections">
-          <a href="#agent-defaults">Agent defaults</a>
-          <a href="#connections">Connections</a>
-          <a href="#customization">Customization</a>
+        <nav className="settings-index desktop-only" aria-label="Settings sections">
+          {sections.map(([id, label]) => (
+            <a key={id} href={`#${id}`}>
+              {label}
+            </a>
+          ))}
         </nav>
         <div id="agent-defaults">
           <DefaultModels status={status} />

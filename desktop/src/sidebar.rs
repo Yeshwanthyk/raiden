@@ -259,6 +259,53 @@ fn sessions(s: &State, t: &Theme) -> El {
         }
         list = list.child(appear(items));
     }
+    if !s.list.boxes.is_empty() {
+        list = list.child(
+            row()
+                .w_full()
+                .center_y()
+                .pt(12.)
+                .pl(8.)
+                .child(label("Boxes", 11.5, 500., t.quiet))
+                .child(grow())
+                .child(
+                    action("new-box", "New Box", t)
+                        .size(28., 28.)
+                        .child(glyph("plus", 14., t.muted))
+                        .on_press(|s: &mut State| s.web("newBox")),
+                ),
+        );
+        for entry in &s.list.boxes {
+            let id = entry.id.clone();
+            let mut project = short(&entry.repo).to_owned();
+            if entry.shared > 0 {
+                project.push_str(&format!(" +{}", entry.shared));
+            }
+            list = list.child(
+                action(
+                    &format!("box-{id}"),
+                    &format!("Open {} in {}", entry.name, entry.repo),
+                    t,
+                )
+                .w_full()
+                .h(30.)
+                .px(8.)
+                .gap(8.)
+                .child(glyph("box", 14., t.quiet))
+                .child(
+                    label(&entry.name, 12.5, 400., t.ink)
+                        .font(crate::markdown::mono(12.5, 18.))
+                        .grow(1.)
+                        .min_w(0.)
+                        .truncate(),
+                )
+                .child(label(project, 11.5, 400., t.quiet).max_w(104.).truncate())
+                .on_press(move |s: &mut State| {
+                    s.request(serde_json::json!({"op":"web","route":"box","id":id}))
+                }),
+            );
+        }
+    }
     list
 }
 fn circle(key: &'static str, title: &str, size: f32, t: &Theme) -> El {
@@ -319,7 +366,7 @@ fn menu(t: &Theme, dark: bool, s: &State) -> El {
                         "sun" | "moon" => s.dark = Some(!dark),
                         "sidebar" => s.collapsed = true,
                         "globe" => s.choose_server(),
-                        "box" => s.web("box"),
+                        "box" => s.web("newBox"),
                         "external" => s.full(),
                         _ => s.refresh(),
                     }

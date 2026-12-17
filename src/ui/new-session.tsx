@@ -19,7 +19,7 @@ import { fromLink, RepoPicker } from "./repo-picker.tsx";
 import { PAGE, useSessions } from "./sessions.tsx";
 import { Reveal } from "./motion.tsx";
 import { FIRST_DEFAULTS, startingModel, useDefaults, useModels, useRunners } from "./settings.tsx";
-import { Strip, useAttachments } from "./tiles.tsx";
+import { Strip, useAttachments, useComposerSize } from "./tiles.tsx";
 import type { Picked } from "./tiles.tsx";
 
 const repoOf = Schema.decodeUnknownOption(Repo);
@@ -232,6 +232,8 @@ export const NewSession = ({
   const [written, setWritten] = useState<string>();
 
   const draft = written ?? prompt ?? "";
+  const inputRef = useRef<HTMLTextAreaElement>(null);
+  useComposerSize(inputRef, draft);
 
   const [filled, setFilled] = useState("");
 
@@ -511,6 +513,7 @@ export const NewSession = ({
                 }}
               />
               <textarea
+                ref={inputRef}
                 aria-label="First message"
                 placeholder={
                   kind === "captain"

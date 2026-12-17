@@ -5,6 +5,7 @@ import {
   useContext,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
 } from "react";
@@ -12,6 +13,7 @@ import { deleteSession, settle } from "../protocol/client.ts";
 import type { Row } from "../protocol/home.ts";
 import {
   ago,
+  sidebarBoxes,
   captainsOf,
   childrenOf,
   crewOf,
@@ -23,6 +25,7 @@ import {
 } from "../protocol/list.ts";
 import type { Boxes, Group, Rows } from "../protocol/list.ts";
 import { blockersOf } from "../protocol/desk.ts";
+import type { Blocker } from "../protocol/desk.ts";
 import { slotOf, slotToneOf, subtitleOf } from "../protocol/sidebar.ts";
 import { Ui } from "../session/state.ts";
 import { CaptainAvatar, CaptainIdentityMenu } from "./captain.tsx";
@@ -308,6 +311,7 @@ export const CaptainDetails = ({
       </span>
       <span
         className="captain-sub"
+        data-waiting={Ui.guards.waiting(row.ui) || undefined}
         data-failed={markOf(row, true, now) === "failed" || undefined}
         title={subtitle}
       >
@@ -578,9 +582,7 @@ const SidebarMenu = ({ onCollapse }: { onCollapse: () => void }) => {
 };
 
 export const BoxesSection = ({ boxes }: { boxes: Boxes }) => {
-  const shown = [...boxes.values()].toSorted(
-    (a, b) => a.repo.localeCompare(b.repo) || a.name.localeCompare(b.name),
-  );
+  const shown = sidebarBoxes(boxes);
 
   return (
     <section className="boxes-section" aria-labelledby="sidebar-boxes">
@@ -652,7 +654,33 @@ const useArriving = (loaded: boolean) => {
   return arriving;
 };
 
-export const ViewSwitch = ({ asking }: { asking: number }) => {
+const MobileTabs = ({ asking }: { asking: number }) => (
+  <nav className="mobile-tabs mobile-only" aria-label="Views">
+    <Link to="/" activeOptions={{ exact: true }} viewTransition={false}>
+      <Icon name="home" size={24} />
+      Home
+    </Link>
+    <Link
+      to="/desk"
+      aria-label={asking > 0 ? `Desk, ${asking} waiting` : "Desk"}
+      viewTransition={false}
+    >
+      <span className="mobile-desk-icon">
+        <Icon name="inbox" size={24} />
+        {asking > 0 ? (
+          <span className="sidebar-tab-count">{asking > 99 ? "99+" : asking}</span>
+        ) : null}
+      </span>
+      Desk
+    </Link>
+    <Link to="/settings" viewTransition={false}>
+      <Icon name="settings" size={24} />
+      Settings
+    </Link>
+  </nav>
+);
+
+const ViewSwitch = ({ asking }: { asking: number }) => {
   const route = useMatches().at(-1)?.pathname ?? "/";
 
   const navRef = useRef<HTMLElement>(null);
@@ -720,11 +748,13 @@ export const ViewSwitch = ({ asking }: { asking: number }) => {
 };
 
 export const Sidebar = ({
+  blockers,
   current,
   now,
   onSearch,
   onCollapse,
 }: {
+  blockers: ReadonlyArray<Blocker>;
   current: string | undefined;
   now: number;
   onSearch: () => void;
@@ -751,8 +781,6 @@ export const Sidebar = ({
   });
 
   const settled = settledRoots(sessions.rows);
-
-  const blockers = blockersOf(sessions.rows);
 
   const asking = blockers.length;
 
@@ -781,6 +809,14 @@ export const Sidebar = ({
             {sessions.connection === "open" ? "" : sessions.connection}
           </span>
         </span>
+        <button
+          type="button"
+          className="icon-button pressable mobile-only"
+          aria-label="Search"
+          onClick={onSearch}
+        >
+          <Icon name="search" size={19} />
+        </button>
         <SidebarMenu onCollapse={onCollapse} />
       </div>
 
@@ -900,7 +936,7 @@ export const Sidebar = ({
           <BoxesSection boxes={sessions.boxes} />
         ) : null}
       </nav>
-      <div className="sidebar-foot">
+      <div className="sidebar-foot desktop-only">
         <ViewSwitch asking={asking} />
         <div className="sidebar-foot-actions">
           <Link
@@ -932,6 +968,32 @@ const editingNow = () =>
   document.activeElement?.matches("input, textarea, select, [contenteditable='true']") === true;
 
 const Shell = () => {
+  useLayoutEffect(() => {
+    const viewport = window.visualViewport;
+
+    if (!viewport) {
+      return;
+    }
+
+    const resize = () => {
+      const style = document.documentElement.style;
+
+      if (viewport.scale === 1 && viewport.height < window.innerHeight - 1) {
+        style.setProperty("--visible-height", viewport.height + "px");
+      } else {
+        style.removeProperty("--visible-height");
+      }
+    };
+
+    resize();
+    viewport.addEventListener("resize", resize);
+
+    return () => {
+      viewport.removeEventListener("resize", resize);
+      document.documentElement.style.removeProperty("--visible-height");
+    };
+  }, []);
+
   const { sessionId } = useParams({ strict: false });
 
   const navigate = useNavigate();
@@ -939,6 +1001,8 @@ const Shell = () => {
   const page = usePage();
 
   const { rows } = useSessions();
+
+  const blockers = useMemo(() => blockersOf(rows), [rows]);
 
   const now = useNow();
 
@@ -1075,6 +1139,7 @@ const Shell = () => {
     <LayoutContext value={{ sidebar, showSidebar, toggleSidebar, search: openSearch }}>
       <div className="app" data-route={route} data-sidebar={sidebar ? "open" : "closed"}>
         <Sidebar
+          blockers={blockers}
           current={sessionId}
           now={now}
           onSearch={openSearch}
@@ -1083,6 +1148,7 @@ const Shell = () => {
         <div className="main">
           <Outlet />
         </div>
+        {route === "list" || route === "settings" ? <MobileTabs asking={blockers.length} /> : null}
       </div>
       {palette.mounted ? (
         <CommandMenu

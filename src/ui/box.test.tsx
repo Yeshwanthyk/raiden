@@ -10,6 +10,7 @@ import type { ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import type { BoxRow } from "../protocol/box.ts";
+import { blockersOf } from "../protocol/desk.ts";
 import type { Row } from "../protocol/home.ts";
 import { Ui } from "../session/state.ts";
 import {
@@ -146,7 +147,13 @@ const sent = (adding: string) => Result.map(updateOf(BOX, { adding }), (update) 
 
 const sidebar = (sessions: Sessions, path = "/") =>
   render(
-    <Sidebar current={undefined} now={NOW} onSearch={idle} onCollapse={idle} />,
+    <Sidebar
+      blockers={blockersOf(sessions.rows)}
+      current={undefined}
+      now={NOW}
+      onSearch={idle}
+      onCollapse={idle}
+    />,
     sessions,
     path,
   );

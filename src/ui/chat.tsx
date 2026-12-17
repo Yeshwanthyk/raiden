@@ -1,4 +1,4 @@
-import { Link, useNavigate } from "@tanstack/react-router";
+import { Link, useCanGoBack, useNavigate, useRouter } from "@tanstack/react-router";
 import { Option, Predicate } from "effect";
 import {
   Fragment,
@@ -10,7 +10,7 @@ import {
   useRef,
   useState,
 } from "react";
-import type { ClipboardEvent, KeyboardEvent, ReactNode, RefObject } from "react";
+import type { ClipboardEvent, KeyboardEvent, ReactNode, RefObject, TouchEvent } from "react";
 import type { Endpoint } from "../protocol/client.ts";
 import {
   answerAsk,
@@ -62,8 +62,9 @@ import { shareText } from "./share.ts";
 import { skillCompletion, skillPrefix } from "./skill-completion.ts";
 import { runs, StopButton } from "./stop.tsx";
 import type { Picked } from "./tiles.tsx";
-import { composerFor, Lightbox, Strip, Tiles, useAttachments } from "./tiles.tsx";
-import { briefOf, WorkRows } from "./tools.tsx";
+import { composerFor, Lightbox, Strip, Tiles, useAttachments, useComposerSize } from "./tiles.tsx";
+import { briefOf } from "../protocol/activity.ts";
+import { WorkRows } from "./tools.tsx";
 import { firstUnseen, workedLabel, workedOf } from "./turns.ts";
 
 const OPEN_TURNS = 3;
@@ -896,6 +897,7 @@ const SessionComposer = ({
   skills: ReadonlyArray<string>;
 }) => {
   const attachments = useAttachments(endpoint);
+  useComposerSize(inputRef, attachments.text);
   const trouble = note ?? attachments.note ?? attachments.failure;
   const empty = attachments.text.trim() === "" && attachments.held.length === 0;
   const sendable = attachments.ready && !empty;
@@ -1149,6 +1151,102 @@ const SessionComposer = ({
   );
 };
 
+const useSwipeBack = (host: RefObject<HTMLElement | null>) => {
+  const router = useRouter();
+  const canGoBack = useCanGoBack();
+
+  const drag = useRef<{ x: number; y: number; at: number; distance: number } | undefined>(
+    undefined,
+  );
+
+  const finish = (cancel: boolean) => {
+    const active = drag.current;
+    drag.current = undefined;
+    const chat = host.current;
+
+    if (!chat || !active) {
+      return;
+    }
+
+    chat.style.removeProperty("translate");
+
+    if (!active.distance) {
+      return;
+    }
+
+    const dx = active.distance;
+    const elapsed = performance.now() - active.at;
+    const back = !cancel && (dx > chat.clientWidth * 0.35 || (dx > 55 && dx > 0.6 * elapsed));
+
+    if (!still()) {
+      chat.animate([{ translate: dx + "px" }, { translate: back ? "100%" : "0px" }], {
+        duration: 160,
+        easing: "ease-out",
+      });
+    }
+
+    if (back) {
+      if (canGoBack) {
+        router.history.back();
+      } else {
+        void router.navigate({ to: "/", viewTransition: false });
+      }
+    }
+  };
+
+  return {
+    onTouchStart: (event: TouchEvent) => {
+      const first = event.touches[0];
+
+      if (
+        event.touches.length !== 1 ||
+        !first ||
+        first.clientX > 24 ||
+        window.innerWidth >= 768 ||
+        (window.visualViewport?.scale ?? 1) !== 1
+      ) {
+        finish(true);
+
+        return;
+      }
+
+      drag.current = { x: first.clientX, y: first.clientY, at: performance.now(), distance: 0 };
+    },
+    onTouchMove: (event: TouchEvent) => {
+      const active = drag.current;
+      const touch = event.touches[0];
+
+      if (!active || !touch) {
+        return;
+      }
+
+      const dx = touch.clientX - active.x;
+
+      if (!active.distance) {
+        const dy = Math.abs(touch.clientY - active.y);
+
+        if (Math.max(Math.abs(dx), dy) < 8) {
+          return;
+        }
+
+        if (dx <= dy * 1.25) {
+          drag.current = undefined;
+
+          return;
+        }
+      }
+
+      active.distance = Math.max(0, dx);
+
+      if (!still()) {
+        host.current?.style.setProperty("translate", active.distance + "px");
+      }
+    },
+    onTouchEnd: () => finish(false),
+    onTouchCancel: () => finish(true),
+  };
+};
+
 export const Chat = ({
   session,
   sourceCall,
@@ -1176,6 +1274,7 @@ export const Chat = ({
 
   const sessions = useSessions();
   const readingHost = useRef<HTMLElement>(null);
+  const swipeBack = useSwipeBack(readingHost);
   const readingActive = useRef(false);
 
   const row = sessions.rows.get(session);
@@ -1422,6 +1521,7 @@ export const Chat = ({
     [history],
   );
 
+  const hasTranscript = Option.isSome(model);
   const unseen = useUnseen(session, row, model);
 
   const queued = Option.match(model, { onNone: () => [], onSome: (value) => value.queued });
@@ -1503,10 +1603,10 @@ export const Chat = ({
     };
   }, [initialReading, rememberReading]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const element = thread.current;
 
-    if (element !== null && pinned.current) {
+    if (element !== null && pinned.current && !gliding.current) {
       element.scrollTo({ top: element.scrollHeight });
     }
   }, [view, forkedFrom, diffState.summary]);
@@ -1519,15 +1619,20 @@ export const Chat = ({
     }
 
     const observer = new ResizeObserver(() => {
-      if (pinned.current) {
+      if (pinned.current && !gliding.current) {
         element.scrollTo({ top: element.scrollHeight });
       }
     });
 
     observer.observe(element);
+    const content = element.querySelector(".thread-inner");
+
+    if (content !== null) {
+      observer.observe(content);
+    }
 
     return () => observer.disconnect();
-  }, []);
+  }, [hasTranscript]);
 
   useEffect(() => {
     if (
@@ -1603,6 +1708,11 @@ export const Chat = ({
 
   const managed = row === undefined || row.kind === "subagent" ? undefined : row;
 
+  const share =
+    row === undefined ? null : (
+      <CopyButton text={shareText(row, window.location.origin)} label="Copy for a local agent" />
+    );
+
   return (
     <main ref={readingHost} className="chat" data-ui={row?.ui._tag} data-panel={panel}>
       <Reading
@@ -1673,12 +1783,7 @@ export const Chat = ({
                   Reconnecting…
                 </span>
               ) : null}
-              {row === undefined ? null : (
-                <CopyButton
-                  text={shareText(row, window.location.origin)}
-                  label="Copy for a local agent"
-                />
-              )}
+              <div className="desktop-only">{share}</div>
             </div>
           </header>
           <div
@@ -1687,7 +1792,11 @@ export const Chat = ({
             ref={thread}
             onScroll={onScroll}
             onWheel={stopGliding}
-            onTouchMove={stopGliding}
+            {...swipeBack}
+            onTouchMove={(event) => {
+              stopGliding();
+              swipeBack.onTouchMove(event);
+            }}
           >
             {forkedFrom === undefined ? null : (
               <div className="fork-crumb" data-forked-from={forkedFrom}>
@@ -1918,6 +2027,7 @@ export const Chat = ({
         )}
       </div>
       <Rail
+        share={share}
         row={row}
         session={session}
         captain={captain}
