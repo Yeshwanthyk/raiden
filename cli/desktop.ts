@@ -36,6 +36,7 @@ import {
   crewOf,
   displayName,
   sidebarBoxes,
+  retainOrder,
   groups,
   threadsOf,
 } from "../src/protocol/list.ts";
@@ -111,8 +112,8 @@ const item = (row: Row) => ({
   call: Ui.guards.waiting(row.ui) ? (row.ui.call ?? null) : null,
 });
 
-const sidebar = ({ rows, projects, boxes }: SessionList) => {
-  const captains = captainsOf(rows);
+const sidebar = ({ rows, projects, boxes }: SessionList, previous: ReadonlyMap<string, number>) => {
+  const captains = retainOrder(captainsOf(rows), previous, (row) => row.id);
   const working = workingOf(rows);
 
   const details = (row: Row) => {
@@ -129,8 +130,22 @@ const sidebar = ({ rows, projects, boxes }: SessionList) => {
     return { ...item(row), summary: subtitleOf(row, crew, Date.now(), latest) };
   };
 
-  const roots = groups(rows, projects).flatMap((group) =>
-    group.rows.filter((row) => row.kind !== "captain"),
+  const folders = retainOrder(groups(rows, projects), previous, (group) => "repo:" + group.repo);
+
+  const roots = folders.flatMap((group) =>
+    retainOrder(
+      group.rows.filter((row) => row.kind !== "captain"),
+      previous,
+      (row) => row.id,
+    ),
+  );
+
+  const crew = retainOrder(
+    captains.flatMap((captain) =>
+      threadsOf(rows, captain.id).filter((row) => row.settled !== true),
+    ),
+    previous,
+    (row) => row.id,
   );
 
   emit({
@@ -140,19 +155,23 @@ const sidebar = ({ rows, projects, boxes }: SessionList) => {
       name,
       repo,
       shared: shared.length,
+      projects: shared,
     })),
     items: [...captains, ...roots].map(details),
-    crew: captains.flatMap((captain) =>
-      threadsOf(rows, captain.id)
-        .filter((row) => row.settled !== true)
-        .map((row) => ({ parent: captain.id, ...item(row) })),
-    ),
+    crew: crew.map((row) => ({ parent: row.parent ?? null, ...item(row) })),
     asks: asksOf(rows).map((ask) => item(ask.row)),
     recent: [...captains, ...roots]
       .toSorted((a, b) => b.updated - a.updated)
       .slice(0, 4)
       .map(details),
   });
+
+  const ids = [
+    ...folders.map((group) => "repo:" + group.repo),
+    ...[...captains, ...roots, ...crew].map((row) => row.id),
+  ];
+
+  return new Map(ids.map((id, i) => [id, i]));
 };
 
 const stream = (origin: Origin, id: string) => {
@@ -255,6 +274,7 @@ const uploadFiles = async (
 const start = async (origin: Origin) => {
   const socket = new WebSocket(listUrl(origin), { headers: { ...origin.headers } });
   let current: SessionList | undefined;
+  let order = new Map<string, number>();
   let closed = false;
   let closeChat: (() => void) | undefined;
   let feedCards: ReturnType<typeof pendingFeed> = [];
@@ -304,7 +324,7 @@ const start = async (origin: Origin) => {
 
   const timer = setInterval(() => {
     if (current !== undefined) {
-      sidebar(current);
+      sidebar(current, order);
     }
   }, 30_000);
 
@@ -325,7 +345,7 @@ const start = async (origin: Origin) => {
     await followList(origin, socket, (list, refreshDesk) => {
       if (current !== list) {
         current = list;
-        sidebar(list);
+        order = sidebar(list, order);
       }
 
       if (refreshDesk) {

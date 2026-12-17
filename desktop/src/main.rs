@@ -51,6 +51,8 @@ struct State {
     menu: bool,
     dark: Option<bool>,
     searching: bool,
+    boxes_open: bool,
+    box_query: TextEdit,
     search: TextEdit,
     folds: std::collections::HashSet<String>,
     expanded: std::collections::HashSet<String>,
@@ -144,6 +146,7 @@ impl State {
         self.desk = desk;
         self.menu = false;
         self.searching = false;
+        self.boxes_open = false;
         if self.current == id {
             return;
         }

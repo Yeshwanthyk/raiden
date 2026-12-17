@@ -349,41 +349,6 @@ export const trackShown = (track: Track, row: Row | undefined) => {
   return shown;
 };
 
-export type Progress =
-  | {
-      readonly kind: "track";
-      readonly track: Track;
-      readonly row: Row | undefined;
-      readonly shown: Shown;
-    }
-  | { readonly kind: "row"; readonly row: Row };
-
-export const progressOf = (tracks: ReadonlyArray<Track>, rows: Rows) => {
-  const shown = tracks.flatMap((track) => {
-    const row = rows.get(track.session);
-
-    return track.dismissed
-      ? []
-      : [{ kind: "track", track, row, shown: trackShown(track, row) } satisfies Progress];
-  });
-
-  const open = shown.filter((each) => each.track.status === "working");
-
-  const tracked = new Set(open.map((each) => each.track.session));
-
-  const plain = workingOf(rows)
-    .filter((row) => !tracked.has(row.id))
-    .map((row) => ({ kind: "row", row }) satisfies Progress);
-
-  const finished = shown.filter((each) => each.track.status !== "working");
-
-  return [
-    ...open.toSorted((a, b) => b.track.at - a.track.at),
-    ...plain,
-    ...finished.toSorted((a, b) => b.track.at - a.track.at),
-  ] satisfies ReadonlyArray<Progress>;
-};
-
 export const feedOf = (
   rows: Rows,
   view: DeskView,
@@ -397,11 +362,20 @@ export const feedOf = (
   const reviews = briefs.filter(({ brief }) => needsReview(brief)).toSorted((a, b) => a.at - b.at);
   const pending = queueOf([...blockers, ...reviews], later);
 
-  const progress = progressOf(view.tracks, rows).map((entry) =>
-    entry.kind === "track"
-      ? { ...entry, id: entry.track.id, at: entry.track.at }
-      : { ...entry, id: `row:${entry.row.id}`, at: entry.row.updated },
-  );
+  const progress = view.tracks
+    .filter((track) => !track.dismissed)
+    .map((track) => {
+      const row = rows.get(track.session);
+
+      return {
+        kind: "track",
+        id: track.id,
+        at: track.at,
+        track,
+        row,
+        shown: trackShown(track, row),
+      } as const;
+    });
 
   const recent = [...briefs.filter(({ brief }) => !needsReview(brief)), ...progress];
 
@@ -409,6 +383,37 @@ export const feedOf = (
 };
 
 export type FeedItem = ReturnType<typeof feedOf>[number];
+
+export const pending = (entry: FeedItem) =>
+  entry.kind === "ask" ||
+  entry.kind === "failure" ||
+  (entry.kind === "brief" && needsReview(entry.brief));
+
+export const readingFeed = (
+  incoming: ReadonlyArray<FeedItem>,
+  heldIds: ReadonlyArray<string> | undefined,
+  later: ReadonlyArray<string>,
+) => {
+  if (!heldIds) {
+    return { feed: incoming, updates: 0 };
+  }
+
+  const current = new Map(incoming.map((item) => [item.id, item]));
+  const needs: Array<FeedItem> = [];
+  const recent: Array<FeedItem> = [];
+
+  for (const id of heldIds) {
+    const item = current.get(id);
+
+    if (item) {
+      (pending(item) ? needs : recent).push(item);
+    }
+  }
+
+  const feed = [...queueOf(needs, later), ...recent];
+
+  return { feed, updates: incoming.length - feed.length };
+};
 
 const middle = (values: ReadonlyArray<number>, at: number) => {
   const sorted = values.toSorted((a, b) => a - b);

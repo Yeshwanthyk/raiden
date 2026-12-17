@@ -79,8 +79,8 @@ importers:
         version: 0.3.0-261130-3ef745b
     devDependencies:
       '@anthropic-ai/claude-agent-sdk':
-        specifier: 0.3.348
-        version: 0.3.348(@anthropic-ai/sdk@0.129.0(zod@4.6.6))(@modelcontextprotocol/sdk@1.32.2(@cfworker/json-schema@4.1.8)(supports-color@10.2.2)(zod@4.6.6))(zod@4.6.6)
+        specifier: 0.3.349
+        version: 0.3.349(@anthropic-ai/sdk@0.129.0(zod@4.6.6))(@modelcontextprotocol/sdk@1.32.2(@cfworker/json-schema@4.1.8)(supports-color@10.2.2)(zod@4.6.6))(zod@4.6.6)
       '@cloudflare/oxlint-config':
         specifier: 0.1.0
         version: 0.1.0(eslint@10.15.0(supports-color@10.2.2))(oxlint@1.96.0)(supports-color@10.2.2)(tsrs@7.1.0-beta.tsrs6)(typescript@7.0.2)
@@ -150,8 +150,8 @@ importers:
 
 packages:
 
-  '@anthropic-ai/claude-agent-sdk@0.3.348':
-    resolution: {integrity: sha512-AAZP9mU9n9QK+OxT2EOkEke7tpShD+Bo/S7TA+/+7BADBv4EQw6Co5eFPvqrUNQVZjN0TZhB4+XCaZpE9Dp4zw==}
+  '@anthropic-ai/claude-agent-sdk@0.3.349':
+    resolution: {integrity: sha512-/p2ZEilHS4QD9ZdlQGJ7TDUxaVf2t0DgK4tIzIHI4U/Ei3Lup1xCjMHUh7IzlTkAoJPFoxtQVSo6A3/wkcJNeg==}
     engines: {node: '>=18.14.0'}
     peerDependencies:
       '@anthropic-ai/sdk': '>=0.93.0'
@@ -4087,7 +4087,7 @@ ignoredOptionalDependencies:
 
 snapshots:
 
-  '@anthropic-ai/claude-agent-sdk@0.3.348(@anthropic-ai/sdk@0.129.0(zod@4.6.6))(@modelcontextprotocol/sdk@1.32.2(@cfworker/json-schema@4.1.8)(supports-color@10.2.2)(zod@4.6.6))(zod@4.6.6)':
+  '@anthropic-ai/claude-agent-sdk@0.3.349(@anthropic-ai/sdk@0.129.0(zod@4.6.6))(@modelcontextprotocol/sdk@1.32.2(@cfworker/json-schema@4.1.8)(supports-color@10.2.2)(zod@4.6.6))(zod@4.6.6)':
     dependencies:
       '@anthropic-ai/sdk': 0.129.0(zod@4.6.6)
       '@modelcontextprotocol/sdk': 1.32.2(@cfworker/json-schema@4.1.8)(supports-color@10.2.2)(zod@4.6.6)
@@ -5600,7 +5600,7 @@ snapshots:
 
   '@tembo-io/pi-durable-cc@0.1.0(@anthropic-ai/sdk@0.129.0(zod@4.6.6))(@cfworker/json-schema@4.1.8)(@earendil-works/pi-ai@1.10.0(@modelcontextprotocol/sdk@1.32.2(@cfworker/json-schema@4.1.8)(supports-color@10.2.2)(zod@4.6.6))(@smithy/signature-v4@5.7.6)(google-auth-library@10.9.1(supports-color@10.2.2))(supports-color@10.2.2)(undici@8.14.1)(ws@8.23.2)(zod@4.6.6))(supports-color@10.2.2)(zod@4.6.6)':
     dependencies:
-      '@anthropic-ai/claude-agent-sdk': 0.3.348(@anthropic-ai/sdk@0.129.0(zod@4.6.6))(@modelcontextprotocol/sdk@1.32.2(@cfworker/json-schema@4.1.8)(supports-color@10.2.2)(zod@4.6.6))(zod@4.6.6)
+      '@anthropic-ai/claude-agent-sdk': 0.3.349(@anthropic-ai/sdk@0.129.0(zod@4.6.6))(@modelcontextprotocol/sdk@1.32.2(@cfworker/json-schema@4.1.8)(supports-color@10.2.2)(zod@4.6.6))(zod@4.6.6)
       '@earendil-works/pi-ai': 1.10.0(@modelcontextprotocol/sdk@1.32.2(@cfworker/json-schema@4.1.8)(supports-color@10.2.2)(zod@4.6.6))(@smithy/signature-v4@5.7.6)(google-auth-library@10.9.1(supports-color@10.2.2))(supports-color@10.2.2)(undici@8.14.1)(ws@8.23.2)(zod@4.6.6)
       '@modelcontextprotocol/sdk': 1.32.2(@cfworker/json-schema@4.1.8)(supports-color@10.2.2)(zod@4.6.6)
       cc-session-io: 0.4.1

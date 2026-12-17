@@ -16,6 +16,7 @@ import {
   foldList,
   initialList,
   sidebarBoxes,
+  retainOrder,
   groups,
   initialRows,
   merge,
@@ -39,6 +40,36 @@ const row = (ui: Ui, rev: number, age: number) =>
     ui,
     updated: NOW - age,
   }) satisfies Row;
+
+describe("retainOrder", () => {
+  it("keeps live payloads in place, drops removed rows and inserts newcomers together", () => {
+    const rank = new Map([
+      ["a", 0],
+      ["gone", 1],
+      ["b", 2],
+    ]);
+
+    const items = [
+      { id: "b", rev: 5 },
+      { id: "c", rev: 1 },
+      { id: "d", rev: 1 },
+      { id: "a", rev: 3 },
+    ];
+
+    expect(retainOrder(items, rank, (item) => item.id)).toEqual([
+      items[1],
+      items[2],
+      items[3],
+      items[0],
+    ]);
+    expect(retainOrder(items, rank, (item) => item.id, "last")).toEqual([
+      items[3],
+      items[0],
+      items[1],
+      items[2],
+    ]);
+  });
+});
 
 describe("orphaned", () => {
   it("marks a new row that no publish reached within the window", () => {

@@ -6,7 +6,7 @@ import { feedOf } from "../protocol/desk.ts";
 import { displayName } from "../protocol/list.ts";
 import { isWorking, Ui } from "../session/state.ts";
 import { Icon } from "./icon.tsx";
-import { glide } from "./motion.tsx";
+import { glide, useStableOrder } from "./motion.tsx";
 import { useDeskView, useSessions } from "./sessions.tsx";
 import { toggleTheme, useTheme } from "./theme.ts";
 
@@ -32,7 +32,7 @@ const deskLabel = (item: FeedItem) => {
     return item.brief.title;
   }
 
-  return item.kind === "track" ? item.track.title : item.row.summary || "Working";
+  return item.track.title;
 };
 
 export const CommandMenu = ({
@@ -52,9 +52,9 @@ export const CommandMenu = ({
   renderMark: (id: string) => ReactNode;
   formatAgo: (at: number) => string;
 }) => {
-  const { rows, boxes, projects, desk } = useSessions();
+  const { rows, boxes, projects } = useSessions();
 
-  const { view } = useDeskView(desk);
+  const { view } = useDeskView();
 
   const navigate = useNavigate();
 
@@ -62,9 +62,17 @@ export const CommandMenu = ({
 
   const [query, setQuery] = useState("");
 
-  const [active, setActive] = useState(0);
+  const [active, setActive] = useState<string>();
 
   const listRef = useRef<HTMLDivElement>(null);
+
+  const all = useStableOrder(
+    [...rows.values()]
+      .filter((row) => !Ui.guards.deleted(row.ui))
+      .toSorted((a, b) => b.updated - a.updated),
+    (row) => row.id,
+    "last",
+  );
 
   const commands = useMemo(() => {
     const go = (run: () => Promise<void> | void) => () => {
@@ -147,10 +155,6 @@ export const CommandMenu = ({
       },
     ];
 
-    const all = [...rows.values()]
-      .filter((row) => !Ui.guards.deleted(row.ui))
-      .toSorted((a, b) => b.updated - a.updated);
-
     const sections: Record<"Open Captains" | "Running" | "Sessions", Array<Command>> = {
       "Open Captains": [],
       Running: [],
@@ -227,6 +231,7 @@ export const CommandMenu = ({
       ...sections.Sessions,
     ];
   }, [
+    all,
     blockers,
     rows,
     boxes,
@@ -242,7 +247,16 @@ export const CommandMenu = ({
     formatAgo,
   ]);
 
-  const clamped = commands.length === 0 ? 0 : Math.min(active, commands.length - 1);
+  const clamped = Math.max(
+    0,
+    commands.findIndex((command) => command.id === active),
+  );
+
+  const highlighted = commands[clamped]?.id;
+
+  if (highlighted !== active) {
+    setActive(highlighted);
+  }
 
   const ids = commands.map((command) => command.id).join("\n");
 
@@ -283,15 +297,15 @@ export const CommandMenu = ({
             aria-label="Search destinations, sessions and actions"
             onChange={(event) => {
               setQuery(event.target.value);
-              setActive(0);
+              setActive(undefined);
             }}
             onKeyDown={(event) => {
               if (event.key === "ArrowDown") {
                 event.preventDefault();
-                setActive((index) => Math.min(commands.length - 1, index + 1));
+                setActive(commands[clamped + 1]?.id ?? highlighted);
               } else if (event.key === "ArrowUp") {
                 event.preventDefault();
-                setActive((index) => Math.max(0, index - 1));
+                setActive(commands[clamped - 1]?.id ?? highlighted);
               } else if (event.key === "Enter") {
                 event.preventDefault();
                 commands[clamped]?.run();
@@ -327,7 +341,7 @@ export const CommandMenu = ({
                   role="option"
                   data-index={index}
                   aria-selected={index === clamped}
-                  onMouseMove={() => setActive(index)}
+                  onMouseMove={() => setActive(command.id)}
                   onClick={command.run}
                 >
                   {command.mark}

@@ -1,6 +1,6 @@
 import { useState } from "react";
 import type { KeyboardEvent, ReactNode } from "react";
-import { chainOf } from "../protocol/desk.ts";
+import { chainOf, pending } from "../protocol/desk.ts";
 import type { FeedItem } from "../protocol/desk.ts";
 import { ago, displayName } from "../protocol/list.ts";
 import type { Rows } from "../protocol/list.ts";
@@ -86,14 +86,6 @@ const summary = (item: FeedItem) => {
         tone: item.shown.kind,
         at: item.at,
       };
-    case "row":
-      return {
-        session: item.row.id,
-        title: item.row.summary || item.row.activity || "Work in progress",
-        status: "Working",
-        tone: "working",
-        at: item.at,
-      };
   }
 };
 
@@ -133,6 +125,9 @@ const move = (event: KeyboardEvent<HTMLElement>) => {
 };
 
 type Groups = ReturnType<typeof grouped>;
+
+export const bandOf = (entry: FeedItem, deferred: ReadonlySet<string>) =>
+  !pending(entry) ? "Recent activity" : deferred.has(entry.id) ? "Later" : "Needs you";
 
 const Band = ({
   label,
@@ -206,7 +201,7 @@ const Band = ({
           })}
       {!folded && groups.length > visible.length ? (
         <button className="inbox-more" type="button" onClick={() => more(limit + 15)}>
-          Show {Math.min(15,groups.length - visible.length)} more
+          Show {Math.min(15, groups.length - visible.length)} more
         </button>
       ) : null}
     </section>
@@ -215,15 +210,15 @@ const Band = ({
 
 export const InboxList = ({
   groups,
-  section,
+  deferred,
   ...props
-}: Omit<Parameters<typeof Band>[0], "label"> & { section: (item: FeedItem) => string }) => (
+}: Omit<Parameters<typeof Band>[0], "label"> & { deferred: ReadonlySet<string> }) => (
   <nav className="inbox-index" aria-label="Inbox items" onKeyDown={move}>
     {["Needs you", "Later", "Recent activity"].map((label) => (
       <Band
         key={label}
         label={label}
-        groups={groups.filter(({ first }) => section(first) === label)}
+        groups={groups.filter(({ first }) => bandOf(first, deferred) === label)}
         {...props}
       />
     ))}

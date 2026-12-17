@@ -7,8 +7,8 @@ import {
   blockersOf,
   feedOf,
   guidanceText,
-  progressOf,
   queueOf,
+  readingFeed,
   trackShown,
   workingOf,
 } from "./desk.ts";
@@ -184,7 +184,7 @@ describe("feedOf", () => {
     tracks: [track("c", "build", "working", NOW - 6), track("a", "check", "done", NOW - 24)],
   };
 
-  it("keeps blockers and reviews ahead of one timeline of updates, tracks and untracked work", () => {
+  it("keeps blockers and reviews ahead of updates and tracks, excluding routine work", () => {
     expect(feedOf(rows, view).map((item) => item.id)).toEqual([
       "a:ask",
       "b:failure:1",
@@ -192,25 +192,43 @@ describe("feedOf", () => {
       "a:risk",
       "a:progress",
       "c/build",
-      "row:d",
       "a:done",
       "a/check",
     ]);
   });
 
-  it("omits dismissed posts and shows running work again when its track disappears", () => {
+  it("holds reading order while tracks change, items leave, and new posts arrive", () => {
+    const held = feedOf(rows, view).map((item) => item.id);
+
+    const next = feedOf(rows, {
+      ...view,
+      briefs: [...view.briefs, { ...brief("done", NOW), id: "new" }],
+      tracks: [track("c", "build", "done", NOW + 1)],
+    });
+
+    const { feed, updates } = readingFeed(next, held, ["a:ask"]);
+    expect(updates).toBe(1);
+    expect(feed.map((item) => item.id)).toEqual([
+      "b:failure:1",
+      "a:review",
+      "a:risk",
+      "a:ask",
+      "a:progress",
+      "c/build",
+      "a:done",
+    ]);
+    expect(feed.find((item) => item.id === "c/build")).toMatchObject({ shown: { kind: "done" } });
+    expect(readingFeed(next, undefined, [])).toEqual({ feed: next, updates: 0 });
+  });
+
+  it("keeps working sessions out of the feed when their tracks are dismissed", () => {
     const hidden = {
       ...view,
       briefs: view.briefs.map((post) => ({ ...post, dismissed: true })),
       tracks: view.tracks.map((post) => ({ ...post, dismissed: true })),
     };
 
-    expect(feedOf(rows, hidden).map((item) => item.id)).toEqual([
-      "a:ask",
-      "b:failure:1",
-      "row:d",
-      "row:c",
-    ]);
+    expect(feedOf(rows, hidden).map((item) => item.id)).toEqual(["a:ask", "b:failure:1"]);
   });
 
   it("keeps every visible post exactly once and preserves priority through Later, dismiss and reload", () => {
@@ -244,7 +262,6 @@ describe("feedOf", () => {
             ...pending.filter((id) => !hidden || id !== "a:review"),
             "a:progress",
             "c/build",
-            "row:d",
             "a:done",
             "a/check",
           ]);
@@ -315,8 +332,8 @@ describe("trackShown", () => {
   });
 });
 
-describe("progressOf", () => {
-  it("lists open cards, then running sessions with no card, then finished cards, each newest first", () => {
+describe("working sessions", () => {
+  it("counts each running session once while showing only explicit posts in the feed", () => {
     const rows = rowsOf([
       row("a", "session", null, Ui.cases.running_turn.make({}), NOW),
       row("b", "session", null, Ui.cases.running_turn.make({}), NOW),
@@ -330,11 +347,12 @@ describe("progressOf", () => {
       { ...track("b", "gone", "working", NOW), dismissed: true },
     ];
 
-    expect(
-      progressOf(tracks, rows).map((each) =>
-        each.kind === "track" ? `card ${each.track.id}` : `row ${each.row.id}`,
-      ),
-    ).toEqual(["card a/new", "card a/old", "row b", "row c", "card b/done"]);
+    expect(workingOf(rows).map((each) => each.id)).toEqual(["a", "b", "c"]);
+    expect(feedOf(rows, { tracks, briefs: [], events: [] }).map((each) => each.id)).toEqual([
+      "b/done",
+      "a/new",
+      "a/old",
+    ]);
   });
 });
 

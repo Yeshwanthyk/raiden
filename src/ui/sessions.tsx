@@ -62,7 +62,7 @@ export const useSessions = () => useContext(SessionsContext);
 
 const EMPTY_DESK: DeskView = { briefs: [], tracks: [], events: [] };
 
-export const useDeskView = (seq: number) => {
+export const useDeskData = (seq: number | undefined) => {
   const [view, setView] = useState(EMPTY_DESK);
 
   const [error, setError] = useState<string>();
@@ -79,6 +79,10 @@ export const useDeskView = (seq: number) => {
   }, []);
 
   useEffect(() => {
+    if (seq === undefined) {
+      return;
+    }
+
     let current = true;
 
     const load = async () => {
@@ -105,6 +109,15 @@ export const useDeskView = (seq: number) => {
 
   return { view, error, dismissed, loading: view === EMPTY_DESK && error === undefined };
 };
+
+export const DeskContext = createContext<ReturnType<typeof useDeskData>>({
+  view: EMPTY_DESK,
+  loading: true,
+  error: undefined,
+  dismissed: () => undefined,
+});
+
+export const useDeskView = () => useContext(DeskContext);
 
 const SEEN = "raiden:seen:";
 
