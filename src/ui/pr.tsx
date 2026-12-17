@@ -747,7 +747,12 @@ const PrDetail = ({
           </div>
         )}
         {actionable && tab === "files" ? (
-          <Files key={pr.headSha} endpoint={endpoint} onSend={onSend} />
+          <Files
+            key={`${endpoint.session}:${pr.number}:${pr.headSha}`}
+            pr={pr}
+            endpoint={endpoint}
+            onSend={onSend}
+          />
         ) : null}
         {tab === "timeline" ? (
           <div className="pr-body">

@@ -3809,18 +3809,18 @@ export class Session extends DurableObject<Env> {
     return Response.json(changes);
   }
 
-  async #prChanges() {
+  async #prChanges(url: URL) {
     const pr = this.#pr();
 
     if (pr === undefined) {
       return refuse("no_pr", 409);
     }
 
-    const answer = await this.#proxy().pullDiff(pr.number);
+    const page = Number(url.searchParams.get("page") ?? "1");
+    const head = url.searchParams.get("head") ?? undefined;
+    const answer = await this.#proxy().pullDiff(pr.number, page, head);
 
-    return answer.ok
-      ? Response.json({ diff: answer.diff } satisfies Changes)
-      : refuse(answer.message, answer.status);
+    return answer.ok ? Response.json(answer.answer) : refuse(answer.message, answer.status);
   }
 
   async #live(request: Request) {
@@ -4535,7 +4535,7 @@ export class Session extends DurableObject<Env> {
     }
 
     if (url.pathname.endsWith("/changes") && request.method === "GET") {
-      return url.searchParams.get("of") === "pr" ? this.#prChanges() : this.#changes();
+      return url.searchParams.get("of") === "pr" ? this.#prChanges(url) : this.#changes();
     }
 
     if (url.pathname.endsWith("/snapshot") && request.method === "GET") {

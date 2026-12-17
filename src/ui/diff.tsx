@@ -1,10 +1,10 @@
-import { parsePatchFiles } from "@pierre/diffs";
 import type { DiffLineAnnotation, FileDiffMetadata, SelectedLineRange } from "@pierre/diffs";
-import { FileDiff } from "@pierre/diffs/react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { Match } from "effect";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
+import type { PrFile, PrFiles } from "../protocol/session.ts";
 import { Icon } from "./icon.tsx";
 import type { Draft, LineComment, Note } from "./review.ts";
-import { countsOf, feedbackMessage, fileBadge, fileLabel, notesOn, splitPath } from "./review.ts";
+import { feedbackMessage, fileBadge, fileLabel, notesOn, splitPath } from "./review.ts";
 import { useTheme } from "./theme.ts";
 
 const SPLIT_WIDTH = 560;
@@ -195,8 +195,40 @@ const DiffAnnotation = ({
     </div>
   );
 
+export type ReviewFile = Pick<FileDiffMetadata, "name" | "prevName" | "type"> & {
+  readonly additions: number;
+  readonly deletions: number;
+  readonly source: FileDiffMetadata | PrFile;
+};
+
+export const prFile = (source: PrFile) => {
+  const type = Match.value(source.status).pipe(
+    Match.when("added", () => "new" as const),
+    Match.when("removed", () => "deleted" as const),
+    Match.when("renamed", () =>
+      source.patch ? ("rename-changed" as const) : ("rename-pure" as const),
+    ),
+    Match.orElse(() => "change" as const),
+  );
+
+  const file: ReviewFile = {
+    name: source.filename,
+    type,
+    additions: source.additions,
+    deletions: source.deletions,
+    source,
+  };
+
+  return source.previous_filename === undefined
+    ? file
+    : { ...file, prevName: source.previous_filename };
+};
+
+const FileContent = lazy(async () => import("./diff-content.tsx"));
+
 const FileCard = ({
   file,
+  url,
   open,
   onToggle,
   style,
@@ -212,7 +244,8 @@ const FileCard = ({
   onRemove,
   cardRef,
 }: {
-  file: FileDiffMetadata;
+  file: ReviewFile;
+  url: string | undefined;
   open: boolean;
   onToggle: () => void;
   style: "split" | "unified";
@@ -228,8 +261,6 @@ const FileCard = ({
   onRemove: (index: number) => void;
   cardRef: (node: HTMLLIElement | null) => void;
 }) => {
-  const counts = useMemo(() => countsOf([file]), [file]);
-
   const badge = fileBadge(file);
 
   const label = fileLabel(file);
@@ -263,67 +294,92 @@ const FileCard = ({
           </span>
         ) : null}
         <span className="diff-stat tabular">
-          {counts.additions > 0 ? <span className="stat-add">+{counts.additions}</span> : null}
-          {counts.deletions > 0 ? <span className="stat-del">−{counts.deletions}</span> : null}
+          {file.additions > 0 ? <span className="stat-add">+{file.additions}</span> : null}
+          {file.deletions > 0 ? <span className="stat-del">−{file.deletions}</span> : null}
         </span>
         <span className="diff-badge" data-tone={badge.tone}>
           {badge.code}
         </span>
       </button>
       {open ? (
-        <FileDiff<Note>
-          className="change-diff"
-          fileDiff={file}
-          options={{
-            diffStyle: style,
-            overflow: "wrap",
-            disableFileHeader: true,
-            themeType: theme,
-            lineHoverHighlight: "both",
-            enableGutterUtility: true,
-            enableLineSelection: true,
-            onGutterUtilityClick: (range) => onPick(draftFromRange(file.name, range)),
-            onLineClick: ({ lineNumber, annotationSide, lineElement }) =>
-              onPick({
-                file: file.name,
-                line: lineNumber,
-                side: annotationSide,
-                code: lineElement.textContent ?? "",
-              }),
-          }}
-          lineAnnotations={annotations}
-          renderAnnotation={({ metadata }) => (
-            <DiffAnnotation
-              note={metadata}
-              canSend={canSend}
-              sending={sending}
-              onSave={onSave}
-              onSendNow={onSendNow}
-              onCancel={onCancel}
-              onRemove={onRemove}
-            />
-          )}
-        />
+        <Suspense fallback={<div className="diff-hint quiet">Loading diff…</div>}>
+          <FileContent
+            file={file}
+            url={url}
+            options={{
+              diffStyle: style,
+              tokenizeMaxLength: url === undefined ? 100_000 : 2000,
+              overflow: "wrap",
+              disableFileHeader: true,
+              themeType: theme,
+              lineHoverHighlight: "both",
+              enableGutterUtility: true,
+              enableLineSelection: true,
+              onGutterUtilityClick: (range) => onPick(draftFromRange(file.name, range)),
+              onLineClick: ({ lineNumber, annotationSide, lineElement }) =>
+                onPick({
+                  file: file.name,
+                  line: lineNumber,
+                  side: annotationSide,
+                  code: lineElement.textContent ?? "",
+                }),
+            }}
+            lineAnnotations={annotations}
+            renderAnnotation={({ metadata }) => (
+              <DiffAnnotation
+                note={metadata}
+                canSend={canSend}
+                sending={sending}
+                onSave={onSave}
+                onSendNow={onSendNow}
+                onCancel={onCancel}
+                onRemove={onRemove}
+              />
+            )}
+          />
+        </Suspense>
       ) : null}
     </li>
   );
 };
 
-const Diff = ({
-  patch,
-  id,
+type Feedback = { onSendFeedback?: ((message: string) => Promise<void>) | undefined };
+
+export const PrDiff = ({
+  listing,
+  url,
   onSendFeedback,
-}: {
-  patch: string;
-  id: string;
-  onSendFeedback?: ((message: string) => Promise<void>) | undefined;
-}) => {
-  const files = useMemo(
-    () => parsePatchFiles(patch, { cacheKeyPrefix: id }).flatMap((parsed) => parsed.files),
-    [patch, id],
+}: Feedback & { listing: PrFiles; url: string }) => {
+  const files = useMemo(() => listing.files.map(prFile), [listing.files]);
+
+  return <Review files={files} url={url} onSendFeedback={onSendFeedback} />;
+};
+
+export const Review = ({
+  files,
+  url,
+  onSendFeedback,
+}: Feedback & { files: ReadonlyArray<ReviewFile>; url?: string }) => {
+  const total = useMemo(
+    () =>
+      files.reduce(
+        (sum, file) => ({
+          additions: sum.additions + file.additions,
+          deletions: sum.deletions + file.deletions,
+        }),
+        { additions: 0, deletions: 0 },
+      ),
+    [files],
   );
 
-  const total = useMemo(() => countsOf(files), [files]);
+  const large =
+    url !== undefined && (files.length > 10 || total.additions + total.deletions > 1000);
+
+  const [query, setQuery] = useState("");
+  const filter = query.trim().toLowerCase();
+
+  const visible =
+    filter === "" ? files : files.filter((file) => fileLabel(file).toLowerCase().includes(filter));
 
   const [box, setBox] = useState<HTMLDivElement | null>(null);
 
@@ -335,7 +391,7 @@ const Diff = ({
 
   const [showNav, setShowNav] = useState(() => files.length > 1);
 
-  const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(() => new Set());
+  const [toggled, setToggled] = useState<ReadonlySet<string>>(() => new Set());
 
   const [comments, setComments] = useState<ReadonlyArray<LineComment>>([]);
 
@@ -349,10 +405,11 @@ const Diff = ({
 
   const style = wide && split ? "split" : "unified";
 
-  const allCollapsed = files.length > 0 && files.every((file) => collapsed.has(file.name));
+  const isOpen = (name: string) => (large ? toggled.has(name) : !toggled.has(name));
+  const allCollapsed = !files.some((file) => isOpen(file.name));
 
   const toggleFile = (name: string) => {
-    setCollapsed((current) => {
+    setToggled((current) => {
       const next = new Set(current);
 
       if (next.has(name)) {
@@ -366,11 +423,11 @@ const Diff = ({
   };
 
   const toggleAll = () => {
-    setCollapsed(allCollapsed ? new Set() : new Set(files.map((file) => file.name)));
+    setToggled(allCollapsed || large ? new Set() : new Set(files.map((file) => file.name)));
   };
 
   const jumpTo = (name: string) => {
-    setCollapsed((current) => {
+    setToggled((current) => {
       if (!current.has(name)) {
         return current;
       }
@@ -407,24 +464,46 @@ const Diff = ({
   return (
     <div className="diff-view" ref={setBox}>
       <div className="diff-summary">
-        <span className="diff-summary-files">
-          {files.length} {files.length === 1 ? "file" : "files"}
-        </span>
-        <span className="diff-stat tabular">
-          {total.additions > 0 ? <span className="stat-add">+{total.additions}</span> : null}
-          {total.deletions > 0 ? <span className="stat-del">−{total.deletions}</span> : null}
-        </span>
+        {large ? (
+          <>
+            <input
+              type="search"
+              className="diff-filter"
+              placeholder="Filter files"
+              aria-label="Filter files"
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+            />
+            <span className="diff-match-count tabular" role="status">
+              {filter === ""
+                ? `${files.length} ${files.length === 1 ? "file" : "files"}`
+                : `${visible.length} of ${files.length}`}
+            </span>
+          </>
+        ) : (
+          <>
+            <span className="diff-summary-files">
+              {files.length} {files.length === 1 ? "file" : "files"}
+            </span>
+            <span className="diff-stat tabular">
+              {total.additions > 0 ? <span className="stat-add">+{total.additions}</span> : null}
+              {total.deletions > 0 ? <span className="stat-del">−{total.deletions}</span> : null}
+            </span>
+          </>
+        )}
         <div className="diff-tools">
-          <button
-            type="button"
-            className="icon-button pressable"
-            aria-label="Toggle changed files list"
-            title="Changed files"
-            aria-pressed={showNav}
-            onClick={() => setShowNav((value) => !value)}
-          >
-            <Icon name="list" size={14} />
-          </button>
+          {large ? null : (
+            <button
+              type="button"
+              className="icon-button pressable"
+              aria-label="Toggle changed files list"
+              title="Changed files"
+              aria-pressed={showNav}
+              onClick={() => setShowNav((value) => !value)}
+            >
+              <Icon name="list" size={14} />
+            </button>
+          )}
           {wide ? (
             <button
               type="button"
@@ -437,16 +516,16 @@ const Diff = ({
               <Icon name="columns" size={14} />
             </button>
           ) : null}
-          <button type="button" className="diff-collapse-all pressable" onClick={toggleAll}>
-            {allCollapsed ? "Expand all" : "Collapse all"}
-          </button>
+          {large && allCollapsed ? null : (
+            <button type="button" className="diff-collapse-all pressable" onClick={toggleAll}>
+              {allCollapsed ? "Expand all" : "Collapse all"}
+            </button>
+          )}
         </div>
       </div>
-      {showNav ? (
+      {!large && showNav ? (
         <ul className="diff-nav" aria-label="Changed files">
           {files.map((file) => {
-            const counts = countsOf([file]);
-
             const badge = fileBadge(file);
 
             const { dir, base } = splitPath(fileLabel(file));
@@ -465,11 +544,11 @@ const Diff = ({
                     <span className="diff-base">{base}</span>
                   </span>
                   <span className="diff-stat tabular">
-                    {counts.additions > 0 ? (
-                      <span className="stat-add">+{counts.additions}</span>
+                    {file.additions > 0 ? (
+                      <span className="stat-add">+{file.additions}</span>
                     ) : null}
-                    {counts.deletions > 0 ? (
-                      <span className="stat-del">−{counts.deletions}</span>
+                    {file.deletions > 0 ? (
+                      <span className="stat-del">−{file.deletions}</span>
                     ) : null}
                   </span>
                   <span className="diff-badge" data-tone={badge.tone}>
@@ -481,12 +560,14 @@ const Diff = ({
           })}
         </ul>
       ) : null}
+      {visible.length === 0 ? <div className="changes-empty quiet">No matching files.</div> : null}
       <ul className="change-files">
-        {files.map((file) => (
+        {visible.map((file) => (
           <FileCard
             key={file.name}
             file={file}
-            open={!collapsed.has(file.name)}
+            url={url}
+            open={isOpen(file.name)}
             onToggle={() => toggleFile(file.name)}
             style={style}
             theme={resolved}
@@ -561,5 +642,3 @@ const Diff = ({
     </div>
   );
 };
-
-export default Diff;

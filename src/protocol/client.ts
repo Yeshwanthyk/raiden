@@ -50,6 +50,7 @@ import {
   LiveFrame,
   PrAnswer,
   PrList,
+  PrFiles,
   PreviewLink,
   Receipt,
   SandboxStatus,
@@ -340,13 +341,16 @@ export const deleteSession = async (endpoint: Endpoint) =>
     "Delete",
   );
 
-export const changes = (endpoint: Endpoint, of: "session" | "pr" = "session") =>
-  read(
-    endpoint,
-    sessionUrl(endpoint, of === "pr" ? "changes?of=pr" : "changes"),
-    json(Changes),
-    "Changes",
-  );
+export const changes = (endpoint: Endpoint) =>
+  read(endpoint, sessionUrl(endpoint, "changes"), json(Changes), "Changes");
+
+export const prFiles = (endpoint: Endpoint, head: string, page: number, signal: AbortSignal) => {
+  const url = sessionUrl(endpoint, "changes?of=pr");
+  url.searchParams.set("head", head);
+  url.searchParams.set("page", String(page));
+
+  return read(endpoint, url, json(PrFiles), "PR files", signal);
+};
 
 export const historyLoader = (endpoint: Endpoint) =>
   (async ({ order, minEntryId, maxEntryId }, limit, context) => {
