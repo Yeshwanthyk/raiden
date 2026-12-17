@@ -1,6 +1,6 @@
 import { Option, Predicate, Schema } from "effect";
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { Origin } from "../protocol/client.ts";
+import { PAGE } from "./sessions.tsx";
 import {
   addMcpServer,
   beginChatgpt,
@@ -8,7 +8,6 @@ import {
   forgetChatgpt,
   listRunners,
   mcpServers,
-  modelsStatus,
   newRunnerCode,
   readInstructions,
   readPreferences,
@@ -29,8 +28,8 @@ import type { NewCode, RunnerView } from "../runner/contract.ts";
 import type { SkillSource, SkillsStatus } from "../protocol/skills.ts";
 import { CLAUDE_PROMPT } from "../providers/claude/prompt.ts";
 import {
-  DEFAULT_MODEL,
-  effortFor,
+  FIRST_MODEL,
+  startingModel,
   localDefault,
   Login,
   nameOf,
@@ -40,81 +39,19 @@ import type { ModelChoice, ModelsStatus, Vendor } from "../providers/contract.ts
 import { Icon, Spinner } from "./icon.tsx";
 import { usePopover } from "./popover.ts";
 import { SidebarButton } from "./layout.tsx";
-import { ModelMenu } from "./model-picker.tsx";
+import { ModelMenu, useModels } from "./model-picker.tsx";
 import { useReading } from "./reading.tsx";
 import { useTheme } from "./theme.ts";
 import type { Appearance } from "./theme.ts";
 
 const WAIT = 2000;
 
-const origin = () => ({ base: window.location.origin, headers: {} }) satisfies Origin;
-
-export const useModels = (live: boolean) => {
-  const [status, setStatus] = useState<ModelsStatus>();
-
-  const [error, setError] = useState<string>();
-
-  const run = useCallback(async (request: Promise<ModelsStatus>) => {
-    try {
-      setStatus(await request);
-      setError(undefined);
-    } catch (error_) {
-      setError(String(error_));
-    }
-  }, []);
-
-  const pending = status !== undefined && Login.guards.pending(status.chatgpt);
-
-  useEffect(() => {
-    if (!live) {
-      return;
-    }
-
-    let current = true;
-
-    const load = async () => {
-      try {
-        const next = await modelsStatus(origin());
-
-        if (current) {
-          setStatus(next);
-          setError(undefined);
-        }
-      } catch (error_) {
-        if (current) {
-          setError(String(error_));
-        }
-      }
-    };
-
-    void load();
-
-    const timer = pending ? setInterval(() => void load(), WAIT) : undefined;
-
-    return () => {
-      current = false;
-      clearInterval(timer);
-    };
-  }, [live, pending]);
-
-  return { status, error, run };
-};
-
 type Defaults = typeof Preferences.Type;
-
-export const FIRST_MODEL = {
-  provider: DEFAULT_MODEL.provider,
-  model: DEFAULT_MODEL.id,
-  effort: effortFor(DEFAULT_MODEL.provider, DEFAULT_MODEL.id),
-} satisfies ModelChoice;
 
 export const FIRST_DEFAULTS = { captain: FIRST_MODEL, thread: FIRST_MODEL } satisfies Defaults;
 
 const signedOut = (choice: ModelChoice, status: ModelsStatus | undefined) =>
   status !== undefined && !unlocked(status, choice.provider);
-
-export const startingModel = (choice: ModelChoice, status: ModelsStatus | undefined) =>
-  signedOut(choice, status) ? (status?.local ? localDefault(status) : FIRST_MODEL) : choice;
 
 export const defaultDetail = (
   tier: string,
@@ -139,13 +76,13 @@ export const defaultDetail = (
 let known: Defaults | undefined;
 
 const loadDefaults = async () => {
-  known = await readPreferences(origin());
+  known = await readPreferences(PAGE);
 
   return known;
 };
 
 const storeDefaults = async (next: Defaults) => {
-  known = await savePreferences(origin(), next);
+  known = await savePreferences(PAGE, next);
 };
 
 export const useDefaults = () => {
@@ -258,7 +195,7 @@ const Chatgpt = ({
           <button
             type="button"
             className="state-button pressable"
-            onClick={() => void run(beginChatgpt(origin()))}
+            onClick={() => void run(beginChatgpt(PAGE))}
           >
             Sign in
           </button>
@@ -267,7 +204,7 @@ const Chatgpt = ({
           <button
             type="button"
             className="state-button pressable"
-            onClick={() => void run(forgetChatgpt(origin()))}
+            onClick={() => void run(forgetChatgpt(PAGE))}
           >
             Cancel
           </button>
@@ -276,7 +213,7 @@ const Chatgpt = ({
           <button
             type="button"
             className="state-button pressable"
-            onClick={() => void run(forgetChatgpt(origin()))}
+            onClick={() => void run(forgetChatgpt(PAGE))}
           >
             Sign out
           </button>
@@ -285,7 +222,7 @@ const Chatgpt = ({
           <button
             type="button"
             className="state-button pressable"
-            onClick={() => void run(beginChatgpt(origin()))}
+            onClick={() => void run(beginChatgpt(PAGE))}
           >
             Sign in again
           </button>
@@ -349,6 +286,7 @@ const DefaultModels = ({ status }: { status: ModelsStatus | undefined }) => {
             {TIERS.map(({ key, tier }) => (
               <Row key={key} title={tier} detail={defaultDetail(tier, defaults[key], status)}>
                 <ModelMenu
+                  status={status}
                   label={`${tier} default`}
                   value={status?.local ? startingModel(defaults[key], status) : defaults[key]}
                   saving={saving}
@@ -366,6 +304,7 @@ const DefaultModels = ({ status }: { status: ModelsStatus | undefined }) => {
               }
             >
               <ModelMenu
+                status={status}
                 label="Subagent default"
                 value={defaults.subagent ?? FIRST_MODEL}
                 saving={saving}
@@ -416,7 +355,7 @@ const KeyRow = ({
 
     try {
       const next = await storeKey(
-        origin(),
+        PAGE,
         vendor,
         key.trim(),
         vendor === "bedrock" ? { region: region.trim() } : undefined,
@@ -444,7 +383,7 @@ const KeyRow = ({
           className="state-button pressable"
           data-tone="danger"
           aria-label={`Remove ${name} ${prompt.credential}`}
-          onClick={() => void run(dropKey(origin(), vendor))}
+          onClick={() => void run(dropKey(PAGE, vendor))}
         >
           Remove
         </button>
@@ -790,10 +729,7 @@ const useSkills = () => {
 
     const load = async () => {
       try {
-        const [skills, saved] = await Promise.all([
-          skillsStatus(origin()),
-          readInstructions(origin()),
-        ]);
+        const [skills, saved] = await Promise.all([skillsStatus(PAGE), readInstructions(PAGE)]);
 
         if (current) {
           setStatus(skills);
@@ -819,7 +755,7 @@ const useSkills = () => {
 
   const sync = useCallback(async (source: SkillSource) => {
     try {
-      setStatus(await syncSkills(origin(), source));
+      setStatus(await syncSkills(PAGE, source));
       setError(undefined);
     } catch {
       setReloads((count) => count + 1);
@@ -828,7 +764,7 @@ const useSkills = () => {
 
   const save = useCallback(async (text: string) => {
     try {
-      const next = await saveInstructions(origin(), text);
+      const next = await saveInstructions(PAGE, text);
 
       setInstructions(next.text);
 
@@ -855,7 +791,7 @@ export const useRunners = () => {
 
     const load = async () => {
       try {
-        const next = await listRunners(origin());
+        const next = await listRunners(PAGE);
 
         if (current) {
           setRunners(next.runners);
@@ -976,7 +912,7 @@ const Runners = () => {
     setCopied(false);
 
     try {
-      const next = await newRunnerCode(origin());
+      const next = await newRunnerCode(PAGE);
 
       setKnown(new Set(runners?.map((runner) => runner.name)));
       setCode(next);
@@ -990,7 +926,7 @@ const Runners = () => {
 
   const revoke = async (name: string) => {
     try {
-      await revokeRunner(origin(), name);
+      await revokeRunner(PAGE, name);
     } catch (error_) {
       setError(Predicate.isError(error_) ? error_.message : String(error_));
     }
@@ -1103,7 +1039,7 @@ const useMcp = () => {
 
     const load = async () => {
       try {
-        const next = await mcpServers(origin());
+        const next = await mcpServers(PAGE);
 
         if (current) {
           setStatus(next);
@@ -1156,7 +1092,7 @@ const McpRow = ({
           className="state-button pressable"
           disabled={busy}
           aria-label={`Refresh ${server.name}`}
-          onClick={() => act(async () => syncMcpServer(origin(), server.name))}
+          onClick={() => act(async () => syncMcpServer(PAGE, server.name))}
         >
           {busy ? <Spinner size={12} /> : null}
           Refresh
@@ -1167,7 +1103,7 @@ const McpRow = ({
           disabled={busy}
           aria-label={`Remove ${server.name}`}
           data-tone="danger"
-          onClick={() => act(async () => removeMcpServer(origin(), server.name))}
+          onClick={() => act(async () => removeMcpServer(PAGE, server.name))}
         >
           Remove
         </button>
@@ -1203,7 +1139,7 @@ export const McpAdd = ({ run }: { run: (request: Promise<McpServers>) => Promise
           const trimmed = token.trim();
 
           void run(
-            addMcpServer(origin(), {
+            addMcpServer(PAGE, {
               name: name.trim(),
               url: url.trim(),
               token: trimmed === "" ? undefined : trimmed,

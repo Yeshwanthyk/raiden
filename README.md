@@ -90,8 +90,16 @@ simulator. The local Worker uses temporary state and synthetic model replies on
 loopback. Ports 5196 and 11434 must be free. The demo defaults to 30 turns per long
 chat. Press Control-C to discard the demo state.
 
-Try **Reply** and **Later** in Desk, open the two Captains and their six Threads,
-or switch between Alpine and Beacon. Run these checks in another terminal.
+Try **Answer** and **Later** in Desk, or switch between Alpine and Beacon.
+To use the CLI against the same temporary workspace, run this in another terminal.
+
+```sh
+export RAIDEN_URL=http://127.0.0.1:5196
+node cli/main.ts ls
+node cli/main.ts new "Summarize this workspace" --watch
+```
+
+Only HTTP on `127.0.0.1` skips Cloudflare Access. Use HTTPS for remote servers.
 
 - `pnpm ios:flows IPHONE_UDID IPAD_UDID` runs the app tests on one or more simulators.
   The WebKit test adds 4,020 crew rows to the list response in memory and checks

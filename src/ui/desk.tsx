@@ -1,30 +1,19 @@
 import { Link, useNavigate } from "@tanstack/react-router";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type {
   ComponentProps,
   ReactNode,
   KeyboardEvent as ReactKeyboardEvent,
   PointerEvent,
 } from "react";
-import type { Origin } from "../protocol/client.ts";
 import {
-  answerAsk,
   dismissBrief,
   fileUrl,
   replyFromDesk,
   retryClone,
   sendFeedback,
 } from "../protocol/client.ts";
-import {
-  askKey,
-  asksOf,
-  audit,
-  blockersOf,
-  chainOf,
-  needsReview,
-  feedOf,
-  queueOf,
-} from "../protocol/desk.ts";
+import { audit, chainOf, needsReview, feedOf, queueOf } from "../protocol/desk.ts";
 import type {
   Ask,
   Blocker,
@@ -41,7 +30,15 @@ import { captainsOf, crewOf, displayName } from "../protocol/list.ts";
 import type { Rows } from "../protocol/list.ts";
 import { CaptainAvatar } from "./captain.tsx";
 import { Amber, Icon, Spinner } from "./icon.tsx";
-import { ago, markOf, SidebarButton, useLayout, useNow } from "./layout.tsx";
+import {
+  ago,
+  markOf,
+  SidebarButton,
+  useAnswer,
+  useLayout,
+  useNow,
+  useQuestionId,
+} from "./layout.tsx";
 import { DeskHtml } from "./html-render.tsx";
 import { Markdown } from "./markdown.tsx";
 import { GLIDE, Reveal, still } from "./motion.tsx";
@@ -50,8 +47,6 @@ import { PAGE, useDeskView, useSessions } from "./sessions.tsx";
 import { Lightbox } from "./tiles.tsx";
 import { Visual } from "./visual.tsx";
 import { Ui } from "../session/state.ts";
-
-const origin = () => PAGE satisfies Origin;
 
 const LAST_VISIT = "raiden:desk-visit";
 
@@ -89,8 +84,6 @@ export const Desk = ({ item }: { item: string | undefined }) => {
   const now = useNow();
 
   const { view, error, loading, dismissed } = useDeskView(sessions.desk);
-
-  const blockers = blockersOf(sessions.rows);
 
   const { search } = useLayout();
 
@@ -137,7 +130,6 @@ export const Desk = ({ item }: { item: string | undefined }) => {
           unavailable={error !== undefined}
           rowsLoaded={sessions.loaded}
           item={item}
-          blockers={blockers}
           onDismissed={dismissed}
           rows={sessions.rows}
           view={view}
@@ -151,6 +143,7 @@ export const Desk = ({ item }: { item: string | undefined }) => {
 
 const DeskMenu = ({ rows, events, now }: ComponentProps<typeof AuditBoard>) => {
   const { open, setOpen, rootRef, mounted, menu } = usePopover();
+  const { blockers } = useLayout();
   const trigger = useRef<HTMLButtonElement>(null);
   const dialog = useRef<HTMLDialogElement>(null);
   const [panel, setPanel] = useState<"Captains" | "History">();
@@ -235,7 +228,11 @@ const DeskMenu = ({ rows, events, now }: ComponentProps<typeof AuditBoard>) => {
             {panel === "History" ? (
               <AuditBoard rows={rows} events={events} now={now} />
             ) : (
-              <CaptainStrip rows={rows} asks={asksOf(rows)} now={now} />
+              <CaptainStrip
+                rows={rows}
+                asks={blockers.filter((item) => item.kind === "ask")}
+                now={now}
+              />
             )}
           </div>
         </dialog>
@@ -356,29 +353,12 @@ const CaptainStrip = ({
   );
 };
 
-const useQueue = (rows: Rows) => {
-  const asks = useMemo(() => asksOf(rows), [rows]);
-
+const useQueue = () => {
+  const { blockers } = useLayout();
   const [later, setLater] = useState<ReadonlyArray<string>>([]);
+  const postpone = (id: string) => setLater((ids) => [...ids.filter((each) => each !== id), id]);
 
-  const [sent, setSent] = useState<ReadonlySet<string>>(new Set());
-
-  const queue = queueOf(
-    asks.filter((ask) => !sent.has(askKey(ask))),
-    later,
-  );
-
-  const defer = useCallback((ask: Ask) => {
-    const key = askKey(ask);
-
-    setLater((keys) => [...keys.filter((each) => each !== key), key]);
-  }, []);
-
-  const done = useCallback((ask: Ask) => {
-    setSent((keys) => new Set(keys).add(askKey(ask)));
-  }, []);
-
-  return { asks, queue, defer, done };
+  return { blockers, later, postpone };
 };
 
 const callOf = (brief: Brief) => brief.id.slice(brief.session.length + 1);
@@ -498,7 +478,7 @@ const RetryClone = ({ row }: { row: Row }) => {
     setError(undefined);
 
     try {
-      await retryClone({ ...origin(), session: row.id }, retryKey.current);
+      await retryClone({ ...PAGE, session: row.id }, retryKey.current);
     } catch (error_) {
       setError(String(error_));
     } finally {
@@ -644,7 +624,7 @@ const useDismissal = (onDismissed: (id: string) => void) => {
 
     const { id, title } = entry.brief;
 
-    void dismissBrief(origin(), id).then(
+    void dismissBrief(PAGE, id).then(
       () => {
         onDismissed(id);
         restore(id);
@@ -697,7 +677,6 @@ const DeskBoard = ({
   unavailable,
   rowsLoaded,
   item,
-  blockers,
   onDismissed,
   rows,
   view,
@@ -708,7 +687,6 @@ const DeskBoard = ({
   unavailable: boolean;
   rowsLoaded: boolean;
   item: string | undefined;
-  blockers: ReadonlyArray<Blocker>;
   onDismissed: (id: string) => void;
   rows: Rows;
   view: DeskView;
@@ -716,9 +694,8 @@ const DeskBoard = ({
   now: number;
 }) => {
   const [selection, setSelection] = useState(item);
-  const [heldAsk, setHeldAsk] = useState<Extract<Blocker, { kind: "ask" }>>();
-  const [later, setLater] = useState<ReadonlyArray<string>>([]);
-  const [sent, setSent] = useState<ReadonlySet<string>>(new Set());
+  const [heldAsk, setHeldAsk] = useState<Ask>();
+  const { blockers, later, postpone } = useQueue();
   const [limit, setLimit] = useState(15);
 
   const dismissal = useDismissal(onDismissed);
@@ -730,13 +707,12 @@ const DeskBoard = ({
   }
 
   const stale = selected === undefined && heldAsk?.id === selection ? heldAsk : undefined;
-  const waiting = blockers.filter(({ id }) => !sent.has(id));
 
   const feed = feedOf(
     rows,
     view,
     later,
-    stale === undefined ? waiting : [stale, ...waiting],
+    stale === undefined ? blockers : [stale, ...blockers],
   ).filter(({ id }) => !dismissal.hidden.has(id));
 
   const groups = grouped(feed);
@@ -798,7 +774,7 @@ const DeskBoard = ({
 
   const defer = (id: string) => {
     advance(id);
-    setLater((ids) => [...ids.filter((each) => each !== id), id]);
+    postpone(id);
   };
 
   useLayoutEffect(() => {
@@ -855,7 +831,7 @@ const DeskBoard = ({
     }
 
     before.clear();
-  }, [later, sent, view, dismissal.hidden]);
+  }, [later, blockers, view, dismissal.hidden]);
 
   useEffect(() => {
     if (selection !== undefined && !missing) {
@@ -977,7 +953,8 @@ const DeskBoard = ({
             );
           }
 
-          const { ask, id, row } = first;
+          const ask = first;
+          const { id, row } = ask;
           const open = selection === id;
           const toggle = () => setSelection(open ? undefined : id);
 
@@ -1026,10 +1003,7 @@ const DeskBoard = ({
                   }
                   onReplacement={setSelection}
                   onLater={() => defer(id)}
-                  onDone={() => {
-                    advance(id);
-                    setSent((ids) => new Set(ids).add(id));
-                  }}
+                  onClose={() => advance(id)}
                 />
               </PostBody>
             </QuestionPost>
@@ -1081,17 +1055,11 @@ const DeskBoard = ({
 };
 
 export const Waiting = ({ rows, now }: { rows: Rows; now: number }) => {
-  const { queue, defer, done } = useQueue(rows);
+  const { blockers, later, postpone } = useQueue();
+  const questions = blockers.filter((item) => item.kind === "ask");
+  const top = queueOf(questions, later)[0] ?? blockers[0];
 
-  const [top] = queue;
-
-  const blockers = blockersOf(rows);
-
-  const failure = blockers.find((entry) => entry.kind === "failure");
-
-  const item = top === undefined ? failure?.id : askKey(top);
-
-  if (item === undefined) {
+  if (top === undefined) {
     return null;
   }
 
@@ -1100,25 +1068,23 @@ export const Waiting = ({ rows, now }: { rows: Rows; now: number }) => {
       <div className="waiting-head">
         <h2 id="waiting-label">Waiting on you</h2>
         <span className="desk-count">{blockers.length}</span>
-        <Link to="/desk" search={{ item }} className="waiting-all pressable">
+        <Link to="/desk" search={{ item: top.id }} className="waiting-all pressable">
           Open Desk <Icon name="arrowRight" size={12} />
         </Link>
       </div>
-      {top === undefined ? (
+      {top.kind === "failure" ? (
         <p className="desk-why">
-          {failure === undefined
-            ? null
-            : `${failureLabel(failure.cause)} · ${displayName(failure.row)}`}
+          {failureLabel(top.cause)} · {displayName(top.row)}
         </p>
       ) : (
         <AskCard
-          key={askKey(top)}
+          key={top.id}
           ask={top}
           rows={rows}
           now={now}
           place="home"
-          onLater={defer}
-          onDone={done}
+          canSkip={questions.length > 1}
+          onLater={() => postpone(top.id)}
         />
       )}
     </section>
@@ -1154,7 +1120,7 @@ const AskCard = ({
   replacement,
   onReplacement,
   onLater,
-  onDone,
+  onClose,
 }: {
   ask: Ask;
   rows: Rows;
@@ -1166,16 +1132,14 @@ const AskCard = ({
   stale?: boolean;
   replacement?: string | undefined;
   onReplacement?: (id: string) => void;
-  onLater: (ask: Ask) => void;
-  onDone: (ask: Ask) => void;
+  onLater: () => void;
+  onClose?: () => void;
 }) => {
   const navigate = useNavigate();
 
   const [text, setText] = useState("");
 
-  const [sending, setSending] = useState<{ choice: string | undefined }>();
-
-  const busy = sending !== undefined;
+  const [choice, setChoice] = useState<string>();
 
   const [failed, setFailed] = useState<string>();
 
@@ -1187,11 +1151,10 @@ const AskCard = ({
 
   const reply = useRef<HTMLTextAreaElement>(null);
 
-  const locked = useRef(false);
-
   const keys = useRef(new Map<string, string>());
 
   const { call } = ask;
+  const { answer, busy } = useAnswer(ask.row.id, call);
 
   const source = rows.get(ask.row.id);
 
@@ -1203,7 +1166,7 @@ const AskCard = ({
     moved ?? (stale ? "This question is no longer waiting." : "Reply in the thread.");
 
   const send = async (said: string) => {
-    if (locked.current || closed || call === undefined || said.trim() === "") {
+    if (busy || closed || call === undefined || said.trim() === "") {
       return;
     }
 
@@ -1214,19 +1177,14 @@ const AskCard = ({
     const key = keys.current.get(said) ?? crypto.randomUUID();
 
     keys.current.set(said, key);
-    locked.current = true;
-    setSending({ choice: expanded ? undefined : said });
+    setChoice(expanded ? undefined : said);
     setFailed(undefined);
 
     try {
-      const result = await answerAsk(
-        { ...origin(), session: ask.row.id },
-        { call, text: said },
-        key,
-      );
+      const result = await answer({ ...PAGE, session: ask.row.id }, { call, text: said }, key);
 
       if (result.sent) {
-        onDone(ask);
+        onClose?.();
       } else {
         setMoved(result.error);
         setText((draft) => draft || said);
@@ -1234,8 +1192,7 @@ const AskCard = ({
     } catch (error) {
       setFailed(String(error));
     } finally {
-      locked.current = false;
-      setSending(undefined);
+      setChoice(undefined);
     }
   };
 
@@ -1273,7 +1230,7 @@ const AskCard = ({
       reply.current?.focus();
     } else if (event.key === "l" && canSkip && !closed && !busy) {
       event.preventDefault();
-      onLater(ask);
+      onLater();
     } else if (event.key === "o" && hasSource) {
       event.preventDefault();
       open();
@@ -1281,11 +1238,11 @@ const AskCard = ({
   };
 
   useEffect(() => {
-    if (place === "desk" && expanded && sending?.choice === undefined) {
+    if (place === "desk" && expanded && choice === undefined) {
       const target = !closed ? reply.current : card.current;
       target?.focus({ preventScroll: true });
     }
-  }, [place, expanded, closed, sending?.choice]);
+  }, [place, expanded, closed, choice]);
 
   const options = closed
     ? []
@@ -1295,34 +1252,31 @@ const AskCard = ({
           type="button"
           className="desk-option pressable"
           disabled={busy}
-          aria-busy={sending?.choice === option.label || undefined}
+          aria-busy={choice === option.label || undefined}
           onClick={() => void send(option.label)}
         >
           <span className="desk-option-text">
             <span>{option.label}</span>
             {option.detail === undefined ? null : <small>{option.detail}</small>}
           </span>
-          {sending?.choice === option.label ? <Spinner /> : null}
-          {place === "desk" &&
-          expanded &&
-          sending?.choice === undefined &&
-          index < OPTION_KEYS.length ? (
+          {choice === option.label ? <Spinner /> : null}
+          {place === "desk" && expanded && choice === undefined && index < OPTION_KEYS.length ? (
             <kbd>{OPTION_KEYS[index]}</kbd>
           ) : null}
         </button>
       ));
 
-  if (!expanded || sending?.choice !== undefined) {
+  if (!expanded || choice !== undefined) {
     return (
       <>
         {options.length === 0 ? null : <div className="desk-options">{options}</div>}
         <div className="post-actions reply-actions">
           <button type="button" className="post-reply" disabled={busy} onClick={onExpand}>
             <Icon name="chat" size={16} />{" "}
-            {closed ? "View question" : text ? "Edit draft" : "Reply"}
+            {closed ? "View question" : text ? "Edit draft" : "Answer"}
           </button>
           {canSkip ? (
-            <button type="button" disabled={busy} onClick={() => onLater(ask)}>
+            <button type="button" disabled={busy} onClick={onLater}>
               <Icon name="defer" size={16} /> Later
             </button>
           ) : null}
@@ -1381,8 +1335,8 @@ const AskCard = ({
             ref={reply}
             value={text}
             rows={2}
-            placeholder={`Reply to ${displayName(ask.row)}…`}
-            aria-label="Reply"
+            placeholder="Your answer…"
+            aria-label="Your answer"
             readOnly={closed || busy}
             onChange={(event) => setText(event.target.value)}
             onKeyDown={(event) => {
@@ -1412,7 +1366,7 @@ const AskCard = ({
               )}
               {text === "" ? null : (
                 <button type="button" className="button pressable" onClick={() => void copy()}>
-                  {copied ? "Copied" : "Copy reply"}
+                  {copied ? "Copied" : "Copy answer"}
                 </button>
               )}
             </>
@@ -1424,16 +1378,18 @@ const AskCard = ({
                 data-primary
                 disabled={busy || text.trim() === ""}
               >
-                {busy ? <Spinner /> : null} Send reply
+                {busy ? <Spinner /> : null} Answer
               </button>
-              <button
-                type="button"
-                className="button pressable"
-                disabled={busy}
-                onClick={() => onLater(ask)}
-              >
-                {canSkip ? "Later" : "Cancel"}
-              </button>
+              {canSkip || place === "desk" ? (
+                <button
+                  type="button"
+                  className="button pressable"
+                  disabled={busy}
+                  onClick={canSkip ? onLater : onClose}
+                >
+                  {canSkip ? "Later" : "Cancel"}
+                </button>
+              ) : null}
             </>
           )}
           <span className="desk-spacer" />
@@ -1482,7 +1438,7 @@ const Rate = ({
       const trimmed = said.trim();
 
       await sendFeedback(
-        origin(),
+        PAGE,
         trimmed === "" ? { session, call, verdict } : { session, call, verdict, note: trimmed },
       );
       setRated(verdict);
@@ -1590,6 +1546,7 @@ const PostActions = ({
   const replyButton = useRef<HTMLButtonElement>(null);
   const attempt = useRef<{ text: string; key: string }>(undefined);
   const source = rows.get(session);
+  const question = useQuestionId(source);
 
   const canReply =
     source !== undefined &&
@@ -1606,7 +1563,7 @@ const PostActions = ({
   const send = async (said = draft) => {
     const text = said.trim();
 
-    if (sending || !text || !canReply || Ui.guards.waiting(source.ui)) {
+    if (sending || !text || !canReply || question !== undefined) {
       return;
     }
 
@@ -1618,7 +1575,7 @@ const PostActions = ({
     setSendError(undefined);
 
     try {
-      await replyFromDesk({ ...origin(), session }, title ? `> ${title}\n\n${text}` : text, key);
+      await replyFromDesk({ ...PAGE, session }, title ? `> ${title}\n\n${text}` : text, key);
       attempt.current = undefined;
       setDraft("");
       setSent(true);
@@ -1661,7 +1618,7 @@ const PostActions = ({
             }
           }}
         />
-        {source && Ui.guards.waiting(source.ui) ? (
+        {question !== undefined ? (
           <span className="desk-rate-error" role="status">
             Answer the open question before sending this reply.
           </span>
@@ -1675,7 +1632,7 @@ const PostActions = ({
             type="submit"
             className="button pressable"
             data-primary
-            disabled={!draft.trim() || sending || !canReply || Ui.guards.waiting(source.ui)}
+            disabled={!draft.trim() || sending || !canReply || question !== undefined}
           >
             {sending ? <Spinner /> : null}Send reply
           </button>
@@ -1694,7 +1651,7 @@ const PostActions = ({
 
   return (
     <>
-      {canReply && !Ui.guards.waiting(source.ui) && !sent && !draft && actions.length > 0 ? (
+      {canReply && question === undefined && !sent && !draft && actions.length > 0 ? (
         <div className="desk-options">
           {actions.map((action) => (
             <button
@@ -1713,8 +1670,8 @@ const PostActions = ({
         </div>
       ) : null}
       <div className="post-actions reply-actions">
-        {source && Ui.guards.waiting(source.ui) ? (
-          <Link to="/desk" search={{ item: `${source.id}:${source.ui.call ?? source.rev}` }}>
+        {question !== undefined ? (
+          <Link to="/desk" search={{ item: question }}>
             <Icon name="chat" size={16} /> Answer question
           </Link>
         ) : canReply ? (
@@ -2000,7 +1957,7 @@ const QuestionPost = ({
       data-desk-focus={open || undefined}
       {...handlers}
     >
-      {stamps("Reply")}
+      {stamps("Answer")}
       {children}
     </article>
   );
@@ -2120,7 +2077,7 @@ const BriefContent = ({ brief }: { brief: Brief }) => {
   const [opened, setOpened] = useState<{ src: string; from: DOMRect }>();
   const [expanded, setExpanded] = useState(false);
 
-  const endpoint = { ...origin(), session: brief.session };
+  const endpoint = { ...PAGE, session: brief.session };
   const long = brief.body.length > 520 || brief.body.split("\n").length > 8;
   const preview = long && !expanded;
 
@@ -2206,7 +2163,7 @@ const TrackCard = ({
     setFailed(false);
 
     try {
-      await dismissBrief(origin(), track.id);
+      await dismissBrief(PAGE, track.id);
       onDismissed(track.id);
     } catch {
       setFailed(true);

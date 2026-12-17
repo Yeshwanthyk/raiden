@@ -7,7 +7,7 @@ import { firstLine } from "../protocol/list.ts";
 import { Effort, effortFor, modelNamed, MODELS, unmatched } from "../providers/contract.ts";
 import type { ModelChoice } from "../providers/contract.ts";
 import { PATCH_BYTES, READ_BYTES, sizeOf } from "./read.ts";
-import { Ui } from "./state.ts";
+import { isWorking, Ui } from "./state.ts";
 import { SEND } from "./words.ts";
 import { fail, say, toolParameters } from "./result.ts";
 
@@ -153,9 +153,7 @@ export const unfinished = ({ ui }: Pick<Row, "ui">) => {
     return "is waiting for the owner's answer";
   }
 
-  return Ui.isAnyOf(["new", "cloning", "running_turn", "running_command", "shipping", "resuming"])(
-    ui,
-  )
+  return isWorking(ui)
     ? "is still working, so wait for its report or stop it with subagent_cancel"
     : undefined;
 };

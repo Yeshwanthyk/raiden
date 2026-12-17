@@ -1,4 +1,5 @@
-import { Schema } from "effect";
+import { Result, Schema } from "effect";
+import { Base64 } from "effect/encoding";
 import type { Refusable } from "../core/edge.ts";
 import { unkept } from "../session/root.ts";
 
@@ -78,6 +79,35 @@ export const FilePart = Schema.Struct({
 });
 
 export type FilePart = typeof FilePart.Type;
+
+export function* partsOf(path: string, mode: number, bytes: Uint8Array) {
+  let at = 0;
+
+  do {
+    const data = Base64.encode(bytes.subarray(at, at + CHUNK_BYTES));
+    at += CHUNK_BYTES;
+    yield { path, mode, data, done: at >= bytes.length } satisfies FilePart;
+  } while (at < bytes.length);
+}
+
+export type Incoming = { readonly mode: number; readonly chunks: Array<Uint8Array>; done: boolean };
+
+export const takeParts = (files: Map<string, Incoming>, parts: ReadonlyArray<FilePart>) => {
+  for (const part of parts) {
+    const decoded = Base64.decode(part.data);
+    const file = files.get(part.path) ?? { mode: part.mode, chunks: [], done: false };
+
+    if (Result.isFailure(decoded) || file.done || file.mode !== part.mode || !kept(part.path)) {
+      return false;
+    }
+
+    file.chunks.push(decoded.success);
+    file.done = part.done;
+    files.set(part.path, file);
+  }
+
+  return true;
+};
 
 const SessionId = Schema.String.check(Schema.isPattern(/^[A-Za-z0-9_-]{1,64}$/u));
 

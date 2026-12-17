@@ -1,6 +1,5 @@
-import { lazy, Suspense, useEffect, useState } from "react";
+import { useState } from "react";
 import type { ReactNode } from "react";
-import { changes } from "../protocol/client.ts";
 import type { Endpoint } from "../protocol/client.ts";
 import type {
   PrCheck,
@@ -11,14 +10,12 @@ import type {
   PrStatus,
   PrThread,
 } from "../protocol/session.ts";
-import type { LoadedChanges } from "./changes.tsx";
+import { Patch, useDiff } from "./changes.tsx";
 import { Icon } from "./icon.tsx";
 import type { IconName } from "./icon.tsx";
 import { ago } from "./layout.tsx";
 import { Markdown } from "./markdown.tsx";
 import { prText } from "./pr-text.ts";
-
-const Diff = lazy(async () => import("./diff.tsx"));
 
 export const ROLLUP: Record<PrStatus["checksRollup"], string> = {
   success: "Checks passed",
@@ -388,34 +385,6 @@ export const Timeline = ({ pr, now }: { pr: PrStatus; now: number }) => (
   </>
 );
 
-const useDiff = (endpoint: Endpoint) => {
-  const [loaded, setLoaded] = useState<LoadedChanges>({ state: "loading" });
-
-  useEffect(() => {
-    let current = true;
-
-    void (async () => {
-      try {
-        const { diff } = await changes(endpoint, "pr");
-
-        if (current) {
-          setLoaded({ state: "loaded", diff });
-        }
-      } catch (error) {
-        if (current) {
-          setLoaded({ state: "failed", detail: String(error) });
-        }
-      }
-    })();
-
-    return () => {
-      current = false;
-    };
-  }, [endpoint]);
-
-  return loaded;
-};
-
 export const Files = ({
   endpoint,
   onSend,
@@ -423,27 +392,14 @@ export const Files = ({
   endpoint: Endpoint;
   onSend: (message: string) => Promise<void>;
 }) => {
-  const loaded = useDiff(endpoint);
-
-  if (loaded.state === "failed") {
-    return (
-      <div className="notice pr-note" data-tone="error">
-        {loaded.detail}
-      </div>
-    );
-  }
-
-  if (loaded.state === "loading" || loaded.diff === "") {
-    return (
-      <div className="changes-empty quiet">
-        {loaded.state === "loading" ? "Loading…" : "No files changed."}
-      </div>
-    );
-  }
+  const loaded = useDiff(endpoint, "pr");
 
   return (
-    <Suspense fallback={<div className="changes-empty quiet">Loading…</div>}>
-      <Diff patch={loaded.diff} id={`${endpoint.session}-pr`} onSendFeedback={onSend} />
-    </Suspense>
+    <Patch
+      loaded={loaded}
+      id={`${endpoint.session}-pr`}
+      empty="No files changed."
+      onSendFeedback={onSend}
+    />
   );
 };

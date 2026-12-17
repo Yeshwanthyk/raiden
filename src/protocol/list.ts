@@ -2,7 +2,7 @@ import { Predicate } from "effect";
 import { Ui } from "../session/state.ts";
 import type { BoxRow } from "./box.ts";
 import { ListFrame } from "./home.ts";
-import type { Row, Spend } from "./home.ts";
+import type { Listing, Row, Spend } from "./home.ts";
 import { sameRepo } from "./repo.ts";
 
 export type Rows = ReadonlyMap<string, Row>;
@@ -63,24 +63,36 @@ export const merge = (rows: Rows, row: Row) => {
   return held === next ? rows : new Map(rows).set(row.id, next);
 };
 
-export const fold = (rows: Rows, frame: ListFrame) =>
-  ListFrame.match(frame, {
-    row: (changed) => merge(rows, changed.row),
-    removed: (removed) => new Map([...rows].filter(([id]) => id !== removed.id)),
-    box: () => rows,
-    boxRemoved: () => rows,
-    desk: () => rows,
-  });
+export type SessionList = {
+  readonly rows: Rows;
+  readonly boxes: Boxes;
+  readonly projects: ReadonlyArray<string>;
+};
 
-export const mergeBox = (boxes: Boxes, box: BoxRow) => new Map(boxes).set(box.id, box);
+export const initialList: (listing: Listing) => SessionList = (listing) => ({
+  rows: initialRows(listing.sessions),
+  boxes: new Map(listing.boxes?.map((box) => [box.id, box])),
+  projects: listing.projects,
+});
 
-export const foldBoxes = (boxes: Boxes, frame: ListFrame) =>
+const without = <T>(items: ReadonlyMap<string, T>, id: string) => {
+  const next = new Map(items);
+  next.delete(id);
+
+  return next;
+};
+
+export const foldList = (list: SessionList, frame: ListFrame) =>
   ListFrame.match(frame, {
-    row: () => boxes,
-    removed: () => boxes,
-    box: (changed) => mergeBox(boxes, changed.box),
-    boxRemoved: (removed) => new Map([...boxes].filter(([id]) => id !== removed.id)),
-    desk: () => boxes,
+    row: ({ row }) => {
+      const rows = merge(list.rows, row);
+
+      return rows === list.rows ? list : { ...list, rows };
+    },
+    removed: ({ id }) => ({ ...list, rows: without(list.rows, id) }),
+    box: ({ box }) => ({ ...list, boxes: new Map(list.boxes).set(box.id, box) }),
+    boxRemoved: ({ id }) => ({ ...list, boxes: without(list.boxes, id) }),
+    desk: () => list,
   });
 
 export const sidebarBoxes = (boxes: Boxes) =>

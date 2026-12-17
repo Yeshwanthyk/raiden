@@ -57,3 +57,51 @@ export const waitForContainer = async (
 
   return false;
 };
+
+export type ServiceContainer = Pick<
+  Container,
+  "running" | "images" | "start" | "setInactivityTimeout"
+> & {
+  getTcpPort: (port: number) => Pick<Fetcher, "fetch">;
+};
+
+export const containerStartup = (
+  name: "Claude" | "Egress",
+  port: number,
+  health: string,
+  idleMs: number,
+  options: Pick<ContainerStartupOptions, "entrypoint" | "instance">,
+) => {
+  let starting: Promise<void> | undefined;
+
+  const start = async (container: ServiceContainer) => {
+    if (!container.running) {
+      const image = container.images["app"];
+
+      if (image === undefined) {
+        const label = name === "Claude" ? name : "egress";
+        throw new Error(`This deploy has no "app" image for the ${label} container.`);
+      }
+
+      container.start({ image, enableInternet: true, ...options });
+    }
+
+    await container.setInactivityTimeout(idleMs);
+
+    if (
+      !(await waitForContainer(container.getTcpPort(port), health, 30_000, {
+        retryNonErrors: name === "Egress",
+      }))
+    ) {
+      throw new Error(`${name} container did not become ready in time.`);
+    }
+  };
+
+  return (container: ServiceContainer) => {
+    starting ??= start(container).finally(() => {
+      starting = undefined;
+    });
+
+    return starting;
+  };
+};

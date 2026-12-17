@@ -7,7 +7,7 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
-import type { PointerEvent, RefObject } from "react";
+import type { ClipboardEvent, DragEvent, PointerEvent, RefObject } from "react";
 import type { Tile } from "../files/media.ts";
 import { baseType, kindOf, MAX_FILES, MAX_IMAGES } from "../files/media.ts";
 import type { Endpoint } from "../protocol/client.ts";
@@ -500,8 +500,7 @@ export const composerFor = (endpoint: Endpoint) => {
   return made;
 };
 
-export const useAttachments = (endpoint: Endpoint) => {
-  const store = composerFor(endpoint);
+export const useAttachments = (store: ReturnType<typeof createComposer>) => {
   const state = useSyncExternalStore(store.subscribe, store.snapshot, store.snapshot);
   const { held } = state;
 
@@ -516,6 +515,60 @@ export const useAttachments = (endpoint: Endpoint) => {
     files: held.flatMap((each) => (each.file === undefined ? [] : [each.file])),
     failure: held.find((each) => each.failed !== undefined)?.failed ?? over,
     ready: !state.sending && over === undefined && held.every((each) => each.file !== undefined),
+  };
+};
+
+export const attachmentInput = (
+  attach: (picked: ReadonlyArray<Picked>) => void,
+  disabled = false,
+) => {
+  const pick = (files: FileList) => {
+    if (!disabled && files.length > 0) {
+      attach(Array.from(files, (file) => ({ blob: file, name: file.name || "Pasted image" })));
+    }
+  };
+
+  return {
+    onDragOver: (event: DragEvent<HTMLFormElement>) => {
+      if (event.dataTransfer.types.includes("Files")) {
+        event.preventDefault();
+      }
+    },
+    onDrop: (event: DragEvent<HTMLFormElement>) => {
+      if (event.dataTransfer.files.length > 0) {
+        event.preventDefault();
+        pick(event.dataTransfer.files);
+      }
+    },
+    onPaste: (event: ClipboardEvent<HTMLTextAreaElement>) => {
+      if (event.clipboardData.files.length > 0) {
+        event.preventDefault();
+        pick(event.clipboardData.files);
+      }
+    },
+    button: (
+      <label
+        className="composer-tool icon-button pressable"
+        aria-label="Attach"
+        title="Attach image or video"
+      >
+        <Icon name="paperclip" size={18} />
+        <input
+          type="file"
+          accept="image/*,video/*"
+          multiple
+          hidden
+          disabled={disabled}
+          onChange={(event) => {
+            if (event.target.files !== null) {
+              pick(event.target.files);
+            }
+
+            event.target.value = "";
+          }}
+        />
+      </label>
+    ),
   };
 };
 

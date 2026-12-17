@@ -98,11 +98,8 @@ fn picker(s: &State, t: &Theme) -> El {
 }
 fn composer(s: &State, t: &Theme, width: f32) -> El {
     let new = s.current.is_empty();
-    let waiting = s.selected().is_some_and(|item| item.call.is_some());
     let hint = if new {
         "Ask raiden to build, fix or explain… or paste a GitHub link"
-    } else if waiting {
-        "Answer this question"
     } else {
         "Reply"
     };
@@ -121,7 +118,7 @@ fn composer(s: &State, t: &Theme, width: f32) -> El {
         .color(t.ink)
         .on_edit(|s: &mut State| &mut s.draft)
         .on_input_paste(crate::media::paste)
-        .on_submit(State::send);
+        .on_submit(|s: &mut State, _: &mut Tx| s.send(None));
     let mut card = col()
         .w_full()
         .radius(22.)
@@ -216,41 +213,44 @@ fn composer(s: &State, t: &Theme, width: f32) -> El {
     );
     let stop = s.chat.as_ref().is_some_and(|c| c.busy) && s.draft.text.is_empty() && !s.has_files();
     let active = stop || s.can_send();
-    let send = action(
-        "send",
-        if stop {
-            "Stop"
-        } else if waiting {
-            "Answer"
-        } else {
-            "Send"
-        },
-        t,
-    )
-    .size(36., 36.)
-    .radius(18.)
-    .disabled(!active)
-    .fill(if active { t.accent } else { t.raised })
-    .hover_scale(1.05)
-    .press_scale(0.9)
-    .child(glyph(
-        if stop {
-            "stop"
-        } else if s.sending.is_some() {
-            "more"
-        } else {
-            "arrowUp"
-        },
-        16.,
-        if active { t.on_accent } else { t.quiet },
-    ))
-    .on_press(move |s: &mut State, tx: &mut Tx| {
-        if stop {
-            s.request(serde_json::json!({"op":"stop","id":s.current}));
-        } else {
-            s.send(tx);
-        }
-    });
+    if let Some(call) = s.selected().and_then(|item| item.call.clone()) {
+        let thread = s.current.clone();
+        controls = controls.child(
+            button("answer", "Answer", t)
+                .fill(t.raised)
+                .disabled(!s.can_send() || s.draft.text.trim().is_empty())
+                .on_press(move |s: &mut State| {
+                    if s.current == thread {
+                        s.send(Some(&call));
+                    }
+                }),
+        );
+    }
+    let send = action("send", if stop { "Stop" } else { "Send" }, t)
+        .size(36., 36.)
+        .radius(18.)
+        .disabled(!active)
+        .fill(if active { t.accent } else { t.raised })
+        .hover_scale(1.05)
+        .press_scale(0.9)
+        .child(glyph(
+            if stop {
+                "stop"
+            } else if s.sending.is_some() {
+                "more"
+            } else {
+                "arrowUp"
+            },
+            16.,
+            if active { t.on_accent } else { t.quiet },
+        ))
+        .on_press(move |s: &mut State| {
+            if stop {
+                s.request(serde_json::json!({"op":"stop","id":s.current}));
+            } else {
+                s.send(None);
+            }
+        });
     panel.child(
         col()
             .w_full()

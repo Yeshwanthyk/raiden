@@ -365,18 +365,21 @@ const runLinuxExec = async (
 
   const running = vm.exec("sh", ["-c", command], cwd !== undefined ? { cwd, signal } : { signal });
 
-  const cancelled = new Promise<"aborted">((resolve) => {
-    const finish = () => {
-      AbortSignal.timeout(CANCEL_GRACE).addEventListener("abort", () => resolve("aborted"), {
-        once: true,
-      });
-    };
+  const timedOut = async () => {
+    await vm.stop({ code: 124, reason: "exec timed out" }).catch(() => undefined);
 
-    if (signal.aborted) {
-      finish();
-    } else {
-      signal.addEventListener("abort", finish, { once: true });
-    }
+    return {
+      ok: false,
+      error: `Command timed out after ${timeoutMs} ms; guest process was killed and Linux VM was reset. Previously saved files survive; unflushed writes from this command may be lost.`,
+      flush: { outcome: "skipped", at: Date.now(), detail: "exec timed out" },
+      reset: true,
+    } satisfies LinuxExecOutcome;
+  };
+
+  let timer: ReturnType<typeof setTimeout> | undefined;
+
+  const cancelled = new Promise<"aborted">((resolve) => {
+    timer = setTimeout(() => resolve("aborted"), timeoutMs + CANCEL_GRACE);
   });
 
   try {
@@ -384,14 +387,8 @@ const runLinuxExec = async (
 
     if (settled === "aborted" || signal.aborted) {
       void running.catch(() => undefined);
-      await vm.stop({ code: 124, reason: "exec timed out" }).catch(() => undefined);
 
-      return {
-        ok: false,
-        error: `Command timed out after ${timeoutMs} ms; guest process was killed and Linux VM was reset. Previously saved files survive; unflushed writes from this command may be lost.`,
-        flush: { outcome: "skipped", at: Date.now(), detail: "exec timed out" },
-        reset: true,
-      } satisfies LinuxExecOutcome;
+      return await timedOut();
     }
 
     const combined =
@@ -425,14 +422,7 @@ const runLinuxExec = async (
     } satisfies LinuxExecOutcome;
   } catch (error) {
     if (signal.aborted) {
-      await vm.stop({ code: 124, reason: "exec timed out" }).catch(() => undefined);
-
-      return {
-        ok: false,
-        error: `Command timed out after ${timeoutMs} ms; guest process was killed and Linux VM was reset. Previously saved files survive; unflushed writes from this command may be lost.`,
-        flush: { outcome: "skipped", at: Date.now(), detail: "exec timed out" },
-        reset: true,
-      } satisfies LinuxExecOutcome;
+      return await timedOut();
     }
 
     const detail = error instanceof Error ? error.message : String(error);
@@ -443,6 +433,8 @@ const runLinuxExec = async (
       flush: { outcome: "skipped", at: Date.now(), detail },
       reset: false,
     } satisfies LinuxExecOutcome;
+  } finally {
+    clearTimeout(timer);
   }
 };
 

@@ -10,12 +10,14 @@ import {
   storeGithubToken,
 } from "../src/protocol/client.ts";
 import type { Origin } from "../src/protocol/client.ts";
-import { access, capture, child, failure, origin, served } from "./client.ts";
+import { capture, child, failure, served } from "./client.ts";
 import { readConfig } from "./config.ts";
 import {
   address,
   bold,
   connect,
+  connectTo,
+  developmentServer,
   dim,
   green,
   launch,
@@ -76,7 +78,12 @@ const checks = Effect.gen(function* () {
 
   if (Exit.isFailure(found)) {
     return [
-      { name: "Setup", status: "fail", detail: "no address", fix: "raiden init --name <name>" },
+      {
+        name: "Setup",
+        status: "fail",
+        detail: Option.getOrUndefined(Exit.findErrorOption(found))?.message ?? "no address",
+        fix: "Check RAIDEN_URL or run raiden init --name <name>",
+      },
     ] satisfies ReadonlyArray<Check>;
   }
 
@@ -84,22 +91,28 @@ const checks = Effect.gen(function* () {
 
   const result: Array<Check> = [];
 
-  const fenced = yield* attempt(async () => guarded(url));
+  const local = developmentServer(new URL(url));
 
-  result.push(
-    Exit.isSuccess(fenced) && fenced.value
-      ? { name: "Access", status: "ok", detail: `${url} answers only through Access` }
-      : {
-          name: "Access",
-          status: "fail",
-          detail: `${url} is not behind Access`,
-          fix: "raiden init --name <name>",
-        },
-  );
+  if (local) {
+    result.push({ name: "Access", status: "skip", detail: "Local development server" });
+  } else {
+    const fenced = yield* attempt(async () => guarded(url));
 
-  const token = yield* Effect.exit(access(url));
+    result.push(
+      Exit.isSuccess(fenced) && fenced.value
+        ? { name: "Access", status: "ok", detail: `${url} answers only through Access` }
+        : {
+            name: "Access",
+            status: "fail",
+            detail: `${url} is not behind Access`,
+            fix: "raiden init --name <name>",
+          },
+    );
+  }
 
-  if (Exit.isFailure(token)) {
+  const server = yield* Effect.exit(connectTo(url));
+
+  if (Exit.isFailure(server)) {
     return [
       ...result,
       {
@@ -111,37 +124,39 @@ const checks = Effect.gen(function* () {
     ];
   }
 
-  result.push({ name: "Sign-in", status: "ok", detail: "cloudflared holds a token" });
+  if (!local) {
+    result.push({ name: "Sign-in", status: "ok", detail: "cloudflared holds a token" });
 
-  const config = yield* Effect.orElseSucceed(readConfig, () => undefined);
+    const config = yield* Effect.orElseSucceed(readConfig, () => undefined);
 
-  if (config?.sandbox !== undefined) {
-    result.push(
-      config.sandbox === "container"
-        ? { name: "Sandbox", status: "ok", detail: "container (exec, serve and preview tools)" }
-        : {
-            name: "Sandbox",
-            status: "skip",
-            detail:
-              "off, so no session can start: init found no Containers on this account or token",
-            fix: 'add "Containers: Edit" to the token, then raiden init again',
-          },
-      config.zone === undefined
-        ? {
-            name: "Previews",
-            status: "skip",
-            detail: "off: workers.dev only, and previews need a zone",
-            fix: `raiden init --name ${config.name} --zone <your zone>`,
-          }
-        : {
-            name: "Previews",
-            status: "ok",
-            detail: `on: *-${config.name}-preview.${config.zone}`,
-          },
-    );
+    if (config?.sandbox !== undefined) {
+      result.push(
+        config.sandbox === "container"
+          ? { name: "Sandbox", status: "ok", detail: "container (exec, serve and preview tools)" }
+          : {
+              name: "Sandbox",
+              status: "skip",
+              detail:
+                "off, so no session can start: init found no Containers on this account or token",
+              fix: 'add "Containers: Edit" to the token, then raiden init again',
+            },
+        config.zone === undefined
+          ? {
+              name: "Previews",
+              status: "skip",
+              detail: "off: workers.dev only, and previews need a zone",
+              fix: `raiden init --name ${config.name} --zone <your zone>`,
+            }
+          : {
+              name: "Previews",
+              status: "ok",
+              detail: `on: *-${config.name}-preview.${config.zone}`,
+            },
+      );
+    }
   }
 
-  const from = origin(url, token.value);
+  const from = server.value;
 
   const [worker, home, repos, models] = yield* Effect.all(
     [

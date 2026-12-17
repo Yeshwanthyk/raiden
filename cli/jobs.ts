@@ -1,12 +1,12 @@
 import { spawn } from "node:child_process";
 import type { ChildProcess } from "node:child_process";
-import { createHash } from "node:crypto";
+import { hash } from "node:crypto";
 import { chmod, lstat, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import { Option, Result } from "effect";
-import { Base64 } from "effect/encoding";
-import { CHUNK_BYTES, Down, downOf, kept, relative, Up } from "../src/runner/contract.ts";
-import type { ExecFrame, FilePart } from "../src/runner/contract.ts";
+import { Option } from "effect";
+import { joined } from "../src/core/bytes.ts";
+import { partsOf, takeParts, Down, downOf, kept, relative, Up } from "../src/runner/contract.ts";
+import type { ExecFrame, FilePart, Incoming } from "../src/runner/contract.ts";
 
 export type Wire = { readonly send: (frame: Up) => void };
 
@@ -15,7 +15,7 @@ type Local = { readonly hash: string; readonly mode: number };
 type Job = {
   readonly frame: ExecFrame;
   readonly dir: string;
-  readonly incoming: Map<string, Array<Uint8Array>>;
+  readonly incoming: Map<string, Incoming>;
   readonly arrived: PromiseWithResolvers<boolean>;
   child: ChildProcess | undefined;
   killed: boolean;
@@ -23,32 +23,13 @@ type Job = {
 
 const KILL_GRACE_MS = 5000;
 
-const hashes = new Map<
-  string,
-  { readonly size: number; readonly mtime: number; readonly hash: string }
->();
-
-const hashOf = async (file: string, size: number, mtime: number) => {
-  const cached = hashes.get(file);
-
-  if (cached?.size === size && cached.mtime === mtime) {
-    return cached.hash;
-  }
-
-  const hash = createHash("sha256")
-    .update(await readFile(file))
-    .digest("hex");
-
-  hashes.set(file, { size, mtime, hash });
-
-  return hash;
-};
+const hashOf = (bytes: Uint8Array) => hash("sha256", bytes);
 
 export const scan = async (dir: string) => {
-  const found = new Map<string, Local>();
+  const paths: Array<string> = [];
 
   const walk = async (prefix: string) => {
-    const entries = await readdir(join(dir, prefix), { withFileTypes: true }).catch(() => []);
+    const entries = await readdir(join(dir, prefix), { withFileTypes: true });
 
     for (const entry of entries) {
       const path = prefix === "" ? entry.name : `${prefix}/${entry.name}`;
@@ -56,17 +37,30 @@ export const scan = async (dir: string) => {
       if (entry.isDirectory() && kept(entry.name)) {
         await walk(path);
       } else if (entry.isFile() && relative(path) && kept(path)) {
-        const stat = await lstat(join(dir, path));
-
-        found.set(path, {
-          hash: await hashOf(join(dir, path), stat.size, stat.mtimeMs),
-          mode: stat.mode & 0o777,
-        });
+        paths.push(path);
       }
     }
   };
 
   await walk("");
+
+  const found = new Map<string, Local>();
+  const batch = 16;
+
+  for (let i = 0; i < paths.length; i += batch) {
+    const entries = await Promise.all(
+      paths.slice(i, i + batch).map(async (path) => {
+        const file = join(dir, path);
+        const [stat, bytes] = await Promise.all([lstat(file), readFile(file)]);
+
+        return [path, { hash: hashOf(bytes), mode: stat.mode & 0o777 }] as const;
+      }),
+    );
+
+    for (const [path, entry] of entries) {
+      found.set(path, entry);
+    }
+  }
 
   return found;
 };
@@ -80,40 +74,6 @@ export const diffOf = (before: ReadonlyMap<string, Local>, after: ReadonlyMap<st
   deleted: [...before.keys()].filter((path) => !after.has(path)),
 });
 
-export const partsOf = (path: string, mode: number, bytes: Uint8Array) => {
-  const parts: Array<FilePart> = [];
-
-  if (bytes.length === 0) {
-    parts.push({ path, mode, data: "", done: true });
-  }
-
-  for (let at = 0; at < bytes.length; at += CHUNK_BYTES) {
-    parts.push({
-      path,
-      mode,
-      data: Base64.encode(bytes.subarray(at, at + CHUNK_BYTES)),
-      done: at + CHUNK_BYTES >= bytes.length,
-    });
-  }
-
-  return parts;
-};
-
-const joined = (chunks: ReadonlyArray<Uint8Array>) => {
-  const out = new Uint8Array(chunks.reduce((total, chunk) => total + chunk.length, 0));
-
-  let at = 0;
-
-  for (const chunk of chunks) {
-    out.set(chunk, at);
-    at += chunk.length;
-  }
-
-  return out;
-};
-
-const inside = (path: string) => relative(path) && kept(path);
-
 export const openJobs = (root: string, wire: Wire) => {
   const jobs = new Map<string, Job>();
 
@@ -123,7 +83,42 @@ export const openJobs = (root: string, wire: Wire) => {
   const sync = async (job: Job) => {
     const local = await scan(job.dir);
 
-    const listed = new Map(job.frame.manifest.map((entry) => [entry.path, entry]));
+    const listed = new Map(
+      job.frame.manifest.filter(({ path }) => kept(path)).map((entry) => [entry.path, entry]),
+    );
+
+    const need = [...listed.values()].filter((entry) => local.get(entry.path)?.hash !== entry.hash);
+
+    if (need.length > 0) {
+      wire.send(Up.cases.need.make({ id: job.frame.id, paths: need.map(({ path }) => path) }));
+
+      if (!(await job.arrived.promise)) {
+        return false;
+      }
+    }
+
+    if (job.incoming.size !== need.length) {
+      return false;
+    }
+
+    const writes = new Map<string, Uint8Array>();
+
+    for (const { path, hash } of need) {
+      const file = job.incoming.get(path);
+
+      if (!file?.done) {
+        throw new Error("Incomplete runner input: " + path);
+      }
+
+      const bytes = joined(file.chunks);
+      job.incoming.delete(path);
+
+      if (hashOf(bytes) !== hash) {
+        throw new Error("Runner input does not match the manifest: " + path);
+      }
+
+      writes.set(path, bytes);
+    }
 
     for (const path of local.keys()) {
       if (!listed.has(path)) {
@@ -131,39 +126,22 @@ export const openJobs = (root: string, wire: Wire) => {
       }
     }
 
-    const need = job.frame.manifest
-      .filter((entry) => inside(entry.path) && local.get(entry.path)?.hash !== entry.hash)
-      .map((entry) => entry.path);
-
-    if (need.length > 0) {
-      wire.send(Up.cases.need.make({ id: job.frame.id, paths: need }));
-
-      if (!(await job.arrived.promise)) {
-        return false;
-      }
-    }
-
-    for (const path of need) {
+    for (const [path, bytes] of writes) {
       const target = join(job.dir, path);
-
       await mkdir(dirname(target), { recursive: true });
-      await writeFile(target, joined(job.incoming.get(path) ?? []));
+      await writeFile(target, bytes);
     }
 
-    for (const entry of job.frame.manifest.filter((each) => inside(each.path))) {
-      if (local.get(entry.path)?.mode !== entry.mode || need.includes(entry.path)) {
-        await chmod(join(job.dir, entry.path), entry.mode);
+    for (const { path, mode } of listed.values()) {
+      if (local.get(path)?.mode !== mode || writes.has(path)) {
+        await chmod(join(job.dir, path), mode);
       }
     }
 
-    job.incoming.clear();
-
-    return true;
+    return listed;
   };
 
-  const run = async (job: Job) => {
-    const before = await scan(job.dir);
-
+  const run = async (job: Job, before: ReadonlyMap<string, Local>) => {
     const cwd = job.frame.cwd === "" ? job.dir : join(job.dir, job.frame.cwd);
 
     await mkdir(cwd, { recursive: true });
@@ -266,13 +244,20 @@ export const openJobs = (root: string, wire: Wire) => {
     try {
       await mkdir(job.dir, { recursive: true, mode: 0o700 });
 
-      if (!(await sync(job)) || job.killed) {
-        wire.send(Up.cases.refused.make({ id: frame.id, reason: "stopped before it started" }));
+      const before = await sync(job);
+
+      if (!before || job.killed) {
+        wire.send(
+          Up.cases.refused.make({
+            id: frame.id,
+            reason: job.killed ? "stopped before it started" : "invalid runner input",
+          }),
+        );
 
         return;
       }
 
-      await run(job);
+      await run(job, before);
     } catch (error) {
       wire.send(Up.cases.refused.make({ id: frame.id, reason: String(error) }));
     } finally {
@@ -287,19 +272,9 @@ export const openJobs = (root: string, wire: Wire) => {
       return;
     }
 
-    for (const part of parts) {
-      const bytes = Base64.decode(part.data);
-
-      if (Result.isFailure(bytes) || !inside(part.path)) {
-        job.arrived.resolve(false);
-
-        return;
-      }
-
-      job.incoming.set(part.path, [...(job.incoming.get(part.path) ?? []), bytes.success]);
-    }
-
-    if (last) {
+    if (!takeParts(job.incoming, parts)) {
+      job.arrived.resolve(false);
+    } else if (last) {
       job.arrived.resolve(true);
     }
   };

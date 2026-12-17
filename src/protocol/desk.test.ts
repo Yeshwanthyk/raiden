@@ -2,7 +2,6 @@ import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import { Ui } from "../session/state.ts";
 import {
-  askKey,
   asksOf,
   audit,
   blockersOf,
@@ -108,7 +107,7 @@ describe("queueOf", () => {
   it("moves cards set aside to the back in the order they were set aside", () => {
     const later = ["b:b1", "a:a1"];
 
-    expect(asks.map(askKey)).toEqual(["a:a1", "b:b1", "c:c1"]);
+    expect(asks.map(({ id }) => id)).toEqual(["a:a1", "b:b1", "c:c1"]);
 
     expect(queueOf(asks, later).map((ask) => ask.question)).toEqual(["C?", "B?", "A?"]);
   });

@@ -13,7 +13,8 @@ import {
   crewSpend,
   spentLabel,
   tokensLabel,
-  foldBoxes,
+  foldList,
+  initialList,
   sidebarBoxes,
   groups,
   initialRows,
@@ -354,13 +355,13 @@ describe("Boxes", () => {
 
     const before = new Map(rows.map((row) => [row.id, row]));
 
-    const after = foldBoxes(
-      before,
+    const after = foldList(
+      { rows: new Map(), projects: [], boxes: before },
       Option.getOrThrow(decodeListFrame('{"_tag":"boxRemoved","id":"box_a"}')),
     );
 
     expect(sidebarBoxes(before).map((row) => row.id)).toStrictEqual(["box_a", "box_c", "box_b"]);
-    expect(sidebarBoxes(after).map((row) => row.id)).toStrictEqual(["box_c", "box_b"]);
+    expect(sidebarBoxes(after.boxes).map((row) => row.id)).toStrictEqual(["box_c", "box_b"]);
   });
 
   it("decodes a Box row with guide and projects, and refuses ones out of bounds", () => {
@@ -377,7 +378,9 @@ describe("Boxes", () => {
       decodeListFrame(`{"_tag":"box","box":${JSON.stringify(held)}}`),
     );
 
-    expect(boxesFor(foldBoxes(new Map(), frame), "acme/one")).toStrictEqual([held]);
+    expect(
+      boxesFor(foldList(initialList({ sessions: [], projects: [] }), frame).boxes, "acme/one"),
+    ).toStrictEqual([held]);
     expect(Option.isNone(decode({ ...held, guide: "g".repeat(2001) }))).toBe(true);
     expect(Option.isNone(decode({ ...held, projects: ["not a repo"] }))).toBe(true);
   });
