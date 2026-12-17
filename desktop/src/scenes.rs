@@ -134,12 +134,14 @@ pub fn activity(s: &mut State) {
             name: "docs".into(),
             repo: "acme/beacon".into(),
             shared: 2,
+            projects: vec!["acme/paper".into(), "acme/app".into()],
         },
         BoxRow {
             id: "box_web".into(),
             name: "web-preview".into(),
             repo: "acme/beacon".into(),
             shared: 0,
+            projects: vec![],
         },
     ];
     let chat = s.chat.as_mut().unwrap();

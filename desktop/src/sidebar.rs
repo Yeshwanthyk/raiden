@@ -110,6 +110,113 @@ fn short(repo: &str) -> &str {
     repo.rsplit('/').next().unwrap_or(repo)
 }
 
+fn boxes(s: &State, t: &Theme) -> El {
+    let query = s.box_query.text.trim().to_lowercase();
+    let mut list = scroll("box-picker").px(8.).pb(12.);
+    let mut count = 0;
+    list = list.child(
+        row()
+            .w_full()
+            .center_y()
+            .pt(12.)
+            .pl(8.)
+            .child(label("Boxes", 11.5, 500., t.quiet))
+            .child(grow())
+            .child(
+                action("new-box", "New Box", t)
+                    .size(28., 28.)
+                    .child(glyph("plus", 14., t.muted))
+                    .on_press(|s: &mut State| s.web("newBox")),
+            ),
+    );
+    for entry in &s.list.boxes {
+        if !entry.name.to_lowercase().contains(&query)
+            && !entry.repo.to_lowercase().contains(&query)
+            && !entry
+                .projects
+                .iter()
+                .any(|project| project.to_lowercase().contains(&query))
+        {
+            continue;
+        }
+        count += 1;
+        let id = entry.id.clone();
+        let mut project = short(&entry.repo).to_owned();
+        if entry.shared > 0 {
+            project.push_str(&format!(" +{}", entry.shared));
+        }
+        list = list.child(
+            action(
+                &format!("box-{id}"),
+                &format!("Open {} in {}", entry.name, entry.repo),
+                t,
+            )
+            .w_full()
+            .h(30.)
+            .px(8.)
+            .gap(8.)
+            .child(glyph("box", 14., t.quiet))
+            .child(
+                label(&entry.name, 12.5, 400., t.ink)
+                    .font(crate::markdown::mono(12.5, 18.))
+                    .grow(1.)
+                    .min_w(0.)
+                    .truncate(),
+            )
+            .child(label(project, 11.5, 400., t.quiet).max_w(104.).truncate())
+            .on_press(move |s: &mut State| {
+                s.request(serde_json::json!({"op":"web","route":"box","id":id}))
+            }),
+        );
+    }
+
+    if count == 0 {
+        list = list.child(
+            label(
+                if query.is_empty() {
+                    "No Boxes yet"
+                } else {
+                    "No matching Boxes"
+                },
+                13.,
+                400.,
+                t.quiet,
+            )
+            .padding(8.),
+        );
+    }
+    col()
+        .grow(1.)
+        .min_h(0.)
+        .w_full()
+        .child(
+            row()
+                .w_full()
+                .center_y()
+                .padding(10.)
+                .gap(6.)
+                .child(glyph("search", 16., t.muted))
+                .child(
+                    text_input(&s.box_query, sans(13., 400., 18.))
+                        .key("box-query")
+                        .label("Find a Box or project")
+                        .placeholder("Find a Box or project", t.muted)
+                        .single_line()
+                        .grow(1.)
+                        .h(24.)
+                        .color(t.ink)
+                        .on_edit(|s: &mut State| &mut s.box_query),
+                )
+                .child(
+                    action("close-boxes", "Close Boxes", t)
+                        .size(26., 26.)
+                        .child(glyph("x", 14., t.muted))
+                        .on_press(|s: &mut State| s.boxes_open = false),
+                ),
+        )
+        .child(list)
+}
+
 fn sessions(s: &State, t: &Theme) -> El {
     let mut list = scroll("sidebar").px(8.).pt(2.).pb(16.);
     if s.searching {
@@ -258,53 +365,6 @@ fn sessions(s: &State, t: &Theme) -> El {
             );
         }
         list = list.child(appear(items));
-    }
-    if !s.list.boxes.is_empty() {
-        list = list.child(
-            row()
-                .w_full()
-                .center_y()
-                .pt(12.)
-                .pl(8.)
-                .child(label("Boxes", 11.5, 500., t.quiet))
-                .child(grow())
-                .child(
-                    action("new-box", "New Box", t)
-                        .size(28., 28.)
-                        .child(glyph("plus", 14., t.muted))
-                        .on_press(|s: &mut State| s.web("newBox")),
-                ),
-        );
-        for entry in &s.list.boxes {
-            let id = entry.id.clone();
-            let mut project = short(&entry.repo).to_owned();
-            if entry.shared > 0 {
-                project.push_str(&format!(" +{}", entry.shared));
-            }
-            list = list.child(
-                action(
-                    &format!("box-{id}"),
-                    &format!("Open {} in {}", entry.name, entry.repo),
-                    t,
-                )
-                .w_full()
-                .h(30.)
-                .px(8.)
-                .gap(8.)
-                .child(glyph("box", 14., t.quiet))
-                .child(
-                    label(&entry.name, 12.5, 400., t.ink)
-                        .font(crate::markdown::mono(12.5, 18.))
-                        .grow(1.)
-                        .min_w(0.)
-                        .truncate(),
-                )
-                .child(label(project, 11.5, 400., t.quiet).max_w(104.).truncate())
-                .on_press(move |s: &mut State| {
-                    s.request(serde_json::json!({"op":"web","route":"box","id":id}))
-                }),
-            );
-        }
     }
     list
 }
@@ -459,7 +519,41 @@ pub fn sidebar(s: &State, t: &Theme, dark: bool) -> El {
                 .child(glyph("chevronDown", 12., t.muted))
                 .on_press(State::choose_server)
         })
-        .child(sessions(s, t))
+        .child(if s.boxes_open {
+            boxes(s, t)
+        } else {
+            sessions(s, t)
+        })
+        .child(
+            action("boxes", "Boxes", t)
+                .w(t.sidebar - 16.)
+                .ml(8.)
+                .h(38.)
+                .px(8.)
+                .gap(8.)
+                .child(glyph("box", 16., t.accent))
+                .child(label("Boxes", 13., 550., t.ink))
+                .child(grow())
+                .child(label(s.list.boxes.len().to_string(), 12., 400., t.quiet))
+                .child(glyph(
+                    if s.boxes_open {
+                        "chevronDown"
+                    } else {
+                        "chevronRight"
+                    },
+                    13.,
+                    t.quiet,
+                ))
+                .on_press(|s: &mut State, tx: &mut Tx| {
+                    s.menu = false;
+                    s.searching = false;
+                    s.boxes_open = !s.boxes_open;
+                    if s.boxes_open {
+                        s.box_query = Default::default();
+                        tx.focus("box-query", false);
+                    }
+                }),
+        )
         .child(el().w_full().h(1.).fill(t.border))
         .child(
             row()
@@ -476,6 +570,7 @@ pub fn sidebar(s: &State, t: &Theme, dark: bool) -> El {
                 )
                 .child(circle("search", "Search", 32., t).on_press(
                     |s: &mut State, tx: &mut Tx| {
+                        s.boxes_open = false;
                         s.searching = !s.searching;
                         s.menu = false;
                         if s.searching {

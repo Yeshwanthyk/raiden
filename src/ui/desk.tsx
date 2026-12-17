@@ -13,7 +13,16 @@ import {
   retryClone,
   sendFeedback,
 } from "../protocol/client.ts";
-import { audit, chainOf, needsReview, feedOf, queueOf } from "../protocol/desk.ts";
+import {
+  audit,
+  chainOf,
+  needsReview,
+  feedOf,
+  queueOf,
+  workingOf,
+  pending,
+  readingFeed,
+} from "../protocol/desk.ts";
 import type {
   Ask,
   Blocker,
@@ -41,7 +50,8 @@ import {
 } from "./layout.tsx";
 import { DeskHtml } from "./html-render.tsx";
 import { Markdown } from "./markdown.tsx";
-import { GLIDE, Reveal, still } from "./motion.tsx";
+import { useDeskDraft, useWorkingDrafts } from "./desk-drafts.ts";
+import { GLIDE, Reveal, still, useStableOrder } from "./motion.tsx";
 import { usePopover } from "./popover.ts";
 import { PAGE, useDeskView, useSessions } from "./sessions.tsx";
 import { Lightbox } from "./tiles.tsx";
@@ -83,11 +93,13 @@ export const Desk = ({ item }: { item: string | undefined }) => {
 
   const now = useNow();
 
-  const { view, error, loading, dismissed } = useDeskView(sessions.desk);
+  const { view, error, loading, dismissed } = useDeskView();
 
-  const { search } = useLayout();
+  const { search, openBoxes } = useLayout();
+  const target = item?.startsWith("row:") ? item.slice(4) : undefined;
 
   const [visit] = useState(readVisit);
+  const [reading, setReading] = useState(false);
 
   useEffect(() => {
     const leave = () => keepVisit(Date.now());
@@ -107,6 +119,15 @@ export const Desk = ({ item }: { item: string | undefined }) => {
         <div className="header-title">
           <h1>Desk</h1>
         </div>
+        <DeskMenu rows={sessions.rows} events={view.events} now={now} target={target} />
+        <button
+          type="button"
+          className="mobile-only icon-button pressable"
+          aria-label="Boxes"
+          onClick={openBoxes}
+        >
+          <Icon name="box" size={17} />
+        </button>
         <button
           type="button"
           className="icon-button pressable"
@@ -116,9 +137,12 @@ export const Desk = ({ item }: { item: string | undefined }) => {
         >
           <Icon name="search" size={17} />
         </button>
-        <DeskMenu rows={sessions.rows} events={view.events} now={now} />
       </header>
-      <main className="desk" data-scroll>
+      <main
+        className="desk"
+        data-scroll
+        onScroll={(event) => setReading(event.currentTarget.scrollTop > 0)}
+      >
         {error === undefined ? null : (
           <div className="notice" data-tone="error">
             <Icon name="alert" size={14} />
@@ -126,10 +150,11 @@ export const Desk = ({ item }: { item: string | undefined }) => {
           </div>
         )}
         <DeskBoard
+          reading={reading}
           loading={loading}
           unavailable={error !== undefined}
           rowsLoaded={sessions.loaded}
-          item={item}
+          item={target ? undefined : item}
           onDismissed={dismissed}
           rows={sessions.rows}
           view={view}
@@ -141,16 +166,29 @@ export const Desk = ({ item }: { item: string | undefined }) => {
   );
 };
 
-const DeskMenu = ({ rows, events, now }: ComponentProps<typeof AuditBoard>) => {
+const DeskMenu = ({
+  rows,
+  events,
+  now,
+  target,
+}: ComponentProps<typeof AuditBoard> & { target: string | undefined }) => {
+  const active = workingOf(rows);
+  const saved = useWorkingDrafts().filter((id) => rows.has(id));
   const { open, setOpen, rootRef, mounted, menu } = usePopover();
   const { blockers } = useLayout();
   const trigger = useRef<HTMLButtonElement>(null);
   const dialog = useRef<HTMLDialogElement>(null);
-  const [panel, setPanel] = useState<"Captains" | "History">();
+
+  const [panel, setPanel] = useState<"Captains" | "History" | "Working" | undefined>(
+    target ? "Working" : undefined,
+  );
 
   useLayoutEffect(() => {
     if (panel) {
-      trigger.current?.focus({ preventScroll: true });
+      if (panel !== "Working") {
+        trigger.current?.focus({ preventScroll: true });
+      }
+
       dialog.current?.showModal();
     }
   }, [panel]);
@@ -162,6 +200,17 @@ const DeskMenu = ({ rows, events, now }: ComponentProps<typeof AuditBoard>) => {
 
   return (
     <>
+      {active.length || saved.length ? (
+        <button
+          type="button"
+          className="working-count pressable"
+          onClick={() => show("Working")}
+          aria-haspopup="dialog"
+        >
+          <Icon name="list" size={15} />
+          {active.length ? active.length + " working" : "Drafts"}
+        </button>
+      ) : null}
       <div
         className="popover desk-menu"
         ref={rootRef}
@@ -225,19 +274,139 @@ const DeskMenu = ({ rows, events, now }: ComponentProps<typeof AuditBoard>) => {
             </button>
           </div>
           <div className="visual-viewer-body">
-            {panel === "History" ? (
-              <AuditBoard rows={rows} events={events} now={now} />
-            ) : (
+            {panel === "Working" ? (
+              <WorkingList rows={rows} active={active} saved={saved} target={target} />
+            ) : null}
+            {panel === "History" ? <AuditBoard rows={rows} events={events} now={now} /> : null}
+            {panel === "Captains" ? (
               <CaptainStrip
                 rows={rows}
                 asks={blockers.filter((item) => item.kind === "ask")}
                 now={now}
               />
-            )}
+            ) : null}
           </div>
         </dialog>
       ) : null}
     </>
+  );
+};
+
+const ProjectLabel = ({ row }: { row: Row | undefined }) => {
+  const repo = row?.repo?.split("/").at(-1);
+
+  return row && repo && repo.toLowerCase() !== displayName(row).toLowerCase() ? (
+    <span className="post-repo">{repo}</span>
+  ) : null;
+};
+
+const WorkingList = ({
+  rows,
+  active,
+  saved,
+  target,
+}: {
+  rows: Rows;
+  active: ReadonlyArray<Row>;
+  saved: ReadonlyArray<string>;
+  target: string | undefined;
+}) => {
+  const [editing, setEditing] = useState<ReadonlySet<string>>(new Set());
+  const live = new Set(active.map((row) => row.id));
+  const ids = new Set([...live, ...saved, ...editing]);
+
+  if (target) {
+    ids.add(target);
+  }
+
+  const ordered = useStableOrder([...ids], (id) => id, "last");
+  const groups = new Map<string, Array<Row>>();
+
+  for (const id of ordered) {
+    const row = rows.get(id);
+
+    if (!row) {
+      continue;
+    }
+
+    const root = chainOf(rows, row)[0];
+    const owner = root?.kind === "captain" ? root.id : "";
+    const members = groups.get(owner);
+
+    if (members) {
+      members.push(row);
+    } else {
+      groups.set(owner, [row]);
+    }
+  }
+
+  const list = useRef<HTMLDivElement>(null);
+  const { loaded } = useSessions();
+  const found = target !== undefined && rows.has(target);
+  useEffect(() => {
+    if (found) {
+      const link = list.current?.querySelector<HTMLAnchorElement>("[aria-current]");
+      link?.closest("details")?.setAttribute("open", "");
+      link?.focus();
+    }
+  }, [found, target]);
+
+  return (
+    <div className="working-list" ref={list}>
+      {loaded && target && !found ? (
+        <p role="status" className="quiet">
+          This thread is no longer available.
+        </p>
+      ) : null}
+      {loaded && groups.size === 0 && !target ? <p className="quiet">No active sessions</p> : null}
+      {[...groups].map(([owner, members]) => (
+        <details key={owner} open>
+          <summary>
+            <Icon name="chevronRight" className="fold-chevron" size={13} />
+            {owner ? <CaptainAvatar id={owner} avatar={rows.get(owner)?.avatar} size={24} /> : null}
+            {owner ? nameOf(rows, owner) : "Independent threads"}
+            <ProjectLabel row={rows.get(owner)} />
+            <span className="fold-count">
+              {members.filter((row) => live.has(row.id)).length} working
+            </span>
+          </summary>
+          {members.map((row) => (
+            <div className="working-row" key={row.id}>
+              <Link
+                to="/s/$sessionId"
+                params={{ sessionId: row.id }}
+                aria-current={target === row.id ? "true" : undefined}
+                title={row.summary || displayName(row)}
+              >
+                {displayName(row)}
+              </Link>
+              {row.repo && row.repo !== rows.get(owner)?.repo ? (
+                <span className="post-repo">{row.repo.split("/").at(-1)}</span>
+              ) : null}
+              {!live.has(row.id) ? <span className="quiet">Inactive</span> : null}
+              <PostActions
+                id={"row:" + row.id}
+                rows={rows}
+                session={row.id}
+                onReplyChange={(open) =>
+                  setEditing((current) => {
+                    const next = new Set(current);
+
+                    if (open) {
+                      next.add(row.id);
+                    } else {
+                      next.delete(row.id);
+                    }
+
+                    return next;
+                  })
+                }
+              />
+            </div>
+          ))}
+        </details>
+      ))}
+    </div>
   );
 };
 
@@ -441,7 +610,7 @@ const Byline = ({
           {name}
         </Link>
       )}
-      {row?.repo ? <span className="post-repo">{row.repo.split("/").at(-1)}</span> : null}
+      <ProjectLabel row={row} />
       <span className="post-kind">{label}</span>
       <time title={new Date(at).toLocaleString()} dateTime={new Date(at).toISOString()}>
         {ago(at, now)}
@@ -667,12 +836,8 @@ const useDismissal = (onDismissed: (id: string) => void) => {
   return { queue, undo, cancel, hidden, error };
 };
 
-const pending = (entry: FeedItem) =>
-  entry.kind === "ask" ||
-  entry.kind === "failure" ||
-  (entry.kind === "brief" && needsReview(entry.brief));
-
 const DeskBoard = ({
+  reading,
   loading,
   unavailable,
   rowsLoaded,
@@ -683,6 +848,7 @@ const DeskBoard = ({
   visit,
   now,
 }: {
+  reading: boolean;
   loading: boolean;
   unavailable: boolean;
   rowsLoaded: boolean;
@@ -708,15 +874,28 @@ const DeskBoard = ({
 
   const stale = selected === undefined && heldAsk?.id === selection ? heldAsk : undefined;
 
-  const feed = feedOf(
+  const incoming = feedOf(
     rows,
     view,
     later,
     stale === undefined ? blockers : [stale, ...blockers],
   ).filter(({ id }) => !dismissal.hidden.has(id));
 
+  const [focused, setFocused] = useState(false);
+  const [heldIds, setHeldIds] = useState<ReadonlyArray<string>>();
+  const hold = (reading || focused) && !loading && rowsLoaded;
+  const { feed, updates } = readingFeed(incoming, heldIds, later);
+
+  if (hold && !heldIds && incoming.length) {
+    setHeldIds(incoming.map(({ id }) => id));
+  }
+
+  if (heldIds && !hold && updates === 0) {
+    setHeldIds(undefined);
+  }
+
   const groups = grouped(feed);
-  const missing = selection !== undefined && !feed.some(({ id }) => id === selection);
+  const missing = selection !== undefined && !incoming.some(({ id }) => id === selection);
 
   const lastPending = feed.findLast(pending);
   const deferred = new Set(later);
@@ -846,10 +1025,33 @@ const DeskBoard = ({
     onDismissed(id);
   };
 
-  const empty = feed.length === 0;
+  const empty = incoming.length === 0;
 
   return (
-    <div className="desk-board desk-feed" ref={focus}>
+    <div
+      className="desk-board desk-feed"
+      ref={focus}
+      onFocusCapture={(event) => setFocused(event.target.closest("[data-item]") !== null)}
+      onBlurCapture={(event) => {
+        if (!event.currentTarget.contains(event.relatedTarget)) {
+          setFocused(false);
+        }
+      }}
+    >
+      {updates ? (
+        <div className="desk-updates">
+          <button
+            type="button"
+            className="button pressable"
+            onClick={() => {
+              setHeldIds(undefined);
+              focus.current?.parentElement?.scrollTo({ top: 0 });
+            }}
+          >
+            {updates} new {updates === 1 ? "update" : "updates"}
+          </button>
+        </div>
+      ) : null}
       {dismissal.error ? (
         <div className="notice" data-tone="error" role="alert">
           {dismissal.error}
@@ -920,24 +1122,6 @@ const DeskBoard = ({
             );
           }
 
-          if (first.kind === "row") {
-            const { row, id } = first;
-
-            return (
-              <article
-                key={id}
-                className="desk-post"
-                data-item={id}
-                data-desk-focus={id === selection || undefined}
-              >
-                <PostBody rows={rows} session={row.id} label="Working" at={row.updated} now={now}>
-                  {row.summary ? <p className="post-detail">{row.summary}</p> : null}
-                  <PostActions rows={rows} session={row.id} />
-                </PostBody>
-              </article>
-            );
-          }
-
           if (first.kind === "failure") {
             const active = selection === first.id || others.some(({ id }) => id === selection);
 
@@ -1001,7 +1185,10 @@ const DeskBoard = ({
                         )?.id
                       : undefined
                   }
-                  onReplacement={setSelection}
+                  onReplacement={(next) => {
+                    setHeldIds(undefined);
+                    setSelection(next);
+                  }}
                   onLater={() => defer(id)}
                   onClose={() => advance(id)}
                 />
@@ -1137,7 +1324,7 @@ const AskCard = ({
 }) => {
   const navigate = useNavigate();
 
-  const [text, setText] = useState("");
+  const { text, edit: setText, begin, finish } = useDeskDraft("ask:" + ask.id);
 
   const [choice, setChoice] = useState<string>();
 
@@ -1150,8 +1337,6 @@ const AskCard = ({
   const card = useRef<HTMLElement>(null);
 
   const reply = useRef<HTMLTextAreaElement>(null);
-
-  const keys = useRef(new Map<string, string>());
 
   const { call } = ask;
   const { answer, busy } = useAnswer(ask.row.id, call);
@@ -1174,22 +1359,27 @@ const AskCard = ({
       onExpand?.();
     }
 
-    const key = keys.current.get(said) ?? crypto.randomUUID();
+    const key = begin(said);
 
-    keys.current.set(said, key);
+    if (!key) {
+      return;
+    }
+
     setChoice(expanded ? undefined : said);
     setFailed(undefined);
 
     try {
       const result = await answer({ ...PAGE, session: ask.row.id }, { call, text: said }, key);
 
+      finish(key, result.sent ? undefined : result.error);
+
       if (result.sent) {
         onClose?.();
       } else {
         setMoved(result.error);
-        setText((draft) => draft || said);
       }
     } catch (error) {
+      finish(key, String(error));
       setFailed(String(error));
     } finally {
       setChoice(undefined);
@@ -1516,11 +1706,13 @@ const SWIPE_THRESHOLD = 100;
 
 const SWIPE_FLY_MS = 210;
 
-const INTERACTIVE = "a, button, input, textarea, select, summary, details, iframe, pre, code";
+const INTERACTIVE =
+  "a, button:not(.update-toggle), input, textarea, select, summary, details, iframe, pre, code";
 
 const BRIEF_LABEL = { progress: "Update", done: "Done", risk: "Risk", review: "Review" } as const;
 
 const PostActions = ({
+  id,
   rows,
   session,
   title,
@@ -1529,6 +1721,7 @@ const PostActions = ({
   onReplyChange,
   children,
 }: {
+  id: string;
   rows: Rows;
   session: string;
   title?: string;
@@ -1538,13 +1731,19 @@ const PostActions = ({
   children?: ReactNode;
 }) => {
   const [replying, setReplying] = useState(false);
-  const [draft, setDraft] = useState("");
-  const [sending, setSending] = useState(false);
-  const [sendError, setSendError] = useState<string>();
+
+  const {
+    text: draft,
+    edit: setDraft,
+    begin,
+    finish,
+    sending,
+    error: sendError,
+  } = useDeskDraft(id);
+
   const [sent, setSent] = useState(false);
 
   const replyButton = useRef<HTMLButtonElement>(null);
-  const attempt = useRef<{ text: string; key: string }>(undefined);
   const source = rows.get(session);
   const question = useQuestionId(source);
 
@@ -1556,7 +1755,6 @@ const PostActions = ({
   const closeReply = () => {
     setReplying(false);
     onReplyChange?.(false);
-    setSendError(undefined);
     requestAnimationFrame(() => replyButton.current?.focus({ preventScroll: true }));
   };
 
@@ -1567,26 +1765,24 @@ const PostActions = ({
       return;
     }
 
-    const key = attempt.current?.text === text ? attempt.current.key : crypto.randomUUID();
+    const message = title ? `> ${title}\n\n${text}` : text;
+    const key = begin(message, text);
 
-    attempt.current = { text, key };
+    if (!key) {
+      return;
+    }
+
     onReplyChange?.(true);
-    setSending(true);
-    setSendError(undefined);
 
     try {
-      await replyFromDesk({ ...PAGE, session }, title ? `> ${title}\n\n${text}` : text, key);
-      attempt.current = undefined;
-      setDraft("");
+      await replyFromDesk({ ...PAGE, session }, message, key);
+      finish(key);
       setSent(true);
       closeReply();
     } catch (error) {
-      setDraft(text);
+      finish(key, error instanceof Error ? error.message : String(error));
       setReplying(true);
       onReplyChange?.(true);
-      setSendError(error instanceof Error ? error.message : String(error));
-    } finally {
-      setSending(false);
     }
   };
 
@@ -1963,6 +2159,38 @@ const QuestionPost = ({
   );
 };
 
+const UpdateToggle = ({
+  rows,
+  session,
+  title,
+  at,
+  now,
+  open,
+  toggle,
+  detail,
+}: {
+  rows: Rows;
+  session: string;
+  title: string;
+  at: number;
+  now: number;
+  open: boolean;
+  toggle: () => void;
+  detail?: string;
+}) => (
+  <button className="update-toggle pressable" type="button" aria-expanded={open} onClick={toggle}>
+    <Face rows={rows} session={session} />
+    <span className="update-title">{title}</span>
+    {detail ? (
+      <span className="track-state">{detail}</span>
+    ) : (
+      <span className="post-repo">{nameOf(rows, session)}</span>
+    )}
+    <time title={new Date(at).toLocaleString()}>{ago(at, now)}</time>
+    <Icon name="chevronDown" size={13} />
+  </button>
+);
+
 const BriefPost = ({
   brief,
   rows,
@@ -1983,6 +2211,8 @@ const BriefPost = ({
   onDismissed: (id: string) => void;
 }) => {
   const review = needsReview(brief);
+  const [expanded, setExpanded] = useState(selected);
+  const open = review || expanded;
   const [panel, setPanel] = useState<"reply" | "feedback">();
   const replying = panel === "reply";
   const feedback = panel === "feedback";
@@ -2014,6 +2244,7 @@ const BriefPost = ({
   return (
     <article
       className="brief-sheet desk-post"
+      data-compact={!open || undefined}
       data-item={brief.id}
       data-tone={brief.tone}
       data-desk-focus={selected || undefined}
@@ -2024,51 +2255,75 @@ const BriefPost = ({
       {...handlers}
     >
       {stamps(review ? "Reviewed" : "Dismissed")}
-      <PostBody
-        rows={rows}
-        session={brief.session}
-        call={callOf(brief)}
-        label={BRIEF_LABEL[brief.tone]}
-        at={brief.at}
-        now={now}
-      >
-        <h3 className="post-title">
-          {fresh ? <span className="sr-only">New. </span> : null}
-          {brief.title}
-        </h3>
-        <BriefContent brief={brief} />
-        <PostActions
+      {!review ? (
+        <UpdateToggle
           rows={rows}
           session={brief.session}
           title={brief.title}
-          actions={brief.actions}
-          saving={saving}
-          onReplyChange={(open) => setPanel(open ? "reply" : undefined)}
+          at={brief.at}
+          now={now}
+          open={expanded}
+          toggle={() => {
+            setPanel(undefined);
+            setExpanded(!expanded);
+          }}
+        />
+      ) : null}
+      {open ? (
+        <PostBody
+          rows={rows}
+          session={brief.session}
+          call={callOf(brief)}
+          label={BRIEF_LABEL[brief.tone]}
+          at={brief.at}
+          now={now}
         >
-          {canSkip ? (
-            <button type="button" disabled={saving} onClick={() => skip()}>
-              <Icon name="defer" size={16} /> Later
-            </button>
+          {review ? (
+            <h3 className="post-title">
+              {fresh ? <span className="sr-only">New. </span> : null}
+              {brief.title}
+            </h3>
           ) : null}
-          <button type="button" className="post-review" disabled={saving} onClick={() => finish()}>
-            {saving ? <Spinner /> : <Icon name="check" size={16} />}{" "}
-            {review ? "Mark reviewed" : "Dismiss"}
-          </button>
-          <button
-            type="button"
-            className="post-more"
-            aria-label="Feedback"
-            title="Feedback"
-            aria-expanded={feedback}
-            onClick={() => setPanel(feedback ? undefined : "feedback")}
+          <BriefContent brief={brief} />
+          <PostActions
+            id={brief.id}
+            rows={rows}
+            session={brief.session}
+            title={brief.title}
+            actions={brief.actions}
+            saving={saving}
+            onReplyChange={(open) => setPanel(open ? "reply" : undefined)}
           >
-            <Icon name="more" size={18} />
-          </button>
-        </PostActions>
-        {feedback ? (
-          <Rate session={brief.session} call={callOf(brief)} rows={rows} what="brief" />
-        ) : null}
-      </PostBody>
+            {canSkip ? (
+              <button type="button" disabled={saving} onClick={() => skip()}>
+                <Icon name="defer" size={16} /> Later
+              </button>
+            ) : null}
+            <button
+              type="button"
+              className="post-review"
+              disabled={saving}
+              onClick={() => finish()}
+            >
+              {saving ? <Spinner /> : <Icon name="check" size={16} />}{" "}
+              {review ? "Mark reviewed" : "Dismiss"}
+            </button>
+            <button
+              type="button"
+              className="post-more"
+              aria-label="Feedback"
+              title="Feedback"
+              aria-expanded={feedback}
+              onClick={() => setPanel(feedback ? undefined : "feedback")}
+            >
+              <Icon name="more" size={18} />
+            </button>
+          </PostActions>
+          {feedback ? (
+            <Rate session={brief.session} call={callOf(brief)} rows={rows} what="brief" />
+          ) : null}
+        </PostBody>
+      ) : null}
     </article>
   );
 };
@@ -2155,8 +2410,6 @@ const TrackCard = ({
   const [saving, setSaving] = useState(false);
   const [failed, setFailed] = useState(false);
   const done = track.steps.filter((step) => step.state === "done").length;
-  const current = track.steps.find((step) => step.state === "now")?.label;
-  const expandable = track.steps.length > 0 || track.note !== null || track.visual !== null;
 
   const dismiss = async () => {
     setSaving(true);
@@ -2175,30 +2428,26 @@ const TrackCard = ({
     <article
       className="desk-post desk-track"
       data-item={track.id}
+      data-compact={!open || undefined}
       data-desk-focus={selected || undefined}
       data-shown={shown.kind}
     >
-      <PostBody rows={rows} session={track.session} label={shown.label} at={track.at} now={now}>
-        {expandable ? (
-          <button
-            type="button"
-            className="desk-track-toggle"
-            aria-expanded={open}
-            onClick={() => setOpen((was) => !was)}
-          >
-            <span className="post-title">{track.title}</span>
-            {track.steps.length === 0 ? null : (
-              <span className="desk-track-count">
-                {done}/{track.steps.length}
-              </span>
-            )}
-            <Icon name="chevronDown" size={14} />
-          </button>
-        ) : (
-          <h3 className="post-title">{track.title}</h3>
-        )}
-        {!open && current ? <p className="post-detail">{current}</p> : null}
-        <Reveal open={open}>
+      <UpdateToggle
+        rows={rows}
+        session={track.session}
+        title={track.title}
+        at={track.at}
+        now={now}
+        open={open}
+        toggle={() => setOpen(!open)}
+        detail={
+          track.steps.length && shown.kind === "working"
+            ? done + "/" + track.steps.length
+            : shown.label
+        }
+      />
+      {open ? (
+        <PostBody rows={rows} session={track.session} label={shown.label} at={track.at} now={now}>
           <div className="desk-track-body">
             {track.steps.length === 0 ? null : (
               <ol className="desk-steps">
@@ -2220,22 +2469,28 @@ const TrackCard = ({
             {track.note === null ? null : <p className="desk-track-note">{track.note}</p>}
             {track.visual === null ? null : <Visual session={track.session} rev={track.visual} />}
           </div>
-        </Reveal>
-        <PostActions rows={rows} session={track.session} title={track.title} saving={saving}>
-          {track.status === "working" ? null : (
-            <>
-              <button type="button" disabled={saving} onClick={() => void dismiss()}>
-                {saving ? <Spinner /> : <Icon name="check" size={16} />} Dismiss
-              </button>
-              {failed ? (
-                <span className="desk-rate-error" role="alert">
-                  Couldn’t save. Try again.
-                </span>
-              ) : null}
-            </>
-          )}
-        </PostActions>
-      </PostBody>
+          <PostActions
+            id={track.id}
+            rows={rows}
+            session={track.session}
+            title={track.title}
+            saving={saving}
+          >
+            {track.status === "working" ? null : (
+              <>
+                <button type="button" disabled={saving} onClick={() => void dismiss()}>
+                  {saving ? <Spinner /> : <Icon name="check" size={16} />} Dismiss
+                </button>
+                {failed ? (
+                  <span className="desk-rate-error" role="alert">
+                    Couldn’t save. Try again.
+                  </span>
+                ) : null}
+              </>
+            )}
+          </PostActions>
+        </PostBody>
+      ) : null}
     </article>
   );
 };

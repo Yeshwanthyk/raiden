@@ -45,6 +45,7 @@ import { Reading } from "./reading.tsx";
 import { Markdown } from "./markdown.tsx";
 import { LostLogin, ModelPicker } from "./model-picker.tsx";
 import { glide, Reveal, still, usePresence } from "./motion.tsx";
+import type { PullSelection } from "./pr-index.ts";
 import { PrPanel, PrPill, usePr } from "./pr.tsx";
 import { ChecksDot } from "./pr-parts.tsx";
 import type { PreviewAnnotation } from "./annotate.ts";
@@ -1347,6 +1348,7 @@ export const Chat = ({
   const [note, setNote] = useState<string>();
 
   const [selectedPanel, setPanel] = useState(sourcePanel);
+  const [selectedPr, setSelectedPr] = useState<PullSelection>();
   const project = row !== undefined && row.repo !== null;
   const panel = project ? selectedPanel : undefined;
 
@@ -1661,6 +1663,7 @@ export const Chat = ({
       setPanel(next);
 
       if (next === undefined) {
+        setSelectedPr(undefined);
         setExpanded(false);
       }
     };
@@ -1919,16 +1922,12 @@ export const Chat = ({
                   role="tab"
                   className="tab"
                   aria-selected={panel === "pr"}
+                  aria-label="Pull requests"
+                  title="Pull requests"
                   onClick={() => setPanel("pr")}
                 >
                   <Icon name="branch" size={12} />
-                  <span>
-                    {prCrew.length > 0 || prState.count > 1
-                      ? "Pull requests"
-                      : pr === undefined
-                        ? "PR"
-                        : `PR #${pr.number}`}
-                  </span>
+                  <span>PRs</span>
                   {pr === undefined ? null : <ChecksDot rollup={pr.checksRollup} />}
                 </button>
               )}
@@ -1977,7 +1976,9 @@ export const Chat = ({
                   now={now}
                   onRefresh={prState.refresh}
                   crew={prCrew}
-                  onSend={sendFeedback}
+                  selected={selectedPr}
+                  onSelect={setSelectedPr}
+                  onSend={sendFeedbackTo}
                 />
               ) : null}
               {panel === "preview" ? (
@@ -2063,7 +2064,15 @@ export const Chat = ({
               (Ui.guards.running_turn(row.ui) || Ui.guards.running_command(row.ui))) ? null : (
               <StatusPill row={row} />
             )}
-            {pr === undefined ? null : <PrPill pr={pr} onOpen={() => openPanel("pr")} />}
+            {pr === undefined ? null : (
+              <PrPill
+                pr={pr}
+                onOpen={() => {
+                  setSelectedPr({ session, number: pr.number });
+                  openPanel("pr");
+                }}
+              />
+            )}
           </>
         }
       />

@@ -1,5 +1,6 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import type { ReactNode } from "react";
+import { retainOrder } from "../protocol/list.ts";
 import { flushSync } from "react-dom";
 
 const LEAVE = 140;
@@ -97,55 +98,22 @@ export const glide = (type: string, update: () => void) => {
   document.startViewTransition({ update: () => flushSync(update), types: [type] });
 };
 
-type Placed = { readonly index: number; readonly top: number };
+export const useStableOrder = <T,>(
+  items: ReadonlyArray<T>,
+  key: (item: T) => string,
+  insert: "first" | "last" = "first",
+) => {
+  const [previous, setPrevious] = useState<ReadonlyMap<string, number>>(new Map());
+  const ordered = retainOrder(items, previous, key, insert);
 
-const BRANCH = ".session-branch";
-
-const placesOf = (list: HTMLElement) => {
-  const places = new Map<Element, Placed>();
-
-  for (const element of list.querySelectorAll<HTMLElement>(BRANCH)) {
-    const owner = element.parentElement;
-
-    const siblings = owner === null ? [] : [...owner.children];
-
-    places.set(element, { index: siblings.indexOf(element), top: element.offsetTop });
+  if (
+    ordered.length !== previous.size ||
+    ordered.some((item, i) => previous.get(key(item)) !== i)
+  ) {
+    setPrevious(new Map(ordered.map((item, i) => [key(item), i])));
   }
 
-  return places;
-};
-
-export const useReorder = <Value,>(value: Value) => {
-  const list = useRef<HTMLElement>(null);
-
-  const places = useRef(new Map<Element, Placed>());
-
-  useLayoutEffect(() => {
-    const element = list.current;
-
-    if (element === null) {
-      return;
-    }
-
-    const next = element.offsetParent === null ? new Map<Element, Placed>() : placesOf(element);
-
-    if (!still()) {
-      for (const [branch, place] of next) {
-        const before = places.current.get(branch);
-
-        if (before !== undefined && before.index !== place.index && before.top !== place.top) {
-          branch.animate(
-            [{ transform: `translateY(${before.top - place.top}px)` }, { transform: "none" }],
-            GLIDE,
-          );
-        }
-      }
-    }
-
-    places.current = next;
-  }, [value]);
-
-  return list;
+  return ordered;
 };
 
 let handed = false;

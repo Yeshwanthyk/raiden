@@ -37,6 +37,8 @@ pub struct BoxRow {
     pub name: String,
     pub repo: String,
     pub shared: usize,
+    #[serde(default)]
+    pub projects: Vec<String>,
 }
 #[derive(Deserialize, Serialize, Clone)]
 pub struct Model {
