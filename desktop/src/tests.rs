@@ -133,7 +133,27 @@ fn send_retries_keep_the_same_key_and_late_results_do_not_navigate() {
 }
 
 #[test]
-fn desk_reply_targets_its_question() {
+fn send_and_return_are_messages_even_with_a_question_open() {
+    for enter in [false, true] {
+        let (mut app, recv) = desk_chat();
+        if enter {
+            tap(&mut app, "composer");
+            assert!(app.state.draft.focused);
+            app.key(rune::KeyEvent {
+                key: rune::Key::Enter,
+                mods: Default::default(),
+            });
+            settle(&mut app);
+        } else {
+            tap(&mut app, "send");
+        }
+        let command = recv.try_recv().unwrap();
+        assert_eq!(command["id"], "thread");
+        assert_eq!(command["call"], Value::Null);
+    }
+}
+
+fn desk_chat() -> (Runtime<State>, mpsc::Receiver<Value>) {
     let mut app = render(scenes::desk);
     tap(&mut app, "thread");
     assert_eq!(app.state.current, "thread");
@@ -150,7 +170,13 @@ fn desk_reply_targets_its_question() {
         s.draft.insert("Include the checklist");
     });
     settle(&mut app);
-    tap(&mut app, "send");
+    (app, recv)
+}
+
+#[test]
+fn only_answer_resolves_the_desk_question() {
+    let (mut app, recv) = desk_chat();
+    tap(&mut app, "answer");
     let command = recv.try_recv().unwrap();
     assert_eq!(command["call"], "launch");
     assert_eq!(command["id"], "thread");

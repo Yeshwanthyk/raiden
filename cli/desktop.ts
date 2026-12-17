@@ -10,10 +10,9 @@ import { avatarOf } from "../src/protocol/avatar.ts";
 import {
   answerAsk,
   createSession,
-  decodeFrame,
-  decodeListFrame,
+  followSession,
+  followList,
   interrupt,
-  listSessions,
   listUrl,
   liveUrl,
   modelsStatus,
@@ -33,18 +32,13 @@ import {
   captainsOf,
   crewOf,
   displayName,
-  fold,
-  foldBoxes,
   sidebarBoxes,
   groups,
-  initialRows,
   threadsOf,
 } from "../src/protocol/list.ts";
-import type { Boxes, Rows } from "../src/protocol/list.ts";
-import { advance } from "../src/protocol/live.ts";
-import type { Held } from "../src/protocol/live.ts";
+import type { SessionList } from "../src/protocol/list.ts";
 import { choiceIn, MODELS, ModelChoice, unlocked } from "../src/providers/contract.ts";
-import { address, connect } from "./common.ts";
+import { address, connectTo, developmentServer } from "./common.ts";
 
 const Command = Schema.Union([
   Schema.Struct({ op: Schema.Literal("refresh") }),
@@ -88,7 +82,7 @@ const item = (row: Row) => ({
   call: Ui.guards.waiting(row.ui) ? (row.ui.call ?? null) : null,
 });
 
-const sidebar = (rows: Rows, projects: ReadonlyArray<string>, boxes: Boxes) => {
+const sidebar = ({ rows, projects, boxes }: SessionList) => {
   const captains = captainsOf(rows);
   const working = workingOf(rows);
 
@@ -137,7 +131,6 @@ const stream = (origin: Origin, id: string) => {
     headers: { ...origin.headers },
   });
 
-  let held: Held | undefined;
   let closed = false;
 
   const close = () => {
@@ -145,38 +138,31 @@ const stream = (origin: Origin, id: string) => {
     socket.close();
   };
 
-  socket.addEventListener("message", (event) => {
-    if (closed) {
-      return;
-    }
+  followSession(
+    socket,
+    (held) => {
+      const chat = Option.getOrUndefined(transcript(held.view));
 
-    const next = Option.flatMap(decodeFrame(String(event.data)), (frame) => advance(held, frame));
+      if (chat === undefined) {
+        return;
+      }
 
-    if (Option.isNone(next)) {
+      const current = Option.getOrUndefined(choiceIn(held.view));
+      emit({
+        type: "chat",
+        id,
+        busy: chat.busy,
+        stream: fenceDiffs(chat.streaming),
+        failure: chat.failure ?? "",
+        model: current?.model ?? "",
+        lines: chat.lines.slice(-200).map(desktopLine),
+      });
+    },
+    () => {
       close();
       problem("Conversation lost sync. Refresh to reconnect.");
-
-      return;
-    }
-
-    held = next.value;
-    const chat = Option.getOrUndefined(transcript(held.view));
-
-    if (chat === undefined) {
-      return;
-    }
-
-    const current = Option.getOrUndefined(choiceIn(held.view));
-    emit({
-      type: "chat",
-      id,
-      busy: chat.busy,
-      stream: fenceDiffs(chat.streaming),
-      failure: chat.failure ?? "",
-      model: current?.model ?? "",
-      lines: chat.lines.slice(-200).map(desktopLine),
-    });
-  });
+    },
+  );
   socket.addEventListener("close", () => {
     if (!closed) {
       problem("Conversation disconnected. Refresh to reconnect.");
@@ -239,17 +225,13 @@ const uploadFiles = async (
 
 const start = async (origin: Origin) => {
   const socket = new WebSocket(listUrl(origin), { headers: { ...origin.headers } });
-  let rows: Rows = new Map();
-  let boxes: Boxes = new Map();
-  let projects: ReadonlyArray<string> = [];
+  let current: SessionList | undefined;
   let closed = false;
   let closeChat: (() => void) | undefined;
 
-  let loaded = false;
-
   const timer = setInterval(() => {
-    if (loaded) {
-      sidebar(rows, projects, boxes);
+    if (current !== undefined) {
+      sidebar(current);
     }
   }, 30_000);
 
@@ -265,50 +247,14 @@ const start = async (origin: Origin) => {
       problem("Session list disconnected. Refresh to reconnect.");
     }
   });
-  const pending: Array<string> = [];
-
-  const update = (data: string) => {
-    const frame = decodeListFrame(data);
-
-    if (Option.isSome(frame)) {
-      const next = fold(rows, frame.value);
-
-      const changed = foldBoxes(boxes, frame.value);
-
-      if (rows !== next || boxes !== changed) {
-        boxes = changed;
-        rows = next;
-        sidebar(rows, projects, boxes);
-      }
-    }
-  };
-
-  socket.addEventListener("message", (event) => {
-    if (!closed) {
-      if (loaded) {
-        update(String(event.data));
-      } else {
-        pending.push(String(event.data));
-      }
-    }
-  });
 
   try {
-    await new Promise<void>((resolve, reject) => {
-      socket.addEventListener("open", () => resolve(), { once: true });
-      socket.addEventListener(
-        "close",
-        () => reject(new Error("Could not connect to the session list.")),
-        { once: true },
-      );
+    await followList(origin, socket, (list) => {
+      if (current !== list) {
+        current = list;
+        sidebar(list);
+      }
     });
-    const listing = await listSessions(origin);
-    rows = initialRows(listing.sessions);
-    projects = listing.projects;
-    boxes = new Map(listing.boxes?.map((box) => [box.id, box]));
-    loaded = true;
-    sidebar(rows, projects, boxes);
-    pending.splice(0).forEach(update);
   } catch (error) {
     close();
     throw error;
@@ -382,7 +328,10 @@ const start = async (origin: Origin) => {
           const result = await answerAsk(endpoint, { text, call, files, by: "chat" }, key);
 
           if (!result.sent) {
-            throw new Error("The question changed. Refresh before answering.");
+            uploaded.delete(key);
+            emit({ type: "rejected", message: result.error + " Your answer was not sent." });
+
+            return;
           }
         } else {
           await submit(endpoint, text, key, files);
@@ -415,13 +364,7 @@ const handle = (line: string) => {
   return Effect.gen(function* () {
     if (command.op === "web" || command.op === "refresh" || command.op === "login") {
       const base = new URL(yield* address);
-      const loopback = base.protocol === "http:" && base.hostname === "127.0.0.1";
-
-      if (!loopback && base.protocol !== "https:") {
-        problem("Use an HTTPS Raiden URL or the development server on 127.0.0.1.");
-
-        return;
-      }
+      const loopback = developmentServer(base);
 
       emit({ type: "host", name: base.host, local: loopback });
 
@@ -460,7 +403,7 @@ const handle = (line: string) => {
 
       client?.close();
       client = undefined;
-      const origin = loopback ? { base: base.origin, headers: {} } : (yield* connect).origin;
+      const origin = yield* connectTo(base.origin);
       client = yield* served("Refresh to reconnect.", () => start(origin));
 
       return;

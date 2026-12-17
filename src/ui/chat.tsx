@@ -10,10 +10,9 @@ import {
   useRef,
   useState,
 } from "react";
-import type { ClipboardEvent, KeyboardEvent, ReactNode, RefObject, TouchEvent } from "react";
+import type { KeyboardEvent, ReactNode, RefObject, TouchEvent } from "react";
 import type { Endpoint } from "../protocol/client.ts";
 import {
-  answerAsk,
   deleteSession,
   fileUrl,
   forkSession,
@@ -39,7 +38,7 @@ import { CaptainChanges, Changes, useChanges, useCrewChanges } from "./changes.t
 import { BoxEvents, CrewBar, CrewMenu, CrewEvent, childReports } from "./crew.tsx";
 import { Amber, DotGrid, Icon } from "./icon.tsx";
 import { HtmlRender } from "./html-render.tsx";
-import { markOf, SidebarButton, StatusMark, useNow } from "./layout.tsx";
+import { markOf, SidebarButton, StatusMark, useAnswer, useNow, useQuestionId } from "./layout.tsx";
 import { useLive } from "./live.ts";
 import type { HistoryGap } from "./live.ts";
 import { Reading } from "./reading.tsx";
@@ -61,8 +60,15 @@ import { markSeen, markSeenLine, seenLine, seenRev, useSessions } from "./sessio
 import { shareText } from "./share.ts";
 import { skillCompletion, skillPrefix } from "./skill-completion.ts";
 import { runs, StopButton } from "./stop.tsx";
-import type { Picked } from "./tiles.tsx";
-import { composerFor, Lightbox, Strip, Tiles, useAttachments, useComposerSize } from "./tiles.tsx";
+import {
+  attachmentInput,
+  composerFor,
+  Lightbox,
+  Strip,
+  Tiles,
+  useAttachments,
+  useComposerSize,
+} from "./tiles.tsx";
 import { briefOf } from "../protocol/activity.ts";
 import { WorkRows } from "./tools.tsx";
 import { firstUnseen, workedLabel, workedOf } from "./turns.ts";
@@ -747,6 +753,7 @@ const Asked = ({
   act: Act;
 }) => {
   const { call } = asked;
+  const { answer, busy } = useAnswer(row.id, call);
 
   return (
     <div className="session-state" data-state="waiting" role="status">
@@ -756,11 +763,11 @@ const Asked = ({
           key={label}
           type="button"
           className="state-button asked-option pressable"
-          disabled={call === undefined}
+          disabled={call === undefined || busy}
           onClick={() => {
             if (call !== undefined) {
               act(`answer ${call} ${label}`, async (key) => {
-                const result = await answerAsk(
+                const result = await answer(
                   { base: window.location.origin, session: row.id, headers: {} },
                   { call, text: label, by: "chat" },
                   key,
@@ -896,24 +903,14 @@ const SessionComposer = ({
   question: string | undefined;
   skills: ReadonlyArray<string>;
 }) => {
-  const attachments = useAttachments(endpoint);
+  const { answer, busy } = useAnswer(endpoint.session, question);
+  const attachments = useAttachments(composerFor(endpoint));
   useComposerSize(inputRef, attachments.text);
   const trouble = note ?? attachments.note ?? attachments.failure;
   const empty = attachments.text.trim() === "" && attachments.held.length === 0;
   const sendable = attachments.ready && !empty;
 
-  const attach = (picked: ReadonlyArray<Picked>) => {
-    onNote(attachments.add(picked));
-  };
-
-  const onPaste = (event: ClipboardEvent<HTMLTextAreaElement>) => {
-    const pasted = Array.from(event.clipboardData.files);
-
-    if (pasted.length > 0) {
-      event.preventDefault();
-      attach(pasted.map((file) => ({ blob: file, name: file.name || "Pasted image" })));
-    }
-  };
+  const input = attachmentInput((picked) => onNote(attachments.add(picked)));
 
   const send = async (call?: string) => {
     const submission = attachments.begin();
@@ -928,7 +925,7 @@ const SessionComposer = ({
       if (call === undefined) {
         await submit(endpoint, submission.text, submission.key, submission.files);
       } else {
-        const result = await answerAsk(
+        const result = await answer(
           endpoint,
           { call, text: submission.text, files: submission.files, by: "chat" },
           submission.key,
@@ -1034,19 +1031,8 @@ const SessionComposer = ({
         <form
           className="composer"
           data-open="true"
-          onDragOver={(event) => {
-            if (event.dataTransfer.types.includes("Files")) {
-              event.preventDefault();
-            }
-          }}
-          onDrop={(event) => {
-            const dropped = Array.from(event.dataTransfer.files);
-
-            if (dropped.length > 0) {
-              event.preventDefault();
-              attach(dropped.map((file) => ({ blob: file, name: file.name })));
-            }
-          }}
+          onDragOver={input.onDragOver}
+          onDrop={input.onDrop}
           onSubmit={(event) => {
             event.preventDefault();
             void send();
@@ -1077,7 +1063,7 @@ const SessionComposer = ({
               setIndex(0);
             }}
             onKeyDown={onKeyDown}
-            onPaste={onPaste}
+            onPaste={input.onPaste}
           />
           {selected !== undefined && (
             <div className="skill-menu" id={list} role="listbox" aria-label="Skills">
@@ -1098,35 +1084,14 @@ const SessionComposer = ({
             </div>
           )}
           <div className="composer-bar">
-            <label
-              className="composer-tool icon-button pressable"
-              aria-label="Attach"
-              title="Attach image or video"
-            >
-              <Icon name="paperclip" size={18} />
-              <input
-                type="file"
-                accept="image/*,video/*"
-                multiple
-                hidden
-                onChange={(event) => {
-                  attach(
-                    Array.from(event.target.files ?? [], (file) => ({
-                      blob: file,
-                      name: file.name,
-                    })),
-                  );
-                  event.target.value = "";
-                }}
-              />
-            </label>
+            {input.button}
             <div className="composer-spacer" />
             {modelPicker}
             {question !== undefined && (
               <button
                 className="state-button pressable"
                 type="button"
-                disabled={!sendable || attachments.text.trim() === ""}
+                disabled={busy || !sendable || attachments.text.trim() === ""}
                 onClick={() => void send(question)}
               >
                 Answer
@@ -1278,6 +1243,9 @@ export const Chat = ({
   const readingActive = useRef(false);
 
   const row = sessions.rows.get(session);
+  const question = useQuestionId(row);
+
+  const status = row && Ui.guards.waiting(row.ui) && question === undefined ? undefined : row;
 
   const now = useNow();
 
@@ -1870,7 +1838,9 @@ export const Chat = ({
               ) : null}
             </div>
             <SessionComposer
-              question={row !== undefined && Ui.guards.waiting(row.ui) ? row.ui.call : undefined}
+              question={
+                status !== undefined && Ui.guards.waiting(status.ui) ? status.ui.call : undefined
+              }
               skills={skills}
               endpoint={endpoint}
               inputRef={composer}
@@ -1880,8 +1850,8 @@ export const Chat = ({
               note={note}
               onNote={setNote}
               status={
-                <Reveal open={row !== undefined && stated(row.ui)}>
-                  {row === undefined ? null : <State row={row} act={act} />}
+                <Reveal open={status !== undefined && stated(status.ui)}>
+                  {status === undefined ? null : <State row={status} act={act} />}
                 </Reveal>
               }
               modelPicker={<ModelPicker endpoint={endpoint} view={view} onError={setNote} />}

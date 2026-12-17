@@ -4,12 +4,13 @@ import { Argument, Command, Flag } from "effect/cli";
 import {
   changes,
   createSession,
-  decodeFrame,
+  followSession,
   deleteSession,
   interrupt as interruptSession,
   listSessions,
   liveUrl,
   modelsStatus,
+  readPreferences,
   previewLink,
   retryClone,
   sandboxAction,
@@ -20,16 +21,16 @@ import {
 } from "../src/protocol/client.ts";
 import type { Endpoint, Origin } from "../src/protocol/client.ts";
 import { transcript } from "../src/protocol/conversation.ts";
-import type { Line, Transcript } from "../src/protocol/conversation.ts";
+import type { Line } from "../src/protocol/conversation.ts";
 import { SessionId } from "../src/protocol/home.ts";
 import { Repo } from "../src/protocol/repo.ts";
 import type { Deleted, Row } from "../src/protocol/home.ts";
-import { advance } from "../src/protocol/live.ts";
-import type { Held } from "../src/protocol/live.ts";
 import type { View } from "../src/protocol/session.ts";
 import {
-  AgentDoc,
-  DEFAULT_MODEL,
+  modelIn,
+  startingModel,
+  available,
+  FIRST_MODEL,
   Effort,
   modelNamed,
   unmatched,
@@ -40,17 +41,25 @@ import {
 import type { ModelChoice } from "../src/providers/contract.ts";
 import { Ui } from "../src/session/state.ts";
 import { failure, served } from "./client.ts";
-import { bold, connect, dim, green, json, launch, output, readStdin, red, say } from "./common.ts";
+import {
+  bold,
+  connect,
+  developmentServer,
+  dim,
+  green,
+  json,
+  launch,
+  output,
+  readStdin,
+  red,
+  say,
+} from "./common.ts";
 
 export { Ui };
 
 const repoSchema = Schema.decodeUnknownOption(Repo);
 
 const sessionIdSchema = Schema.decodeUnknownOption(SessionId);
-
-const agentDocOf = Schema.decodeUnknownOption(
-  Schema.Struct({ docs: Schema.Struct({ "pi.agent": Schema.optional(AgentDoc) }) }),
-);
 
 const usage = (message: string, command: string) =>
   failure("usage", message, `raiden ${command} --help`, 2);
@@ -72,7 +81,7 @@ export const normalizeRepo = (input: string, command: string) => {
 
 const EFFORTS = Effort.literals;
 
-const DEFAULT_NAME = `${DEFAULT_MODEL.provider}/${DEFAULT_MODEL.id}`;
+const DEFAULT_NAME = `${FIRST_MODEL.provider}/${FIRST_MODEL.model}`;
 
 export const parseModel = (
   spec: string,
@@ -246,55 +255,34 @@ const formatLine = (line: Line) => {
 
 const readSnapshot = (endpoint: Endpoint) =>
   Effect.tryPromise({
-    try: () =>
-      new Promise<{ readonly view: View; readonly model: Transcript }>((resolve, reject) => {
-        const socket = new WebSocket(liveUrl(endpoint), { headers: { ...endpoint.headers } });
+    try: async () => {
+      const socket = new WebSocket(liveUrl(endpoint), { headers: { ...endpoint.headers } });
+      const { promise, resolve, reject } = Promise.withResolvers<View>();
 
-        const timer = setTimeout(() => {
-          socket.close();
-          reject(new Error("Timed out waiting for session snapshot"));
-        }, 15_000);
+      const timer = setTimeout(
+        () => reject(new Error("Timed out waiting for session snapshot")),
+        15_000,
+      );
 
-        const done = (
-          error?: Error,
-          result?: { readonly view: View; readonly model: Transcript },
-        ) => {
-          clearTimeout(timer);
-          socket.close();
+      const fail = () => reject(new Error("Could not read the live session snapshot"));
 
-          if (error !== undefined) {
-            reject(error);
-          } else if (result !== undefined) {
-            resolve(result);
-          }
-        };
+      try {
+        socket.addEventListener("error", fail);
+        socket.addEventListener("close", fail);
+        followSession(socket, ({ view }) => resolve(view), fail);
+        const view = await promise;
+        const model = transcript(view);
 
-        socket.addEventListener("error", () => {
-          done(new Error("Could not connect to live session socket"));
-        });
+        if (Option.isNone(model)) {
+          throw new Error("Could not read the live session snapshot");
+        }
 
-        socket.addEventListener("message", (event) => {
-          const parsed = Option.flatMap(decodeFrame(String(event.data)), (frame) =>
-            advance(undefined, frame),
-          );
-
-          if (Option.isNone(parsed)) {
-            done(new Error("Unexpected frame from live socket"));
-
-            return;
-          }
-
-          const model = transcript(parsed.value.view);
-
-          if (Option.isNone(model)) {
-            done(new Error("Could not decode session transcript"));
-
-            return;
-          }
-
-          done(undefined, { view: parsed.value.view, model: model.value });
-        });
-      }),
+        return { view, model: model.value };
+      } finally {
+        clearTimeout(timer);
+        socket.close();
+      }
+    },
     catch: (error) =>
       failure(
         "live_failed",
@@ -303,13 +291,11 @@ const readSnapshot = (endpoint: Endpoint) =>
       ),
   });
 
-const watchLive = (endpoint: Endpoint, mode: "forever" | "until-settled" | "after-send") =>
+const watchLive = (endpoint: Endpoint, mode: "forever" | "until-settled") =>
   Effect.tryPromise({
     try: () =>
       new Promise<void>((resolve, reject) => {
         const socket = new WebSocket(liveUrl(endpoint), { headers: { ...endpoint.headers } });
-
-        let held: Held | undefined;
 
         let printedLines = 0;
 
@@ -317,11 +303,11 @@ const watchLive = (endpoint: Endpoint, mode: "forever" | "until-settled" | "afte
 
         let streamingActive = false;
 
-        let initialAssistantCount = -1;
-
         let seenBusy = false;
 
         const finish = (error?: Error) => {
+          process.off("SIGINT", onSignal);
+
           if (streamingActive && !json) {
             process.stdout.write("\n");
             streamingActive = false;
@@ -342,113 +328,84 @@ const watchLive = (endpoint: Endpoint, mode: "forever" | "until-settled" | "afte
 
         process.once("SIGINT", onSignal);
 
-        const cleanup = () => {
-          process.off("SIGINT", onSignal);
-        };
-
-        socket.addEventListener("error", () => {
-          cleanup();
-          finish(new Error("Live WebSocket error"));
-        });
-
+        socket.addEventListener("error", () => finish(new Error("Live WebSocket error")));
         socket.addEventListener("close", () => {
-          cleanup();
+          process.off("SIGINT", onSignal);
           resolve();
         });
 
-        socket.addEventListener("message", (event) => {
-          const decoded = decodeFrame(String(event.data));
+        followSession(
+          socket,
+          (held) => {
+            const parsed = transcript(held.view);
 
-          const next = Option.flatMap(decoded, (frame) => advance(held, frame));
+            if (Option.isNone(parsed)) {
+              return;
+            }
 
-          if (Option.isNone(next)) {
-            cleanup();
-            finish(new Error("Live stream lost sync; re-run raiden watch"));
+            const model = parsed.value;
 
-            return;
-          }
+            if (model.busy) {
+              seenBusy = true;
+            }
 
-          const first = held === undefined;
+            if (json) {
+              process.stdout.write(
+                `${JSON.stringify({
+                  rev: held.rev,
+                  busy: model.busy,
+                  failure: model.failure ?? null,
+                  lines: model.lines.length,
+                  streaming: model.streaming,
+                })}\n`,
+              );
+            } else {
+              if (model.lines.length > printedLines) {
+                if (streamingActive) {
+                  process.stdout.write("\n");
+                  streamingActive = false;
+                  streamedChars = 0;
+                }
 
-          held = next.value;
+                for (const line of model.lines.slice(printedLines)) {
+                  process.stdout.write(`\n${formatLine(line)}\n`);
+                }
 
-          const parsed = transcript(held.view);
+                printedLines = model.lines.length;
+              }
 
-          if (Option.isNone(parsed)) {
-            return;
-          }
+              if (model.streaming.length > streamedChars) {
+                if (!streamingActive) {
+                  process.stdout.write(`\n${bold("raiden")}\n`);
+                  streamingActive = true;
+                }
 
-          const model = parsed.value;
-
-          const assistantCount = model.lines.filter((line) => line.role === "assistant").length;
-
-          if (first) {
-            initialAssistantCount = assistantCount;
-          }
-
-          if (model.busy) {
-            seenBusy = true;
-          }
-
-          if (json) {
-            process.stdout.write(
-              `${JSON.stringify({
-                rev: held.rev,
-                busy: model.busy,
-                failure: model.failure ?? null,
-                lines: model.lines.length,
-                streaming: model.streaming,
-              })}\n`,
-            );
-          } else {
-            if (model.lines.length > printedLines) {
-              if (streamingActive) {
+                process.stdout.write(model.streaming.slice(streamedChars));
+                streamedChars = model.streaming.length;
+              } else if (model.streaming === "" && streamingActive) {
                 process.stdout.write("\n");
                 streamingActive = false;
                 streamedChars = 0;
               }
 
-              for (const line of model.lines.slice(printedLines)) {
-                process.stdout.write(`\n${formatLine(line)}\n`);
+              if (model.failure !== undefined) {
+                process.stderr.write(`${red("✗")} ${model.failure}\n`);
               }
-
-              printedLines = model.lines.length;
             }
 
-            if (model.streaming.length > streamedChars) {
-              if (!streamingActive) {
-                process.stdout.write(`\n${bold("raiden")}\n`);
-                streamingActive = true;
-              }
-
-              process.stdout.write(model.streaming.slice(streamedChars));
-              streamedChars = model.streaming.length;
-            } else if (model.streaming === "" && streamingActive) {
-              process.stdout.write("\n");
-              streamingActive = false;
-              streamedChars = 0;
-            }
-
-            if (model.failure !== undefined) {
-              process.stderr.write(`${red("✗")} ${model.failure}\n`);
-            }
-          }
-
-          if (mode === "until-settled") {
-            if (!model.busy && (seenBusy || assistantCount > 0 || model.failure !== undefined)) {
-              cleanup();
-              finish();
-            }
-          } else if (mode === "after-send") {
             if (
+              mode === "until-settled" &&
               !model.busy &&
-              (seenBusy || assistantCount > initialAssistantCount || model.failure !== undefined)
+              (model.failure !== undefined ||
+                model.stopped ||
+                (model.queued.length === 0 &&
+                  (seenBusy || model.lines.at(-1)?.role === "assistant")))
             ) {
-              cleanup();
               finish();
             }
-          }
-        });
+          },
+          () => finish(new Error("Live stream lost sync; re-run raiden watch")),
+        );
       }),
     catch: (error) =>
       failure(
@@ -467,6 +424,21 @@ const promptText = (raw: string, command: string) =>
     }
 
     return text;
+  });
+
+const modelOptions = (from: Origin, captain = false) =>
+  served("raiden doctor", async () => {
+    const [status, prefs] = await Promise.all([
+      modelsStatus(from),
+      developmentServer(new URL(from.base)) ? readPreferences(from) : undefined,
+    ]);
+
+    const preferred = startingModel(
+      (captain ? prefs?.captain : prefs?.thread) ?? FIRST_MODEL,
+      status,
+    );
+
+    return { status, preferred };
   });
 
 export const create = Command.make(
@@ -491,24 +463,29 @@ export const create = Command.make(
         "new",
       );
 
-      const chosenModel =
-        Option.isSome(model) || Option.isSome(effort)
-          ? yield* parseModel(
-              Option.getOrElse(model, () => DEFAULT_NAME),
-              "new",
-              effort,
-            )
-          : undefined;
-
       const sessionId = Option.getOrElse(id, () => randomUUID().replaceAll("-", "").slice(0, 12));
 
       if (Option.isNone(sessionIdSchema(sessionId))) {
         return yield* usage(`Invalid session id: ${sessionId}`, "new");
       }
 
-      const opKey = Option.getOrElse(key, () => randomUUID());
+      const explicit = Option.isSome(model)
+        ? yield* parseModel(model.value, "new", effort)
+        : undefined;
 
       const { url, origin: from } = yield* connect;
+      let fallback = DEFAULT_NAME;
+
+      if (explicit === undefined && developmentServer(new URL(url))) {
+        const { preferred } = yield* modelOptions(from, captain);
+        fallback = `${preferred.provider}/${preferred.model}`;
+      }
+
+      const chosenModel =
+        explicit ??
+        (Option.isSome(effort) ? yield* parseModel(fallback, "new", effort) : undefined);
+
+      const opKey = Option.getOrElse(key, () => randomUUID());
 
       const body = {
         id: sessionId,
@@ -524,7 +501,7 @@ export const create = Command.make(
 
       const modelLabel =
         chosenModel === undefined
-          ? DEFAULT_NAME
+          ? fallback
           : `${chosenModel.provider}/${chosenModel.model}${Option.match(effort, { onNone: () => "", onSome: (asked) => ` at ${asked}` })}`;
 
       if (watch) {
@@ -644,12 +621,10 @@ export const read = Command.make(
 
       const { view, model } = yield* readSnapshot({ ...from, session: row.id });
 
-      const doc = agentDocOf(view);
-
-      const activeModel =
-        Option.isSome(doc) && doc.value.docs["pi.agent"] !== undefined
-          ? `${doc.value.docs["pi.agent"].model.provider}/${doc.value.docs["pi.agent"].model.modelId}`
-          : `${DEFAULT_MODEL.provider}/${DEFAULT_MODEL.id}`;
+      const activeModel = Option.match(modelIn(view), {
+        onSome: ({ provider, modelId }) => `${provider}/${modelId}`,
+        onNone: () => DEFAULT_NAME,
+      });
 
       const messages = model.lines
         .filter((line) => Option.isNone(role) || line.role === role.value)
@@ -732,7 +707,7 @@ export const send = Command.make(
           yield* say(`${green("✓")} Sent to ${bold(short(row.id))}`);
         }
 
-        yield* watchLive(endpoint, "after-send");
+        yield* watchLive(endpoint, "until-settled");
 
         return;
       }
@@ -748,9 +723,9 @@ export const models = Command.make("models", {}, () =>
   Effect.gen(function* () {
     const { origin: from } = yield* connect;
 
-    const status = yield* served("raiden doctor", async () => modelsStatus(from));
+    const { status, preferred } = yield* modelOptions(from);
 
-    const rows = OFFER.flatMap((entry) => {
+    const rows = OFFER.filter((entry) => available(status, entry.provider)).flatMap((entry) => {
       const ready = unlocked(status, entry.provider);
 
       return entry.models.map(({ id, efforts }) => ({
@@ -759,7 +734,7 @@ export const models = Command.make("models", {}, () =>
         model: id,
         efforts,
         unlocked: ready,
-        isDefault: entry.provider === DEFAULT_MODEL.provider && id === DEFAULT_MODEL.id,
+        isDefault: entry.provider === preferred.provider && id === preferred.model,
       }));
     });
 

@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { DEFAULT_SOURCE, INSTRUCTIONS_BYTES } from "../protocol/skills.ts";
 import type { SkillsStatus } from "../protocol/skills.ts";
 import type { ModelChoice, ModelsStatus } from "../providers/contract.ts";
-import { DEFAULT_MODEL, Login } from "../providers/contract.ts";
+import { DEFAULT_MODEL, Login, startingModel } from "../providers/contract.ts";
 import { matchingModels, roomAbove } from "./model-picker.tsx";
 import {
   ago,
@@ -16,7 +16,6 @@ import {
   McpAdd,
   Skills,
   skillsState,
-  startingModel,
 } from "./settings.tsx";
 
 const NOW = Date.UTC(2026, 0, 2, 12);

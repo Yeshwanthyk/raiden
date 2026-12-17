@@ -148,6 +148,19 @@ export const localDefault = (status: ModelsStatus) => {
   return choice ?? ({ provider: "ollama", model: "local" } as const);
 };
 
+export const FIRST_MODEL = {
+  provider: DEFAULT_MODEL.provider,
+  model: DEFAULT_MODEL.id,
+  effort: effortFor(DEFAULT_MODEL.provider, DEFAULT_MODEL.id),
+} satisfies ModelChoice;
+
+export const startingModel = (choice: ModelChoice, status: ModelsStatus | undefined) =>
+  status === undefined || unlocked(status, choice.provider)
+    ? choice
+    : status.local
+      ? localDefault(status)
+      : FIRST_MODEL;
+
 export const KeyBody = Schema.Struct({
   key: Schema.String.check(Schema.isTrimmed(), Schema.isNonEmpty(), Schema.isMaxLength(512)),
 });

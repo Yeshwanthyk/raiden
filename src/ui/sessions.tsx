@@ -1,12 +1,9 @@
-import { Option } from "effect";
 import { createContext, useCallback, useContext, useEffect, useState } from "react";
 import type { ReactNode } from "react";
 import type { Origin } from "../protocol/client.ts";
-import { decodeListFrame, deskView, listSessions, listUrl } from "../protocol/client.ts";
+import { deskView, followList, listUrl } from "../protocol/client.ts";
 import type { DeskView } from "../protocol/desk.ts";
-import { ListFrame } from "../protocol/home.ts";
-import { fold, foldBoxes, initialRows } from "../protocol/list.ts";
-import type { Boxes, Rows } from "../protocol/list.ts";
+import type { SessionList } from "../protocol/list.ts";
 import { keepOpen } from "./live.ts";
 import type { Connection } from "./live.ts";
 
@@ -15,10 +12,7 @@ export const PAGE = {
   headers: {},
 } satisfies Origin;
 
-export type Sessions = {
-  readonly rows: Rows;
-  readonly boxes: Boxes;
-  readonly projects: ReadonlyArray<string>;
+export type Sessions = SessionList & {
   readonly loaded: boolean;
   readonly connection: Connection;
   readonly desk: number;
@@ -37,48 +31,14 @@ const openList = (update: (change: (sessions: Sessions) => Sessions) => void) =>
   keepOpen(
     listUrl(PAGE),
     (socket) => {
-      let pending: Array<ListFrame> | undefined = [];
-
-      socket.addEventListener("message", (event) => {
-        const frame = decodeListFrame(event.data);
-
-        if (Option.isNone(frame)) {
-          return;
-        }
-
-        if (pending === undefined) {
-          update((sessions) => ({
-            ...sessions,
-            rows: fold(sessions.rows, frame.value),
-            boxes: foldBoxes(sessions.boxes, frame.value),
-            desk: ListFrame.guards.desk(frame.value) ? sessions.desk + 1 : sessions.desk,
-          }));
-        } else {
-          pending.push(frame.value);
-        }
-      });
-
-      socket.addEventListener("open", () => {
-        listSessions(PAGE).then(
-          (listing) => {
-            const buffered = pending ?? [];
-
-            pending = undefined;
-            update((sessions) => ({
-              ...sessions,
-              projects: listing.projects,
-              loaded: true,
-              desk: sessions.desk + 1,
-              rows: buffered.reduce(fold, initialRows(listing.sessions)),
-              boxes: buffered.reduce(
-                foldBoxes,
-                new Map((listing.boxes ?? []).map((box) => [box.id, box])),
-              ),
-            }));
-          },
-          () => socket.close(4000, "The session list failed to load."),
-        );
-      });
+      void followList(PAGE, socket, (list, refreshDesk) => {
+        update((sessions) => ({
+          ...sessions,
+          ...list,
+          loaded: true,
+          desk: refreshDesk ? sessions.desk + 1 : sessions.desk,
+        }));
+      }).catch(() => socket.close(4000, "The session list failed to load."));
     },
     (connection) => update((sessions) => ({ ...sessions, connection })),
   );

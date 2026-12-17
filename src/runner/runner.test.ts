@@ -269,7 +269,9 @@ describe("runner exec", () => {
     runner.listeners.add((frame) => {
       Down.match(frame, {
         exec: (each) => {
-          runner.send(Up.cases.need.make({ id: each.id, paths: ["kept.txt", ".git/config"] }));
+          runner.send(
+            Up.cases.need.make({ id: each.id, paths: ["kept.txt", ".git/config", "empty.txt"] }),
+          );
         },
         files: (each) => {
           if (!each.last) {
@@ -305,6 +307,7 @@ describe("runner exec", () => {
       async ({ checkout, files, read, run: shell, write }) => {
         await write(`${ROOT}/kept.txt`, "keep me\n");
         await write(`${ROOT}/gone.txt`, "delete me\n");
+        await write(`${ROOT}/empty.txt`, "");
 
         const box = runnerBox(files, "runner-roundtrip", "roundtrip", {
           exec: async (frame) => home().runnerExec("roundtrip", frame),
@@ -342,7 +345,7 @@ describe("runner exec", () => {
       { name: "stdout", value: "built\n" },
       { name: "exit", code: 0 },
     ]);
-    expect(result.names).toEqual([".git", "README.md", "kept.txt", "made.txt"]);
+    expect(result.names).toEqual([".git", "README.md", "empty.txt", "kept.txt", "made.txt"]);
     expect(result.head).toBe("ref: refs/heads/raiden/runner-roundtrip");
     expect(result.made).toBe("new");
     expect(result.mode).toBe(0o755);
@@ -354,13 +357,17 @@ describe("runner exec", () => {
     expect(execs[0]).toMatchObject({ command: "make", cwd: "", session: "runner-roundtrip" });
     expect(execs[0]?.manifest.map((entry) => entry.path).toSorted()).toEqual([
       "README.md",
+      "empty.txt",
       "gone.txt",
       "kept.txt",
     ]);
 
     const sent = runner.frames.flatMap((frame) => (Down.guards.files(frame) ? frame.files : []));
 
-    expect(sent.map((part) => part.path)).toEqual(["kept.txt"]);
+    expect(sent).toMatchObject([
+      { path: "kept.txt", data: text("keep me\n"), done: true },
+      { path: "empty.txt", data: "", done: true },
+    ]);
 
     for (const raw of runner.raw) {
       expect(raw).not.toContain(githubToken);

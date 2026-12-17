@@ -1,4 +1,8 @@
+import { advance } from "./live.ts";
+import type { Held } from "./live.ts";
 import { Option, Schema } from "effect";
+import { foldList, initialList } from "./list.ts";
+import type { SessionList } from "./list.ts";
 import type { EntryLoader } from "@earendil-works/pi-durable";
 import { HistoryPage, historyEntryOf } from "./conversation.ts";
 import { ModelChoice, ModelsStatus } from "../providers/contract.ts";
@@ -108,6 +112,31 @@ export const sessionUrl = (endpoint: Endpoint, leaf: string) =>
   new URL(`/api/sessions/${encodeURIComponent(endpoint.session)}/${leaf}`, endpoint.base);
 
 export const liveUrl = (endpoint: Endpoint) => socketUrl(sessionUrl(endpoint, "live"));
+
+export const followSession = (
+  socket: WebSocket,
+  publish: (next: Held) => void,
+  lost: () => void,
+) => {
+  let held: Held | undefined;
+
+  socket.addEventListener("message", (event) => {
+    if (socket.readyState !== WebSocket.OPEN) {
+      return;
+    }
+
+    const next = Option.flatMap(decodeFrame(event.data), (frame) => advance(held, frame));
+
+    if (Option.isNone(next)) {
+      lost();
+
+      return;
+    }
+
+    held = next.value;
+    publish(held);
+  });
+};
 
 export const listUrl = (origin: Origin) => socketUrl(new URL("/api/live", origin.base));
 
@@ -398,6 +427,56 @@ export const forkSession = (origin: Origin, request: ForkSession, key: string) =
 
 export const listSessions = (origin: Origin) =>
   read(origin, homeApi.sessions[0], json(Listing), "List");
+
+export const followList = async (
+  origin: Origin,
+  socket: WebSocket,
+  publish: (list: SessionList, refreshDesk: boolean) => void,
+) => {
+  const pending: Array<ListFrame> = [];
+  let current: SessionList | undefined;
+
+  socket.addEventListener("message", (event) => {
+    const frame = decodeListFrame(event.data);
+
+    if (socket.readyState !== WebSocket.OPEN || Option.isNone(frame)) {
+      return;
+    }
+
+    if (current === undefined) {
+      pending.push(frame.value);
+
+      return;
+    }
+
+    const next = foldList(current, frame.value);
+    const refresh = ListFrame.guards.desk(frame.value);
+
+    if (next !== current || refresh) {
+      current = next;
+      publish(next, refresh);
+    }
+  });
+
+  await new Promise<void>((resolve, reject) => {
+    socket.addEventListener("open", () => resolve(), { once: true });
+    socket.addEventListener(
+      "close",
+      () => reject(new Error("Could not connect to the session list.")),
+      { once: true },
+    );
+  });
+
+  const listing = await listSessions(origin);
+
+  if (socket.readyState !== WebSocket.OPEN) {
+    throw new Error("Session list disconnected while loading.");
+  }
+
+  current = pending.reduce(foldList, initialList(listing));
+  pending.length = 0;
+  publish(current, true);
+};
 
 export const storeGithubToken = (origin: Origin, token: string) =>
   call(origin, ...homeApi.storeGithub, json(VaultStatus), "Vault", JSON.stringify({ token }));

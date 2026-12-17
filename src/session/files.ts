@@ -1,5 +1,5 @@
 import { Option, Schema } from "effect";
-import { joined } from "./checkout.ts";
+import { joined } from "../core/bytes.ts";
 import type { Checkout } from "./checkout.ts";
 import { ROOT } from "./root.ts";
 import { bytesIn, finished, isScriptFailed, node } from "./sandbox.ts";

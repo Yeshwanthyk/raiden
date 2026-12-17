@@ -214,13 +214,11 @@ impl State {
         self.connected
             && self.sending.is_none()
             && (!self.draft.text.trim().is_empty()
-                || (!self.current.is_empty()
-                    && self.has_files()
-                    && self.selected().is_none_or(|i| i.call.is_none())))
+                || (!self.current.is_empty() && self.has_files()))
             && (self.current.is_empty() || self.chat.is_some())
     }
-    fn send(&mut self, _: &mut Tx) {
-        if !self.can_send() {
+    fn send(&mut self, call: Option<&str>) {
+        if !self.can_send() || (call.is_some() && self.draft.text.trim().is_empty()) {
             return;
         }
         let repo = self.repo.text.trim();
@@ -233,7 +231,7 @@ impl State {
             .collect();
         let mut command = json!({"op":"send","files":files,"id":self.current,"text":self.draft.text,
             "repo":(!repo.is_empty()).then_some(repo),"captain":self.captain,"model":self.model,
-            "call":self.selected().and_then(|i| i.call.as_ref())});
+            "call":call});
         let key = self
             .retries
             .get(&self.current)

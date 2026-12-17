@@ -1,6 +1,6 @@
 import { Schema } from "effect";
 import { MAX_FILES } from "../files/media.ts";
-import { Ui } from "../session/state.ts";
+import { isWorking, Ui } from "../session/state.ts";
 import type { Row } from "./home.ts";
 import { SessionId } from "./home.ts";
 import type { Rows } from "./list.ts";
@@ -223,18 +223,7 @@ export type FeedbackBody = typeof FeedbackBody.Type;
 
 export const DismissBody = Schema.Struct({ id: Schema.String.check(Schema.isNonEmpty()) });
 
-export const briefId = (session: string, call: string) => `${session}:${call}`;
-
-export type Ask = {
-  readonly row: Row;
-  readonly call: string | undefined;
-  readonly question: string;
-  readonly why: string | undefined;
-  readonly options: ReadonlyArray<{ readonly label: string; readonly detail?: string }>;
-  readonly visual: number | undefined;
-  readonly html: number | undefined;
-  readonly chain: ReadonlyArray<Row>;
-};
+export const deskItemId = (session: string, call: string | number) => `${session}:${call}`;
 
 export const chainOf = (rows: Rows, row: Row) => {
   const chain: Array<Row> = [row];
@@ -257,76 +246,72 @@ export const chainOf = (rows: Rows, row: Row) => {
 
 const resting = (chain: ReadonlyArray<Row>) => chain.some((row) => row.settled === true);
 
-export const asksOf = (rows: Rows) =>
-  [...rows.values()]
-    .flatMap((row) => {
-      if (!Ui.guards.waiting(row.ui)) {
-        return [];
-      }
+const blockerOf = (rows: Rows, row: Row) => {
+  const { ui } = row;
 
-      const chain = chainOf(rows, row);
+  if (!Ui.guards.waiting(ui) && !Ui.guards.error(ui)) {
+    return;
+  }
 
-      if (resting(chain)) {
-        return [];
-      }
+  const chain = chainOf(rows, row);
 
-      const { question, why, call, options = [], visual, html } = row.ui;
+  if (resting(chain)) {
+    return;
+  }
 
-      return [{ row, call, question, why, options, visual, html, chain } satisfies Ask];
-    })
-    .toSorted((a, b) => a.row.updated - b.row.updated);
-
-export const askKey = (ask: Ask) => `${ask.row.id}:${ask.call ?? ask.row.rev}`;
-
-export const blockersOf = (rows: Rows) => {
-  const questions = asksOf(rows).map(
-    (ask) => ({ kind: "ask", id: askKey(ask), ask, row: ask.row }) as const,
-  );
-
-  const failures = [...rows.values()].flatMap((row) => {
-    if (!Ui.guards.error(row.ui) || resting(chainOf(rows, row))) {
-      return [];
-    }
-
-    const { cause, detail } = row.ui;
+  if (Ui.guards.error(ui)) {
+    const { cause, detail } = ui;
 
     return row.parent && cause !== "clone" && cause !== "sign_in"
-      ? []
-      : [{ kind: "failure", id: `${row.id}:failure:${row.rev}`, row, cause, detail } as const];
-  });
+      ? undefined
+      : ({ kind: "failure", id: `${row.id}:failure:${row.rev}`, row, cause, detail } as const);
+  }
 
-  return [...questions, ...failures].toSorted((a, b) => a.row.updated - b.row.updated);
+  const { question, why, call, options = [], visual, html } = ui;
+  const id = deskItemId(row.id, call ?? row.rev);
+
+  return { kind: "ask", id, row, call, question, why, options, visual, html, chain } as const;
 };
 
-export type Blocker = ReturnType<typeof blockersOf>[number];
+export type Blocker = NonNullable<ReturnType<typeof blockerOf>>;
 
-export const queueOf = (asks: ReadonlyArray<Ask>, later: ReadonlyArray<string>) => {
-  const deferred = new Set(later);
+export type Ask = Extract<Blocker, { kind: "ask" }>;
 
-  return [
-    ...asks.filter((ask) => !deferred.has(askKey(ask))),
-    ...later.flatMap((key) => asks.filter((ask) => askKey(ask) === key)),
-  ];
+export const blockersOf = (rows: Rows) => {
+  const items: Array<Blocker> = [];
+
+  for (const row of rows.values()) {
+    const item = blockerOf(rows, row);
+
+    if (item !== undefined) {
+      items.push(item);
+    }
+  }
+
+  return items.sort(
+    (a, b) =>
+      a.row.updated - b.row.updated || Number(a.kind === "failure") - Number(b.kind === "failure"),
+  );
 };
 
-const WORKING = [
-  "new",
-  "cloning",
-  "running_turn",
-  "running_command",
-  "shipping",
-  "resuming",
-] as const;
+export const asksOf = (rows: Rows) => blockersOf(rows).filter((item) => item.kind === "ask");
+
+export const queueOf = <T extends { readonly id: string }>(
+  items: ReadonlyArray<T>,
+  later: ReadonlyArray<string>,
+) => {
+  if (later.length === 0) {
+    return items;
+  }
+
+  const rank = new Map(later.map((id, index) => [id, index + 1]));
+
+  return items.toSorted((a, b) => (rank.get(a.id) ?? 0) - (rank.get(b.id) ?? 0));
+};
 
 export const workingOf = (rows: Rows) =>
   [...rows.values()]
-    .filter(
-      (row) =>
-        Ui.isAnyOf(WORKING)(row.ui) &&
-        row.settled !== true &&
-        !resting(chainOf(rows, row)) &&
-        !Ui.guards.deleted(row.ui),
-    )
+    .filter((row) => isWorking(row.ui) && !resting(chainOf(rows, row)))
     .toSorted((a, b) => b.updated - a.updated);
 
 export type Shown =
@@ -357,7 +342,7 @@ export const trackShown = (track: Track, row: Row | undefined) => {
             ? { kind: "needs", label: "Needs you" }
             : Ui.guards.error(row.ui)
               ? { kind: "stopped", label: STOPPED[row.ui.cause] }
-              : Ui.isAnyOf(WORKING)(row.ui)
+              : isWorking(row.ui)
                 ? { kind: "working", label: "Working" }
                 : { kind: "paused", label: "Paused" };
 
@@ -410,11 +395,7 @@ export const feedOf = (
     .map((brief) => ({ kind: "brief", id: brief.id, at: brief.at, brief }) as const);
 
   const reviews = briefs.filter(({ brief }) => needsReview(brief)).toSorted((a, b) => a.at - b.at);
-  const rank = new Map(later.map((id, index) => [id, index + 1]));
-
-  const pending = [...blockers, ...reviews].toSorted(
-    (a, b) => (rank.get(a.id) ?? 0) - (rank.get(b.id) ?? 0),
-  );
+  const pending = queueOf([...blockers, ...reviews], later);
 
   const progress = progressOf(view.tracks, rows).map((entry) =>
     entry.kind === "track"

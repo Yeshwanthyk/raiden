@@ -4,10 +4,8 @@ import type { TranscriptItem, TranscriptView } from "@earendil-works/pi-durable"
 import { Option, Predicate } from "effect";
 import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import type { Endpoint } from "../protocol/client.ts";
-import { decodeFrame, historyLoader, liveUrl } from "../protocol/client.ts";
+import { followSession, historyLoader, liveUrl } from "../protocol/client.ts";
 import { historyWindow } from "../protocol/conversation.ts";
-import { advance } from "../protocol/live.ts";
-import type { Held } from "../protocol/live.ts";
 import type { View } from "../protocol/session.ts";
 
 export type Connection = "connecting" | "open" | "reconnecting";
@@ -95,36 +93,16 @@ const openLive = (
   onView: (view: View) => void,
   onConnection: (state: Connection) => void,
 ) => {
-  let active = true;
-
-  const close = keepOpen(
+  return keepOpen(
     liveUrl(endpoint),
-    (socket) => {
-      let held: Held | undefined;
-      socket.addEventListener("message", (event) => {
-        if (!active || socket.readyState !== WebSocket.OPEN) {
-          return;
-        }
-
-        const next = Option.flatMap(decodeFrame(event.data), (frame) => advance(held, frame));
-
-        if (Option.isNone(next)) {
-          socket.close(4000, "The live view skipped a frame.");
-
-          return;
-        }
-
-        held = next.value;
-        onView(next.value.view);
-      });
-    },
+    (socket) =>
+      followSession(
+        socket,
+        ({ view }) => onView(view),
+        () => socket.close(4000, "The live view skipped a frame."),
+      ),
     onConnection,
   );
-
-  return () => {
-    active = false;
-    close();
-  };
 };
 
 type RetainedValue =

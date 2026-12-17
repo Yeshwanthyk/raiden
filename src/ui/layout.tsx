@@ -9,7 +9,7 @@ import {
   useRef,
   useState,
 } from "react";
-import { deleteSession, settle } from "../protocol/client.ts";
+import { answerAsk, deleteSession, settle } from "../protocol/client.ts";
 import type { Row } from "../protocol/home.ts";
 import {
   ago,
@@ -24,7 +24,7 @@ import {
   settledRoots,
 } from "../protocol/list.ts";
 import type { Boxes, Group, Rows } from "../protocol/list.ts";
-import { blockersOf } from "../protocol/desk.ts";
+import { blockersOf, deskItemId } from "../protocol/desk.ts";
 import type { Blocker } from "../protocol/desk.ts";
 import { slotOf, slotToneOf, subtitleOf } from "../protocol/sidebar.ts";
 import { Ui } from "../session/state.ts";
@@ -57,6 +57,9 @@ const ROUTES = {
 const usePage = () => useMatches({ select: (matches) => matches.at(-1)?.fullPath }) ?? "/";
 
 type LayoutState = {
+  readonly answer: typeof answerAsk;
+  readonly answers: ReadonlyMap<string, "sending" | "sent">;
+  readonly blockers: ReadonlyArray<Blocker>;
   readonly sidebar: boolean;
   readonly showSidebar: () => void;
   readonly toggleSidebar: () => void;
@@ -64,6 +67,9 @@ type LayoutState = {
 };
 
 const LayoutContext = createContext<LayoutState>({
+  blockers: [],
+  answer: answerAsk,
+  answers: new Map(),
   sidebar: true,
   showSidebar: () => undefined,
   toggleSidebar: () => undefined,
@@ -71,6 +77,27 @@ const LayoutContext = createContext<LayoutState>({
 });
 
 export const useLayout = () => useContext(LayoutContext);
+
+export const useQuestionId = (row: Row | undefined) => {
+  const { answers } = useLayout();
+
+  if (row === undefined || !Ui.guards.waiting(row.ui)) {
+    return;
+  }
+
+  const id = deskItemId(row.id, row.ui.call ?? row.rev);
+
+  return answers.get(id) === "sent" ? undefined : id;
+};
+
+export const useAnswer = (session: string, call: string | undefined) => {
+  const { answer, answers } = useLayout();
+
+  return {
+    answer,
+    busy: call !== undefined && answers.get(deskItemId(session, call)) === "sending",
+  };
+};
 
 const storedSidebar = () => {
   try {
@@ -840,7 +867,7 @@ export const Sidebar = ({
               <Icon name="chevronRight" size={14} />
             </span>
             <span className="sidebar-waiting-question">
-              {oldest.kind === "ask" ? oldest.ask.question : "Recovery needed"}
+              {oldest.kind === "ask" ? oldest.question : "Recovery needed"}
             </span>
             <span className="sidebar-waiting-from">{displayName(oldest.row)}</span>
           </Link>
@@ -1002,7 +1029,46 @@ const Shell = () => {
 
   const { rows } = useSessions();
 
-  const blockers = useMemo(() => blockersOf(rows), [rows]);
+  const pending = useMemo(() => blockersOf(rows), [rows]);
+  const [answers, setAnswers] = useState<ReadonlyMap<string, "sending" | "sent">>(new Map());
+
+  const answer: typeof answerAsk = async (endpoint, ask, key) => {
+    const id = deskItemId(endpoint.session, ask.call);
+
+    setAnswers((previous) => {
+      const open = new Set(pending.map((item) => item.id));
+
+      return new Map(
+        [...previous].filter(([item, state]) => state === "sending" || open.has(item)),
+      ).set(id, "sending");
+    });
+
+    let sent = false;
+
+    try {
+      const result = await answerAsk(endpoint, ask, key);
+      sent = result.sent;
+
+      return result;
+    } finally {
+      setAnswers((previous) => {
+        const next = new Map(previous);
+
+        if (sent) {
+          next.set(id, "sent");
+        } else {
+          next.delete(id);
+        }
+
+        return next;
+      });
+    }
+  };
+
+  const blockers = useMemo(
+    () => pending.filter(({ id }) => answers.get(id) !== "sent"),
+    [pending, answers],
+  );
 
   const now = useNow();
 
@@ -1136,7 +1202,17 @@ const Shell = () => {
   const route = ROUTES[page];
 
   return (
-    <LayoutContext value={{ sidebar, showSidebar, toggleSidebar, search: openSearch }}>
+    <LayoutContext
+      value={{
+        blockers,
+        answer,
+        answers,
+        sidebar,
+        showSidebar,
+        toggleSidebar,
+        search: openSearch,
+      }}
+    >
       <div className="app" data-route={route} data-sidebar={sidebar ? "open" : "closed"}>
         <Sidebar
           blockers={blockers}
@@ -1152,6 +1228,7 @@ const Shell = () => {
       </div>
       {palette.mounted ? (
         <CommandMenu
+          blockers={blockers}
           state={palette.state}
           sidebar={sidebar}
           onToggleSidebar={toggleSidebar}

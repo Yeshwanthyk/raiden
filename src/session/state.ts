@@ -295,6 +295,23 @@ export const Ui = Schema.TaggedUnion({
 
 export type Ui = typeof Ui.Type;
 
+export const isWorking = (ui: Ui) =>
+  Ui.match(ui, {
+    new: () => true,
+    cloning: () => true,
+    ready: () => false,
+    running_turn: () => true,
+    running_command: () => true,
+    settled: () => false,
+    waiting: () => false,
+    shipping: () => true,
+    pr_open: () => false,
+    pulled: () => false,
+    resuming: () => true,
+    error: () => false,
+    deleted: () => false,
+  });
+
 export const Published = Schema.Struct({ rev: Schema.Number, ui: Ui });
 
 export type Published = typeof Published.Type;

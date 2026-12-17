@@ -23,7 +23,7 @@ import type { Deleted, Listing, RepoPage, ScanAnswer, SessionKind } from "../pro
 import { captainName, firstLine } from "../protocol/list.ts";
 import { IdempotencyKey } from "../protocol/session.ts";
 import { keep } from "../session/fold.ts";
-import { Ui } from "../session/state.ts";
+import { isWorking, Ui } from "../session/state.ts";
 import { notInCrew, unfinished } from "../session/subagents.ts";
 import type { Published } from "../session/state.ts";
 import { answer, BadBody, Busy, Conflict, NoKey, Unforkable } from "./contract.ts";
@@ -44,6 +44,7 @@ import {
   bedrockKeyOf,
   DEFAULT_MODEL,
   localDefault,
+  startingModel,
   KeyBody,
   lockedOut,
   Login,
@@ -210,14 +211,6 @@ const VISIBLE =
 
 const RESPELLED =
   "SELECT later.repo FROM projects later JOIN projects first ON first.repo = later.repo COLLATE NOCASE AND first.rowid < later.rowid";
-
-const working = (ui: Ui) =>
-  Ui.guards.new(ui) ||
-  Ui.guards.cloning(ui) ||
-  Ui.guards.running_turn(ui) ||
-  Ui.guards.running_command(ui) ||
-  Ui.guards.shipping(ui) ||
-  Ui.guards.resuming(ui);
 
 export const writeActivity = (
   sql: SqlStorage,
@@ -470,7 +463,7 @@ export class Home extends DurableObject<Env> {
     const active = [
       ...this.crew(captain.id).toSorted((a, b) => a.id.localeCompare(b.id)),
       captain,
-    ].filter((each) => !each.settled && working(each.ui));
+    ].filter((each) => !each.settled && isWorking(each.ui));
 
     const track = this.#desk.activeTrack(active.map((each) => each.id));
     const step = track?.steps.find((each) => each.state === "now");
@@ -907,7 +900,10 @@ export class Home extends DurableObject<Env> {
     const model =
       requested ??
       (localRuntime(this.env)
-        ? this.#preferences()[kind === "captain" ? "captain" : "thread"]
+        ? startingModel(
+            this.#preferences()[kind === "captain" ? "captain" : "thread"],
+            this.models(),
+          )
         : undefined);
 
     if (typed === null && runner !== undefined && runner !== null) {
@@ -1269,7 +1265,7 @@ export class Home extends DurableObject<Env> {
       this.#broadcast(row);
 
       if (
-        working(row.ui) !== working(stored.ui) ||
+        isWorking(row.ui) !== isWorking(stored.ui) ||
         (!row.activity && row.kind === "captain" && Ui.guards.running_turn(row.ui))
       ) {
         this.#refreshActivity(row);
@@ -1717,7 +1713,7 @@ export class Home extends DurableObject<Env> {
     this.#write(row);
     this.#broadcast(row);
 
-    if (row.parent && row.title !== stored.title && working(row.ui)) {
+    if (row.parent && row.title !== stored.title && isWorking(row.ui)) {
       this.#refreshActivity(row);
     }
 
@@ -1770,7 +1766,7 @@ export class Home extends DurableObject<Env> {
     if (written > 0 && row !== undefined) {
       this.#broadcast(row);
 
-      if (row.parent && working(row.ui)) {
+      if (row.parent && isWorking(row.ui)) {
         this.#refreshActivity(row);
       }
     }

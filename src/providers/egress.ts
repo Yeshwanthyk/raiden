@@ -1,14 +1,13 @@
 import { DurableObject } from "cloudflare:workers";
 import type { FetchFunction } from "@earendil-works/pi-ai";
-import { waitForContainer } from "./readiness.ts";
+import type { ServiceContainer } from "./readiness.ts";
+import { containerStartup } from "./readiness.ts";
 
 export const CHATGPT_RESPONSES = "https://chatgpt.com/backend-api/codex/responses";
 
 const PORT = 8788;
 
 const IDLE_MS = 5 * 60_000;
-
-const START_TIMEOUT_MS = 30_000;
 
 const HOP_HEADERS = new Set([
   "connection",
@@ -72,64 +71,20 @@ const server = http.createServer(async (req, res) => {
 server.listen(${PORT}, "0.0.0.0");
 `;
 
-type EgressContainer = Pick<Container, "running" | "images" | "start" | "setInactivityTimeout"> & {
-  getTcpPort: (port: number) => Pick<Fetcher, "fetch">;
-};
-
 export class Egress extends DurableObject<Env> {
-  #starting: Promise<void> | undefined;
+  readonly #ensure = containerStartup("Egress", PORT, "http://egress/health", IDLE_MS, {
+    entrypoint: ["node", "--input-type=module", "-e", PROXY_SCRIPT],
+  });
 
-  readonly #container: EgressContainer | undefined;
+  readonly #container: ServiceContainer | undefined;
 
   constructor(
     ctx: DurableObjectState,
     env: Env,
-    container: EgressContainer | undefined = ctx.container,
+    container: ServiceContainer | undefined = ctx.container,
   ) {
     super(ctx, env);
     this.#container = container;
-  }
-
-  async #ensure(container: EgressContainer) {
-    if (this.#starting !== undefined) {
-      await this.#starting;
-
-      return;
-    }
-
-    const start = (async () => {
-      if (!container.running) {
-        const image = container.images["app"];
-
-        if (image === undefined) {
-          throw new Error('This deploy has no "app" image for the egress container.');
-        }
-
-        container.start({
-          image,
-          entrypoint: ["node", "--input-type=module", "-e", PROXY_SCRIPT],
-          enableInternet: true,
-        });
-      }
-
-      await container.setInactivityTimeout(IDLE_MS);
-
-      if (
-        !(await waitForContainer(
-          container.getTcpPort(PORT),
-          "http://egress/health",
-          START_TIMEOUT_MS,
-          { retryNonErrors: true },
-        ))
-      ) {
-        throw new Error("Egress container did not become ready in time.");
-      }
-    })().finally(() => {
-      this.#starting = undefined;
-    });
-
-    this.#starting = start;
-    await start;
   }
 
   async chatgpt(headers: Record<string, string>, body: ArrayBuffer) {

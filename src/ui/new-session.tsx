@@ -4,23 +4,28 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { ClipboardEvent, KeyboardEvent, PointerEvent } from "react";
 import { createSession, upload } from "../protocol/client.ts";
 import { parseGithubLink, Repo } from "../protocol/repo.ts";
-import type { Row } from "../protocol/home.ts";
+import type { CreateSession, Row } from "../protocol/home.ts";
 import { captainName, captainSubtitle, crewOf, displayName } from "../protocol/list.ts";
 import type { Rows } from "../protocol/list.ts";
-import { unlocked } from "../providers/contract.ts";
+import { unlocked, startingModel } from "../providers/contract.ts";
 import type { ModelChoice } from "../providers/contract.ts";
 import { Ui } from "../session/state.ts";
 import { CaptainAvatar } from "./captain.tsx";
 import { Waiting } from "./desk.tsx";
 import { Amber, Icon } from "./icon.tsx";
 import { ago, markOf, SidebarButton, StatusMark, useNow } from "./layout.tsx";
-import { ModelMenu } from "./model-picker.tsx";
+import { ModelMenu, useModels } from "./model-picker.tsx";
 import { fromLink, RepoPicker } from "./repo-picker.tsx";
 import { PAGE, useSessions } from "./sessions.tsx";
 import { Reveal } from "./motion.tsx";
-import { FIRST_DEFAULTS, startingModel, useDefaults, useModels, useRunners } from "./settings.tsx";
-import { Strip, useAttachments, useComposerSize } from "./tiles.tsx";
-import type { Picked } from "./tiles.tsx";
+import { FIRST_DEFAULTS, useDefaults, useRunners } from "./settings.tsx";
+import {
+  attachmentInput,
+  createComposer,
+  Strip,
+  useAttachments,
+  useComposerSize,
+} from "./tiles.tsx";
 
 const repoOf = Schema.decodeUnknownOption(Repo);
 
@@ -166,17 +171,12 @@ const PickUp = ({ items, rows, now }: { items: ReadonlyArray<Row>; rows: Rows; n
   );
 };
 
+type Kind = NonNullable<typeof CreateSession.Type.kind>;
+
 type Attempt = {
-  readonly id: string;
   readonly key: string;
-  readonly repo: Row["repo"];
-  readonly text: string;
-  readonly kind: "session" | "captain";
-  readonly title: string | undefined;
-  readonly runner: string | null;
-  readonly model: ModelChoice;
-  readonly files: ReadonlyArray<string>;
   readonly selection: string;
+  readonly body: typeof CreateSession.Type;
 };
 
 export const NewSession = ({
@@ -187,8 +187,8 @@ export const NewSession = ({
 }: {
   preset: string | undefined;
   prompt?: string | undefined;
-  startingKind?: Attempt["kind"];
-  onKind?: (kind: Attempt["kind"]) => void;
+  startingKind?: Kind;
+  onKind?: (kind: Kind) => void;
 }) => {
   const navigate = useNavigate();
 
@@ -198,7 +198,7 @@ export const NewSession = ({
 
   const [repo, setRepo] = useState(() => preset ?? readLastRepo());
 
-  const [localKind, setLocalKind] = useState<Attempt["kind"]>("session");
+  const [localKind, setLocalKind] = useState<Kind>("session");
 
   const kind = startingKind ?? localKind;
 
@@ -250,16 +250,14 @@ export const NewSession = ({
   const failed = useRef<Attempt>(undefined);
   const [session] = useState(() => crypto.randomUUID());
 
-  const attachments = useAttachments({ ...PAGE, session });
+  const [composer] = useState(() => createComposer({ ...PAGE, session }));
+  const attachments = useAttachments(composer);
+  useEffect(() => composer.clear, [composer]);
 
   const locked = models !== undefined && !unlocked(models, model.provider);
   const sendable = !locked && draft.trim() !== "" && attachments.ready && modelReady && !sending;
 
-  const attach = (picked: ReadonlyArray<Picked>) => {
-    if (!sending) {
-      setNote(attachments.add(picked));
-    }
-  };
+  const input = attachmentInput((picked) => setNote(attachments.add(picked)), sending);
 
   useEffect(() => () => clearTimeout(typingTimer.current), []);
 
@@ -303,12 +301,9 @@ export const NewSession = ({
   };
 
   const onPaste = (event: ClipboardEvent<HTMLTextAreaElement>) => {
-    const picked = Array.from(event.clipboardData.files);
+    input.onPaste(event);
 
-    if (picked.length > 0) {
-      event.preventDefault();
-      attach(picked.map((file) => ({ blob: file, name: file.name || "Pasted image" })));
-
+    if (event.defaultPrevented) {
       return;
     }
 
@@ -353,21 +348,8 @@ export const NewSession = ({
 
     const title = kind === "captain" && name.trim() !== "" ? name.trim() : undefined;
 
-    const selection = attachments.files.join(",");
-
-    const retry =
-      last !== undefined &&
-      last.text === text &&
-      last.repo === target.value &&
-      last.kind === kind &&
-      last.title === title &&
-      last.runner === runner &&
-      last.model.provider === model.provider &&
-      last.model.model === model.model &&
-      last.model.effort === model.effort &&
-      last.selection === selection
-        ? last
-        : undefined;
+    const request = { repo: target.value, text, kind, title, runner, model };
+    const selection = JSON.stringify([request, attachments.files]);
 
     setNote(undefined);
     setSending(true);
@@ -375,47 +357,36 @@ export const NewSession = ({
     try {
       const id = last === undefined ? session : crypto.randomUUID();
 
-      const attempt: Attempt = retry ?? {
-        id,
-        key: crypto.randomUUID(),
-        repo: target.value,
-        text,
-        kind,
-        title,
-        runner,
-        model,
-        selection,
-        files:
-          id === session
-            ? attachments.files
-            : await Promise.all(
-                attachments.held.flatMap(({ blob, name }) =>
-                  blob === undefined
-                    ? []
-                    : [(async () => (await upload({ ...PAGE, session: id }, blob, name)).file)()],
-                ),
-              ),
-      };
+      const attempt: Attempt =
+        last?.selection === selection
+          ? last
+          : {
+              key: crypto.randomUUID(),
+              selection,
+              body: {
+                ...request,
+                id,
+                files:
+                  id === session
+                    ? attachments.files
+                    : await Promise.all(
+                        attachments.held.flatMap(({ blob, name }) =>
+                          blob === undefined
+                            ? []
+                            : [
+                                (async () =>
+                                  (await upload({ ...PAGE, session: id }, blob, name)).file)(),
+                              ],
+                        ),
+                      ),
+              },
+            };
 
       failed.current = attempt;
-
-      await createSession(
-        PAGE,
-        {
-          id: attempt.id,
-          repo: attempt.repo,
-          text: attempt.text,
-          kind: attempt.kind,
-          runner: attempt.runner,
-          title: attempt.title,
-          model: attempt.model,
-          files: attempt.files,
-        },
-        attempt.key,
-      );
-      rememberRepo(attempt.repo ?? "");
+      await createSession(PAGE, attempt.body, attempt.key);
+      rememberRepo(attempt.body.repo ?? "");
       failed.current = undefined;
-      await navigate({ to: "/s/$sessionId", params: { sessionId: attempt.id } });
+      await navigate({ to: "/s/$sessionId", params: { sessionId: attempt.body.id } });
     } catch (error) {
       setNote(error instanceof Error ? error.message : String(error));
     } finally {
@@ -471,19 +442,8 @@ export const NewSession = ({
               className="composer"
               data-card="true"
               data-open="true"
-              onDragOver={(event) => {
-                if (event.dataTransfer.types.includes("Files")) {
-                  event.preventDefault();
-                }
-              }}
-              onDrop={(event) => {
-                const dropped = Array.from(event.dataTransfer.files);
-
-                if (dropped.length > 0) {
-                  event.preventDefault();
-                  attach(dropped.map((file) => ({ blob: file, name: file.name })));
-                }
-              }}
+              onDragOver={input.onDragOver}
+              onDrop={input.onDrop}
               onSubmit={(event) => {
                 event.preventDefault();
                 void send();
@@ -542,29 +502,7 @@ export const NewSession = ({
                     setFilled("");
                   }}
                 />
-                <label
-                  className="composer-tool icon-button pressable"
-                  aria-label="Attach"
-                  title="Attach image or video"
-                >
-                  <Icon name="paperclip" size={18} />
-                  <input
-                    type="file"
-                    accept="image/*,video/*"
-                    multiple
-                    hidden
-                    disabled={sending}
-                    onChange={(event) => {
-                      attach(
-                        Array.from(event.target.files ?? [], (file) => ({
-                          blob: file,
-                          name: file.name,
-                        })),
-                      );
-                      event.target.value = "";
-                    }}
-                  />
-                </label>
+                {input.button}
                 <div className="segmented" role="radiogroup" aria-label="Thread mode">
                   <button
                     type="button"
@@ -604,7 +542,12 @@ export const NewSession = ({
                   </label>
                 )}
                 <div className="composer-spacer" />
-                <ModelMenu value={model} saving={!modelReady} onChoose={setPicked} />
+                <ModelMenu
+                  status={models}
+                  value={model}
+                  saving={!modelReady}
+                  onChoose={setPicked}
+                />
                 <button
                   className="send-button pressable"
                   type="submit"

@@ -10,7 +10,7 @@ import type { PatchSummary } from "./review.ts";
 
 const Diff = lazy(async () => import("./diff.tsx"));
 
-export type LoadedChanges =
+type LoadedChanges =
   | { readonly state: "loading" }
   | { readonly state: "failed"; readonly detail: string }
   | { readonly state: "loaded"; readonly diff: string };
@@ -28,7 +28,7 @@ const heldFor = (held: ReadonlyMap<string, Held>, ids: ReadonlySet<string>) =>
     ? held
     : new Map([...held].filter(([id]) => ids.has(id)));
 
-export const useChanges = (endpoint: Endpoint, rev: number | undefined) => {
+export const useDiff = (endpoint: Endpoint, rev: number | "pr" | undefined) => {
   const [loaded, setLoaded] = useState<LoadedChanges>({ state: "loading" });
 
   useEffect(() => {
@@ -40,7 +40,7 @@ export const useChanges = (endpoint: Endpoint, rev: number | undefined) => {
 
     void (async () => {
       try {
-        const answer = await changes(endpoint);
+        const answer = await changes(endpoint, rev === "pr" ? "pr" : "session");
 
         if (current) {
           setLoaded({ state: "loaded", diff: answer.diff });
@@ -56,6 +56,12 @@ export const useChanges = (endpoint: Endpoint, rev: number | undefined) => {
       current = false;
     };
   }, [endpoint, rev]);
+
+  return loaded;
+};
+
+export const useChanges = (endpoint: Endpoint, rev: number | undefined) => {
+  const loaded = useDiff(endpoint, rev);
 
   const summary = useMemo(
     () => (loaded.state === "loaded" && loaded.diff !== "" ? patchSummary(loaded.diff) : undefined),
@@ -145,23 +151,41 @@ export const useCrewChanges = (
 
 type SendFeedback = (session: string, message: string) => Promise<void>;
 
-const Patch = ({
-  patch,
-  session,
+export const Patch = ({
+  loaded,
+  id,
   onSendFeedback,
+  empty,
 }: {
-  patch: string;
-  session: string;
-  onSendFeedback: SendFeedback;
-}) => (
-  <Suspense fallback={<div className="changes-empty quiet">Loading…</div>}>
-    <Diff
-      patch={patch}
-      id={session}
-      onSendFeedback={async (message) => onSendFeedback(session, message)}
-    />
-  </Suspense>
-);
+  loaded: LoadedChanges;
+  id: string;
+  onSendFeedback?: ((message: string) => Promise<void>) | undefined;
+  empty?: string;
+}) => {
+  if (loaded.state === "failed") {
+    return (
+      <div className="notice" data-tone="error">
+        {loaded.detail}
+      </div>
+    );
+  }
+
+  const loading = <div className="changes-empty quiet">Loading…</div>;
+
+  if (loaded.state === "loading") {
+    return empty === undefined ? null : loading;
+  }
+
+  if (loaded.diff === "") {
+    return empty === undefined ? null : <div className="changes-empty quiet">{empty}</div>;
+  }
+
+  return (
+    <Suspense fallback={loading}>
+      <Diff patch={loaded.diff} id={id} onSendFeedback={onSendFeedback} />
+    </Suspense>
+  );
+};
 
 const CrewGroup = ({
   row,
@@ -200,13 +224,12 @@ const CrewGroup = ({
           </button>
         )}
       </header>
-      {loaded.state === "failed" ? (
-        <div className="notice" data-tone="error">
-          {loaded.detail}
-        </div>
-      ) : null}
-      {open && loaded.state === "loaded" && loaded.diff !== "" ? (
-        <Patch patch={loaded.diff} session={row.id} onSendFeedback={onSendFeedback} />
+      {open || loaded.state === "failed" ? (
+        <Patch
+          loaded={loaded}
+          id={row.id}
+          onSendFeedback={async (message) => onSendFeedback(row.id, message)}
+        />
       ) : null}
     </section>
   );
@@ -230,20 +253,15 @@ export const CaptainChanges = ({
   const loading =
     loaded.state === "loading" || crew.some((each) => each.loaded.state === "loading");
 
-  const own = loaded.state === "loaded" && loaded.diff !== "" ? loaded.diff : undefined;
-
-  const empty = !loading && loaded.state === "loaded" && own === undefined && shown.length === 0;
+  const empty = !loading && loaded.state === "loaded" && loaded.diff === "" && shown.length === 0;
 
   return (
     <section className="changes" aria-label="Changes" data-state={loaded.state} data-crew="true">
-      {loaded.state === "failed" ? (
-        <div className="notice" data-tone="error">
-          {loaded.detail}
-        </div>
-      ) : null}
-      {own === undefined ? null : (
-        <Patch patch={own} session={session} onSendFeedback={onSendFeedback} />
-      )}
+      <Patch
+        loaded={loaded}
+        id={session}
+        onSendFeedback={async (message) => onSendFeedback(session, message)}
+      />
       {shown.length === 0 ? null : <h2 className="crew-heading">Threads</h2>}
       {shown.map((each) => (
         <CrewGroup key={each.row.id} {...each} now={now} onSendFeedback={onSendFeedback} />
@@ -264,19 +282,11 @@ export const Changes = ({
   onSendFeedback?: ((message: string) => Promise<void>) | undefined;
 }) => (
   <section className="changes" aria-label="Changes" data-state={loaded.state}>
-    {loaded.state === "loading" ? <div className="changes-empty quiet">Loading…</div> : null}
-    {loaded.state === "failed" ? (
-      <div className="notice" data-tone="error">
-        {loaded.detail}
-      </div>
-    ) : null}
-    {loaded.state === "loaded" && loaded.diff === "" ? (
-      <div className="changes-empty quiet">No changes yet.</div>
-    ) : null}
-    {loaded.state === "loaded" && loaded.diff !== "" ? (
-      <Suspense fallback={<div className="changes-empty quiet">Loading…</div>}>
-        <Diff patch={loaded.diff} id={endpoint.session} onSendFeedback={onSendFeedback} />
-      </Suspense>
-    ) : null}
+    <Patch
+      loaded={loaded}
+      id={endpoint.session}
+      empty="No changes yet."
+      onSendFeedback={onSendFeedback}
+    />
   </section>
 );

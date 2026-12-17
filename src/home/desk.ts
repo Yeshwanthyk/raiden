@@ -1,7 +1,7 @@
 import { Option, Schema } from "effect";
 import {
   Brief,
-  briefId,
+  deskItemId,
   DeskEvent,
   GUIDANCE_NOTES,
   guidanceText,
@@ -189,7 +189,7 @@ export const openDesk = (sql: SqlStorage) => {
       return briefs + tracks + events > 0;
     },
     brief: (session: string, call: string, posted: Posted, at: number) => {
-      const id = briefId(session, call);
+      const id = deskItemId(session, call);
 
       const written = sql.exec(
         "INSERT OR IGNORE INTO desk_briefs (id, session, title, body, tone, files, actions, visual, html, at, dismissed) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)",

@@ -55,7 +55,7 @@ import { DEFAULT_SOURCE } from "../../../../src/protocol/skills.ts";
 import type { Transcript } from "../../../../src/protocol/conversation.ts";
 import { transcript } from "../../../../src/protocol/conversation.ts";
 import { ListFrame } from "../../../../src/protocol/home.ts";
-import { fold } from "../../../../src/protocol/list.ts";
+import { foldList, initialList } from "../../../../src/protocol/list.ts";
 import type { Rows } from "../../../../src/protocol/list.ts";
 import { advance } from "../../../../src/protocol/live.ts";
 import { Ui } from "../../../../src/session/state.ts";
@@ -510,7 +510,7 @@ const watchList = (origin: Origin) => {
   const socket = new WebSocket(listUrl(origin), { headers: { ...origin.headers } });
   const frames: Array<ListFrame> = [];
   const waiters = new Set<() => void>();
-  let rows: Rows = new Map();
+  let list = initialList({ sessions: [], projects: [] });
   let ended: string | undefined;
 
   const notify = () => {
@@ -531,7 +531,7 @@ const watchList = (origin: Origin) => {
 
     if (Option.isSome(frame)) {
       frames.push(frame.value);
-      rows = fold(rows, frame.value);
+      list = foldList(list, frame.value);
     }
 
     notify();
@@ -550,9 +550,9 @@ const watchList = (origin: Origin) => {
       };
 
       const wake = () => {
-        if (test(rows)) {
+        if (test(list.rows)) {
           done();
-          resolve(rows);
+          resolve(list.rows);
         } else if (ended !== undefined) {
           done();
           reject(new Error(`${ended} Waiting for ${label}.`));
@@ -1012,11 +1012,12 @@ const sidebarSteps = async (
         (frame) =>
           ListFrame.guards.row(frame) && (frame.row.id === ids.alpha || frame.row.id === ids.beta),
       );
-      const inOrder = ours.reduce(fold, new Map());
+      const empty = initialList({ sessions: [], projects: [] });
+      const inOrder = ours.reduce(foldList, empty).rows;
       const scrambled = [...ours]
         .reverse()
         .flatMap((frame) => [frame, frame])
-        .reduce(fold, new Map());
+        .reduce(foldList, empty).rows;
       const listing = await listSessions(origin);
       const fetched = new Map(listing.sessions.map((each) => [each.id, each]));
       const expected = brief(inOrder, [ids.alpha, ids.beta]);
