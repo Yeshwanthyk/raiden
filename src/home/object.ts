@@ -40,7 +40,10 @@ import {
 } from "../providers/chatgpt.ts";
 import type { ChatGptLogin, Fetch } from "../providers/chatgpt.ts";
 import {
+  available,
+  bedrockKeyOf,
   DEFAULT_MODEL,
+  localDefault,
   KeyBody,
   lockedOut,
   Login,
@@ -51,6 +54,7 @@ import {
   VERIFICATION_URL,
 } from "../providers/contract.ts";
 import type { ModelChoice, ModelsStatus } from "../providers/contract.ts";
+import { localRuntime } from "../access/contract.ts";
 import { checkToken, openVault } from "./vault.ts";
 import { openDesk } from "./desk.ts";
 import { DismissBody, FeedbackBody } from "../protocol/desk.ts";
@@ -895,10 +899,16 @@ export class Home extends DurableObject<Env> {
       kind,
       title,
       parent,
-      model,
+      model: requested,
       runner,
       files = [],
     } = body.value;
+
+    const model =
+      requested ??
+      (localRuntime(this.env)
+        ? this.#preferences()[kind === "captain" ? "captain" : "thread"]
+        : undefined);
 
     if (typed === null && runner !== undefined && runner !== null) {
       return Response.json({ error: "A paired runner requires a project." }, { status: 400 });
@@ -924,7 +934,7 @@ export class Home extends DurableObject<Env> {
       }
     }
 
-    const hash = await digest(typed, text, model, { title, parent }, files);
+    const hash = await digest(typed, text, requested, { title, parent }, files);
 
     if (
       files.length > 0 &&
@@ -1399,15 +1409,42 @@ export class Home extends DurableObject<Env> {
             ? Login.cases.active.make({})
             : Login.cases.needs_login.make({});
 
-    return {
+    const bedrock = Option.getOrUndefined(bedrockKeyOf(this.#vault.key("bedrock")));
+
+    const keys = {
       chatgpt,
       anthropic: this.#vault.key("anthropic") === null ? "signed_out" : "active",
       claude: this.#vault.key("claude") === null ? "signed_out" : "active",
       "opencode-go": this.#vault.key("opencode-go") === null ? "signed_out" : "active",
     } satisfies ModelsStatus;
+
+    const status: ModelsStatus =
+      bedrock === undefined
+        ? keys
+        : {
+            ...keys,
+            bedrock: "active",
+            bedrockRegion: bedrock.region,
+          };
+
+    if (!localRuntime(this.env)) {
+      return status;
+    }
+
+    const ollama = this.#vault.key("ollama");
+
+    return (
+      ollama === null
+        ? { ...status, local: true }
+        : { ...status, local: true, ollama: "active", ollamaModel: ollama }
+    ) satisfies ModelsStatus;
   }
 
   async modelKey(provider: string) {
+    if (provider === "ollama" && !localRuntime(this.env)) {
+      return null;
+    }
+
     const vendor = vendorOf(provider);
 
     if (Option.isSome(vendor)) {
@@ -1534,10 +1571,27 @@ export class Home extends DurableObject<Env> {
       return Response.json(this.models());
     }
 
-    const body = keyBodyOf(await request.text());
+    if (!available(this.models(), vendor)) {
+      return Response.json({ error: "Provider unavailable in this runtime." }, { status: 409 });
+    }
+
+    const raw = await request.text();
+
+    const body =
+      vendor === "bedrock"
+        ? Option.map(bedrockKeyOf(raw), (value) => ({ key: JSON.stringify(value) }))
+        : keyBodyOf(raw);
 
     if (Option.isNone(body)) {
-      return Response.json({ error: 'The body must be {"key": <string>}.' }, { status: 400 });
+      return Response.json(
+        {
+          error:
+            vendor === "bedrock"
+              ? "Enter a valid AWS region and Bedrock API key."
+              : 'The body must be {"key": <string>}.',
+        },
+        { status: 400 },
+      );
     }
 
     const tested = await this.#edge.runPromise(
@@ -1683,7 +1737,8 @@ export class Home extends DurableObject<Env> {
       .exec("SELECT body FROM preferences WHERE slot = 0")
       .toArray();
 
-    const fallback: typeof Preferences.Type = { captain: defaultModel, thread: defaultModel };
+    const model = localRuntime(this.env) ? localDefault(this.models()) : defaultModel;
+    const fallback: typeof Preferences.Type = { captain: model, thread: model };
 
     return Option.getOrElse(preferencesOf(stored?.body), () => fallback);
   }

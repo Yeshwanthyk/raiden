@@ -5151,6 +5151,16 @@ button.diff-line:active:not(:disabled) {
   gap: 6px;
 }
 
+.settings-row[data-provider="bedrock"] .key-form {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+
+.settings-row[data-provider="bedrock"] .key-form input[aria-label="AWS region"] {
+  width: 100%;
+  grid-column: 1 / -1;
+}
+
 .key-form input {
   width: 13rem;
   height: 28px;

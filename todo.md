@@ -22,21 +22,18 @@ Use **No project**, `raiden new "prompt"` or `raiden new --captain "prompt"`. A 
 
 Ship each finished feature in its own tested PR. Stack it on an open dependency so the diff covers only that feature.
 
-### MCP for Claude Code and T3 Code
+### Local Raiden and Bedrock
 
-- [x] Inventory the six inbound tools. The HTTP endpoint uses Cloudflare Access. Creation currently makes a root Thread and listing omits the hierarchy.
-- [ ] Try a CLI stdio bridge that reuses Access login. Verify initialization, discovery, authentication failure and reconnection in both clients.
-- [ ] Support Captain and Thread creation, crew filtering, progress, explicit call-bound answers and settlement. Test retry keys and conflicts. Restrict outbound tool access before exposing run_code.
-
-### Simple automations, discuss before building
-
-- [ ] Decide the smallest useful schedule with the owner. Scotty supports calendar, interval and event triggers. Start the discussion with one time zone, one recurring prompt and one existing Captain or Thread.
-- [ ] Agree on delivery, pause, run now, missed runs, overlapping work and cancellation before implementation.
+- [x] Start the existing app and pi-durable harness on loopback with persistent local storage and remote Cloudflare bindings disabled. Resume a Thread after restarting the server.
+- [x] Connect Bedrock once by region and key. Use the shared picker for Claude and GPT-OSS. Exercise both transports and Captain delegation in both runtime configurations with intercepted requests.
+- [x] Exercise a local Ollama-compatible text stream from Settings through the composer.
+- [ ] Verify live inference with an owner-configured Bedrock key and a real installed Ollama model. Keep credentials and state separate between environments.
 
 ### Full native Rune desktop with Raiden’s web design
 
-After MCP and automations, build the entire desktop interface in [Rune](https://github.com/anomalyco/rune). Raiden’s current web app defines how every screen looks and behaves. Rune owns layout, text, drawing, input, scrolling and animation. Reserve embedded browser content for actual site previews and sandboxed HTML.
+Build the entire desktop interface in [Rune](https://github.com/anomalyco/rune). Raiden’s current web app defines how every screen looks and behaves. Rune owns layout, text, drawing, input, scrolling and animation. Reserve embedded browser content for actual site previews and sandboxed HTML.
 
+- [ ] Bring up the native prototype against the same local API first, then test Cloudflare Access against the deployed endpoint.
 - [ ] Capture the current React app in light and dark modes at matching window sizes. Use the same fixtures for loading, streaming, empty, error, waiting and settled states. Preserve the existing layout, typography, line wrapping, spacing, colors, shadows, icons, avatars and motion.
 - [ ] Share one set of design tokens and assets. Start with [app.css](src/ui/app.css), [motion.tsx](src/ui/motion.tsx), [theme.ts](src/ui/theme.ts) and [icon.tsx](src/ui/icon.tsx). Generate Rust and CSS values together and fail CI on stale output.
 - [ ] Pin a Rune revision. Start with the sidebar, streaming chat, composer and Desk. Test the same Rune views on native desktop and [web via WebAssembly](https://github.com/anomalyco/rune/blob/dev/WEB.md). Keep React live while comparing both builds against the original. Decide on a web migration only after parity and performance checks pass.
@@ -49,6 +46,17 @@ After MCP and automations, build the entire desktop interface in [Rune](https://
 - [x] Compare ky’s usage counters, restricted review after substantive turns, version history, pinning and stale-skill handling. Its specialists share skills.
 - [ ] Keep owner-installed skills separate. Store learned skills and versions under the Captain identity. Check both prompt discovery and direct name lookup. Exclude other Captains, children, forks and standalone Threads.
 - [ ] Count successful uses, review useful turns once, patch an existing skill first and avoid recursive reviews. Protect pinned and owner-written skills. Support inspect, undo and deletion.
+
+### MCP for Claude Code and T3 Code
+
+- [x] Inventory the six inbound tools. The HTTP endpoint uses Cloudflare Access. Creation currently makes a root Thread and listing omits the hierarchy.
+- [ ] Try a CLI stdio bridge that reuses Access login. Verify initialization, discovery, authentication failure and reconnection in both clients.
+- [ ] Support Captain and Thread creation, crew filtering, progress, explicit call-bound answers and settlement. Test retry keys and conflicts. Restrict outbound tool access before exposing run_code.
+
+### Simple automations, discuss before building
+
+- [ ] Decide the smallest useful schedule with the owner. Scotty supports calendar, interval and event triggers. Start the discussion with one time zone, one recurring prompt and one existing Captain or Thread.
+- [ ] Agree on delivery, pause, run now, missed runs, overlapping work and cancellation before implementation.
 
 ## Continuing checks
 

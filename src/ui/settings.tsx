@@ -29,7 +29,14 @@ import { INSTRUCTIONS_BYTES } from "../protocol/skills.ts";
 import type { NewCode, RunnerView } from "../runner/contract.ts";
 import type { SkillSource, SkillsStatus } from "../protocol/skills.ts";
 import { CLAUDE_PROMPT } from "../providers/claude/prompt.ts";
-import { DEFAULT_MODEL, effortFor, Login, nameOf, unlocked } from "../providers/contract.ts";
+import {
+  DEFAULT_MODEL,
+  effortFor,
+  localDefault,
+  Login,
+  nameOf,
+  unlocked,
+} from "../providers/contract.ts";
 import type { ModelChoice, ModelsStatus, Vendor } from "../providers/contract.ts";
 import { Icon, Spinner } from "./icon.tsx";
 import { SidebarButton } from "./layout.tsx";
@@ -107,16 +114,27 @@ const signedOut = (choice: ModelChoice, status: ModelsStatus | undefined) =>
   status !== undefined && !unlocked(status, choice.provider);
 
 export const startingModel = (choice: ModelChoice, status: ModelsStatus | undefined) =>
-  signedOut(choice, status) ? FIRST_MODEL : choice;
+  signedOut(choice, status) ? (status?.local ? localDefault(status) : FIRST_MODEL) : choice;
 
 export const defaultDetail = (
   tier: string,
   choice: ModelChoice,
   status: ModelsStatus | undefined,
-) =>
-  signedOut(choice, status)
-    ? `${nameOf(choice.provider)} is signed out. A new ${tier} starts on ${nameOf(FIRST_MODEL.provider)} until you sign in.`
-    : "";
+) => {
+  if (!signedOut(choice, status)) {
+    return "";
+  }
+
+  if (status?.local) {
+    const { provider } = localDefault(status);
+
+    return unlocked(status, provider)
+      ? `Using ${nameOf(provider)} while the saved model is unavailable.`
+      : "Connect a model provider below.";
+  }
+
+  return `${nameOf(choice.provider)} is signed out. A new ${tier} starts on ${nameOf(FIRST_MODEL.provider)} until you sign in.`;
+};
 
 let known: Defaults | undefined;
 
@@ -332,7 +350,7 @@ const DefaultModels = ({ status }: { status: ModelsStatus | undefined }) => {
               <Row key={key} title={tier} detail={defaultDetail(tier, defaults[key], status)}>
                 <ModelMenu
                   label={`${tier} default`}
-                  value={defaults[key]}
+                  value={status?.local ? startingModel(defaults[key], status) : defaults[key]}
                   saving={saving}
                   below
                   onChoose={(choice) => save({ ...defaults, [key]: choice })}
@@ -386,6 +404,7 @@ const KeyRow = ({
   prompt?: ReturnType<typeof apiKeyPrompt>;
 }) => {
   const [key, setKey] = useState("");
+  const [region, setRegion] = useState("us-east-1");
 
   const [testing, setTesting] = useState(false);
 
@@ -396,7 +415,12 @@ const KeyRow = ({
     setRefused(undefined);
 
     try {
-      const next = await storeKey(origin(), vendor, key.trim());
+      const next = await storeKey(
+        origin(),
+        vendor,
+        key.trim(),
+        vendor === "bedrock" ? { region: region.trim() } : undefined,
+      );
 
       setKey("");
       await run(Promise.resolve(next));
@@ -433,8 +457,17 @@ const KeyRow = ({
             void save();
           }}
         >
+          {vendor === "bedrock" ? (
+            <input
+              aria-label="AWS region"
+              placeholder="AWS region"
+              value={region}
+              required
+              onChange={(event) => setRegion(event.target.value)}
+            />
+          ) : null}
           <input
-            type="password"
+            type={vendor === "ollama" ? "text" : "password"}
             aria-label={`${name} ${prompt.credential}`}
             aria-invalid={refused !== undefined}
             aria-describedby={`${vendor}-detail`}
@@ -1303,13 +1336,38 @@ export const Settings = () => {
               </div>
             )}
             <div className="settings-card">
-              <Row title="Workers AI" provider="cloudflare" detail="Always on. No key needed." />
+              {status?.local ? (
+                <KeyRow
+                  vendor="ollama"
+                  name="Ollama"
+                  active={status.ollama === "active"}
+                  run={run}
+                  prompt={{
+                    credential: "Model tag",
+                    ask: "Use an installed model on 127.0.0.1:11434. Save runs a short test.",
+                    saved: `Using ${status.ollamaModel} on this computer.`,
+                  }}
+                />
+              ) : status === undefined ? null : (
+                <Row title="Workers AI" provider="cloudflare" detail="Always on. No key needed." />
+              )}
               {status === undefined ? (
                 <div className="settings-row">
                   <span className="quiet">{error === undefined ? "Loading…" : "Not loaded."}</span>
                 </div>
               ) : (
                 <>
+                  <KeyRow
+                    vendor="bedrock"
+                    name="Amazon Bedrock"
+                    active={status.bedrock === "active"}
+                    run={run}
+                    prompt={{
+                      credential: "Bedrock API key",
+                      ask: "Enter your AWS region and API key. Choose models in Default models or in a chat.",
+                      saved: `Connected in ${status.bedrockRegion}. Model access depends on your AWS permissions.`,
+                    }}
+                  />
                   <Chatgpt login={status.chatgpt} run={run} />
                   <KeyRow
                     vendor="opencode-go"
@@ -1323,13 +1381,15 @@ export const Settings = () => {
                     active={status.anthropic === "active"}
                     run={run}
                   />
-                  <KeyRow
-                    vendor="claude"
-                    name="Claude"
-                    prompt={CLAUDE_PROMPT}
-                    active={status.claude === "active"}
-                    run={run}
-                  />
+                  {status.local ? null : (
+                    <KeyRow
+                      vendor="claude"
+                      name="Claude"
+                      prompt={CLAUDE_PROMPT}
+                      active={status.claude === "active"}
+                      run={run}
+                    />
+                  )}
                 </>
               )}
             </div>

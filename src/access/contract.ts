@@ -1,6 +1,13 @@
 import { Schema } from "effect";
 import type { Refusable } from "../core/edge.ts";
 
+export const localRuntime = Schema.is(
+  Schema.Struct({
+    RAIDEN_DEV: Schema.Literal("1"),
+    RAIDEN_LOCAL: Schema.Literal("1"),
+  }),
+);
+
 export const ASSERTION = "Cf-Access-Jwt-Assertion";
 
 export const AccessVars = Schema.Struct({

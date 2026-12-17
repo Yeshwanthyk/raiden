@@ -11,6 +11,7 @@ import {
   effortsOf,
   modelIn,
   OFFER,
+  available,
   unlocked,
 } from "../providers/contract.ts";
 import type { ModelChoice } from "../providers/contract.ts";
@@ -70,7 +71,7 @@ const Efforts = ({
 
   const group = OFFER.find((entry) => entry.provider === value.provider);
 
-  if (group === undefined || efforts.length === 0) {
+  if (group === undefined || efforts.length < 2) {
     return null;
   }
 
@@ -145,7 +146,9 @@ export const ModelMenu = ({
 
   const [query, setQuery] = useState("");
 
-  const groups = matchingModels(query);
+  const groups = matchingModels(query).filter(
+    ({ provider }) => status === undefined || available(status, provider),
+  );
 
   const dismiss = () => {
     setOpen(false);
@@ -182,7 +185,14 @@ export const ModelMenu = ({
     }
   }, [open, room]);
 
-  const caption = inherit?.selected ? "Inherit from parent" : `${short(value.model)} ${effort}`;
+  const local = value.provider === "ollama";
+  const display = local ? "Ollama" : short(value.model);
+
+  const caption = inherit?.selected
+    ? "Inherit from parent"
+    : local
+      ? display
+      : `${display} ${effort}`;
 
   return (
     <div className="model-picker" ref={rootRef}>
@@ -206,10 +216,8 @@ export const ModelMenu = ({
         }}
       >
         <Icon name="sparkles" size={13} />
-        <span className="chip-label">
-          {inherit?.selected ? "Inherit from parent" : short(value.model)}
-        </span>
-        {inherit?.selected ? null : <span className="chip-effort">{effort}</span>}
+        <span className="chip-label">{inherit?.selected ? "Inherit from parent" : display}</span>
+        {inherit?.selected || local ? null : <span className="chip-effort">{effort}</span>}
         <Icon name="chevronDown" size={11} />
       </button>
       {mounted ? (

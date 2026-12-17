@@ -8,8 +8,8 @@ import { opencodeGoProvider } from "@earendil-works/pi-ai/providers/opencode-go"
 import { Effect, Option, Schema } from "effect";
 import type { Bridges } from "./bridges.ts";
 import { claudeVendor } from "./claude/vendor.ts";
-import { CHATGPT_BLOCKED } from "./contract.ts";
-import type { Vendor } from "./contract.ts";
+import { bedrockAuth, bedrockProvider, checkBedrock, ollamaProvider } from "./inference.ts";
+import { CHATGPT_BLOCKED, Vendor } from "./contract.ts";
 
 type Resolve = () => Promise<string | null>;
 
@@ -29,6 +29,27 @@ const VENDORS = {
     refused: refusedKey,
   },
   claude: claudeVendor,
+  bedrock: {
+    name: "Amazon Bedrock",
+    credential: "Bedrock API key",
+    provider: bedrockProvider,
+    test: checkBedrock,
+    timeoutMs: 30_000,
+    mistaken: () => undefined,
+    refused: refusedKey,
+  },
+  ollama: {
+    name: "Ollama",
+    credential: "Ollama model",
+    provider: ollamaProvider,
+    test: "local",
+    timeoutMs: 90_000,
+    mistaken: (key: string) =>
+      /^[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,127}$/u.test(key)
+        ? undefined
+        : "Enter an installed Ollama model tag.",
+    refused: refusedKey,
+  },
   "opencode-go": {
     name: "OpenCode Go",
     credential: "OpenCode Go API key",
@@ -44,7 +65,7 @@ const VENDORS = {
     name: string;
     credential: string;
     provider: (bridges: Bridges) => Provider;
-    test: string;
+    test: string | typeof checkBedrock;
     timeoutMs: number;
     mistaken: (key: string) => string | undefined;
     refused: (reason: string) => boolean;
@@ -104,7 +125,13 @@ const keyed = (provider: Provider, name: string, resolve: Resolve) =>
         resolve: async () => {
           const key = await resolve();
 
-          return key === null ? undefined : { auth: { apiKey: key }, source: "the raiden vault" };
+          if (key === null) {
+            return undefined;
+          }
+
+          const auth = provider.id === "bedrock" ? bedrockAuth(key) : { apiKey: key };
+
+          return auth === undefined ? undefined : { auth, source: "the raiden vault" };
         },
       },
     },
@@ -177,9 +204,7 @@ export const providers = (
   bridges?: Bridges,
 ) => [
   chatgpt(async () => resolve("chatgpt"), cloud),
-  vendor("anthropic", async () => resolve("anthropic")),
-  vendor("claude", async () => resolve("claude"), bridges),
-  vendor("opencode-go", async () => resolve("opencode-go")),
+  ...Vendor.literals.map((id) => vendor(id, async () => resolve(id), bridges)),
 ];
 
 export const testCall = Effect.fnUntraced(function* (id: Vendor, key: string, bridges?: Bridges) {
@@ -189,6 +214,23 @@ export const testCall = Effect.fnUntraced(function* (id: Vendor, key: string, br
 
   if (mistake !== undefined) {
     return yield* new KeyRefused({ vendor: name, reason: mistake });
+  }
+
+  if (!Schema.is(Schema.String)(test)) {
+    const verified = yield* Effect.tryPromise({
+      try: () => test(key, AbortSignal.timeout(timeoutMs)),
+      catch: () =>
+        new TestUnfinished({ vendor: name, reason: "check the AWS region and connection" }),
+    });
+
+    if (!verified) {
+      return yield* new KeyRefused({
+        vendor: name,
+        reason: "check the region, API key and bedrock:ListFoundationModels permission",
+      });
+    }
+
+    return key;
   }
 
   const trial = createModels();

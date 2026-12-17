@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Api, Model } from "@earendil-works/pi-ai";
 import { getSupportedThinkingLevels } from "@earendil-works/pi-ai/models";
+import { AMAZON_BEDROCK_MODELS } from "@earendil-works/pi-ai/providers/amazon-bedrock.models";
 import { ANTHROPIC_MODELS } from "@earendil-works/pi-ai/providers/anthropic.models";
 import { CLOUDFLARE_WORKERS_AI_MODELS } from "@earendil-works/pi-ai/providers/cloudflare-workers-ai.models";
 import { OPENAI_CODEX_MODELS } from "@earendil-works/pi-ai/providers/openai-codex.models";
@@ -44,6 +45,10 @@ const models = {
   chatgpt: choices(OPENAI_CODEX_MODELS),
   go: choices(OPENCODE_GO_MODELS),
   anthropic: choices(ANTHROPIC_MODELS),
+  bedrock: choices(AMAZON_BEDROCK_MODELS).filter(
+    ({ id }) =>
+      id.startsWith("global.anthropic.claude-") || /^openai\.gpt-oss-(?:20|120)b-1:0$/u.test(id),
+  ),
 };
 
 const version = manifest.devDependencies["@anthropic-ai/claude-agent-sdk"];

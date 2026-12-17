@@ -1,3 +1,4 @@
+import { localRuntime } from "../access/contract.ts";
 import { DurableObject } from "cloudflare:workers";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { createInlineCodemodeSandbox } from "@earendil-works/pi-codemode/cloudflare";
@@ -543,7 +544,8 @@ export class Session extends DurableObject<Env> {
 
       models.setProvider(this.#ai.provider);
 
-      const cloud = "Egress" in this.env ? chatgptFrom(this.env.Egress) : undefined;
+      const cloud =
+        !localRuntime(this.env) && "Egress" in this.env ? chatgptFrom(this.env.Egress) : undefined;
 
       for (const provider of providers(
         async (id) => this.env.Home.getByName(OWNER).modelKey(id),
@@ -2873,7 +2875,12 @@ export class Session extends DurableObject<Env> {
       this.ctx.waitUntil(this.rest().catch(() => undefined));
     }
 
-    if (ack.known && !ack.titled && (Ui.guards.settled(row.ui) || Ui.guards.waiting(row.ui))) {
+    if (
+      !localRuntime(this.env) &&
+      ack.known &&
+      !ack.titled &&
+      (Ui.guards.settled(row.ui) || Ui.guards.waiting(row.ui))
+    ) {
       this.ctx.waitUntil(this.#name(id).catch(() => undefined));
     }
   }
