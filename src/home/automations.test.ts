@@ -3,7 +3,7 @@ import { env } from "cloudflare:workers";
 import { describe, expect, it, vi } from "vitest";
 import type { FeedRequest, FeedView, FeedTools } from "../protocol/feed.ts";
 import { nextCheck } from "../protocol/automation.ts";
-import type { AutomationArgs, AutomationView } from "../protocol/automation.ts";
+import type { AutomationArgs, AutomationView, Run } from "../protocol/automation.ts";
 import type { DeskView } from "../protocol/desk.ts";
 import { openWorkspace, ROOT } from "../session/workspace.ts";
 import { openLog } from "../session/log.ts";
@@ -97,16 +97,20 @@ const fire = async (id: string, late = 250) =>
     await instance.alarm();
   });
 
-const finished = async (id: string, status: string) =>
-  vi.waitFor(
+const finished = async (id: string, status: Exclude<Run["status"], "running">) => {
+  const data = await vi.waitUntil(
     async () => {
-      const data = await command({ action: "inspect", id });
-      expect(data.runs[0]?.status, JSON.stringify(data.runs[0])).toBe(status);
+      const view = await command({ action: "inspect", id });
 
-      return data;
+      return view.runs[0]?.status === "running" ? undefined : view;
     },
-    { timeout: 2300 },
+    { timeout: 4500, message: "Waiting for automation " + id + " to finish" },
   );
+
+  expect(data.runs[0]?.status, JSON.stringify(data.runs[0])).toBe(status);
+
+  return data;
+};
 
 const task = {
   ...create,
@@ -537,7 +541,7 @@ describe("task gates", () => {
     expect(await calls()).toEqual(before);
   });
 
-  it("runs matching JavaScript once per key and fails closed on invalid output, loops and exceptions", async () => {
+  it("runs matching JavaScript once per key", async () => {
     await seed();
 
     const rule = ruleOf(
@@ -554,6 +558,12 @@ describe("task gates", () => {
     const before = await calls();
     await fire(rule.id, 2000);
     await finished(rule.id, "quiet");
+    expect(await calls()).toEqual(before);
+  });
+
+  it("fails closed on invalid gate output, exceptions, loops and network access", async () => {
+    await seed();
+    const before = await calls();
 
     for (const gateCode of [
       'return "yes";',
