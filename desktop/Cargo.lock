@@ -1660,6 +1660,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "pulldown-cmark"
+version = "0.13.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3db2be46835f013dd3f4fa7f5f7402c537787b54ebb6fe2b94bbdd7e2669bb7b"
+dependencies = [
+ "bitflags",
+ "memchr",
+ "unicase",
+]
+
+[[package]]
 name = "pxfm"
 version = "0.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1701,6 +1712,7 @@ version = "0.1.0"
 dependencies = [
  "image",
  "rune",
+ "rune-kit",
  "serde",
  "serde_json",
  "tempfile",
@@ -1881,6 +1893,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "rune-headless"
+version = "0.0.1"
+source = "git+https://github.com/anomalyco/rune?rev=b65ba7b14c77b27d4e72759240450e628f597ce2#b65ba7b14c77b27d4e72759240450e628f597ce2"
+dependencies = [
+ "rune",
+]
+
+[[package]]
+name = "rune-highlights"
+version = "0.0.1"
+source = "git+https://github.com/anomalyco/rune?rev=b65ba7b14c77b27d4e72759240450e628f597ce2#b65ba7b14c77b27d4e72759240450e628f597ce2"
+dependencies = [
+ "js-sys",
+ "procwatch",
+ "rune-core",
+ "unicode-ident",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "wasmparser",
+ "web-sys",
+]
+
+[[package]]
 name = "rune-image"
 version = "0.0.1"
 source = "git+https://github.com/anomalyco/rune?rev=b65ba7b14c77b27d4e72759240450e628f597ce2#b65ba7b14c77b27d4e72759240450e628f597ce2"
@@ -1898,6 +1933,29 @@ dependencies = [
 name = "rune-justify"
 version = "0.1.0"
 source = "git+https://github.com/anomalyco/rune?rev=b65ba7b14c77b27d4e72759240450e628f597ce2#b65ba7b14c77b27d4e72759240450e628f597ce2"
+
+[[package]]
+name = "rune-kit"
+version = "0.0.1"
+source = "git+https://github.com/anomalyco/rune?rev=b65ba7b14c77b27d4e72759240450e628f597ce2#b65ba7b14c77b27d4e72759240450e628f597ce2"
+dependencies = [
+ "rune-kit-core",
+]
+
+[[package]]
+name = "rune-kit-core"
+version = "0.0.1"
+source = "git+https://github.com/anomalyco/rune?rev=b65ba7b14c77b27d4e72759240450e628f597ce2#b65ba7b14c77b27d4e72759240450e628f597ce2"
+dependencies = [
+ "icu_normalizer",
+ "procwatch",
+ "pulldown-cmark",
+ "rune",
+ "rune-headless",
+ "rune-highlights",
+ "rune-mermaid",
+ "rune-motion",
+]
 
 [[package]]
 name = "rune-media"
@@ -1919,6 +1977,19 @@ dependencies = [
  "rune-image",
  "rune-staging",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "rune-mermaid"
+version = "0.0.1"
+source = "git+https://github.com/anomalyco/rune?rev=b65ba7b14c77b27d4e72759240450e628f597ce2#b65ba7b14c77b27d4e72759240450e628f597ce2"
+dependencies = [
+ "js-sys",
+ "procwatch",
+ "rune",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
 ]
 
 [[package]]
@@ -2615,6 +2686,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b6f5e870be6c3b371b77fe0ee0bafb859fa4964b4404c27de1d380043c4dda20"
 
 [[package]]
+name = "unicase"
+version = "2.10.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "357cc3acc6a036009fd6c973ed009037c732d60d0b4f6c673e9041497482a28f"
+
+[[package]]
 name = "unicode-ident"
 version = "1.0.27"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2733,6 +2810,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3b1f9c3798725016c6ee5f2f57869ec0831e8bbc0ab0310a86e787e97f41389e"
 dependencies = [
  "unicode-ident",
+]
+
+[[package]]
+name = "wasmparser"
+version = "0.239.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8c9d90bb93e764f6beabf1d02028c70a2156a6583e63ac4218dd07ef733368b0"
+dependencies = [
+ "bitflags",
+ "indexmap",
 ]
 
 [[package]]

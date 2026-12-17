@@ -1,6 +1,7 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import { fenceDiffs, Markdown } from "./markdown.tsx";
+import { fenceDiffs } from "../protocol/markdown.ts";
+import { Markdown } from "./markdown.tsx";
 
 const DIAGRAM = "```mermaid\nflowchart LR\n  A --> B\n```";
 

@@ -37,6 +37,8 @@ pub struct Model {
 }
 #[derive(Deserialize)]
 pub struct Line {
+    pub id: i64,
+    pub rendered: Option<String>,
     pub role: String,
     pub text: String,
     pub failed: bool,

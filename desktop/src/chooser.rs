@@ -2,9 +2,9 @@ use crate::{
     State,
     servers::Server,
     theme::{Theme, glyph, mascot},
-    view::{action, button, grow, label, scroll},
+    view::{action, button, grow, label, sans, scroll},
 };
-use rune::{Cx, El, TextStyle, col, row, text_input};
+use rune::{Cx, El, col, row, text_input};
 
 pub fn view(s: &State, t: &Theme, cx: &mut Cx<State>) -> El {
     let servers = &s.servers;
@@ -136,7 +136,7 @@ pub fn view(s: &State, t: &Theme, cx: &mut Cx<State>) -> El {
                 .border(1., t.border)
                 .child(glyph(if local { "monitor" } else { "globe" }, 16., t.muted))
                 .child(
-                    text_input(&servers.input, TextStyle::new(14., 400.).lh(20.))
+                    text_input(&servers.input, sans(14., 400., 20.))
                         .key("address")
                         .label("Server address")
                         .single_line()

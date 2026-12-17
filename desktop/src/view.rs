@@ -8,13 +8,17 @@ use rune::{
     tok::motion,
 };
 
+pub fn sans(size: f32, weight: f32, height: f32) -> TextStyle {
+    TextStyle::new(size, weight)
+        .family(rune::Family::Named(
+            "System Font, SF Pro Text, Helvetica Neue",
+        ))
+        .lh(height)
+}
+
 pub fn label(s: impl Into<String>, px: f32, weight: f32, color: Color) -> El {
     text(s.into())
-        .font(
-            TextStyle::new(px, weight)
-                .family(rune::Family::Named("SF Pro Text, Helvetica Neue"))
-                .lh((px * 1.4).round()),
-        )
+        .font(sans(px, weight, (px * 1.4).round()))
         .color(color)
 }
 pub fn grow() -> El {
@@ -106,7 +110,7 @@ fn composer(s: &State, t: &Theme, width: f32) -> El {
     if s.picker {
         panel = panel.child(picker(s, t));
     }
-    let input = text_input(&s.draft, TextStyle::new(16., 400.).lh(23.))
+    let input = text_input(&s.draft, sans(16., 400., 23.))
         .key("composer")
         .label(hint)
         .w_full()
@@ -137,7 +141,7 @@ fn composer(s: &State, t: &Theme, width: f32) -> El {
         .on_press(crate::media::pick);
     let mut controls = row().w_full().center_y().gap(6.);
     if new {
-        let repo = text_input(&s.repo, TextStyle::new(12., 400.).lh(16.))
+        let repo = text_input(&s.repo, sans(12., 400., 16.))
             .key("repository")
             .label("GitHub owner/repo")
             .placeholder("No project", t.muted)
@@ -365,7 +369,9 @@ fn desk(s: &State, t: &Theme) -> El {
         .items_center()
         .child(appear(queue))
 }
-fn chat(s: &State, t: &Theme, width: f32) -> El {
+fn chat(s: &State, t: &Theme, width: f32, dark: bool) -> El {
+    // Rail, column gutters and transcript padding leave this much room for prose.
+    let content_width = ((width - 64. - 32.).min(704.) - 40.).max(1.);
     let mut header = row()
         .h(38.)
         .max_w(460.)
@@ -386,48 +392,69 @@ fn chat(s: &State, t: &Theme, width: f32) -> El {
     }
     let mut body = col()
         .key(format!("chat-{}", s.current))
-        .gap(23.)
+        .gap(28.)
         .w_full()
-        .py(12.)
-        .px(14.);
+        .pt(9.)
+        .pb(34.)
+        .px(20.);
     if let Some(chat) = &s.chat {
         for (n, line) in chat.lines.iter().enumerate() {
             for (k, file) in line.files.iter().enumerate() {
                 body = body.child(button(&format!("file-{n}-{k}"), file, t).on_press(State::full));
             }
-            let msg = label(
-                &line.text,
-                if line.role == "tool" { 13. } else { 15. },
-                400.,
-                if line.failed {
-                    t.danger
-                } else if line.role == "tool" {
-                    t.quiet
-                } else {
-                    t.ink
-                },
-            )
-            .wrap_anywhere()
-            .selectable(true);
-            body = body.child(if line.role == "user" {
-                row().w_full().justify_end().child(
-                    msg.max_w((width * 0.78).min(540.))
+            if line.text.is_empty() {
+                continue;
+            }
+            body = body.child(match line.role.as_str() {
+                "user" => row().w_full().justify_end().child(
+                    text(line.text.clone())
+                        .font(sans(15., 400., 24.))
+                        .color(t.ink)
+                        .wrap_anywhere()
+                        .selectable(true)
+                        .max_w((content_width * 0.85).min(576.))
                         .px(15.)
-                        .py(10.)
+                        .py(9.)
                         .radius(20.)
                         .fill(t.bubble),
+                ),
+                "assistant" => {
+                    let key = format!("answer-{}", line.id);
+                    rune::memo(
+                        key.clone(),
+                        (&line.text, &line.rendered, content_width.to_bits(), dark),
+                        || {
+                            crate::markdown::answer(
+                                key,
+                                &line.text,
+                                line.rendered.as_deref(),
+                                content_width,
+                                dark,
+                                false,
+                            )
+                        },
+                    )
+                }
+                _ => label(
+                    &line.text,
+                    13.,
+                    400.,
+                    if line.failed { t.danger } else { t.quiet },
                 )
-            } else {
-                msg.w_full()
+                .w_full()
+                .wrap_anywhere()
+                .selectable(true),
             });
         }
         if !chat.stream.is_empty() {
-            body = body.child(
-                label(&chat.stream, 15., 400., t.ink)
-                    .w_full()
-                    .wrap_anywhere()
-                    .selectable(true),
-            );
+            body = body.child(crate::markdown::answer(
+                format!("stream-{}", chat.id),
+                &chat.stream,
+                None,
+                content_width,
+                dark,
+                true,
+            ));
         }
         if chat.busy {
             body = body.child(label("Working…", 13., 500., t.working));
@@ -562,6 +589,6 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     } else if s.current.is_empty() {
         home(s, t, cx, width)
     } else {
-        chat(s, t, width)
+        chat(s, t, width, dark)
     }))
 }
