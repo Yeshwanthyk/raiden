@@ -1,0 +1,437 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 77;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		08ADAD7D67483823E5C5D713 /* Servers.swift in Sources */ = {isa = PBXBuildFile; fileRef = 47B719635B5D28D8B2837830 /* Servers.swift */; };
+		43AC4BCA0B3CCCDB42FABC32 /* RaidenApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = BE0EF44879EA081EABE7F188 /* RaidenApp.swift */; };
+		5E2ABB748B24D6A55CFD7012 /* apple-touch-icon.png in Resources */ = {isa = PBXBuildFile; fileRef = DE4B596AA86CF57DC611F511 /* apple-touch-icon.png */; };
+		76B932BE2D0D8BFF06BAB4F3 /* ServerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 866AB23FE4E959DB7A4BCB20 /* ServerTests.swift */; };
+		8D6A7A0B656CA415BA1B5BCD /* Workspace.swift in Sources */ = {isa = PBXBuildFile; fileRef = F9C451712CA448F24E07E221 /* Workspace.swift */; };
+		8FC685EC2233B684A89B0677 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 8D095B0CDAA99C65971D23F9 /* Assets.xcassets */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		8FF0214C3E687D02E6835193 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = B1D2A0012367BF835FDFC4B8 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 6B33D1E896667FF119BC7A69;
+			remoteInfo = Raiden;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXFileReference section */
+		47B719635B5D28D8B2837830 /* Servers.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Servers.swift; sourceTree = "<group>"; };
+		56377B1EBA3A5290E3CDE4BE /* Raiden.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = Raiden.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		866AB23FE4E959DB7A4BCB20 /* ServerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ServerTests.swift; sourceTree = "<group>"; };
+		8D095B0CDAA99C65971D23F9 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		A3C723C7AC3A5D5F44D609D3 /* RaidenTests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = RaidenTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		BE0EF44879EA081EABE7F188 /* RaidenApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RaidenApp.swift; sourceTree = "<group>"; };
+		DE4B596AA86CF57DC611F511 /* apple-touch-icon.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = "apple-touch-icon.png"; sourceTree = "<group>"; };
+		F9C451712CA448F24E07E221 /* Workspace.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Workspace.swift; sourceTree = "<group>"; };
+/* End PBXFileReference section */
+
+/* Begin PBXGroup section */
+		1CD18AC7426E3BD2C16D21B1 /* RaidenTests */ = {
+			isa = PBXGroup;
+			children = (
+				866AB23FE4E959DB7A4BCB20 /* ServerTests.swift */,
+			);
+			path = RaidenTests;
+			sourceTree = "<group>";
+		};
+		58364C84CAE5C9AD7DB81B20 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				56377B1EBA3A5290E3CDE4BE /* Raiden.app */,
+				A3C723C7AC3A5D5F44D609D3 /* RaidenTests.xctest */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		B47D2154FB61A42646244083 = {
+			isa = PBXGroup;
+			children = (
+				ECBF7EC70B7A41B7B4E0846F /* public */,
+				D7252CD75AEB0B38246C21D0 /* Raiden */,
+				1CD18AC7426E3BD2C16D21B1 /* RaidenTests */,
+				58364C84CAE5C9AD7DB81B20 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		D7252CD75AEB0B38246C21D0 /* Raiden */ = {
+			isa = PBXGroup;
+			children = (
+				8D095B0CDAA99C65971D23F9 /* Assets.xcassets */,
+				BE0EF44879EA081EABE7F188 /* RaidenApp.swift */,
+				47B719635B5D28D8B2837830 /* Servers.swift */,
+				F9C451712CA448F24E07E221 /* Workspace.swift */,
+			);
+			path = Raiden;
+			sourceTree = "<group>";
+		};
+		ECBF7EC70B7A41B7B4E0846F /* public */ = {
+			isa = PBXGroup;
+			children = (
+				DE4B596AA86CF57DC611F511 /* apple-touch-icon.png */,
+			);
+			name = public;
+			path = ../public;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		6B33D1E896667FF119BC7A69 /* Raiden */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 80891011EC45841063E13A90 /* Build configuration list for PBXNativeTarget "Raiden" */;
+			buildPhases = (
+				1E42A4923491CB0D4664C9E4 /* Sources */,
+				BCF488CABBB7DABF99F5990C /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = Raiden;
+			packageProductDependencies = (
+			);
+			productName = Raiden;
+			productReference = 56377B1EBA3A5290E3CDE4BE /* Raiden.app */;
+			productType = "com.apple.product-type.application";
+		};
+		E39DAC20DDEE0A73BA9333DD /* RaidenTests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 9C6E922D5EC9075E89CFC26D /* Build configuration list for PBXNativeTarget "RaidenTests" */;
+			buildPhases = (
+				576E81A38D98E83F32B63473 /* Sources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				8B472A862D902D103879F779 /* PBXTargetDependency */,
+			);
+			name = RaidenTests;
+			packageProductDependencies = (
+			);
+			productName = RaidenTests;
+			productReference = A3C723C7AC3A5D5F44D609D3 /* RaidenTests.xctest */;
+			productType = "com.apple.product-type.bundle.unit-test";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		B1D2A0012367BF835FDFC4B8 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = YES;
+				LastUpgradeCheck = 1430;
+				TargetAttributes = {
+				};
+			};
+			buildConfigurationList = CE32E80BF97A5C99478FA6FB /* Build configuration list for PBXProject "Raiden" */;
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				Base,
+				en,
+			);
+			mainGroup = B47D2154FB61A42646244083;
+			minimizedProjectReferenceProxies = 1;
+			preferredProjectObjectVersion = 77;
+			productRefGroup = 58364C84CAE5C9AD7DB81B20 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				6B33D1E896667FF119BC7A69 /* Raiden */,
+				E39DAC20DDEE0A73BA9333DD /* RaidenTests */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		BCF488CABBB7DABF99F5990C /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				8FC685EC2233B684A89B0677 /* Assets.xcassets in Resources */,
+				5E2ABB748B24D6A55CFD7012 /* apple-touch-icon.png in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		1E42A4923491CB0D4664C9E4 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				43AC4BCA0B3CCCDB42FABC32 /* RaidenApp.swift in Sources */,
+				08ADAD7D67483823E5C5D713 /* Servers.swift in Sources */,
+				8D6A7A0B656CA415BA1B5BCD /* Workspace.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		576E81A38D98E83F32B63473 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				76B932BE2D0D8BFF06BAB4F3 /* ServerTests.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		8B472A862D902D103879F779 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 6B33D1E896667FF119BC7A69 /* Raiden */;
+			targetProxy = 8FF0214C3E687D02E6835193 /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
+
+/* Begin XCBuildConfiguration section */
+		168A053577FBD81437329D50 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = dev.raiden.client.tests;
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Raiden.app/Raiden";
+			};
+			name = Debug;
+		};
+		1E828233ADA5E645F486BD30 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = dev.raiden.client.tests;
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Raiden.app/Raiden";
+			};
+			name = Release;
+		};
+		5BE9068FCB3481FACAB34879 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_IDENTITY = "iPhone Developer";
+				CURRENT_PROJECT_VERSION = 1;
+				INFOPLIST_KEY_NSCameraUsageDescription = "Take a photo or video to attach to your Raiden conversation.";
+				INFOPLIST_KEY_NSMicrophoneUsageDescription = "Record audio with a video you attach to your Raiden conversation.";
+				INFOPLIST_KEY_NSPhotoLibraryUsageDescription = "Choose photos and videos to attach to your Raiden conversation.";
+				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = dev.raiden.client;
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		7779585F3310DD3561974719 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				ENABLE_NS_ASSERTIONS = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				GENERATE_INFOPLIST_FILE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				MTL_ENABLE_DEBUG_INFO = NO;
+				MTL_FAST_MATH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SUPPORTS_MACCATALYST = NO;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				SWIFT_VERSION = 6.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+		82BEE2C69F64502284792213 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_IDENTITY = "iPhone Developer";
+				CURRENT_PROJECT_VERSION = 1;
+				INFOPLIST_KEY_NSCameraUsageDescription = "Take a photo or video to attach to your Raiden conversation.";
+				INFOPLIST_KEY_NSMicrophoneUsageDescription = "Record audio with a video you attach to your Raiden conversation.";
+				INFOPLIST_KEY_NSPhotoLibraryUsageDescription = "Choose photos and videos to attach to your Raiden conversation.";
+				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = dev.raiden.client;
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+		FDFF43C5D4D0C2E2B50D0C2E /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_TESTABILITY = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_DYNAMIC_NO_PIC = NO;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				GCC_PREPROCESSOR_DEFINITIONS = (
+					"$(inherited)",
+					"DEBUG=1",
+				);
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				GENERATE_INFOPLIST_FILE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
+				MTL_FAST_MATH = YES;
+				ONLY_ACTIVE_ARCH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SUPPORTS_MACCATALYST = NO;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 6.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		80891011EC45841063E13A90 /* Build configuration list for PBXNativeTarget "Raiden" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				5BE9068FCB3481FACAB34879 /* Debug */,
+				82BEE2C69F64502284792213 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		9C6E922D5EC9075E89CFC26D /* Build configuration list for PBXNativeTarget "RaidenTests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				168A053577FBD81437329D50 /* Debug */,
+				1E828233ADA5E645F486BD30 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		CE32E80BF97A5C99478FA6FB /* Build configuration list for PBXProject "Raiden" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				FDFF43C5D4D0C2E2B50D0C2E /* Debug */,
+				7779585F3310DD3561974719 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+/* End XCConfigurationList section */
+	};
+	rootObject = B1D2A0012367BF835FDFC4B8 /* Project object */;
+}

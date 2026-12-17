@@ -1,0 +1,145 @@
+import SwiftUI
+import WebKit
+
+struct Workspace: View {
+  @StateObject private var browser: Browser
+
+  init(server: Server) {
+    _browser = StateObject(wrappedValue: Browser(server))
+  }
+
+  var body: some View {
+    WebContent(webView: browser.view)
+      .overlay {
+        if let failure = browser.failure {
+          ContentUnavailableView {
+            Label("Couldn’t open \(browser.server.name)", systemImage: "network.slash")
+          } description: {
+            Text(failure)
+          } actions: {
+            Button("Try again") { browser.start() }.buttonStyle(.borderedProminent)
+          }
+          .background(.background)
+        }
+      }
+      .overlay(alignment: .top) {
+        if browser.loading {
+          ProgressView().padding(10).background(.regularMaterial, in: Capsule())
+        }
+      }
+      .navigationBarTitleDisplayMode(.inline)
+      .toolbar(.visible, for: .navigationBar)
+      .toolbar {
+        ToolbarItem(placement: .principal) {
+          Text(browser.address).font(.subheadline.weight(.medium))
+            .lineLimit(1).truncationMode(.middle)
+        }
+        ToolbarItem(placement: .topBarTrailing) {
+          Menu("Server actions", systemImage: "ellipsis.circle") {
+            Button("Reload", systemImage: "arrow.clockwise") { browser.view.reload() }
+            Button("Go back", systemImage: "arrow.backward") { browser.view.goBack() }
+              .disabled(!browser.canGoBack)
+            Button("Open \(browser.server.name)", systemImage: "house") { browser.start() }
+          }
+        }
+      }
+      .onAppear { if browser.view.url == nil { browser.start() } }
+  }
+}
+
+private struct WebContent: UIViewRepresentable {
+  let webView: WKWebView
+  func makeUIView(context: Context) -> WKWebView { webView }
+  func updateUIView(_ view: WKWebView, context: Context) {}
+  static func dismantleUIView(_ view: WKWebView, coordinator: ()) { view.stopLoading() }
+}
+
+@MainActor
+final class Browser: NSObject, ObservableObject, WKNavigationDelegate {
+  let view: WKWebView
+  let server: Server
+  @Published private(set) var address: String
+  @Published private(set) var loading = false
+  @Published private(set) var canGoBack = false
+  @Published private(set) var failure: String?
+
+  init(_ server: Server) {
+    self.server = server
+    self.address = server.name
+    let config = WKWebViewConfiguration()
+    config.websiteDataStore = WKWebsiteDataStore(forIdentifier: server.id)
+    config.allowsInlineMediaPlayback = true
+    self.view = WKWebView(frame: .zero, configuration: config)
+    super.init()
+    view.navigationDelegate = self
+  }
+
+  func start() {
+    failure = nil
+    view.load(URLRequest(url: server.origin))
+  }
+
+  func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction) async
+    -> WKNavigationActionPolicy
+  {
+    guard action.targetFrame?.isMainFrame != false else { return .allow }
+    guard let url = action.request.url, url.user == nil, url.password == nil,
+      url.scheme == "https"
+        || (server.origin.scheme == "http" && url.scheme == "http"
+          && url.host == server.origin.host && url.port == server.origin.port)
+    else {
+      if action.targetFrame != nil { fail("This address cannot be opened securely.") }
+      return .cancel
+    }
+    // Keep Access redirects and their callback in the same cookie store.
+    if action.targetFrame == nil {
+      if action.navigationType == .linkActivated { await UIApplication.shared.open(url) }
+      return .cancel
+    }
+    return .allow
+  }
+
+  func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+    failure = nil
+    loading = true
+  }
+
+  func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+    if let url = webView.url, let host = url.host(percentEncoded: true) {
+      address = host + (url.port.map { ":\($0)" } ?? "")
+    }
+  }
+
+  func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+    loading = false
+    canGoBack = webView.canGoBack
+  }
+
+  func webView(
+    _ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!,
+    withError error: Error
+  ) {
+    navigationFailed(error)
+  }
+
+  func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+    navigationFailed(error)
+  }
+
+  func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+    fail("The page stopped responding.")
+  }
+
+  private func navigationFailed(_ error: Error) {
+    if (error as? URLError)?.code == .cancelled {
+      loading = view.isLoading
+    } else {
+      fail(error.localizedDescription)
+    }
+  }
+
+  private func fail(_ message: String) {
+    loading = false
+    failure = message
+  }
+}
