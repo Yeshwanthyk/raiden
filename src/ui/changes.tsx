@@ -8,7 +8,7 @@ import { markOf, StatusMark } from "./layout.tsx";
 import { patchSummary } from "./review.ts";
 import type { PatchSummary } from "./review.ts";
 
-const Diff = lazy(async () => import("./diff.tsx"));
+const Diff = lazy(async () => import("./session-diff.tsx"));
 
 type LoadedChanges =
   | { readonly state: "loading" }
@@ -28,7 +28,7 @@ const heldFor = (held: ReadonlyMap<string, Held>, ids: ReadonlySet<string>) =>
     ? held
     : new Map([...held].filter(([id]) => ids.has(id)));
 
-export const useDiff = (endpoint: Endpoint, rev: number | "pr" | undefined) => {
+const useDiff = (endpoint: Endpoint, rev: number | undefined) => {
   const [loaded, setLoaded] = useState<LoadedChanges>({ state: "loading" });
 
   useEffect(() => {
@@ -40,7 +40,7 @@ export const useDiff = (endpoint: Endpoint, rev: number | "pr" | undefined) => {
 
     void (async () => {
       try {
-        const answer = await changes(endpoint, rev === "pr" ? "pr" : "session");
+        const answer = await changes(endpoint);
 
         if (current) {
           setLoaded({ state: "loaded", diff: answer.diff });
@@ -151,7 +151,7 @@ export const useCrewChanges = (
 
 type SendFeedback = (session: string, message: string) => Promise<void>;
 
-export const Patch = ({
+const Patch = ({
   loaded,
   id,
   onSendFeedback,

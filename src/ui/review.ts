@@ -158,7 +158,7 @@ export const splitPath = (name: string) => {
     : { dir: name.slice(0, slash + 1), base: name.slice(slash + 1) };
 };
 
-export const fileBadge = (file: FileDiffMetadata) => {
+export const fileBadge = (file: Pick<FileDiffMetadata, "type">) => {
   if (file.type === "new") {
     return { code: "A", tone: "add" } as const;
   }

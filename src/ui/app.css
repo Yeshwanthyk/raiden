@@ -4378,6 +4378,40 @@ button.diff-line:active:not(:disabled) {
   color: var(--muted);
 }
 
+.diff-filter {
+  min-width: 0;
+  flex: 1;
+  max-width: 24rem;
+  padding: 4px 8px;
+  background: var(--field);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-sm);
+  color: var(--ink);
+}
+
+.diff-match-count {
+  white-space: nowrap;
+}
+
+.diff-window {
+  height: min(65vh, 48rem);
+  overflow: auto;
+}
+
+.pr-panel .change-name[aria-expanded="false"] {
+  border-bottom: 0;
+}
+
+@media (pointer: coarse) {
+  .pr-panel .change-name {
+    height: 44px;
+  }
+
+  .diff-filter {
+    font-size: 16px;
+  }
+}
+
 .diff-summary-files {
   font-weight: 500;
   color: var(--ink);

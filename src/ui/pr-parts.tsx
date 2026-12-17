@@ -1,8 +1,10 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type { ReactNode } from "react";
+import { prFiles } from "../protocol/client.ts";
 import type { Endpoint } from "../protocol/client.ts";
 import type {
   PrCheck,
+  PrFiles,
   PrComment,
   PrCommit,
   PrPerson,
@@ -10,7 +12,8 @@ import type {
   PrStatus,
   PrThread,
 } from "../protocol/session.ts";
-import { Patch, useDiff } from "./changes.tsx";
+
+import { PrDiff } from "./diff.tsx";
 import { Icon } from "./icon.tsx";
 import type { IconName } from "./icon.tsx";
 import { ago } from "./layout.tsx";
@@ -387,19 +390,98 @@ export const Timeline = ({ pr, now }: { pr: PrStatus; now: number }) => (
 
 export const Files = ({
   endpoint,
+  pr,
   onSend,
 }: {
   endpoint: Endpoint;
+  pr: PrStatus;
   onSend: (message: string) => Promise<void>;
 }) => {
-  const loaded = useDiff(endpoint, "pr");
+  const [request, setRequest] = useState<{ page: number } | undefined>({ page: 1 });
+  const [loaded, setLoaded] = useState<PrFiles>();
+  const [error, setError] = useState<string>();
+
+  useEffect(() => {
+    if (request === undefined) {
+      return;
+    }
+
+    const controller = new AbortController();
+    const { signal } = controller;
+
+    void (async () => {
+      try {
+        const answer = await prFiles(endpoint, pr.headSha, request.page, signal);
+
+        if (!signal.aborted) {
+          setLoaded((current) =>
+            current === undefined
+              ? answer
+              : {
+                  ...answer,
+                  files: [...current.files, ...answer.files],
+                },
+          );
+          setRequest(undefined);
+        }
+      } catch (error_) {
+        if (!signal.aborted) {
+          setError(error_ instanceof Error ? error_.message : String(error_));
+        }
+      }
+    })();
+
+    return () => controller.abort();
+  }, [endpoint, pr.headSha, request]);
+
+  const next = loaded?.next;
+  const url = `${pr.url}/files`;
 
   return (
-    <Patch
-      loaded={loaded}
-      id={`${endpoint.session}-pr`}
-      empty="No files changed."
-      onSendFeedback={onSend}
-    />
+    <>
+      {loaded !== undefined && loaded.files.length > 0 ? (
+        <PrDiff listing={loaded} url={url} onSendFeedback={onSend} />
+      ) : null}
+      {loaded?.total === 0 ? <div className="changes-empty quiet">No files changed.</div> : null}
+      {request !== undefined && error === undefined ? (
+        <div className="changes-empty quiet" role="status">
+          Loading files…
+        </div>
+      ) : null}
+      {error !== undefined && request !== undefined ? (
+        <div className="diff-hint" role="alert">
+          {error}
+          <button
+            className="button pressable"
+            type="button"
+            onClick={() => {
+              setError(undefined);
+              setRequest({ page: request.page });
+            }}
+          >
+            Retry
+          </button>
+        </div>
+      ) : null}
+      {loaded !== undefined && next !== undefined && next !== null && request === undefined ? (
+        <div className="diff-hint">
+          <button
+            className="button pressable"
+            type="button"
+            onClick={() => setRequest({ page: next })}
+          >
+            Load more files ({loaded.files.length} of {loaded.total})
+          </button>
+        </div>
+      ) : null}
+      {loaded?.next === null && loaded.files.length < loaded.total ? (
+        <div className="diff-hint">
+          GitHub returned {loaded.files.length} of {loaded.total} files.
+          <a href={url} target="_blank" rel="noreferrer">
+            View on GitHub
+          </a>
+        </div>
+      ) : null}
+    </>
   );
 };

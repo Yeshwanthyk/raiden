@@ -5,6 +5,7 @@ import type {
   AttachRequest,
   PrAnswer,
   PrAsset,
+  PrFiles,
   PrCheck,
   PrComment,
   PrCommit,
@@ -13,6 +14,7 @@ import type {
   PrStatus,
   PrThread,
 } from "../protocol/session.ts";
+import { PrFile } from "../protocol/session.ts";
 import type { Fetch } from "../providers/chatgpt.ts";
 import type { Login } from "./proxy.ts";
 
@@ -483,15 +485,36 @@ export const toStatus = (pull: PullNode) => {
   } satisfies PrStatus;
 };
 
-type Inspected = {
-  readonly ok: true;
-  readonly token: string;
-  readonly repo: string;
-  readonly repository: Repository;
-  readonly pull: PullNode;
-};
+const FileRepository = Schema.Struct({
+  nameWithOwner: Repository.fields.nameWithOwner,
+  pullRequest: Schema.NullOr(
+    Schema.Struct({
+      headRepository: PullNode.fields.headRepository,
+      headRefOid: PullNode.fields.headRefOid,
+      changedFiles: PullNode.fields.changedFiles,
+    }),
+  ),
+});
 
-export const guard = (target: Target, repository: Repository, pull: PullNode) => {
+const fileRepoOf = Schema.decodeUnknownOption(
+  Schema.fromJsonString(Schema.Struct({ data: Schema.Struct({ repository: FileRepository }) })),
+);
+
+const FILE_HEAD = `query($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) {
+    nameWithOwner
+    pullRequest(number: $number) {
+      headRepository { nameWithOwner }
+      headRefOid changedFiles
+    }
+  }
+}`;
+
+export const guard = (
+  target: Target,
+  repository: Pick<Repository, "nameWithOwner">,
+  pull: Pick<PullNode, "headRepository">,
+) => {
   const repo = target.login.repo ?? "";
 
   if (!same(repository.nameWithOwner, repo) || pull.headRepository === null) {
@@ -505,7 +528,12 @@ export const guard = (target: Target, repository: Repository, pull: PullNode) =>
   return undefined;
 };
 
-const inspect = async (target: Target, number: number) => {
+const inspect = async <R extends typeof FileRepository.Type>(
+  target: Target,
+  number: number,
+  query: string,
+  decode: (text: string) => Option.Option<{ readonly data: { readonly repository: R } }>,
+) => {
   const { repo, token } = target.login;
 
   if (repo === null || token === null) {
@@ -514,7 +542,7 @@ const inspect = async (target: Target, number: number) => {
 
   const [owner = "", name = ""] = repo.split("/");
 
-  const answer = await graphql(target, token, STATUS, { owner, name, number });
+  const answer = await graphql(target, token, query, { owner, name, number });
 
   if (!answer.ok) {
     return rejected(answer);
@@ -522,7 +550,7 @@ const inspect = async (target: Target, number: number) => {
 
   const text = await answer.text();
 
-  const decoded = Option.getOrUndefined(statusOf(text));
+  const decoded = Option.getOrUndefined(decode(text));
 
   if (decoded === undefined) {
     const [first] = Option.getOrUndefined(errorsOf(text))?.errors ?? [];
@@ -532,56 +560,84 @@ const inspect = async (target: Target, number: number) => {
 
   const { repository } = decoded.data;
 
-  const pull = repository.pullRequest;
+  const pull: R["pullRequest"] = repository.pullRequest;
 
   if (pull === null) {
     return failed(404, `PR #${number} was not found`);
   }
 
-  return (
-    guard(target, repository, pull) ??
-    ({ ok: true, token, repo, repository, pull } satisfies Inspected)
-  );
+  return guard(target, repository, pull) ?? ({ ok: true, token, repo, repository, pull } as const);
 };
 
 export const pullStatus = async (target: Target, number: number) => {
-  const inspected = await inspect(target, number);
+  const inspected = await inspect(target, number, STATUS, statusOf);
 
   return inspected.ok
     ? ({ ok: true, answer: { pr: toStatus(inspected.pull) } } satisfies Answered)
     : inspected;
 };
 
-export type Diffed = { readonly ok: true; readonly diff: string } | Failed;
+export type Diffed = { readonly ok: true; readonly answer: PrFiles } | Failed;
 
-export const MAX_PULL_DIFF = 4 * 1024 * 1024;
+const PAGE_SIZE = 100;
+const LAST_PAGE = 30;
+const filesOf = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Array(PrFile)));
 
-export const pullDiff = async (target: Target, number: number) => {
-  const inspected = await inspect(target, number);
+export const pullDiff = async (target: Target, number: number, page = 1, head?: string) => {
+  if (!Number.isInteger(page) || page < 1 || page > LAST_PAGE) {
+    return failed(400, "Invalid file page");
+  }
+
+  const inspected = await inspect(target, number, FILE_HEAD, fileRepoOf);
 
   if (!inspected.ok) {
     return inspected;
   }
 
-  const answer = await target.fetch(`${API}/repos/${inspected.repo}/pulls/${number}`, {
-    headers: { ...headers(inspected.token), accept: "application/vnd.github.diff" },
-  });
-
-  if (answer.status === 406) {
-    await answer.body?.cancel();
-
-    return failed(413, "This PR is too large for GitHub to send as one diff");
+  if (head !== undefined && head !== inspected.pull.headRefOid) {
+    return failed(409, "This PR changed. Refresh to review the latest files.");
   }
+
+  const url = `${API}/repos/${inspected.repo}/pulls/${number}/files?per_page=${PAGE_SIZE}&page=${page}`;
+  const answer = await target.fetch(url, { headers: headers(inspected.token) });
 
   if (!answer.ok) {
     return rejected(answer);
   }
 
-  const diff = await answer.text();
+  const listed = Option.getOrUndefined(filesOf(await answer.text()));
 
-  return diff.length > MAX_PULL_DIFF
-    ? failed(413, "This PR is too large to show here")
-    : ({ ok: true, diff } satisfies Diffed);
+  if (listed === undefined) {
+    return failed(502, "GitHub returned an invalid file list");
+  }
+
+  let remaining = 4 * 1024 * 1024;
+  const encoder = new TextEncoder();
+
+  const files = listed.map((file) => {
+    const { patch, ...info } = file;
+
+    if (patch === undefined) {
+      return info;
+    }
+
+    const size = encoder.encode(patch).byteLength;
+
+    if (size > remaining) {
+      return info;
+    }
+
+    remaining -= size;
+
+    return file;
+  });
+
+  const total = inspected.pull.changedFiles;
+
+  const next =
+    page < LAST_PAGE && listed.length === PAGE_SIZE && page * PAGE_SIZE < total ? page + 1 : null;
+
+  return { ok: true, answer: { files, total, next } } satisfies Diffed;
 };
 
 const refreshed = async (target: Target, number: number, note: string) => {
@@ -682,7 +738,7 @@ export const attach = async (
   number: number,
   request: AttachRequest,
 ) => {
-  const inspected = await inspect(target, number);
+  const inspected = await inspect(target, number, STATUS, statusOf);
 
   if (!inspected.ok) {
     return inspected;
