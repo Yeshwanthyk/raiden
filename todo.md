@@ -31,12 +31,16 @@ Ship each finished feature in its own tested PR. Stack it on an open dependency 
 
 ### Full native Rune desktop with Raiden’s web design
 
-Build the entire desktop interface in [Rune](https://github.com/anomalyco/rune). Raiden’s current web app defines how every screen looks and behaves. Rune owns layout, text, drawing, input, scrolling and animation. Reserve embedded browser content for actual site previews and sandboxed HTML.
+Build the entire desktop interface in [Rune](https://github.com/anomalyco/rune). Raiden’s current web app defines how every screen looks and behaves. Rune owns layout, text, drawing, input, scrolling and animation. Keep the web app supported alongside native Rune. Offer the full web app in a separate WebKit view. Count a feature toward native parity only when Rune renders and handles it.
 
-- [ ] Bring up the native prototype against the same local API first, then test Cloudflare Access against the deployed endpoint.
+- [x] Pin Rune and connect the macOS client to the deployed evaluation Worker with Cloudflare Access. Keep loopback as a development URL on the same protocol.
+- [x] Share sidebar status and Captain identity with web. Use the web SVGs, palettes, portraits and animated mascot. Check the macOS title bar in a real window.
+- [x] Add the native composer, attachment strip, upload, chat stream, open Desk questions, model choices, per-thread drafts and full web view.
+- [ ] Verify interactive Cloudflare login in both clients, WebKit popups, downloads, credential expiry and authenticated previews on the live host.
+- [ ] Match the full web sidebar and composer, including settled trees, Boxes, keyboard commands, project search, effort controls, attachment lightbox, rich message history and queued edits.
 - [ ] Capture the current React app in light and dark modes at matching window sizes. Use the same fixtures for loading, streaming, empty, error, waiting and settled states. Preserve the existing layout, typography, line wrapping, spacing, colors, shadows, icons, avatars and motion.
 - [ ] Share one set of design tokens and assets. Start with [app.css](src/ui/app.css), [motion.tsx](src/ui/motion.tsx), [theme.ts](src/ui/theme.ts) and [icon.tsx](src/ui/icon.tsx). Generate Rust and CSS values together and fail CI on stale output.
-- [ ] Pin a Rune revision. Start with the sidebar, streaming chat, composer and Desk. Test the same Rune views on native desktop and [web via WebAssembly](https://github.com/anomalyco/rune/blob/dev/WEB.md). Keep React live while comparing both builds against the original. Decide on a web migration only after parity and performance checks pass.
+- [ ] Test the same Rune views on native desktop and [web via WebAssembly](https://github.com/anomalyco/rune/blob/dev/WEB.md). Keep React as the web client and compare both builds against it.
 - [ ] Cover the remaining screens and flows, including project-free and GitHub chats, Captains, crew settlement, diffs, PRs, previews and settings. Check Cloudflare Access, reconnects, uploads, preview isolation, keyboard focus, selection, clipboard, accessibility and reduced motion on real devices.
 - [ ] Replay identical actions on each build. Compare resulting state, accessibility trees and screenshots with the same data, fonts, scale, viewport and theme. Block releases on missing behavior or unexplained visual differences. Review baseline changes side by side. Allow platform-specific window controls outside the content area.
 - [ ] Measure startup time, input latency, frame times and memory with long streaming conversations and large diffs. Compare against the current web app on the same hardware.

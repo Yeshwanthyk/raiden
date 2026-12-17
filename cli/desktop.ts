@@ -1,0 +1,490 @@
+import { openAsBlob } from "node:fs";
+import { basename, extname } from "node:path";
+import { MAX_FILE_BYTES, MAX_FILES } from "../src/files/media.ts";
+import { createInterface } from "node:readline";
+import { NodeRuntime } from "@effect/platform-node";
+import { Ui } from "../src/session/state.ts";
+import { capture, child, failure, served } from "./client.ts";
+import { Effect, Option, Schema, Stream } from "effect";
+import { avatarOf } from "../src/protocol/avatar.ts";
+import {
+  answerAsk,
+  createSession,
+  decodeFrame,
+  decodeListFrame,
+  interrupt,
+  listSessions,
+  listUrl,
+  liveUrl,
+  modelsStatus,
+  setModel,
+  submit,
+  upload,
+} from "../src/protocol/client.ts";
+import type { Origin } from "../src/protocol/client.ts";
+import { toolVerb, transcript } from "../src/protocol/conversation.ts";
+import { slotOf, slotToneOf, subtitleOf } from "../src/protocol/sidebar.ts";
+import { asksOf, workingOf } from "../src/protocol/desk.ts";
+import type { Row } from "../src/protocol/home.ts";
+import {
+  ago,
+  captainsOf,
+  crewOf,
+  displayName,
+  fold,
+  groups,
+  threadsOf,
+} from "../src/protocol/list.ts";
+import type { Rows } from "../src/protocol/list.ts";
+import { advance } from "../src/protocol/live.ts";
+import type { Held } from "../src/protocol/live.ts";
+import { choiceIn, MODELS, ModelChoice, unlocked } from "../src/providers/contract.ts";
+import { address, connect } from "./common.ts";
+
+const Command = Schema.Union([
+  Schema.Struct({ op: Schema.Literal("refresh") }),
+  Schema.Struct({ op: Schema.Literal("login") }),
+  Schema.Struct({
+    op: Schema.Literal("web"),
+    route: Schema.Literals(["settings", "box", "desk", "home", "chat", "new"]),
+    id: Schema.String,
+  }),
+  Schema.Struct({ op: Schema.Literal("open"), id: Schema.String }),
+  Schema.Struct({ op: Schema.Literal("stop"), id: Schema.String }),
+  Schema.Struct({ op: Schema.Literal("model"), id: Schema.String, model: ModelChoice }),
+  Schema.Struct({
+    op: Schema.Literal("send"),
+    id: Schema.String,
+    text: Schema.String,
+    key: Schema.String,
+    files: Schema.Array(Schema.String).check(Schema.isMaxLength(MAX_FILES)),
+    repo: Schema.NullOr(Schema.String),
+    captain: Schema.Boolean,
+    call: Schema.NullOr(Schema.String),
+    model: Schema.NullOr(ModelChoice),
+  }),
+]);
+
+const decode = Schema.decodeUnknownOption(Schema.fromJsonString(Command));
+const emit = (message: Schema.Json) => process.stdout.write(JSON.stringify(message) + "\n");
+const problem = (message: string) => emit({ type: "problem", message });
+
+const item = (row: Row) => ({
+  id: row.id,
+  title: displayName(row),
+  repo: row.repo ?? "No project",
+  status: row.ui._tag,
+  slot: slotOf(row, Date.now()),
+  tone: slotToneOf(row, Date.now()),
+  avatar: row.kind === "captain" ? avatarOf(row.id, row.avatar).portrait : null,
+  summary: row.activity ?? row.summary ?? "",
+  age: ago(row.updated, Date.now()),
+  question: Ui.guards.waiting(row.ui) ? row.ui.question : "",
+  call: Ui.guards.waiting(row.ui) ? (row.ui.call ?? null) : null,
+});
+
+const sidebar = (rows: Rows, projects: ReadonlyArray<string>) => {
+  const captains = captainsOf(rows);
+  const working = workingOf(rows);
+
+  const details = (row: Row) => {
+    if (row.kind !== "captain") {
+      return item(row);
+    }
+
+    const crew = crewOf(rows, row.id);
+
+    const latest = working.find(
+      (active) => active.id === row.id || crew.some((kid) => kid.id === active.id),
+    );
+
+    return { ...item(row), summary: subtitleOf(row, crew, Date.now(), latest) };
+  };
+
+  const roots = groups(rows, projects).flatMap((group) =>
+    group.rows.filter((row) => row.kind !== "captain"),
+  );
+
+  emit({
+    type: "sidebar",
+    items: [...captains, ...roots].map(details),
+    crew: captains.flatMap((captain) =>
+      threadsOf(rows, captain.id)
+        .filter((row) => row.settled !== true)
+        .map((row) => ({ parent: captain.id, ...item(row) })),
+    ),
+    asks: asksOf(rows).map((ask) => item(ask.row)),
+    recent: [...captains, ...roots]
+      .toSorted((a, b) => b.updated - a.updated)
+      .slice(0, 4)
+      .map(details),
+  });
+};
+
+const stream = (origin: Origin, id: string) => {
+  const socket = new WebSocket(liveUrl({ ...origin, session: id }), {
+    headers: { ...origin.headers },
+  });
+
+  let held: Held | undefined;
+  let closed = false;
+
+  const close = () => {
+    closed = true;
+    socket.close();
+  };
+
+  socket.addEventListener("message", (event) => {
+    if (closed) {
+      return;
+    }
+
+    const next = Option.flatMap(decodeFrame(String(event.data)), (frame) => advance(held, frame));
+
+    if (Option.isNone(next)) {
+      close();
+      problem("Conversation lost sync. Refresh to reconnect.");
+
+      return;
+    }
+
+    held = next.value;
+    const chat = Option.getOrUndefined(transcript(held.view));
+
+    if (chat === undefined) {
+      return;
+    }
+
+    const current = Option.getOrUndefined(choiceIn(held.view));
+    emit({
+      type: "chat",
+      id,
+      busy: chat.busy,
+      stream: chat.streaming,
+      failure: chat.failure ?? "",
+      model: current?.model ?? "",
+      lines: chat.lines.slice(-200).map((line) => ({
+        role: line.role,
+        text: line.tool === undefined ? line.text : toolVerb(line.tool) + " " + line.tool.name,
+        files: line.files.map((file) => file.name),
+        failed: line.tool?.failed ?? false,
+      })),
+    });
+  });
+  socket.addEventListener("close", () => {
+    if (!closed) {
+      problem("Conversation disconnected. Refresh to reconnect.");
+    }
+  });
+
+  return close;
+};
+
+const media = new Map([
+  [".png", "image/png"],
+  [".jpg", "image/jpeg"],
+  [".jpeg", "image/jpeg"],
+  [".gif", "image/gif"],
+  [".webp", "image/webp"],
+  [".mp4", "video/mp4"],
+  [".mov", "video/quicktime"],
+  [".webm", "video/webm"],
+]);
+
+const uploaded = new Map<string, ReadonlyArray<string>>();
+
+const uploadFiles = async (
+  origin: Origin,
+  session: string,
+  key: string,
+  paths: ReadonlyArray<string>,
+) => {
+  const cached = uploaded.get(key);
+
+  if (cached !== undefined) {
+    return cached;
+  }
+
+  const ids: Array<string> = [];
+
+  for (const path of paths) {
+    const type = media.get(extname(path).toLowerCase());
+
+    if (type === undefined) {
+      throw new Error("Choose an image or video.");
+    }
+
+    const blob = await openAsBlob(path, { type });
+
+    if (blob.size > MAX_FILE_BYTES) {
+      throw new Error("File exceeds 95 MiB.");
+    }
+
+    const result = await upload({ ...origin, session }, blob, basename(path));
+    ids.push(result.file);
+  }
+
+  if (ids.length > 0) {
+    uploaded.set(key, ids);
+  }
+
+  return ids;
+};
+
+const start = async (origin: Origin) => {
+  const socket = new WebSocket(listUrl(origin), { headers: { ...origin.headers } });
+  let rows: Rows = new Map();
+  let projects: ReadonlyArray<string> = [];
+  let closed = false;
+  let closeChat: (() => void) | undefined;
+
+  let loaded = false;
+
+  const timer = setInterval(() => {
+    if (loaded) {
+      sidebar(rows, projects);
+    }
+  }, 30_000);
+
+  const close = () => {
+    clearInterval(timer);
+    closed = true;
+    closeChat?.();
+    socket.close();
+  };
+
+  socket.addEventListener("close", () => {
+    if (!closed) {
+      problem("Session list disconnected. Refresh to reconnect.");
+    }
+  });
+  const pending: Array<string> = [];
+
+  const update = (data: string) => {
+    const frame = decodeListFrame(data);
+
+    if (Option.isSome(frame)) {
+      const next = fold(rows, frame.value);
+
+      if (rows !== next) {
+        rows = next;
+        sidebar(rows, projects);
+      }
+    }
+  };
+
+  socket.addEventListener("message", (event) => {
+    if (!closed) {
+      if (loaded) {
+        update(String(event.data));
+      } else {
+        pending.push(String(event.data));
+      }
+    }
+  });
+
+  try {
+    await new Promise<void>((resolve, reject) => {
+      socket.addEventListener("open", () => resolve(), { once: true });
+      socket.addEventListener(
+        "close",
+        () => reject(new Error("Could not connect to the session list.")),
+        { once: true },
+      );
+    });
+    const listing = await listSessions(origin);
+    rows = new Map(listing.sessions.map((row) => [row.id, row]));
+    projects = listing.projects;
+    loaded = true;
+    sidebar(rows, projects);
+    pending.splice(0).forEach(update);
+  } catch (error) {
+    close();
+    throw error;
+  }
+
+  void modelsStatus(origin)
+    .then((status) => {
+      if (!closed) {
+        emit({
+          type: "models",
+          models: MODELS.filter((entry) => unlocked(status, entry.provider)),
+        });
+      }
+    })
+    .catch(() => {
+      if (!closed) {
+        emit({ type: "models", models: [] });
+      }
+    });
+
+  const run = async (command: typeof Command.Type) => {
+    if (command.op === "refresh" || command.op === "login" || command.op === "web") {
+      return;
+    }
+
+    const { id } = command;
+    const endpoint = { ...origin, session: id };
+
+    switch (command.op) {
+      case "open": {
+        closeChat?.();
+        closeChat = id === "" ? undefined : stream(origin, id);
+        break;
+      }
+
+      case "stop": {
+        await interrupt(endpoint);
+        break;
+      }
+
+      case "model": {
+        await setModel(endpoint, command.model);
+        break;
+      }
+
+      case "send": {
+        const { key, text, call } = command;
+        const files = await uploadFiles(origin, id || key, key, command.files);
+
+        if (id === "") {
+          const created = await createSession(
+            origin,
+            {
+              id: key,
+              files,
+              repo: command.repo,
+              text,
+              kind: command.captain ? "captain" : "session",
+              model: command.model ?? undefined,
+            },
+            key,
+          );
+
+          uploaded.delete(key);
+          emit({ type: "sent", id: created.id });
+
+          return;
+        }
+
+        if (call !== null) {
+          const result = await answerAsk(endpoint, { text, call, files, by: "chat" }, key);
+
+          if (!result.sent) {
+            throw new Error("The question changed. Refresh before answering.");
+          }
+        } else {
+          await submit(endpoint, text, key, files);
+        }
+
+        uploaded.delete(key);
+        emit({ type: "sent", id });
+        break;
+      }
+    }
+  };
+
+  return { run, close };
+};
+
+const input = createInterface({ input: process.stdin });
+let client: Awaited<ReturnType<typeof start>> | undefined;
+
+const handle = (line: string) => {
+  const parsed = decode(line);
+
+  if (Option.isNone(parsed)) {
+    return Effect.sync(() => {
+      problem("Unexpected desktop command.");
+    });
+  }
+
+  const command = parsed.value;
+
+  return Effect.gen(function* () {
+    if (command.op === "web" || command.op === "refresh" || command.op === "login") {
+      const base = new URL(yield* address);
+      const loopback = base.protocol === "http:" && base.hostname === "127.0.0.1";
+
+      if (!loopback && base.protocol !== "https:") {
+        problem("Use an HTTPS Raiden URL or the development server on 127.0.0.1.");
+
+        return;
+      }
+
+      emit({ type: "host", name: base.host, local: loopback });
+
+      if (command.op === "web") {
+        const paths = {
+          settings: "/settings",
+          box: "/b/new",
+          desk: "/desk",
+          home: "/",
+          chat: "/s/" + encodeURIComponent(command.id),
+          new: "/new",
+        };
+
+        emit({ type: "web", url: new URL(paths[command.route], base.origin).href });
+
+        return;
+      }
+
+      if (command.op === "login" && !loopback) {
+        const result = yield* capture(child("cloudflared", ["access", "login", base.origin])).pipe(
+          Effect.timeout("3 minutes"),
+          Effect.mapError(() =>
+            failure(
+              "access",
+              "Cloudflare sign-in did not finish.",
+              "Check cloudflared and try again.",
+            ),
+          ),
+        );
+
+        if (!result.ok) {
+          return yield* failure("access", "Cloudflare sign-in failed.", "Try signing in again.");
+        }
+      }
+
+      client?.close();
+      client = undefined;
+      const origin = loopback ? { base: base.origin, headers: {} } : (yield* connect).origin;
+      client = yield* served("Refresh to reconnect.", () => start(origin));
+
+      return;
+    }
+
+    const active = client;
+
+    if (active === undefined) {
+      if (command.op === "send") {
+        emit({ type: "rejected", message: "Refresh to connect." });
+      } else {
+        problem("Refresh to connect.");
+      }
+
+      return;
+    }
+
+    yield* served("Refresh to reconnect.", () => active.run(command));
+  }).pipe(
+    Effect.catch((error) =>
+      Effect.sync(() => {
+        const message = error.message + " " + error.hint;
+
+        if (command.op === "send") {
+          emit({ type: "rejected", message });
+        } else {
+          problem(message);
+        }
+      }),
+    ),
+  );
+};
+
+NodeRuntime.runMain(
+  Stream.fromAsyncIterable(input, String).pipe(
+    Stream.runForEach(handle),
+    Effect.ensuring(Effect.sync(() => client?.close())),
+  ),
+);

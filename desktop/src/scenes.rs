@@ -1,0 +1,85 @@
+use super::{
+    State,
+    bridge::{Chat, Item, Line, Model},
+};
+
+pub fn home(s: &mut State) {
+    let captain = Item {
+        id: "captain".into(),
+        title: "Captain".into(),
+        avatar: Some("witch".into()),
+        summary: "Answer: Write a short project plan for next week".into(),
+        repo: "No project".into(),
+        status: "ready".into(),
+        age: "now".into(),
+        slot: "now".into(),
+        ..Default::default()
+    };
+    let session = Item {
+        id: "thread".into(),
+        title: "Write a short project plan for next week".into(),
+        repo: "No project".into(),
+        status: "ready".into(),
+        age: "now".into(),
+        slot: "now".into(),
+        ..Default::default()
+    };
+    let legacy = Item {
+        id: "legacy".into(),
+        title: "Fixture legacy".into(),
+        repo: "desk-fixture".into(),
+        status: "error".into(),
+        age: "2972w".into(),
+        slot: "Not started".into(),
+        tone: "failed".into(),
+        ..Default::default()
+    };
+    s.connected = true;
+    s.models = vec![Model {
+        provider: "anthropic".into(),
+        model: "claude-haiku-4-5".into(),
+    }];
+    s.model = Some(s.models[0].clone());
+    s.draft = rune::TextEdit::new(&session.title);
+    s.list.recent = vec![session.clone(), captain.clone(), legacy.clone()];
+    s.list.items = vec![captain, session, legacy];
+}
+pub fn chat(s: &mut State) {
+    home(s);
+    s.navigate("captain".into(), false);
+    let prompt = s.list.items.remove(1).title;
+    s.chat = Some(Chat {
+        id: "captain".into(),
+        model: "claude-haiku-4-5".into(),
+        lines: vec![
+            Line {
+                role: "user".into(),
+                text: prompt,
+                failed: false,
+                files: Vec::new(),
+            },
+            Line {
+                role: "assistant".into(),
+                text: s.list.items[0].summary.clone(),
+                failed: false,
+                files: Vec::new(),
+            },
+        ],
+        ..Default::default()
+    });
+}
+pub fn desk(s: &mut State) {
+    home(s);
+    s.list.items[1].question = "Should the plan include the launch checklist?".into();
+    s.list.items[1].call = Some("launch".into());
+    s.list.items[1].status = "waiting".into();
+    s.list.asks = vec![s.list.items[1].clone()];
+    s.desk = true;
+}
+
+pub fn image(s: &mut State) {
+    home(s);
+    let path =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../public/avatars/captain-owl.png");
+    super::media::attach(s, path, None);
+}

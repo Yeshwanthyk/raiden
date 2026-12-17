@@ -1,0 +1,244 @@
+#![forbid(unsafe_code)]
+
+mod bridge;
+mod media;
+mod scenes;
+mod sidebar;
+mod theme;
+mod view;
+mod web;
+
+use bridge::{Event, Item, Model, Sidebar};
+use rune::{App, AppSpec, TextEdit, Tx};
+use serde_json::{Value, json};
+use std::{collections::HashMap, sync::mpsc::Sender};
+
+#[derive(Default)]
+struct State {
+    out: Option<Sender<Value>>,
+    handle: Option<rune::AppHandle<State>>,
+    site: Option<web::Site>,
+    files: HashMap<String, Vec<media::Attachment>>,
+    list: Sidebar,
+    connected: bool,
+    host: String,
+    local: bool,
+    logging_in: bool,
+    error: String,
+    current: String,
+    desk: bool,
+    chat: Option<bridge::Chat>,
+    drafts: HashMap<String, TextEdit>,
+    draft: TextEdit,
+    repo: TextEdit,
+    captain: bool,
+    models: Vec<Model>,
+    model: Option<Model>,
+    picker: bool,
+    sending: Option<(String, String)>,
+    retries: HashMap<String, (Value, String)>,
+    collapsed: bool,
+    menu: bool,
+    dark: Option<bool>,
+    searching: bool,
+    search: TextEdit,
+    folds: std::collections::HashSet<String>,
+    expanded: std::collections::HashSet<String>,
+}
+
+impl State {
+    fn web(&mut self, route: &str) {
+        self.request(json!({"op":"web","route":route,"id":self.current}));
+    }
+    fn full(&mut self) {
+        let route = if self.desk {
+            "desk"
+        } else if self.current.is_empty() {
+            "new"
+        } else {
+            "chat"
+        };
+        self.web(route);
+    }
+    fn has_files(&self) -> bool {
+        self.files
+            .get(&self.current)
+            .is_some_and(|files| !files.is_empty())
+    }
+    fn selected(&self) -> Option<&Item> {
+        self.list
+            .items
+            .iter()
+            .chain(&self.list.crew)
+            .chain(&self.list.asks)
+            .find(|item| item.id == self.current)
+    }
+    fn request(&mut self, command: Value) {
+        if let Some(out) = &self.out
+            && out.send(command).is_err()
+        {
+            self.disconnected();
+        }
+    }
+    fn disconnected(&mut self) {
+        self.sending = None;
+        self.connected = false;
+        self.error = "Client stopped. Restart Raiden Desktop.".into();
+    }
+    fn login(&mut self) {
+        if self.logging_in || self.local {
+            return;
+        }
+        self.error.clear();
+        self.logging_in = true;
+        self.request(json!({"op":"login"}));
+        if !self.current.is_empty() {
+            self.request(json!({"op":"open","id":self.current}));
+        }
+    }
+    fn refresh(&mut self) {
+        self.error.clear();
+        self.connected = false;
+        self.models.clear();
+        self.request(json!({"op":"refresh"}));
+        if !self.current.is_empty() {
+            self.request(json!({"op":"open","id":self.current}));
+        }
+    }
+    fn navigate(&mut self, id: String, desk: bool) {
+        self.picker = false;
+        self.desk = desk;
+        self.menu = false;
+        self.searching = false;
+        if self.current == id {
+            return;
+        }
+        self.drafts
+            .insert(self.current.clone(), std::mem::take(&mut self.draft));
+        self.draft = self.drafts.remove(&id).unwrap_or_default();
+        self.chat = None;
+        self.current = id;
+        self.request(json!({"op":"open","id":self.current}));
+    }
+    fn apply(&mut self, event: Event, tx: &mut Tx) {
+        match event {
+            Event::Web { url } => {
+                self.site = Some(web::Site::new(url));
+                tx.wake_after(std::time::Duration::ZERO);
+            }
+            Event::Host { name, local } => {
+                self.host = name;
+                self.local = local;
+            }
+            Event::Sidebar(list) => {
+                self.logging_in = false;
+                self.list = list;
+                self.connected = true;
+            }
+            Event::Models { models } => self.models = models,
+            Event::Chat(chat) => {
+                if chat.id == self.current {
+                    if self.chat.is_none() {
+                        tx.scroll_to_bottom("messages");
+                    }
+                    self.chat = Some(chat);
+                }
+            }
+            Event::Problem { message } => {
+                self.logging_in = false;
+                self.error = message;
+            }
+            Event::Rejected { message } => {
+                self.error = message;
+                self.sending = None;
+            }
+            Event::Sent { id } => {
+                let Some((from, body)) = self.sending.take() else {
+                    return;
+                };
+                self.retries.remove(&from);
+                self.files.remove(&from);
+                if self.current == from {
+                    if self.draft.text == body {
+                        self.draft.clear();
+                    }
+                    if !self.desk {
+                        self.navigate(id, false);
+                        tx.scroll_to_bottom("messages");
+                    }
+                } else if self
+                    .drafts
+                    .get(&from)
+                    .is_some_and(|draft| draft.text == body)
+                {
+                    self.drafts.remove(&from);
+                }
+            }
+        }
+    }
+    fn can_send(&self) -> bool {
+        self.connected
+            && self.sending.is_none()
+            && (!self.draft.text.trim().is_empty()
+                || (!self.current.is_empty()
+                    && self.has_files()
+                    && self.selected().is_none_or(|i| i.call.is_none())))
+            && (self.current.is_empty() || self.chat.is_some())
+    }
+    fn send(&mut self, _: &mut Tx) {
+        if !self.can_send() {
+            return;
+        }
+        let repo = self.repo.text.trim();
+        let files: Vec<_> = self
+            .files
+            .get(&self.current)
+            .into_iter()
+            .flatten()
+            .map(|file| &file.path)
+            .collect();
+        let mut command = json!({"op":"send","files":files,"id":self.current,"text":self.draft.text,
+            "repo":(!repo.is_empty()).then_some(repo),"captain":self.captain,"model":self.model,
+            "call":self.selected().and_then(|i| i.call.as_ref())});
+        let key = self
+            .retries
+            .get(&self.current)
+            .filter(|(previous, _)| previous == &command)
+            .map(|(_, key)| key.clone())
+            .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+        self.retries
+            .insert(self.current.clone(), (command.clone(), key.clone()));
+        command["key"] = key.into();
+        self.error.clear();
+        self.sending = Some((self.current.clone(), self.draft.text.clone()));
+
+        self.request(command);
+    }
+}
+
+fn main() {
+    let app = App::new(AppSpec::<State> {
+        poll: Some(web::mount),
+        min_size: Some((680., 540.)),
+        scenes: &[
+            ("home", scenes::home),
+            ("chat", scenes::chat),
+            ("image", scenes::image),
+            ("desk", scenes::desk),
+        ],
+        ..AppSpec::new("Raiden", (1100., 790.), State::default, view::view)
+    });
+    let app = app.chrome(rune::Chrome {
+        full_size_content: false,
+        ..rune::Chrome::DEFAULT
+    });
+    if std::env::args().skip(1).any(|arg| arg.starts_with("--")) {
+        app.run();
+        return;
+    }
+    let handle = app.handle();
+    app.on_ready(move |_| bridge::launch(handle.clone())).run();
+}
+
+#[cfg(test)]
+mod tests;
