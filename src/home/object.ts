@@ -57,7 +57,7 @@ import {
 import type { ModelChoice, ModelsStatus } from "../providers/contract.ts";
 import { localRuntime } from "../access/contract.ts";
 import { checkToken, openVault } from "./vault.ts";
-import { AutomationArgs } from "../protocol/automation.ts";
+import { AutomationArgs, TASK_KEY } from "../protocol/automation.ts";
 import { openAutomations } from "./automations.ts";
 import { evaluateCheck } from "./check.ts";
 import { openDesk } from "./desk.ts";
@@ -291,6 +291,39 @@ export class Home extends DurableObject<Env> {
     resting: (id) => this.resting(id),
     desk: () => this.#desk.view(Date.now()),
     models: () => this.models(),
+    startTask: async (rule, id, target) => {
+      const key = TASK_KEY + id;
+
+      const text = `Scheduled task · ${rule.name}\n\n${rule.prompt}`.replaceAll(
+        /<(?=raiden-)/giu,
+        "<\u200B",
+      );
+
+      this.#register(key, id, {
+        id,
+        repo: target.repo,
+        prompt: firstLine(rule.prompt).slice(0, PROMPT_CHARS),
+        title: `Run · ${rule.name}`.slice(0, 80).trim(),
+        parent: null,
+        kind: "session",
+        runner: target.runner ?? null,
+      });
+
+      const result = await this.env.Session.getByName(id).begin(
+        target.repo,
+        text,
+        key,
+        undefined,
+        rule.choice,
+        target.runner ?? undefined,
+        "session",
+      );
+
+      if (!result.accepted) {
+        throw new Error("Task Thread was not started.");
+      }
+    },
+    stopTask: async (id) => this.env.Session.getByName(id).stopTask(),
     evaluate: async (rule, facts, signal) =>
       evaluateCheck(this.env, this.#ai, async (id) => this.modelKey(id), rule, facts, signal),
     post: (target, call, brief) => this.#desk.brief(target, call, brief, Date.now()),
@@ -899,6 +932,10 @@ export class Home extends DurableObject<Env> {
       return answer(new NoKey());
     }
 
+    if (key.value.startsWith(TASK_KEY)) {
+      return answer(new BadBody());
+    }
+
     const body = sessionOf(await request.text());
 
     if (Option.isNone(body)) {
@@ -1251,7 +1288,21 @@ export class Home extends DurableObject<Env> {
     return new Response(null, { status: 101, webSocket: pair[0] });
   }
 
-  publish(id: string, incoming: Published, excerpt?: string, spend?: Spend | null) {
+  taskStopped(id: string) {
+    this.#checks.stopped(id);
+  }
+
+  taskActive(id: string) {
+    return this.#checks.active(id);
+  }
+
+  publish(
+    id: string,
+    incoming: Published,
+    excerpt?: string,
+    spend?: Spend | null,
+    taskModel?: string,
+  ) {
     const stored = this.#row(id);
 
     if (stored === undefined) {
@@ -1282,6 +1333,11 @@ export class Home extends DurableObject<Env> {
       };
 
       this.#write(row);
+
+      if (taskModel) {
+        this.#checks.progress(row, excerpt, taskModel);
+      }
+
       this.#broadcast(row);
 
       if (

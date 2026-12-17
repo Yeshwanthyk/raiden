@@ -4,6 +4,8 @@ import { describe, expect, it, vi } from "vitest";
 import { nextCheck } from "../protocol/automation.ts";
 import type { AutomationArgs, AutomationView } from "../protocol/automation.ts";
 import type { DeskView } from "../protocol/desk.ts";
+import { openWorkspace, ROOT } from "../session/workspace.ts";
+import { openLog } from "../session/log.ts";
 import { Ui } from "../session/state.ts";
 import { OWNER } from "./object.ts";
 import { openVault } from "./vault.ts";
@@ -13,6 +15,7 @@ const home = () => env.Home.getByName(OWNER);
 
 const create = {
   action: "create",
+  mode: "check",
   name: "Morning release check",
   prompt: "Report release failures",
   days: "weekdays",
@@ -48,6 +51,7 @@ const seed = async () => {
   await response.text();
   await runInDurableObject(home(), (_, state) => {
     state.storage.sql.exec("DELETE FROM automation_requests");
+    state.storage.sql.exec("DELETE FROM desk_briefs");
     state.storage.sql.exec("DELETE FROM automation_runs");
     state.storage.sql.exec("DELETE FROM automations");
 
@@ -98,8 +102,177 @@ const finished = async (id: string, status: string) =>
 
       return data;
     },
-    { timeout: 1350 },
+    { timeout: 2300 },
   );
+
+const task = {
+  ...create,
+  mode: "task",
+  prompt: 'call write {"path":"notes/plan.txt","content":"scheduled"}',
+  model: "bedrock/global.anthropic.claude-sonnet-5",
+} satisfies AutomationArgs;
+
+describe("scheduled tasks", () => {
+  it("writes a file in a fresh Thread on every due slot, with a linked result and no owner speech", async () => {
+    await seed();
+    const { id } = ruleOf(await command(task));
+    await fire(id);
+    const first = (await finished(id, "completed")).runs[0];
+    expect.assert(first?.source !== undefined);
+    expect(first).toMatchObject({
+      mode: "task",
+      trigger: "scheduled",
+      actual: task.model,
+      source: first.id,
+      detail: "Answer: after the call",
+      brief: "release:automation:" + id + ":" + first.id,
+    });
+    expect(first.spend?.tokens).toBeGreaterThan(0);
+    await evictDurableObject(env.Session.getByName(first.id));
+    await runInDurableObject(env.Session.getByName(first.id), async (_, state) => {
+      expect(openLog(state.storage.sql).ownerKeys()).toEqual([]);
+      expect(await openWorkspace(state.storage).fs.readFile(ROOT + "/notes/plan.txt", "utf8")).toBe(
+        "scheduled",
+      );
+    });
+    const desk: DeskView = await (await SELF.fetch(ORIGIN + "/api/desk")).json();
+    expect(desk.briefs.find((b) => b.id === first.brief)?.body).toContain(first.id);
+    await fire(id, 4000);
+    const next = await finished(id, "completed");
+    expect(next.runs).toHaveLength(2);
+    expect(next.runs[0]?.source).not.toBe(first.id);
+  });
+  it("lets the Captain run and inspect a task, deduplicates retries and survives scheduler eviction", async () => {
+    await seed();
+    const { id, revision } = ruleOf(await command({ ...task, target: "build" }));
+    const request = { action: "run", id, revision } as const;
+    const first = await home().automation("release", request, "manual");
+    expect.assert(!("error" in first) && first.receipt !== null);
+    const result = await finished(id, "completed");
+    await evictDurableObject(env.Session.getByName(first.receipt));
+    await expect(
+      runInDurableObject(home(), async (_, state) => {
+        await state.storage.sync();
+        state.abort("scheduler restarted");
+      }),
+    ).rejects.toThrow("scheduler restarted");
+    const replay = await home().automation("release", request, "manual");
+    expect(replay).toMatchObject({ receipt: first.receipt, runs: result.runs });
+    expect(await home().automation("release", { action: "inspect", id }, null)).toMatchObject({
+      runs: [{ source: first.receipt, status: "completed" }],
+    });
+  });
+  it("clones the target project and runs a shell command that produces a reviewable diff", async () => {
+    await seed();
+    await runInDurableObject(home(), (_, state) => {
+      state.storage.sql.exec(
+        "INSERT OR REPLACE INTO vault_secrets (kind, value, status, updated) VALUES ('github', 'scripted', 'active', 0)",
+      );
+      state.storage.sql.exec("UPDATE sessions SET repo='scripted/scheduled' WHERE id='release'");
+    });
+
+    const { id } = ruleOf(
+      await command({
+        ...task,
+        prompt: 'call container {"command":"grep seeded README.md && echo scheduled >> README.md"}',
+      }),
+    );
+
+    await fire(id);
+    const run = (await finished(id, "completed")).runs[0];
+    expect.assert(run?.source !== undefined);
+    const response = await SELF.fetch(ORIGIN + "/api/sessions/" + run.source + "/changes");
+    expect(response.status).toBe(200);
+    expect(await response.text()).toContain("+scheduled");
+  });
+  it("pauses on an owner question and keeps the question in the run Thread", async () => {
+    await seed();
+
+    const { id } = ruleOf(
+      await command({
+        ...task,
+        prompt:
+          'call ask_owner {"question":"Which branch?","why":"Two are active.","options":[{"label":"Main"},{"label":"Dev"}]}',
+      }),
+    );
+
+    await fire(id);
+    const result = await finished(id, "needs_input");
+    expect(ruleOf(result).next).toBeNull();
+    expect(result.runs[0]?.detail).toBe("Which branch?");
+    const desk: DeskView = await (await SELF.fetch(ORIGIN + "/api/desk")).json();
+    expect(
+      desk.events.some(
+        (event) => event.kind === "asked" && event.session === result.runs[0]?.source,
+      ),
+    ).toBe(true);
+  });
+  it("records clone failure without running a command and pauses after three failed tasks", async () => {
+    await seed();
+    await runInDurableObject(home(), (_, state) => {
+      state.storage.sql.exec("UPDATE sessions SET repo='elsewhere/missing' WHERE id='release'");
+    });
+    const { id, revision } = ruleOf(await command(task));
+
+    for (let i = 0; i < 3; i++) {
+      await command({ action: "run", id, revision });
+      const result = await finished(id, "failed");
+      expect(result.runs[0]?.detail).toContain("Repository not found");
+      expect(ruleOf(result).failures).toBe(i + 1);
+    }
+
+    const view = await command({ action: "inspect", id });
+    expect(ruleOf(view).next).toBeNull();
+    const desk: DeskView = await (await SELF.fetch(ORIGIN + "/api/desk")).json();
+    expect(desk.briefs).toHaveLength(3);
+  });
+  it("cancels an in-flight tool run, keeps its receipt and suppresses late publication", async () => {
+    await seed();
+
+    const { id, revision } = ruleOf(
+      await command({ ...task, prompt: "hold task-stop\n" + task.prompt }),
+    );
+
+    const { receipt } = await command({ action: "run", id, revision });
+    expect.assert(receipt !== null);
+
+    try {
+      await vi.waitFor(
+        async () => {
+          const view = await command({ action: "inspect", id });
+          expect(view.runs[0]?.detail).toContain("Working");
+        },
+        { timeout: 2300 },
+      );
+      await command({ action: "cancel", id, revision, run: receipt });
+      await vi.waitFor(async () => {
+        await runInDurableObject(env.Session.getByName(receipt), (_, state) => {
+          expect(state.storage.kv.get("task-stopped")).toBe(true);
+        });
+      });
+    } finally {
+      await runInDurableObject(env.Session.getByName(receipt), async () => {
+        await fetch("https://model.raiden.test/release/task-stop", { method: "POST" });
+      });
+    }
+
+    await vi.waitFor(
+      async () => {
+        await runInDurableObject(env.Session.getByName(receipt), async (_, state) => {
+          expect(
+            openLog(state.storage.sql)
+              .recent()
+              .some((event) => event.kind === "turn_ended"),
+          ).toBe(true);
+          const files = await openWorkspace(state.storage).fs.find(ROOT);
+          expect(files.map((entry) => entry.path)).not.toContain(ROOT + "/notes/plan.txt");
+        });
+      },
+      { timeout: 2300 },
+    );
+    expect((await finished(id, "cancelled")).runs[0]?.brief).toBeNull();
+  });
+});
 
 describe("scheduled checks", () => {
   it("keeps wall time through DST, weekends and half-hour offsets", () => {
@@ -233,7 +406,7 @@ describe("scheduled checks", () => {
       const overlap = await command(request);
       expect(overlap.runs[0]).toMatchObject({
         status: "skipped",
-        detail: "Another check is running for this target.",
+        detail: "Another automation is running for this target.",
       });
       const stopped = await command({ action: "cancel", id, revision, run: receipt });
       expect(stopped.runs[1]?.status).toBe("cancelled");

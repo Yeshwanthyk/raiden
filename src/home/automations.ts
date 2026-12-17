@@ -1,7 +1,7 @@
 import { Schema } from "effect";
 import { Automation, Run, nextCheck } from "../protocol/automation.ts";
 import type { AutomationArgs, AutomationView } from "../protocol/automation.ts";
-import type { Row } from "../protocol/home.ts";
+import type { Row, Spend } from "../protocol/home.ts";
 import { deskItemId } from "../protocol/desk.ts";
 import type { DeskView, Posted } from "../protocol/desk.ts";
 import {
@@ -21,6 +21,7 @@ import { sha256 } from "../core/sha256.ts";
 const ruleOf = Schema.decodeUnknownSync(Schema.fromJsonString(Automation));
 const runOf = Schema.decodeUnknownSync(Schema.fromJsonString(Run));
 const PAGE = 20;
+const TASK_TIMEOUT = 60 * 60_000;
 const TIMEOUT = 180_000;
 const GRACE = 600_000;
 const MAX_ACTIVE = 32;
@@ -32,6 +33,8 @@ type Host = {
   resting: (id: string) => boolean;
   desk: () => DeskView;
   models: () => ModelsStatus;
+  startTask: (rule: Automation, id: string, target: Row) => Promise<void>;
+  stopTask: (id: string) => Promise<void>;
   evaluate: (rule: Automation, facts: string, signal: AbortSignal) => Promise<Finding>;
   post: (target: string, call: string, brief: Posted) => boolean;
   changed: () => void;
@@ -105,6 +108,7 @@ const prepare = (
 
   const rule: Automation = {
     ...calendar,
+    mode: args.mode ?? old?.mode ?? "check",
     id: old?.id ?? crypto.randomUUID(),
     revision: (old?.revision ?? 0) + 1,
     name,
@@ -139,6 +143,9 @@ export const openAutomations = (storage: DurableObjectStorage, host: Host) => {
   );
   sql.exec(
     "CREATE TABLE IF NOT EXISTS automation_requests (key TEXT PRIMARY KEY, body TEXT NOT NULL, rule TEXT NOT NULL, run TEXT)",
+  );
+  sql.exec(
+    "CREATE TABLE IF NOT EXISTS automation_stops (id TEXT PRIMARY KEY, retry INTEGER NOT NULL)",
   );
   const live = new Map<string, AbortController>();
 
@@ -251,7 +258,7 @@ export const openAutomations = (storage: DurableObjectStorage, host: Host) => {
     run: Run,
     status: Run["status"],
     detail: string,
-    answer?: Finding,
+    answer?: { actual: string | null; spend: Spend | null },
     brief: string | null = null,
   ) => {
     const ended: Run = {
@@ -259,8 +266,8 @@ export const openAutomations = (storage: DurableObjectStorage, host: Host) => {
       status,
       detail,
       finished: Date.now(),
-      actual: answer?.actual ?? null,
-      spend: answer?.spend ?? null,
+      actual: answer?.actual ?? run.actual,
+      spend: answer?.spend ?? run.spend,
       brief,
     };
 
@@ -274,7 +281,11 @@ export const openAutomations = (storage: DurableObjectStorage, host: Host) => {
     if (
       rule &&
       rule.revision === run.revision &&
-      (status === "failed" || status === "unknown" || status === "posted" || status === "quiet")
+      (status === "failed" ||
+        status === "unknown" ||
+        status === "posted" ||
+        status === "quiet" ||
+        status === "completed")
     ) {
       const failures = status === "failed" || status === "unknown" ? rule.failures + 1 : 0;
 
@@ -302,10 +313,35 @@ export const openAutomations = (storage: DurableObjectStorage, host: Host) => {
     }
   };
 
+  const requestStop = (run: Run) => {
+    if (run.mode === "task" && run.source) {
+      sql.exec("INSERT OR IGNORE INTO automation_stops(id,retry) VALUES(?,?)", run.id, Date.now());
+    }
+  };
+
+  const flushStops = () => {
+    for (const row of sql
+      .exec("SELECT id FROM automation_stops WHERE retry<=? LIMIT 16", Date.now())
+      .toArray()) {
+      const id = String(row.id);
+      sql.exec("UPDATE automation_stops SET retry=? WHERE id=?", Date.now() + 15_000, id);
+      host.later(
+        host
+          .stopTask(id)
+          .then(() => {
+            sql.exec("DELETE FROM automation_stops WHERE id=?", id);
+            host.changed();
+          })
+          .catch(() => undefined),
+      );
+    }
+  };
+
   const cancel = (id: string, reason: string) => {
     const run = current(id);
 
     if (run) {
+      requestStop(run);
       finish(run, "cancelled", reason);
       live.get(id)?.abort();
     }
@@ -320,6 +356,10 @@ export const openAutomations = (storage: DurableObjectStorage, host: Host) => {
   };
 
   const retire = (id: string, remove: boolean) => {
+    if (remove && current(id)?.mode === "task") {
+      cancel(id, "Run Thread deleted.");
+    }
+
     const rows = sql.exec("SELECT data FROM automations WHERE target=?", id).toArray();
 
     for (const row of rows) {
@@ -382,6 +422,140 @@ export const openAutomations = (storage: DurableObjectStorage, host: Host) => {
     return { facts, included };
   };
 
+  const reserve = (rule: Automation, run: Run) => {
+    const blocked = enabled(rule, host.models());
+
+    if (blocked) {
+      finish(run, "failed", blocked);
+
+      return false;
+    }
+
+    sql.exec("DELETE FROM automation_calls WHERE at<=?", Date.now() - 86_400_000);
+    const calls = sql.exec("SELECT count(*) AS n FROM automation_calls").one();
+
+    if (Number(calls.n) >= MAX_CALLS) {
+      finish(run, "skipped", "Daily automation limit reached.");
+
+      return false;
+    }
+
+    sql.exec("INSERT INTO automation_calls(id,at) VALUES(?,?)", run.id, Date.now());
+
+    return true;
+  };
+
+  const update = (run: Run) => {
+    sql.exec(
+      "UPDATE automation_runs SET data=? WHERE id=? AND deadline IS NOT NULL",
+      JSON.stringify(run),
+      run.id,
+    );
+  };
+
+  const startTask = async (rule: Automation, run: Run) => {
+    const target = host.row(rule.target);
+
+    if (!target || host.resting(rule.target) || Ui.guards.deleted(target.ui)) {
+      finish(run, "skipped", "Target unavailable or settled.");
+
+      return;
+    }
+
+    if (!reserve(rule, run)) {
+      return;
+    }
+
+    const started = { ...run, source: run.id };
+    update(started);
+
+    try {
+      await host.startTask(rule, run.id, target);
+    } catch {
+      if (current(run.id)) {
+        requestStop(started);
+        finish(started, "unknown", "Could not confirm startup. Check the Thread before retrying.");
+        flushStops();
+      }
+    }
+  };
+
+  const progress = (run: Run, row: Row, excerpt?: string, model?: string) => {
+    const rule = read(run.automation);
+
+    if (!rule) {
+      return;
+    }
+
+    const { ui } = row;
+
+    const receipt = {
+      ...run,
+      spend: row.spend ?? null,
+      actual: row.spend && model ? model : run.actual,
+    };
+
+    if (
+      Ui.guards.cloning(ui) ||
+      Ui.guards.running_command(ui) ||
+      Ui.guards.running_turn(ui) ||
+      Ui.guards.resuming(ui) ||
+      Ui.guards.shipping(ui)
+    ) {
+      update({
+        ...receipt,
+        detail: Ui.guards.cloning(ui)
+          ? "Preparing checkout…"
+          : Ui.guards.running_command(ui)
+            ? ui.command
+            : "Working in the run Thread…",
+      });
+
+      return;
+    }
+
+    if (Ui.guards.new(ui)) {
+      return;
+    }
+
+    if (Ui.guards.ready(ui) || Ui.guards.deleted(ui)) {
+      finish(receipt, "cancelled", "Thread stopped before returning an answer.");
+
+      return;
+    }
+
+    const waiting = Ui.guards.waiting(ui);
+    const failed = Ui.guards.error(ui);
+    const status = failed ? "failed" : waiting ? "needs_input" : "completed";
+
+    const detail = failed
+      ? ui.detail
+      : waiting
+        ? ui.question
+        : excerpt || "The Thread finished. Open it to review the result.";
+
+    if (waiting) {
+      save({ ...rule, next: null, revision: rule.revision + 1 });
+    }
+
+    const call = `automation:${rule.id}:${run.id}`;
+    const label = failed ? "Failed" : waiting ? "Needs input" : "Finished";
+
+    if (failed && rule.failures === 2 && rule.revision === run.revision) {
+      finish(receipt, status, detail);
+
+      return;
+    }
+
+    const posted = host.post(rule.target, call, {
+      title: `${label} · ${rule.name}`.slice(0, 80),
+      body: `[Open run Thread](/s/${row.id})`,
+      tone: failed ? "risk" : "review",
+    });
+
+    finish(receipt, status, detail, undefined, posted ? deskItemId(rule.target, call) : null);
+  };
+
   const execute = async (rule: Automation, run: Run, control: AbortController) => {
     const timer = setTimeout(() => control.abort(), TIMEOUT - 5000);
 
@@ -408,24 +582,9 @@ export const openAutomations = (storage: DurableObjectStorage, host: Host) => {
         return;
       }
 
-      const blocked = enabled(rule, host.models());
-
-      if (blocked) {
-        finish(run, "failed", blocked);
-
+      if (!reserve(rule, run)) {
         return;
       }
-
-      sql.exec("DELETE FROM automation_calls WHERE at<=?", Date.now() - 86_400_000);
-      const calls = sql.exec("SELECT count(*) AS n FROM automation_calls").one();
-
-      if (Number(calls.n) >= MAX_CALLS) {
-        finish(run, "skipped", "Daily automation limit reached.");
-
-        return;
-      }
-
-      sql.exec("INSERT INTO automation_calls(id,at) VALUES(?,?)", run.id, Date.now());
 
       const answer = await host.evaluate(rule, state.facts, control.signal);
 
@@ -527,12 +686,16 @@ export const openAutomations = (storage: DurableObjectStorage, host: Host) => {
 
   const claim = (rule: Automation, now: number, slot: number | null) => {
     const [busy] = sql
-      .exec("SELECT id FROM automation_runs WHERE target=? AND deadline IS NOT NULL", rule.target)
+      .exec(
+        "SELECT id FROM automation_runs WHERE target=? AND (deadline IS NOT NULL OR id IN (SELECT id FROM automation_stops)) LIMIT 1",
+        rule.target,
+      )
       .toArray();
 
     const run: Run = {
       id: crypto.randomUUID(),
       automation: rule.id,
+      mode: rule.mode ?? "check",
       revision: rule.revision,
       prompt: rule.prompt,
       choice: rule.choice,
@@ -541,7 +704,7 @@ export const openAutomations = (storage: DurableObjectStorage, host: Host) => {
       started: now,
       finished: null,
       status: "running",
-      detail: "Checking published activity…",
+      detail: rule.mode === "task" ? "Starting a new Thread…" : "Checking published activity…",
       actual: null,
       brief: null,
       spend: null,
@@ -553,7 +716,7 @@ export const openAutomations = (storage: DurableObjectStorage, host: Host) => {
       rule.id,
       rule.target,
       slot,
-      now + TIMEOUT,
+      now + (rule.mode === "task" ? TASK_TIMEOUT : TIMEOUT),
       now,
       JSON.stringify(run),
     ).rowsWritten;
@@ -566,7 +729,7 @@ export const openAutomations = (storage: DurableObjectStorage, host: Host) => {
       slot !== null && now - slot > GRACE
         ? "Missed the ten-minute window."
         : busy
-          ? "Another check is running for this target."
+          ? "Another automation is running for this target."
           : undefined;
 
     if (reason) {
@@ -583,6 +746,12 @@ export const openAutomations = (storage: DurableObjectStorage, host: Host) => {
     const rule = run && read(run.automation);
 
     if (run && rule) {
+      if (run.mode === "task") {
+        host.later(startTask(rule, run).finally(host.changed));
+
+        return;
+      }
+
       const control = new AbortController();
       live.set(id, control);
       host.later(execute(rule, run, control));
@@ -680,7 +849,10 @@ export const openAutomations = (storage: DurableObjectStorage, host: Host) => {
         return { error: rule };
       }
 
-      if (old && (rule.prompt !== old.prompt || rule.private !== old.private)) {
+      if (
+        old &&
+        (rule.prompt !== old.prompt || rule.private !== old.private || rule.mode !== old.mode)
+      ) {
         stop(old);
       }
 
@@ -754,13 +926,32 @@ export const openAutomations = (storage: DurableObjectStorage, host: Host) => {
         launch(result.receipt);
       }
 
+      flushStops();
+
       return result;
+    },
+    active: (id: string) => current(id)?.mode === "task",
+    stopped: (id: string) => {
+      const run = current(id);
+
+      if (run?.mode === "task") {
+        finish(run, "cancelled", "Stopped in the run Thread.");
+        host.changed();
+      }
+    },
+    progress: (row: Row, excerpt?: string, model?: string) => {
+      const run = current(row.id);
+
+      if (run?.mode === "task" && run.source === row.id) {
+        storage.transactionSync(() => progress(run, row, excerpt, model));
+        host.changed();
+      }
     },
     retire,
     next: () => {
       const row = sql
         .exec(
-          "SELECT min(at) AS at FROM (SELECT min(due) AS at FROM automations UNION ALL SELECT min(deadline) FROM automation_runs)",
+          "SELECT min(at) AS at FROM (SELECT min(due) AS at FROM automations UNION ALL SELECT min(deadline) FROM automation_runs UNION ALL SELECT min(retry) FROM automation_stops)",
         )
         .one();
 
@@ -775,6 +966,7 @@ export const openAutomations = (storage: DurableObjectStorage, host: Host) => {
           .toArray()) {
           const run = runOf(row.data);
           expired = true;
+          requestStop(run);
           live.get(run.id)?.abort();
           finish(run, "unknown", "Interrupted without a result. Check before retrying.");
         }
@@ -792,6 +984,8 @@ export const openAutomations = (storage: DurableObjectStorage, host: Host) => {
             return id ? [id] : [];
           });
       });
+
+      flushStops();
 
       for (const id of ids) {
         launch(id);

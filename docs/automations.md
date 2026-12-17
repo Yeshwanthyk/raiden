@@ -1,18 +1,30 @@
 # Automations and proactivity in Raiden
 
-Open **Desk → Automations → New automation** or **Actions → Automations** in a chat. Choose a Captain or Thread, a question, a schedule, a time zone and a model. The editor previews the next two dates in that zone. Each check has its own model and effort. Changing a chat model or server default leaves saved checks alone.
+Open **Desk → Automations → New automation** or **Actions → Automations** in a chat. Choose a Captain or Thread, an action, a schedule, a time zone and a model. The editor previews the next two dates in that zone. Each automation has its own model and effort. Changing a chat model or server default leaves saved automations alone.
 
-## One automation, two ways to manage it
+## Run a task
 
-You can also ask a Captain in chat.
+**Run a task** is the default in the editor. Write self-contained instructions that describe the result you want and how to verify it. For example, ask a Captain in a project.
+
+> Every weekday at 09:00 Asia/Kolkata, run the project tests. Fix any failures, rerun the affected tests and leave a diff for me to review. Use OpenCode Go DeepSeek V4.1 Flash on high.
+
+Each occurrence starts a separate Thread with the target’s project and runner. A project run starts from a fresh checkout of the default branch. A project-free run gets a fresh file workspace without a shell. Neither copies the original chat, files or uncommitted work. This keeps the original chat free for other work and preserves each result for inspection.
+
+The agent can use the available file, project and connected tools. Commands and external writes can have lasting effects. Only schedule work you want performed unattended. Task Threads cannot create more automations or delegate. A task can ask for a decision on Desk. That ends the scheduled run as **Needs input** and pauses the rule. Answer in the run Thread and resume the schedule when ready.
+
+**Run now** uses the same tools as a scheduled run. Expand a receipt and select **Open run Thread** to see the transcript, review changes and continue the work. **Completed** means the agent returned a final response. Check the report and diff for evidence that the task succeeded. A task runs even when the target’s published activity is unchanged.
+
+## Manage automations
+
+You can also schedule a read-only check in chat.
 
 > Every weekday at 09:00 Asia/Kolkata, check this crew for newly failing Threads that still need attention. Use OpenCode Go DeepSeek V4.1 Flash on high and put new findings on Desk.
 
 Then ask “Did the release check run?”, “Try it now”, “Switch the check to another model” or “Pause it”. Inspecting history costs no extra automation call. Normal chat costs still apply.
 
-The owner manages every rule. By default, a Thread can manage its own rules and a Captain can manage its own and its direct Threads’ rules. Select **Only I can manage this automation and view its history** to disable chat access. That setting protects the definition and run history. Published findings still go to Desk. Only the owner can delete a rule or change access. Subagents and the model performing a check have no scheduling tool.
+The owner manages every rule. By default, a Thread can manage its own rules and a Captain can manage its own and its direct Threads’ rules. Select **Only I can manage this automation and view its history** to disable chat access. That setting protects the definition and run history. Desk cards and separate run Threads remain visible. Only the owner can delete a rule or change access. Subagents and automated runs have no scheduling tool.
 
-### What the check can see
+### Check activity
 
 A check reads the latest published title, activity, summary and status for its target. A Captain includes its active crew. It also reads matching Desk brief titles and track steps. It has no tools, raw transcript, files, shell or live CI access. A failure that clears between checks can be missed. Checks never submit chat messages, answer questions or start fixes.
 
@@ -20,33 +32,37 @@ A scheduled check skips inference if its snapshot is unchanged since the last su
 
 ### Run history
 
-Open an automation and expand any run. The receipt records the trigger, due and start times, outcome and reason, saved model and effort, actual model and token and cost data when available. Estimates depend on provider reporting. An interrupted request can still incur charges. Each published finding links to its source and Desk brief. **View automation run** on the brief opens the exact receipt. Older runs are available in pages of 20. Deleting a rule or its target removes its history. Deleting just the rule leaves existing Desk cards in place.
+Open an automation and expand any run. The receipt records the trigger, due and start times, outcome and reason, saved model and effort, actual model and token and cost data when available. Estimates depend on provider reporting. An interrupted request can still incur charges. Each published finding links to its source and Desk brief. **View automation run** on the brief opens the exact receipt. Older runs are available in pages of 20. Deleting a rule or its target removes its history. Existing Desk cards and separate run Threads survive deletion of a rule. Delete a run Thread separately to remove its workspace.
 
 | Outcome      | Meaning                                                                                                                                          |
 | ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Running      | A check has claimed its target. **Cancel run** attempts to abort inference and discards any late result.                                         |
+| Completed    | The task returned a final response. Open its Thread to inspect the work.                                                                         |
+| Needs input  | Answer the question in the run Thread. The schedule is paused.                                                                                   |
+| Running      | Work has started. **Cancel run** requests a stop and suppresses late delivery.                                                                   |
 | Quiet        | No change, no new finding or a repeat of an open finding.                                                                                        |
 | Brief posted | Desk accepted the finding.                                                                                                                       |
 | Skipped      | The target was unavailable, busy, waiting, already being checked or changed during evaluation. The time window or a limit can also cause a skip. |
 | Failed       | Check the provider connection, model or response. Three consecutive failures pause the schedule and post one warning.                            |
 | Interrupted  | The worker lost the result. The request is never automatically retried.                                                                          |
-| Cancelled    | The check stopped before publication.                                                                                                            |
+| Cancelled    | A stop was requested. Commands, charges or external changes already made can persist.                                                            |
 
 ### Schedule and limits
 
 - **Daily, weekdays or weekly.** The saved time zone stays fixed when you travel. Effect Cron resolves daylight saving transitions. A repeated hour fires once. A missed wake can run once within ten minutes. Older slots are skipped without a backlog.
-- **One check per target.** Scheduled checks skip busy targets. An explicit manual snapshot may run during a chat turn so a Captain can request one. Both paths skip open questions and recheck the facts before delivery.
+- **One active run per target.** Tasks run separately even if the target chat is busy. Scheduled checks skip busy targets. An explicit manual snapshot may run during a chat turn so a Captain can request one. Both kinds of activity check skip open questions and recheck the facts before delivery.
 - **Pause** cancels outstanding work. **Resume** starts at the next future slot. **Run now** requires an active schedule and leaves that time alone. Settling a crew pauses its rules. Reopening a chat leaves those rules paused.
-- **Edits** apply to future runs. A model-only edit lets an active run finish on its original model. Changing the prompt or access cancels it. The server validates the provider and effort and never substitutes another model. After an Ollama tag change, edit and save to accept the new tag.
-- **Per server** there are up to 32 saved rules and 100 model attempts in a rolling 24 hours. Deleting a rule does not reset the allowance. Checks accept up to 100 sessions and 48,000 characters of facts, request up to 4,096 output tokens and have a three-minute recovery deadline. There is no dollar cap.
+- **Edits** apply to future runs. A model-only edit lets an active run finish on its original model. Changing the action, prompt or access cancels it. The server validates the provider and effort and never substitutes another model. After an Ollama tag change, edit and save to accept the new tag.
+- **Per server** there are up to 32 saved rules and 100 task starts or check attempts combined in a rolling 24 hours. A task may make many model and tool calls. Home requests a stop after one hour and marks the run interrupted if no final response arrived. Deleting a rule does not reset the allowance. Checks accept up to 100 sessions and 48,000 characters of facts, request up to 4,096 output tokens and have a three-minute recovery deadline. There is no dollar cap.
 - **Local** schedules run while the server is up. Cloud schedules run in the deployed Worker. The two servers have separate rules and credentials.
 
 ### Implementation
 
-[Home](../src/home/object.ts) owns one alarm for login polling, the next schedule and recovery deadlines. The [scheduler](../src/home/automations.ts) advances the calendar and claims a unique scheduled instant in one SQLite transaction. Manual requests use an idempotency key. The [model call](../src/home/check.ts) runs outside the transaction. A second transaction rechecks the target, saves the receipt and checkpoint, and publishes the [Desk card](../src/home/desk.ts). An interrupted claim becomes visible as interrupted after the deadline.
+[Home](../src/home/object.ts) owns one alarm for login polling, the next schedule and recovery deadlines. The [scheduler](../src/home/automations.ts) advances the calendar and claims a unique scheduled instant in one SQLite transaction. Manual requests use an idempotency key. For tasks the run ID is also the Thread ID. [Session](../src/session/object.ts) checks that the claim is still active before submitting its first prompt. The task operation key keeps that prompt out of owner speech. Home consumes ordinary Session publications for progress, usage and completion. Cancellation queues a durable stop scoped to that first operation. A lost startup response never causes another dispatch. Check the Thread before starting a new run.
 
-The [web client](../src/ui/automations.tsx) and [chat tool](../src/session/automation.ts) share the [request and response types](../src/protocol/automation.ts). The owner endpoint is `POST /api/automations`. Use `list` or `inspect` for reads. Pass `id` and the current `revision` for changes to existing rules. Writes require an `Idempotency-Key`. The tool derives caller identity from the Session and uses the tool call ID as its key. Home checks scope again for every action.
+For activity checks the [model call](../src/home/check.ts) runs outside the transaction. A second transaction rechecks the target, saves the receipt and checkpoint, and publishes the [Desk card](../src/home/desk.ts). An interrupted claim becomes visible as interrupted after the deadline.
+
+The [web client](../src/ui/automations.tsx) and [chat tool](../src/session/automation.ts) share the [request and response types](../src/protocol/automation.ts). The owner endpoint is `POST /api/automations`. Send `mode` as `task` or `check` on create. Legacy rules and API creates without a mode remain read-only. Use `list` or `inspect` for reads. Pass `id` and the current `revision` for changes to existing rules. Writes require an `Idempotency-Key`. The tool derives caller identity from the Session and uses the tool call ID as its key. Home checks scope again for every action.
 
 ## Evidence and release checks
 
-[Contract tests](../src/home/automations.test.ts) exercise the shared alarm, calendar, provider selection, a live Captain tool call, replay after eviction, scoped access, cancellation, overlap, repeated failures, recovery and history pagination. They use intercepted provider requests. Run them with `pnpm vitest run --project contract src/home/automations.test.ts`. Verify a deployed run separately on raiden-eval before shipping.
+[Contract tests](../src/home/automations.test.ts) exercise workspace writes, a shell command and Git diff, question handling, the shared alarm, calendar, provider selection, a live Captain tool call, replay after eviction, scoped access, cancellation, overlap, repeated failures, recovery and history pagination. They use intercepted provider requests. Run them with `pnpm vitest run --project contract src/home/automations.test.ts`. Verify a deployed run separately on raiden-eval before shipping.

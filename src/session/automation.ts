@@ -12,10 +12,11 @@ export const automationTool = (manage: Manage) =>
   ({
     name: "automation",
     description:
-      "Manage read-only scheduled checks of published activity, with Desk briefs and run history. Only schedule or change checks at the owner's request. Never claim external monitoring. Use list or inspect to check progress without running. A Captain may manage its own and its Threads' checks. Never schedule another check from an automation.",
+      "Schedule tasks and read-only checks. Use mode task to run work in a fresh Thread using the target's project, runner and tools. Give it self-contained instructions and verification steps. Use mode check only to monitor published activity. Only create, change or run automations at the owner's request. Use list or inspect for progress and results. A Captain can also manage its direct Threads' automations.",
     parameters: toolParameters(AutomationArgs, {
       action:
         "Create requires name, prompt, time, zone and model. Inspect returns history. Run now leaves the calendar unchanged. Delete and private are owner UI only.",
+      mode: "Use task for work, check for read-only monitoring. Required on create.",
       id: "Automation id from list. Omit on create.",
       revision:
         "Current rule revision required for every change, run or cancellation. Read with inspect.",
@@ -36,6 +37,10 @@ export const automationTool = (manage: Manage) =>
 
       if (Option.isNone(parsed)) {
         return fail("Invalid automation arguments. Use HH:MM and an IANA time zone.");
+      }
+
+      if (parsed.value.action === "create" && !parsed.value.mode) {
+        return fail("Choose mode task for work or check for read-only monitoring.");
       }
 
       const result = await manage(parsed.value, api.callId);

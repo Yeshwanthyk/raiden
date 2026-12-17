@@ -38,6 +38,8 @@ const modelName = (choice: RunModel) =>
   choice.provider + "/" + (choice.tag ?? choice.model) + " · " + choice.effort;
 
 const outcomes = {
+  completed: "Completed",
+  needs_input: "Needs input",
   posted: "Brief posted",
   quiet: "Quiet",
   failed: "Failed",
@@ -75,6 +77,7 @@ const Editor = ({
   const { status } = useModels(true);
   const [revision] = useState(rule?.revision);
   const [target, setTarget] = useState(rule?.target ?? preset ?? "");
+  const [mode, setMode] = useState<"task" | "check">(rule ? (rule.mode ?? "check") : "task");
   const [days, setDays] = useState<Automation["days"]>(rule?.days ?? "weekdays");
   const [weekday, setWeekday] = useState(rule?.weekday ?? 1);
   const [time, setTime] = useState(rule?.time ?? "09:00");
@@ -110,6 +113,7 @@ const Editor = ({
         commit({
           ...action,
           ...schedule,
+          mode,
           target,
           name: String(data.get("name")).trim(),
           prompt: String(data.get("prompt")).trim(),
@@ -127,7 +131,7 @@ const Editor = ({
           maxLength={80}
           required
           defaultValue={rule?.name}
-          placeholder="Morning release check"
+          placeholder={mode === "task" ? "Daily test run" : "Morning release check"}
         />
       </label>
       <label>
@@ -159,21 +163,45 @@ const Editor = ({
         </p>
       ) : null}
       <label>
-        What should the model check?
+        Action
+        <select
+          value={mode}
+          onChange={(event) => setMode(event.target.value === "task" ? "task" : "check")}
+        >
+          <option value="task">Run a task</option>
+          <option value="check">Check activity · read only</option>
+        </select>
+      </label>
+      <label>
+        {mode === "task" ? "What should the agent do?" : "What should the model check?"}
         <textarea
           name="prompt"
           rows={4}
           maxLength={4000}
           required
           defaultValue={rule?.prompt}
-          placeholder="Flag newly failing Threads that still need attention."
+          placeholder={
+            mode === "task"
+              ? "Run the test suite, fix failures and verify the changes."
+              : "Flag newly failing Threads that still need attention."
+          }
         />
       </label>
-      <p>
-        Reads published activity and Desk updates for this {tier}
-        {tier === "captain" ? " and its crew" : ""}. New findings go to Desk. No tools or chat
-        messages.
-      </p>
+      {mode === "task" ? (
+        <p>
+          Each run starts a fresh Thread without the original chat or unsaved changes.{" "}
+          {target && !rows.get(target)?.repo
+            ? "This workspace supports file tools without a terminal."
+            : "The agent can edit files and run commands using the project’s runner."}{" "}
+          Connected tools may change external systems. Results go to Desk.
+        </p>
+      ) : (
+        <p>
+          Reads published activity and Desk updates for this {tier}
+          {tier === "captain" ? " and its crew" : ""}. New findings go to Desk. No tools or chat
+          messages.
+        </p>
+      )}
       <div className="check-fields">
         <label>
           Repeat
@@ -300,9 +328,7 @@ const History = ({
       </Link>
     ) : null}
     {!view.runs.length ? (
-      <p>
-        {only ? "This run is unavailable." : "No runs yet. Run now to check the current activity."}
-      </p>
+      <p>{only ? "This run is unavailable." : "No runs yet. Choose Run now to get started."}</p>
     ) : null}
     {view.runs.map((item) => (
       <details key={item.id} open={item.id === only || undefined}>
@@ -316,13 +342,16 @@ const History = ({
         </summary>
         <div className="check-receipt">
           <strong>{item.detail}</strong>
+          {item.status === "needs_input" ? (
+            <span>Answer in the run Thread, then resume the schedule when ready.</span>
+          ) : null}
           {item.source ? (
             <Link to="/s/$sessionId" params={{ sessionId: item.source }}>
-              Open source
+              {item.mode === "task" ? "Open run Thread" : "Open source"}
             </Link>
           ) : null}
           {item.prompt && item.prompt !== rule.prompt ? (
-            <span>Original check · {item.prompt}</span>
+            <span>Original instructions · {item.prompt}</span>
           ) : null}
           <span>Saved model · {modelName(item.choice)}</span>
           <span>
@@ -404,6 +433,7 @@ const Detail = ({
       <Link to="/s/$sessionId" params={{ sessionId: rule.target }}>
         {row ? displayName(row) : rule.target}
       </Link>
+      <p>{rule.mode === "task" ? "Run a task · Fresh Thread" : "Check activity · Read only"}</p>
       <p className="check-prompt">{rule.prompt}</p>
       <p>
         {cadence(rule)} at {rule.time} · {rule.zone}
@@ -417,7 +447,7 @@ const Detail = ({
       ) : null}
       <p>
         Created by {who(rule.creator)} · Last edited by {who(rule.editor)} ·{" "}
-        {rule.private ? "Owner only" : "Shared with target"} · Findings go to Desk
+        {rule.private ? "Owner only" : "Shared with target"} · Results go to Desk
       </p>
       <div className="check-actions">
         <button
@@ -567,7 +597,7 @@ export const Automations = ({ id, target, run }: Route) => {
           {list ? (
             <>
               <div className="check-heading">
-                <h2>Scheduled checks</h2>
+                <h2>Automations</h2>
                 <button
                   className="check-button primary"
                   type="button"
@@ -579,14 +609,14 @@ export const Automations = ({ id, target, run }: Route) => {
               </div>
               <p>
                 {target
-                  ? "New checks will start with this chat selected."
-                  : "Check published activity and send new findings to Desk."}
+                  ? "New automations will start with this chat selected."
+                  : "Run tasks or check activity on a schedule. Results go to Desk."}
               </p>
               {view?.entries.length === 0 ? (
                 <div className="check-empty">
                   <Icon name="bolt" size={24} />
                   <h3>No automations yet</h3>
-                  <p>Schedule a daily or weekly check, or ask a Captain to set one up.</p>
+                  <p>Schedule a task here or ask a Captain to set one up.</p>
                 </div>
               ) : null}
               {view?.entries.map(({ rule: item, last }) => {
@@ -602,6 +632,7 @@ export const Automations = ({ id, target, run }: Route) => {
                     <div>
                       <strong>{item.name}</strong>
                       <span>
+                        {item.mode === "task" ? "Task" : "Check"} ·{" "}
                         {row ? displayName(row) : item.target} · {modelName(item.choice)}
                       </span>
                     </div>

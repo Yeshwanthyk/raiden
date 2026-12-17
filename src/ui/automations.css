@@ -138,7 +138,7 @@
   border-radius: 50%;
   background: currentColor;
 }
-.check-page .check-status[data-status="posted"] {
+.check-page .check-status:is([data-status="posted"], [data-status="completed"]) {
   color: var(--done);
 }
 .check-page .check-status:is([data-status="failed"], [data-status="unknown"]) {

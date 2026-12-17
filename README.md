@@ -109,17 +109,17 @@ Only HTTP on `127.0.0.1` skips Cloudflare Access. Use HTTPS for remote servers.
 - `pnpm bench:crew --compare` runs independently of the demo. It checks crew lookups and
   compares building a 10,050-row list with applying those rows as individual updates.
 
-## Schedule a check
+## Schedule a task
 
-Open **Desk → Automations → New automation**, or use **Actions → Automations** in a chat.
-Pick an existing Captain or Thread, describe what deserves attention and choose a schedule,
-time zone, model and effort. You can also ask a Captain to set up a check and inspect its runs.
-Each check uses its own saved model. It reads published activity and Desk updates without
-calling tools, writing to chat or answering questions. Local checks require a running server.
+Open **Desk → Automations → New automation**, or ask a Captain in chat. Pick the target,
+schedule, time zone, model and effort. **Run a task** starts a fresh Thread with the
+target’s project and runner. It can edit files, run project commands and use connected
+tools. **Check activity** reads published updates and flags changes without calling tools.
 
-Open the automation for **Run now**, **Pause**, **Edit** and expandable run history. While a
-check is running, **Cancel run** stops just that occurrence. New findings appear on Desk with
-a link to the run. See [Automations](docs/automations.md) for scope, costs and missed runs.
+Use **Run now** to try a task. Expand a run to see the result and usage, then open its
+Thread for commands, files and diffs. Desk links back to the run. **Cancel run** requests
+a stop. Completed changes and external actions can persist. Local schedules require a
+running server. See [Automations](docs/automations.md) for access, limits and recovery.
 
 ## Run locally
 

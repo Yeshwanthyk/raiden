@@ -6,6 +6,9 @@ const label = (max: number) =>
   Schema.String.check(Schema.isTrimmed(), Schema.isNonEmpty(), Schema.isMaxLength(max));
 
 const revision = Schema.Int.check(Schema.isGreaterThan(0));
+export const TASK_KEY = "automation-task:";
+
+const mode = Schema.optionalKey(Schema.Literals(["task", "check"]));
 const days = Schema.Literals(["daily", "weekdays", "weekly"]);
 const time = Schema.String.check(Schema.isPattern(/^([01]\d|2[0-3]):[0-5]\d$/u));
 const weekday = Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 6 }));
@@ -20,6 +23,7 @@ export const RunModel = Schema.Struct({
 export type RunModel = typeof RunModel.Type;
 
 export const AutomationArgs = Schema.Struct({
+  mode,
   action: Schema.Literals([
     "list",
     "inspect",
@@ -50,6 +54,7 @@ export const AutomationArgs = Schema.Struct({
 export type AutomationArgs = typeof AutomationArgs.Type;
 
 export const Automation = Schema.Struct({
+  mode,
   id: SessionId,
   revision,
   target: SessionId,
@@ -70,6 +75,7 @@ export const Automation = Schema.Struct({
 export type Automation = typeof Automation.Type;
 
 export const Run = Schema.Struct({
+  mode,
   id: SessionId,
   automation: SessionId,
   revision,
@@ -85,6 +91,8 @@ export const Run = Schema.Struct({
     "skipped",
     "quiet",
     "posted",
+    "completed",
+    "needs_input",
     "failed",
     "cancelled",
     "unknown",
