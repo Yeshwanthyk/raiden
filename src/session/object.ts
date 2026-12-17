@@ -868,7 +868,7 @@ export class Session extends DurableObject<Env> {
     const session = this.ctx.id.name ?? "";
 
     const tools = await this.env.Home.getByName(OWNER)
-      .mcpTools()
+      .mcpTools(session)
       .catch(() => null);
 
     if (tools === null) {

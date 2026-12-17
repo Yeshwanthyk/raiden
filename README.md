@@ -157,6 +157,61 @@ Stop with Ctrl+C and rerun the same command to resume. Set `RAIDEN_LOCAL_STATE` 
 directory for an isolated instance. Local and deployed data are separate. GitHub, MCP servers
 and other network tools still contact their configured services when used.
 
+## Connect MCP servers
+
+Open **Settings → MCP servers**, paste a URL, check the suggested name and choose **Connect**.
+Raiden lists the tools before saving. For OAuth, finish sign-in in the same browser within ten
+minutes. Use **Reconnect** if the provider expires or revokes the grant.
+
+| Server   | URL                                           | Sign-in                                                                                            |
+| -------- | --------------------------------------------- | -------------------------------------------------------------------------------------------------- |
+| Executor | `https://mcp.executor.sh/mcp?connection=<id>` | Paste the full scoped link and leave Token empty. Choose the approval mode at consent.             |
+| Linear   | `https://mcp.linear.app/mcp/readonly`         | Sign in for read access. Use `https://mcp.linear.app/mcp` if you need writes.                      |
+| Notion   | `https://mcp.notion.com/mcp`                  | Sign in with a workspace account.                                                                  |
+| GitHub   | `https://api.githubcopilot.com/mcp/`          | Supply a personal access token under Advanced if your organization permits it.                     |
+| Slack    | `https://mcp.slack.com/mcp`                   | Configure a registered Slack MCP app first. Enter its issuer, client ID and secret under Advanced. |
+
+**Advanced** accepts a bearer token, additional HTTP headers and a legacy HTTP + SSE option.
+Keep secrets out of URLs. For a registered OAuth app, use the exact callback shown in Settings,
+`<raiden-origin>/oauth/mcp/callback`. For providers that require a client metadata document,
+the provider must be able to GET `/oauth/mcp/client.json` anonymously over HTTPS. A deployment
+behind Access may require a public exception for that exact document. Keep the callback and
+all API routes protected. Providers that offer dynamic registration can use it without a public document.
+
+New connections in Settings allow main sessions and all tools by default. Use **Tools and access**
+to restrict the list, include subagents, or share with authenticated clients of Raiden’s own MCP
+server. Existing connections keep their prior access. Changes are enforced on each call. Sessions
+get the current catalog on their next turn. **Refresh** reloads it on demand. List changes received
+during a remote call also trigger a refresh. Treat tool descriptions and results as untrusted input.
+
+Agents call `tools.mcp__<server>__<tool>` in code mode. Resource and prompt support appears as
+`raiden_resources`, `raiden_templates`, `raiden_resource`, `raiden_prompts` and `raiden_prompt`
+on servers that advertise those features. Remote requests for input appear in Raiden for up to
+90 seconds. Check the server and tool before answering. A failed tool call can have side effects.
+Check the provider before retrying. Raiden does not automatically replay a failed call.
+
+### Run a local stdio server
+
+Pair a runner in Settings. On that machine, put the commands you trust in a private JSON file.
+Each process runs with the runner user's permissions. A server may also specify `cwd` and `env`.
+
+```json
+{
+  "mcpServers": {
+    "notes": { "command": "/absolute/path/to/notes-mcp", "args": ["--stdio"] }
+  }
+}
+```
+
+```sh
+RAIDEN_RUNNER_MCP=/absolute/path/to/servers.json raiden runner start
+```
+
+With a runner named `mac`, connect `runner://mac/notes` in Settings. Raiden sends the configured
+name and operation over the paired connection. The command and environment stay on the runner.
+Each discovery or call starts a fresh process, so use this mode for tools that can work across
+separate processes. A local Raiden instance can also reach a loopback HTTP endpoint directly.
+
 ## Set up raiden in 5 minutes
 
 You need:

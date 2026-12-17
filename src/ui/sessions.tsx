@@ -31,14 +31,19 @@ const openList = (update: (change: (sessions: Sessions) => Sessions) => void) =>
   keepOpen(
     listUrl(PAGE),
     (socket) => {
-      void followList(PAGE, socket, (list, refreshDesk) => {
-        update((sessions) => ({
-          ...sessions,
-          ...list,
-          loaded: true,
-          desk: refreshDesk ? sessions.desk + 1 : sessions.desk,
-        }));
-      }).catch(() => socket.close(4000, "The session list failed to load."));
+      void followList(
+        PAGE,
+        socket,
+        (list, refreshDesk) => {
+          update((sessions) => ({
+            ...sessions,
+            ...list,
+            loaded: true,
+            desk: refreshDesk ? sessions.desk + 1 : sessions.desk,
+          }));
+        },
+        () => window.dispatchEvent(new Event("raiden-mcp")),
+      ).catch(() => socket.close(4000, "The session list failed to load."));
     },
     (connection) => update((sessions) => ({ ...sessions, connection })),
   );

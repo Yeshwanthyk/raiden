@@ -1,3 +1,4 @@
+import { secretValues } from "./mcp-auth.ts";
 import { Option, Schema } from "effect";
 import type { GithubStatus } from "../protocol/home.ts";
 import { ChatGptLogin, Device } from "../providers/chatgpt.ts";
@@ -105,10 +106,9 @@ export const openVault = (sql: SqlStorage) => {
         .flatMap((raw) => Option.toArray(loginOf(raw)))
         .flatMap(({ value }) => [value.accessToken, value.refreshToken, value.idToken]),
       ...sql
-        .exec("SELECT value FROM vault_secrets WHERE kind LIKE ?", `${MCP}%`)
+        .exec("SELECT kind,value FROM vault_secrets WHERE kind LIKE ?", `${MCP}%`)
         .toArray()
-        .flatMap((raw) => Option.toArray(keyOf(raw)))
-        .map(({ value }) => value),
+        .flatMap((row) => secretValues(String(row.kind), String(row.value))),
     ],
     mcpToken: (server: string) =>
       sql

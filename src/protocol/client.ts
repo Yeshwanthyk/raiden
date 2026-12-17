@@ -27,7 +27,7 @@ import type { CreateSession, ForkSession, SessionIdentity } from "./home.ts";
 import { NewCode, RunnerList } from "../runner/contract.ts";
 import { Instructions, SkillsStatus } from "./skills.ts";
 import { McpServers } from "./mcp.ts";
-import type { AddMcpServer } from "./mcp.ts";
+import type { AddMcpServer, McpAccess, McpAnswer } from "./mcp.ts";
 import {
   BoxAppLink,
   BoxExecResult,
@@ -434,6 +434,7 @@ export const followList = async (
   origin: Origin,
   socket: WebSocket,
   publish: (list: SessionList, refreshDesk: boolean) => void,
+  refreshMcp?: () => void,
 ) => {
   const pending: Array<ListFrame> = [];
   let current: SessionList | undefined;
@@ -442,6 +443,12 @@ export const followList = async (
     const frame = decodeListFrame(event.data);
 
     if (socket.readyState !== WebSocket.OPEN || Option.isNone(frame)) {
+      return;
+    }
+
+    if (ListFrame.guards.mcp(frame.value)) {
+      refreshMcp?.();
+
       return;
     }
 
@@ -469,6 +476,7 @@ export const followList = async (
     );
   });
 
+  refreshMcp?.();
   const listing = await listSessions(origin);
 
   if (socket.readyState !== WebSocket.OPEN) {
@@ -746,3 +754,12 @@ export const htmlSource = (origin: Origin, session: string, rev: number) =>
 
 export const dismissBrief = (origin: Origin, id: string) =>
   call(origin, ...homeApi.dismiss, json(Ok), "Dismiss", JSON.stringify({ id }));
+
+export const saveMcpAccess = (origin: Origin, name: string, access: McpAccess) =>
+  mcp(origin, `/api/mcp/servers/${encodeURIComponent(name)}/access`, "PUT", JSON.stringify(access));
+
+export const reconnectMcp = (origin: Origin, name: string) =>
+  mcp(origin, `/api/mcp/servers/${encodeURIComponent(name)}/authorize`, "POST", "{}");
+
+export const answerMcp = (origin: Origin, answer: McpAnswer) =>
+  mcp(origin, "/api/mcp/answer", "POST", JSON.stringify(answer));

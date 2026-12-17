@@ -1,3 +1,4 @@
+import { localServers } from "./mcp.ts";
 import { execFile, spawnSync } from "node:child_process";
 import { chmod, mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { arch, homedir, hostname, platform } from "node:os";
@@ -164,6 +165,12 @@ export const connectOnce = async (
 
     const jobs = openJobs(root, { send });
 
+    const mcp = localServers(process.env.RAIDEN_RUNNER_MCP, (text) => {
+      if (socket.readyState === 1) {
+        socket.send(text);
+      }
+    });
+
     const beat = setInterval(() => {
       if (socket.readyState === 1) {
         socket.send(PING);
@@ -177,12 +184,17 @@ export const connectOnce = async (
     });
 
     socket.addEventListener("message", (event) => {
-      Option.map(textOf(event.data), jobs.receive);
+      Option.map(textOf(event.data), (text) => {
+        if (!mcp.receive(text)) {
+          jobs.receive(text);
+        }
+      });
     });
 
     socket.addEventListener("close", (event) => {
       clearInterval(beat);
       jobs.close();
+      mcp.close();
       resolve({ kind: "closed", opened, code: event.code ?? 1006 });
     });
   });

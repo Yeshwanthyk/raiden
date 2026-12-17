@@ -93,6 +93,7 @@ export const foldList = (list: SessionList, frame: ListFrame) =>
     box: ({ box }) => ({ ...list, boxes: new Map(list.boxes).set(box.id, box) }),
     boxRemoved: ({ id }) => ({ ...list, boxes: without(list.boxes, id) }),
     desk: () => list,
+    mcp: () => list,
   });
 
 export const sidebarBoxes = (boxes: Boxes) =>
