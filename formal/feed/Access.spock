@@ -1,0 +1,95 @@
+const SCOPE: Bool;
+const GRANT: Bool;
+const CONFIRM: Bool;
+type Actor = | Owner | Target | Captain | Creator | Sibling | Outside
+type Level = | All | Main | Off
+type Phase = | Idle | Read | Model | Ready | Sync
+
+struct Access {
+    actor: Actor,
+    delegated: Bool,
+    hidden: Bool,
+    access: Level,
+    current: Bool,
+    phase: Phase,
+    approved: Bool,
+    leak: Bool,
+    revoked: Bool,
+    bypass: Bool,
+}
+
+impl Access {
+    action init() -> Access {
+        Access { actor: Owner, delegated: false, hidden: true, access: All,
+                 current: true, phase: Idle, approved: false, leak: false,
+                 revoked: false, bypass: false }
+    }
+
+    fn eligible(self, delegated: Bool) -> Bool {
+        self.access == All || (self.access == Main && !delegated)
+    }
+    fn valid(self) -> Bool { self.current && self.eligible(self.delegated) }
+    fn allowed(self) -> Bool {
+        let member = self.actor == Target || self.actor == Captain ||
+                     (self.actor == Creator && self.delegated);
+        self.actor == Owner || (!self.hidden && member && self.valid())
+    }
+
+    action who(self, actor: Actor) -> Access { Self { ..self, actor: actor } }
+    action change(self, level: Level) -> Access {
+        Self { ..self, access: level, current: false }
+    }
+    action setup(self, hidden: Bool, delegated: Bool) -> Access {
+        require self.phase == Idle && self.actor == Owner && self.eligible(delegated);
+        Self { ..self, hidden: hidden, delegated: delegated, current: true }
+    }
+    action inspect(self) -> Access {
+        require self.allowed() || !SCOPE;
+        Self { ..self, leak: self.leak || !self.allowed() }
+    }
+    action edit(self) -> Access {
+        require self.allowed();
+        Self { ..self, phase: Idle, approved: false }
+    }
+    action advance(self, a: Phase, b: Phase) -> Access {
+        require self.phase == a && (self.valid() || (!GRANT && a != Idle));
+        Self { ..self, phase: b, revoked: self.revoked || !self.valid() }
+    }
+    action approve(self) -> Access {
+        require self.phase == Ready && self.valid() && (self.actor == Owner || !CONFIRM);
+        Self { ..self, phase: Sync, approved: self.actor == Owner }
+    }
+    action send(self) -> Access {
+        require self.phase == Sync && (self.valid() || !GRANT);
+        Self { ..self, phase: Idle, approved: false, revoked: self.revoked || !self.valid(),
+               bypass: self.bypass || !self.approved }
+    }
+    action next(self) -> Access {
+        any { self.who(Owner), self.who(Target), self.who(Captain), self.who(Creator),
+              self.who(Sibling), self.who(Outside), self.change(All), self.change(Main),
+              self.change(Off), self.setup(false,false), self.setup(false,true),
+              self.setup(true,false), self.setup(true,true), self.inspect(), self.edit(),
+              self.advance(Idle,Read), self.advance(Read,Model), self.advance(Model,Ready),
+              self.approve(), self.send() }
+    }
+    fn noLeak(self) -> Bool { !self.leak }
+    fn currentGrant(self) -> Bool { !self.revoked }
+    fn ownerConfirmed(self) -> Bool { !self.bypass }
+    fn shape(self) -> Bool { self.phase != Sync || self.approved }
+}
+model access {
+    const SCOPE = true;
+    const GRANT = true;
+    const CONFIRM = true;
+    init = Access::init;
+    next = Access::next;
+    invariants = [Access::noLeak, Access::currentGrant, Access::ownerConfirmed];
+    deadlock = false;
+}
+model scope { ..access; const SCOPE = false; }
+model grant { ..access; const GRANT = false; }
+model confirm { ..access; const CONFIRM = false; }
+model accessSafety {
+    ..access;
+    inductive = [Access::noLeak, Access::currentGrant, Access::ownerConfirmed, Access::shape];
+}

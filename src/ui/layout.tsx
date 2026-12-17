@@ -811,7 +811,7 @@ export const Sidebar = ({
 
   const settled = settledRoots(sessions.rows);
 
-  const asking = blockers.length;
+  const asking = blockers.length + (sessions.reviews ?? 0);
 
   const [oldest] = blockers;
 
@@ -1029,7 +1029,7 @@ const Shell = () => {
 
   const page = usePage();
 
-  const { rows } = useSessions();
+  const { rows, reviews } = useSessions();
 
   const pending = useMemo(() => blockersOf(rows), [rows]);
   const [answers, setAnswers] = useState<ReadonlyMap<string, "sending" | "sent">>(new Map());
@@ -1226,7 +1226,9 @@ const Shell = () => {
         <div className="main">
           <Outlet />
         </div>
-        {route === "list" || route === "settings" ? <MobileTabs asking={blockers.length} /> : null}
+        {route === "list" || route === "settings" ? (
+          <MobileTabs asking={blockers.length + (reviews ?? 0)} />
+        ) : null}
       </div>
       {palette.mounted ? (
         <CommandMenu

@@ -99,7 +99,7 @@ import { createAskTool } from "./ask.ts";
 import { createTrackTool } from "./track.ts";
 import type { TrackHost } from "./track.ts";
 import { openDeskCalls } from "./visuals.ts";
-import { automationTool } from "./automation.ts";
+import { automationTool, watchSourcesTool } from "./automation.ts";
 import { createBriefTool, createDeskSection } from "./brief.ts";
 import { createHtmlRenderTool } from "./html.ts";
 import type { BriefHost } from "./brief.ts";
@@ -848,20 +848,19 @@ export class Session extends DurableObject<Env> {
                 this.#linkTool("unlink_pr"),
               ]),
           this.#parent() === null ? createAskTool(asking) : createReportTool(reporting),
-          ...(this.#kind() === "subagent"
+          ...(task
             ? []
             : [
-                ...(task
-                  ? []
-                  : [
-                      automationTool(async (args, key) =>
-                        env.Home.getByName(OWNER).automation(ctx.id.name ?? "", args, key),
-                      ),
-                    ]),
-                createBriefTool(briefing),
-                createTrackTool(tracking),
-                createHtmlRenderTool(),
+                automationTool(async (args, key) =>
+                  env.Home.getByName(OWNER).automation(ctx.id.name ?? "", args, key),
+                ),
+                watchSourcesTool(async (server) =>
+                  env.Home.getByName(OWNER).watchSources(ctx.id.name ?? "", server),
+                ),
               ]),
+          ...(this.#kind() === "subagent"
+            ? []
+            : [createBriefTool(briefing), createTrackTool(tracking), createHtmlRenderTool()]),
         ],
       });
     };

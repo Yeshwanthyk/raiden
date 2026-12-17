@@ -20,6 +20,7 @@ import { ModelMenu, useModels } from "./model-picker.tsx";
 import { PAGE, useSessions } from "./sessions.tsx";
 import { FIRST_DEFAULTS, useDefaults } from "./settings.tsx";
 import "./automations.css";
+import { WatchSummary } from "./watch-summary.tsx";
 import { FeedFields, useFeed } from "./watch.tsx";
 
 const week = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
@@ -226,7 +227,7 @@ const Editor = ({
           name: String(data.get("name")).trim(),
           prompt: prompt.trim(),
           ...taskSettings(mode === "task" ? gate : undefined, code.trim()),
-          private: mode === "feed" ? true : data.has("private"),
+          private: data.has("private"),
           model: choice.provider + "/" + choice.model,
           effort: effortFor(choice.provider, choice.model, choice.effort),
         };
@@ -236,7 +237,7 @@ const Editor = ({
             return;
           }
 
-          commit({ ...shared, mode: "feed", private: true, feed: feed.source });
+          commit({ ...shared, mode: "feed", feed: feed.source });
 
           return;
         }
@@ -492,17 +493,21 @@ const Editor = ({
         <p>Save with the current Ollama tag · {status?.ollamaModel}</p>
       ) : null}
       {status?.local ? <p>Local schedules run only while this server is running.</p> : null}
+      <label className="check-private">
+        <input
+          key={mode}
+          type="checkbox"
+          name="private"
+          defaultChecked={rule?.private ?? mode === "feed"}
+        />{" "}
+        Only I can manage this automation and view its history
+      </label>
       {mode === "feed" ? (
-        <label className="check-private">
-          <input type="checkbox" name="private" checked readOnly disabled /> Owner only · only I can
-          manage this automation and view its history
-        </label>
-      ) : (
-        <label className="check-private">
-          <input type="checkbox" name="private" defaultChecked={rule?.private} /> Only I can manage
-          this automation and view its history
-        </label>
-      )}
+        <p>
+          When shared, the target and its Captain can manage this watch within their MCP access.
+          Only you can approve actions in Desk.
+        </p>
+      ) : null}
       {suggestion && suggestion.duplicate === true ? (
         <p>An automation with this target and instructions already exists.</p>
       ) : suggestion && suggestion.duplicate === undefined ? (
@@ -564,7 +569,13 @@ const History = ({
           <span>
             {when(item.started)} · {item.trigger}
           </span>
-          <span>{item.spend ? spentLabel(item.spend) : null}</span>
+          <span>
+            {item.mode === "feed" && item.status === "quiet" && !item.spend
+              ? "0 tokens"
+              : item.spend
+                ? spentLabel(item.spend)
+                : null}
+          </span>
           <Icon name="chevronDown" size={14} />
         </summary>
         <div className="check-receipt">
@@ -669,29 +680,15 @@ const Detail = ({
       <Link to="/s/$sessionId" params={{ sessionId: rule.target }}>
         {row ? displayName(row) : rule.target}
       </Link>
-      <p>{modeLabel(rule.mode)}</p>
+      {rule.feed ? null : <p>{modeLabel(rule.mode)}</p>}
       {rule.mode === "task" ? <p>Run when · {gates[rule.gate ?? "always"]}</p> : null}
       {rule.feed ? (
-        <div className="check-receipt">
-          <strong>
-            {rule.feed.server} · {rule.feed.read}
-          </strong>
-          <span>Read arguments · {rule.feed.args}</span>
-          {rule.feed.action ? (
-            <>
-              <span>
-                Action · {rule.feed.action.tool}
-                {rule.feed.action.field.trim()
-                  ? " · draft field " + rule.feed.action.field
-                  : " · fixed arguments"}
-              </span>
-              <span>Action arguments · {rule.feed.action.args}</span>
-            </>
-          ) : (
-            <span>Prepares items only · no action tool</span>
-          )}
-          <span>Owner only · prepared items wait for review in Desk</span>
-        </div>
+        <WatchSummary
+          source={rule.feed}
+          access={rule.private ? "Owner only" : "Shared with target"}
+          creator={who(rule.creator)}
+          editor={who(rule.editor)}
+        />
       ) : null}
       {rule.gateCode ? (
         <details>
@@ -710,10 +707,12 @@ const Detail = ({
         (rule.choice.provider === "ollama" && rule.choice.tag !== status.ollamaModel)) ? (
         <Link to="/settings">Needs connection</Link>
       ) : null}
-      <p>
-        Created by {who(rule.creator)} · Last edited by {who(rule.editor)} ·{" "}
-        {rule.private ? "Owner only" : "Shared with target"} · Results go to Desk
-      </p>
+      {rule.feed ? null : (
+        <p>
+          Created by {who(rule.creator)} · Last edited by {who(rule.editor)} ·{" "}
+          {rule.private ? "Owner only" : "Shared with target"} · Results go to Desk
+        </p>
+      )}
       <div className="check-actions">
         <button
           className="check-button primary"

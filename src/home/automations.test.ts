@@ -165,9 +165,182 @@ const firstCard = async (id: string) => {
 };
 
 describe("MCP Desk", () => {
-  it("admits only owner-approved reads and skips unchanged input across eviction", async () => {
+  it("lets a Captain and its Thread manage a watch without approving its action", async () => {
+    const watch = await sourceFor("crewwatch");
+    const stub = home();
+    expect(await stub.watchSources("release", "crewwatch")).toContainEqual(
+      expect.objectContaining({
+        name: "read",
+        readable: true,
+        revision: watch.feed.revision,
+      }),
+    );
+    expect(await stub.watchSources("missing")).toEqual([]);
+    const request = { ...watch, target: "build" };
+    const created = await stub.automation("release", request, "create");
+    expect.assert(!("error" in created));
+    const { id, revision } = ruleOf(created);
+    expect(ruleOf(created)).toMatchObject({ private: false, creator: "release", target: "build" });
+
+    for (const actor of ["other", "worker"]) {
+      expect(await stub.automation(actor, { action: "inspect", id }, null)).toHaveProperty("error");
+      expect(await stub.automation(actor, { action: "list" }, null)).toMatchObject({ entries: [] });
+      expect(
+        await stub.automation(actor, { action: "pause", id, revision }, "pause"),
+      ).toHaveProperty("error");
+    }
+
+    expect(
+      await stub.automation("build", { action: "edit", id, revision, private: true }, "private"),
+    ).toHaveProperty("error");
+    expect(
+      await stub.automation("build", { action: "delete", id, revision }, "delete"),
+    ).toHaveProperty("error");
+
+    expect(
+      await stub.automation("release", { action: "edit", id, revision, mode: "task" }, "convert"),
+    ).toHaveProperty("error");
+
+    const edit = await stub.automation(
+      "build",
+      { action: "edit", id, revision, name: "Updated" },
+      "rename",
+    );
+
+    expect.assert(!("error" in edit));
+    const next = ruleOf(edit).revision;
+    expect(
+      await stub.automation("release", { action: "run", id, revision }, "stale"),
+    ).toHaveProperty("error");
+    await stub.automation("build", { action: "run", id, revision: next }, "now");
+    await finished(id, "posted");
+    const card = await firstCard(id);
+    expect(card.status).toBe("open");
+    expect(await stub.automation("release", { action: "inspect", id }, null)).toMatchObject({
+      runs: [{ status: "posted", id: card.id }],
+    });
+
+    const writes = async () =>
+      runInDurableObject(home(), async () =>
+        (await fetch("https://mcp.raiden.test/calls?suite=feed-crewwatch")).json(),
+      );
+
+    expect(await writes()).toEqual([]);
+    expect((await review({ id: card.id, action: "apply", version: 1 })).status).toBe(200);
+    expect(await writes()).toEqual([{ a: 1, b: 2 }]);
+
+    const paused = await stub.automation(
+      "release",
+      { action: "pause", id, revision: next },
+      "pause",
+    );
+
+    expect.assert(!("error" in paused));
+    expect(ruleOf(paused).next).toBeNull();
+    expect(
+      await stub.automation(
+        "build",
+        { action: "resume", id, revision: ruleOf(paused).revision },
+        "resume",
+      ),
+    ).not.toHaveProperty("error");
+  });
+  it("keeps private receipts out of the shared watch list and history", async () => {
+    const watch = await sourceFor("privateread");
+    const { id, revision } = ruleOf(await command(watch));
+    await fire(id);
+    const prior = (await finished(id, "posted")).runs[0];
+    expect.assert(prior);
+    const inspect = { action: "inspect", id } as const;
+    expect(await home().automation("release", inspect, null)).toHaveProperty("error");
+    await command({ action: "edit", id, revision, private: false });
+    expect(await home().automation("release", inspect, null)).toMatchObject({
+      entries: [{ last: null }],
+      runs: [],
+    });
+    expect(await home().automation("release", { ...inspect, run: prior.id }, null)).toMatchObject({
+      runs: [],
+    });
+    expect((await command(inspect)).runs).toHaveLength(1);
+    await fire(id, 3000);
+    await finished(id, "posted");
+    expect(await home().automation("release", inspect, null)).toMatchObject({
+      runs: [{ revision: 2 }],
+    });
+  });
+  it("pins the subagent audience and rejects revoked tools on discovery, replay, run and approval", async () => {
+    const watch = await sourceFor("delegated");
+    const stub = home();
+    const { target, ...defaults } = watch;
+    expect(await stub.automation("worker", create, "task")).toHaveProperty("error");
+    expect(await stub.automation("worker", { ...watch, target: "other" }, "other")).toHaveProperty(
+      "error",
+    );
+    const saved = await stub.automation("worker", defaults, "mine");
+    expect.assert(!("error" in saved));
+    const rule = ruleOf(saved);
+    const { id, revision } = rule;
+    expect(rule).toMatchObject({ creator: "worker", target, feed: { audience: "subagent" } });
+    expect(
+      await stub.automation("worker", { action: "edit", id, revision, mode: "task" }, "escalate"),
+    ).toHaveProperty("error");
+
+    const edit = await stub.automation(
+      "release",
+      { action: "edit", id, revision, feed: watch.feed },
+      "edit",
+    );
+
+    expect.assert(!("error" in edit));
+    expect(ruleOf(edit).feed?.audience).toBe("subagent");
+    await fire(id);
+    await finished(id, "posted");
+    const card = await firstCard(id);
+
+    const response = await SELF.fetch(ORIGIN + "/api/mcp/servers/delegated/access", {
+      method: "PUT",
+      body: JSON.stringify({ agents: "main", external: false, tools: ["read"] }),
+    });
+
+    expect(response.status, await response.text()).toBe(200);
+    expect(await stub.watchSources("worker", "delegated")).toEqual([]);
+    const permitted = await stub.watchSources("release", "delegated");
+    expect(permitted).toMatchObject([{ name: "read" }]);
+    expect(await stub.automation("worker", defaults, "mine")).toHaveProperty("error");
+    expect(await stub.automation("worker", { action: "inspect", id }, null)).toHaveProperty(
+      "error",
+    );
+    expect(await stub.automation("release", { action: "list" }, null)).toMatchObject({
+      entries: [],
+    });
+    expect((await review({ id: card.id, action: "apply", version: 1 })).status).toBe(409);
+    const count = await calls();
+    await fire(id, 3000);
+    await finished(id, "failed");
+    expect(await calls()).toEqual(count);
+    const read = permitted[0];
+    expect.assert(read && "revision" in read);
+    const source = { ...watch.feed, revision: read.revision };
+    expect(await stub.automation("release", { ...watch, feed: source }, "filtered")).toHaveProperty(
+      "error",
+    );
+
+    const allowed = {
+      server: source.server,
+      read: source.read,
+      args: source.args,
+      revision: source.revision,
+    };
+
+    expect(await stub.automation("worker", { ...watch, feed: allowed }, "borrowed")).toHaveProperty(
+      "error",
+    );
+    expect(
+      await stub.automation("release", { ...watch, feed: allowed }, "allowed"),
+    ).not.toHaveProperty("error");
+  });
+  it("admits only authorized reads and skips unchanged input across eviction", async () => {
     const watch = await sourceFor("mail");
-    expect(await home().automation("release", watch, "denied")).toHaveProperty("error");
     expect((await send({ ...watch, feed: { ...watch.feed, read: "add" } })).status).toBe(409);
     expect(
       (

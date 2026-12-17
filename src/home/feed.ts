@@ -7,7 +7,13 @@ import type { McpCalled } from "../mcp/client.ts";
 
 type Host = {
   tools: (source: FeedSource) => FeedTools;
-  invoke: (id: string, server: string, name: string, args: Schema.Json) => Promise<McpCalled>;
+  invoke: (
+    id: string,
+    server: string,
+    name: string,
+    args: Schema.Json,
+    audience: "main" | "subagent",
+  ) => Promise<McpCalled>;
   active: (id: string, revision: number) => boolean;
   changed: () => void;
 };
@@ -98,7 +104,13 @@ export const openFeed = (storage: DurableObjectStorage, host: Host) => {
       throw new Error("Connection changed");
     }
 
-    const result = await host.invoke(id, source.server, source.read, args.value);
+    const result = await host.invoke(
+      id,
+      source.server,
+      source.read,
+      args.value,
+      source.audience ?? "main",
+    );
 
     if (!result.ok || result.isError || !result.text.trim() || result.text.length > 48_000) {
       throw new Error("Read failed");
@@ -300,7 +312,7 @@ export const openFeed = (storage: DurableObjectStorage, host: Host) => {
         }
 
         const result = await host
-          .invoke(card.rule, source.server, call.tool, exact)
+          .invoke(card.rule, source.server, call.tool, exact, source.audience ?? "main")
           .catch(() => undefined);
 
         if (get(id)?.version === attempted.version) {

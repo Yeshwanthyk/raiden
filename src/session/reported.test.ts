@@ -699,7 +699,7 @@ describe("project-free crews", () => {
     expect(await home.settleCrew(id, thread, true)).toMatchObject({ ok: true });
   });
 
-  it("loads the automation guide for the Captain, Thread and Subagent without giving the Subagent scheduling access", async () => {
+  it("lets a crew discover and share a delegated watch while refusing subagent task scheduling", async () => {
     const captain = "guide-captain";
     const guide = 'call skill {"name":"automations"}';
     const home = env.Home.getByName(OWNER);
@@ -730,10 +730,66 @@ describe("project-free crews", () => {
       expect(lines.some((line) => line.tool?.output?.includes("wakeAgent"))).toBe(true);
     }
 
-    await send(worker, "attempt", 'call automation {"action":"list"}');
+    const connected = await SELF.fetch(ORIGIN + "/api/mcp/servers", {
+      method: "POST",
+      body: JSON.stringify({ name: "guide", url: "https://mcp.raiden.test/mcp?suite=feed-guide" }),
+    });
+
+    expect(connected.status, await connected.text()).toBe(200);
+
+    const read = (await home.watchSources(worker, "guide")).find(
+      (tool) => tool.readable && tool.name === "read",
+    );
+
+    expect.assert(read);
+
+    await send(worker, "sources", 'call watch_sources {"server":"guide"}');
     await settled(worker, 2);
     expect(
-      (await look(worker)).lines.some((line) => line.tool?.output?.includes("not available")),
+      (await look(worker)).lines.some((line) => line.tool?.output?.includes(read.revision)),
+    ).toBe(true);
+
+    const settings = {
+      action: "create",
+      name: "Check for changes",
+      prompt: "Summarize changes",
+      time: "10:30",
+      zone: "UTC",
+      model: "anthropic/claude-haiku-4-5",
+    };
+
+    await send(
+      worker,
+      "watch",
+      "call automation " +
+        JSON.stringify({
+          ...settings,
+          mode: "feed",
+          feed: { server: "guide", read: "read", revision: read.revision, args: "{}" },
+        }),
+    );
+    await settled(worker, 3);
+
+    for (const actor of [captain, thread, worker]) {
+      expect(await home.automation(actor, { action: "list" }, null)).toMatchObject({
+        entries: [
+          {
+            rule: { creator: worker, target: thread, mode: "feed", feed: { audience: "subagent" } },
+          },
+        ],
+      });
+    }
+
+    await send(
+      worker,
+      "attempt",
+      "call automation " + JSON.stringify({ ...settings, mode: "task" }),
+    );
+    await settled(worker, 4);
+    expect(
+      (await look(worker)).lines.some((line) =>
+        line.tool?.output?.includes("No such automation in this scope"),
+      ),
     ).toBe(true);
   });
 

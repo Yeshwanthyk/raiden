@@ -64,6 +64,7 @@ export const merge = (rows: Rows, row: Row) => {
 };
 
 export type SessionList = {
+  readonly reviews?: number;
   readonly rows: Rows;
   readonly boxes: Boxes;
   readonly projects: ReadonlyArray<string>;
@@ -73,6 +74,7 @@ export const initialList: (listing: Listing) => SessionList = (listing) => ({
   rows: initialRows(listing.sessions),
   boxes: new Map(listing.boxes?.map((box) => [box.id, box])),
   projects: listing.projects,
+  reviews: listing.reviews ?? 0,
 });
 
 const without = <T>(items: ReadonlyMap<string, T>, id: string) => {
@@ -92,7 +94,8 @@ export const foldList = (list: SessionList, frame: ListFrame) =>
     removed: ({ id }) => ({ ...list, rows: without(list.rows, id) }),
     box: ({ box }) => ({ ...list, boxes: new Map(list.boxes).set(box.id, box) }),
     boxRemoved: ({ id }) => ({ ...list, boxes: without(list.boxes, id) }),
-    desk: () => list,
+    desk: ({ reviews }) =>
+      reviews === undefined || reviews === list.reviews ? list : { ...list, reviews },
     mcp: () => list,
   });
 

@@ -70,6 +70,7 @@ const prepare = (
   actor: string | null,
   status: ModelsStatus,
   now: number,
+  delegated: boolean,
 ) => {
   const name = args.name ?? old?.name;
   const prompt = args.prompt ?? old?.prompt;
@@ -134,7 +135,7 @@ const prepare = (
     choice,
     creator: old ? old.creator : actor,
     editor: actor,
-    private: args.private ?? old?.private ?? false,
+    private: args.private ?? old?.private ?? (mode === "feed" && actor === null),
     next: old?.next === null ? null : next,
     failures: 0,
   };
@@ -142,11 +143,16 @@ const prepare = (
   if (mode === "feed") {
     const source = args.feed ?? old?.feed;
 
-    if (actor !== null || !source) {
-      return "Select an MCP read in Desk and approve this watch.";
+    if (!source) {
+      return "Select a readable MCP tool with watch_sources.";
     }
 
-    const watch: Automation = { ...rule, private: true, feed: source };
+    const feed =
+      delegated || old?.feed?.audience === "subagent"
+        ? { ...source, audience: "subagent" as const }
+        : source;
+
+    const watch: Automation = { ...rule, feed };
 
     return enabled(watch, status) ?? watch;
   }
@@ -219,8 +225,40 @@ export const openAutomations = (storage: DurableObjectStorage, host: Host) => {
     );
   };
 
-  const visible = (actor: string | null, rule: Automation) =>
-    actor === null || (!rule.private && scope(actor, rule.target));
+  const canManage = (
+    actor: string | null,
+    target: string,
+    creator: string | null,
+    delegated: boolean,
+  ) => {
+    if (actor === null || !delegated) {
+      return scope(actor, target);
+    }
+
+    const row = host.row(actor);
+
+    return (
+      actor === creator &&
+      row?.parent === target &&
+      !Ui.guards.deleted(row.ui) &&
+      scope(null, target)
+    );
+  };
+
+  const visible = (actor: string | null, rule: Automation) => {
+    if (actor === null) {
+      return true;
+    }
+
+    const delegated = host.row(actor)?.kind === "subagent";
+
+    return (
+      !rule.private &&
+      (!delegated || rule.feed?.audience === "subagent") &&
+      canManage(actor, rule.target, rule.creator, delegated) &&
+      (!rule.feed || host.feed.valid(rule.feed))
+    );
+  };
 
   const view = (
     actor: string | null,
@@ -229,42 +267,50 @@ export const openAutomations = (storage: DurableObjectStorage, host: Host) => {
     before = Number.MAX_SAFE_INTEGER,
     only?: string,
   ) => {
-    const entries = sql
-      .exec("SELECT data FROM automations ORDER BY rowid DESC")
-      .toArray()
-      .flatMap((row) => {
-        const rule = ruleOf(row.data);
+    const rules =
+      selected === null
+        ? sql.exec("SELECT data FROM automations ORDER BY rowid DESC")
+        : sql.exec("SELECT data FROM automations WHERE id=?", selected);
 
-        if (!visible(actor, rule) || (selected !== null && selected !== rule.id)) {
-          return [];
-        }
+    const entries = rules.toArray().flatMap((row) => {
+      const rule = ruleOf(row.data);
 
-        const [latest] = sql
-          .exec("SELECT data FROM automation_runs WHERE rule=? ORDER BY seq DESC LIMIT 1", rule.id)
-          .toArray();
+      if (!visible(actor, rule)) {
+        return [];
+      }
 
-        const [running] = sql
-          .exec("SELECT id FROM automation_runs WHERE deadline IS NOT NULL AND rule=?", rule.id)
-          .toArray();
+      const [latest] = sql
+        .exec("SELECT data FROM automation_runs WHERE rule=? ORDER BY seq DESC LIMIT 1", rule.id)
+        .toArray();
 
-        return [
-          {
-            rule,
-            last: latest ? runOf(latest.data) : null,
-            running: running ? String(running.id) : null,
-          },
-        ];
-      });
+      const last = latest ? runOf(latest.data) : null;
+
+      const [running] = sql
+        .exec("SELECT id FROM automation_runs WHERE deadline IS NOT NULL AND rule=?", rule.id)
+        .toArray();
+
+      return [
+        {
+          rule,
+          last: actor !== null && last && last.revision < (rule.sharedFrom ?? 1) ? null : last,
+          running: running ? String(running.id) : null,
+        },
+      ];
+    });
+
+    const floor = actor === null ? null : (entries[0]?.rule.sharedFrom ?? null);
 
     const rows =
       selected && entries.length
         ? sql
             .exec(
-              "SELECT seq,data FROM automation_runs WHERE rule=? AND seq<? AND (? IS NULL OR id=?) ORDER BY seq DESC LIMIT ?",
+              "SELECT seq,data FROM automation_runs WHERE rule=? AND seq<? AND (? IS NULL OR id=?) AND (? IS NULL OR json_extract(data,'$.revision')>=?) ORDER BY seq DESC LIMIT ?",
               selected,
               before,
               only ?? null,
               only ?? null,
+              floor,
+              floor,
               PAGE + 1,
             )
             .toArray()
@@ -963,7 +1009,10 @@ export const openAutomations = (storage: DurableObjectStorage, host: Host) => {
   ) => {
     const { action, id } = args;
 
-    if (actor !== null && !scope(actor, actor)) {
+    const member = actor === null ? undefined : host.row(actor);
+    const delegated = member?.kind === "subagent";
+
+    if (actor !== null && (!member || Ui.guards.deleted(member.ui))) {
       return denied;
     }
 
@@ -1017,9 +1066,17 @@ export const openAutomations = (storage: DurableObjectStorage, host: Host) => {
       return { error: "Refresh the rule and use its current revision." };
     }
 
-    const target = old?.target ?? args.target ?? actor;
+    const target = old?.target ?? args.target ?? (delegated ? member.parent : actor);
 
-    if (!target || !scope(actor, target) || (args.target && target !== args.target)) {
+    if ((delegated || (actor !== null && old?.feed)) && (args.mode ?? old?.mode) !== "feed") {
+      return denied;
+    }
+
+    if (
+      !target ||
+      !canManage(actor, target, old ? old.creator : actor, delegated) ||
+      (args.target && target !== args.target)
+    ) {
       return denied;
     }
 
@@ -1040,7 +1097,7 @@ export const openAutomations = (storage: DurableObjectStorage, host: Host) => {
         return { error: "Automation limit reached." };
       }
 
-      const rule = prepare(args, old, target, actor, host.models(), now);
+      const rule = prepare(args, old, target, actor, host.models(), now, delegated);
 
       if (Schema.is(Schema.String)(rule)) {
         return { error: rule };
@@ -1073,7 +1130,16 @@ export const openAutomations = (storage: DurableObjectStorage, host: Host) => {
         stop(old);
       }
 
-      save(rule);
+      const restricted =
+        old &&
+        (old.private ||
+          old.feed?.revision !== rule.feed?.revision ||
+          old.feed?.server !== rule.feed?.server ||
+          old.feed?.action?.revision !== rule.feed?.action?.revision);
+
+      const sharedFrom = restricted ? rule.revision : old?.sharedFrom;
+
+      save(sharedFrom ? { ...rule, sharedFrom } : rule);
       selected = rule.id;
       sql.exec("UPDATE automations SET checkpoint=NULL WHERE id=?", rule.id);
     } else if (old) {

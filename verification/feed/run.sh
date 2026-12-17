@@ -8,6 +8,7 @@ npm install --prefix "$out" --no-audit --no-fund --save-exact @hegeldev/hegel@0.
 cp verification/feed/*js "$out/"
 cd "$out"
 node_modules/.bin/esbuild fuzz.mjs --bundle --platform=node --format=cjs --packages=external --external:./feed-boundary.cjs --outfile=fuzz.cjs
+node --experimental-strip-types --no-warnings access.mjs "$(cd ../../.. && pwd)"
 node property.mjs
 for action in apply done restore later save noise useful dismiss; do
  printf '{"id":"card","action":"%s","version":1,"draft":"edited","args":"{}"}' "$action" >"corpus/$action"

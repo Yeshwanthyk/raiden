@@ -4,6 +4,10 @@ Open **Desk → Automations → New automation** or **Actions → Automations** 
 
 ## MCP watches
 
+Ask a Captain or Thread to set up a watch, for example “Every weekday at 9 am Asia/Kolkata, check issue 42 with our GitHub connection and prepare a comment in Desk if it needs a reply. Use my current model.” The agent uses `watch_sources` to discover permitted reads and same-server actions. It can inspect, edit, pause, resume, run and cancel shared watches. A Subagent can manage only the watches it creates on its direct parent, using connections open to subagents. That restriction survives later edits. Scheduled tasks cannot create watches.
+
+Watches created through chat are shared with the target and its Captain. Watches created in Desk default to private. Only you can change visibility, delete a watch, configure connections or confirm a proposed action. Sharing starts agent history at the newly shared revision. If MCP access or the tool definition changes, an outdated watch is hidden from agents. Review and save it with the new permissions in Desk.
+
 1. Connect a trusted MCP server in Settings. Refresh older connections to discover their read-only annotations. Choose **Desk → Feed → New watch**. Pick a Captain or Thread, read tool and JSON arguments that return one stable result, such as an issue or a conversation. The server must declare the read tool read-only or expose a resource. A server can mislabel a tool, so check its behavior first.
 2. Describe the draft you want. For example, “If this customer asked a new question, prepare a short answer using only the supplied facts. Otherwise return QUIET.” Choose a schedule, model and effort. The owner approves sending changed content to that model. A watch reads up to 48,000 characters, compares the trimmed response by SHA-256 and skips unchanged input before calling the model. Volatile timestamps can defeat this check. The model prepares at most one card per watch and has no tools.
 3. Optionally select an action from the same server. Supply the target and other arguments. Set **Draft field** to a top-level string field such as `body`. Leave it blank for fixed arguments, in which case the draft is just a review note. The model cannot select the action, recipients or other arguments.
@@ -50,7 +54,7 @@ Use **Import .md** to copy up to 4,000 characters into the instructions. Review 
 
 ## Manage automations
 
-Type `$automations` in chat or ask for a schedule in plain language. The built-in [automations skill](../src/session/skills/automations.md) guides Captains and Threads through setup, gate selection and verification. Subagents can load it and propose settings to their parent. For example, ask “Run the tests on weekdays at 09:00 Asia/Kolkata only when the default branch changes. Use the same model as this chat.”
+Type `$automations` in chat or ask for a schedule in plain language. The built-in [automations skill](../src/session/skills/automations.md) guides Captains and Threads through setup, gate selection and verification. Subagents can also use it for MCP watches. For example, ask “Run the tests on weekdays at 09:00 Asia/Kolkata only when the default branch changes. Use the same model as this chat.”
 
 You can also schedule a read-only check in chat.
 
@@ -58,7 +62,7 @@ You can also schedule a read-only check in chat.
 
 Then ask “Did the release check run?”, “Try it now”, “Switch the check to another model” or “Pause it”. Inspecting history costs no extra automation call. Normal chat costs still apply.
 
-The owner manages every rule. By default, a Thread can manage its own rules and a Captain can manage its own and its direct Threads’ rules. Select **Only I can manage this automation and view its history** to disable chat access. That setting protects the definition and run history. Desk cards and separate run Threads remain visible. Only the owner can delete a rule or change access. Subagents and automated runs have no scheduling tool.
+The owner manages every rule. By default, a Thread can manage its own rules and a Captain can manage its own and its direct Threads’ rules. Select **Only I can manage this automation and view its history** to disable chat access. That setting protects the definition and run history. Desk cards and separate run Threads remain visible. Only the owner can delete a rule or change access. Subagents cannot schedule tasks or activity checks. Automated runs have no scheduling tool.
 
 ### Check activity
 
@@ -97,7 +101,7 @@ Open an automation and expand any run. The receipt records the trigger, due and 
 
 For activity checks the [model call](../src/home/check.ts) runs outside the transaction. A second transaction rechecks the target, saves the receipt and checkpoint, and publishes the [Desk card](../src/home/desk.ts). An interrupted claim becomes visible as interrupted after the deadline.
 
-The [web client](../src/ui/automations.tsx) and [chat tool](../src/session/automation.ts) share the [request and response types](../src/protocol/automation.ts). The owner endpoint is `POST /api/automations`. Send `mode` as `task`, `check` or owner-only `feed` on create. For `feed`, select a pinned read and optional action from `GET /api/desk/tools`. Use `GET /api/desk/feed` for cards, `POST /api/desk/original` with the card ID as text for the saved original and `POST /api/desk/feed` for versioned reviews. Tasks accept `gate` values `always` (default), `commits`, `activity`, `failures` or `custom`. Supply `gateCode` only for a custom gate. Legacy rules and API creates without a mode remain read-only. Use `list` or `inspect` for reads. Pass `id` and the current `revision` for changes to existing rules. Writes require an `Idempotency-Key`. The tool derives caller identity from the Session and uses the tool call ID as its key. Home checks scope again for every action.
+The [web client](../src/ui/automations.tsx) and [chat tool](../src/session/automation.ts) share the [request and response types](../src/protocol/automation.ts). The owner endpoint is `POST /api/automations`. Send `mode` as `task`, `check` or `feed` on create. For `feed`, select a pinned read and optional action from `GET /api/desk/tools`. Use `GET /api/desk/feed` for cards, `POST /api/desk/original` with the card ID as text for the saved original and `POST /api/desk/feed` for versioned reviews. Tasks accept `gate` values `always` (default), `commits`, `activity`, `failures` or `custom`. Supply `gateCode` only for a custom gate. Legacy rules and API creates without a mode remain read-only. Use `list` or `inspect` for reads. Pass `id` and the current `revision` for changes to existing rules. Writes require an `Idempotency-Key`. The tool derives caller identity from the Session and uses the tool call ID as its key. Home checks scope again for every action.
 
 ## Evidence and release checks
 

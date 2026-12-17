@@ -487,8 +487,14 @@ export const removeServer = (store: McpStore, vault: McpVault, name: string) => 
   return Response.json(listServers(store, vault));
 };
 
-const catalog = (store: McpStore, audience: Audience, vault?: McpVault, source?: FeedSource) => {
-  const rows = source ? [store.row(source.server)] : store.rows();
+const catalog = (
+  store: McpStore,
+  audience: Audience,
+  vault?: McpVault,
+  source?: FeedSource,
+  server = source?.server,
+) => {
+  const rows = server ? [store.row(server)] : store.rows();
 
   return rows.flatMap((row) => {
     if (!row || (vault && !usable(store, vault, row.name))) {
@@ -520,13 +526,23 @@ const catalog = (store: McpStore, audience: Audience, vault?: McpVault, source?:
 export const sessionTools = (store: McpStore, audience: Audience = "main", vault?: McpVault) =>
   catalog(store, audience, vault).map((entry) => entry.item);
 
-export const feedTools = (store: McpStore, vault: McpVault, source?: FeedSource) =>
-  catalog(store, "main", vault, source).map(({ item, tool, revision }) => ({
-    ...item,
-    revision: revision + "." + createHash("sha256").update(JSON.stringify(tool)).digest("hex"),
-    readable:
-      tool.readOnly === true || tool.operation === "resource" || tool.operation === "resources",
-  }));
+export const feedTools = (
+  store: McpStore,
+  vault: McpVault,
+  {
+    source,
+    server,
+    audience = "main",
+  }: { source?: FeedSource; server?: string | undefined; audience?: Audience } = {},
+) =>
+  catalog(store, source?.audience ?? audience, vault, source, server).map(
+    ({ item, tool, revision }) => ({
+      ...item,
+      revision: revision + "." + createHash("sha256").update(JSON.stringify(tool)).digest("hex"),
+      readable:
+        tool.readOnly === true || tool.operation === "resource" || tool.operation === "resources",
+    }),
+  );
 
 const targetFor = (
   store: McpStore,

@@ -28,6 +28,7 @@ describe("desk briefs", () => {
       desk.brief("s", "risk", { title: "Check this", body: "Risk", tone: "risk" }, NOW + 2);
 
       const briefs = desk.view(NOW + 2).briefs;
+      expect(desk.reviews()).toBe(2);
 
       expect(
         briefs.filter(({ tone }) => tone === "review" || tone === "risk").map(({ id }) => id),
@@ -48,7 +49,9 @@ describe("desk briefs", () => {
       }
 
       expect(desk.view(NOW).briefs[0]?.title).toBe("0");
+      expect(desk.reviews()).toBe(100);
       desk.dismiss("s:0", NOW);
+      expect(desk.reviews()).toBe(100);
       const remaining = desk.view(NOW).briefs;
       expect(remaining[0]?.title).toBe("1");
       expect(remaining.at(-1)?.title).toBe("100");

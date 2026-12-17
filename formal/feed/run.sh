@@ -49,7 +49,7 @@ done
 
 check() {
   local command=$1 model=$2 expect=$3 outcome=$4 code=0
-  "$spock" "$command" Feed.spock --model "$model" --no-cache --ignore-expect --json > "$out/$model.json" || code=$?
+  "$spock" "$command" "${5:-Feed.spock}" --model "$model" --no-cache --ignore-expect --json > "$out/$model.json" || code=$?
   if [ "$code" -ne "$expect" ]; then
     cat "$out/$model.json"
     echo "$model: expected exit $expect, got $code" >&2
@@ -78,6 +78,28 @@ for pair in skip:State::noInference recheck:State::rechecked fence:State::fresh 
   check check "$model" 12 "$rule"
 done
 check prove safety 0 proved
+
+access() {
+  python3 "$chart" run Access.tla --require-rule NoLeak --require-rule CurrentGrant --require-rule OwnerConfirmed --config "$1"
+}
+access Access.cfg
+check check access 0 ok Access.spock
+for pair in Scope:NoLeak Grant:CurrentGrant Confirm:OwnerConfirmed; do
+  switch=${pair%%:*}
+  rule=${pair#*:}
+  sed "s/$switch = TRUE/$switch = FALSE/" Access.cfg > "$out/negative/$switch.cfg"
+  code=0
+  access "$out/negative/$switch.cfg" > "$out/negative/$switch.log" 2>&1 || code=$?
+  if [ "$code" -ne 1 ] || ! grep -q "$rule: broken" "$out/negative/$switch.log"; then
+    cat "$out/negative/$switch.log"
+    exit 1
+  fi
+  sed -n '1,2p' "$out/negative/$switch.log"
+done
+check check scope 12 Access::noLeak Access.spock
+check check grant 12 Access::currentGrant Access.spock
+check check confirm 12 Access::ownerConfirmed Access.spock
+check prove accessSafety 0 proved Access.spock
 
 node --experimental-strip-types --no-warnings conform.ts "$traces"
 for name in watch refresh review stale recheckfail apply applyedit restart restartcheck \

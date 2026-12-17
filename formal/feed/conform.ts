@@ -43,6 +43,7 @@ const rule: Automation = {
   mode: "feed",
   private: true,
   feed: {
+    audience: "subagent",
     server,
     revision,
     read: "read",
@@ -91,6 +92,7 @@ class Watch {
   checking = false;
   alerts = 0;
   evaluations = 0;
+  revoked = false;
   writes: Array<Schema.Json> = [];
   work: Array<Promise<void>> = [];
   read = signal<McpCalled>();
@@ -113,7 +115,7 @@ class Watch {
   open() {
     return openFeed(this.storage, {
       tools: () =>
-        ["read", "write"].map((name) => ({
+        (this.revoked ? [] : ["read", "write"]).map((name) => ({
           server,
           name,
           revision,
@@ -121,7 +123,9 @@ class Watch {
           inputSchema: {},
           readable: name === "read",
         })),
-      invoke: (_rule, _server, name, args) => {
+      invoke: (_rule, _server, name, args, audience) => {
+        assert.equal(audience, "subagent");
+
         if (name === "read") {
           return this.read.wait();
         }
@@ -578,4 +582,40 @@ for (const evaluating of [false, true]) {
   s.finish("ApplyAbort");
   await s.apply(2);
   s.save("applyedit");
+}
+
+for (const point of ["read", "model"]) {
+  const s = new Watch();
+  await s.start();
+
+  if (point === "model") {
+    await s.infer();
+  }
+
+  s.revoked = true;
+  s.read.release(success(s.content));
+  s.model.release(initial);
+  await Promise.all(s.work);
+  assert.equal(s.evaluations, Number(point === "model"));
+  assert.equal(s.snapshot().checkpoint, 0);
+  assert.equal(s.feed.view().cards.length, 0);
+  s.db.close();
+}
+
+for (const point of ["recheck", "sync"]) {
+  const s = await ready();
+  const { response } = await s.begin();
+
+  if (point === "sync") {
+    await s.attempt();
+  }
+
+  s.revoked = true;
+  s.read.release(success(s.content));
+  s.barrier.release();
+  s.result.release(success("unexpected"));
+  assert.equal((await response).status, point === "sync" ? 200 : 409);
+  assert.equal(s.card.status, point === "sync" ? "stale" : "open");
+  assert.equal(s.writes.length, 0);
+  s.db.close();
 }

@@ -14,6 +14,12 @@ Logs, the checked chart and one trace directory per invocation are under
 `work/formal-feed`. To exercise generated review sequences and malformed requests,
 run `CASES=2000 RUNS=20000 bash verification/feed/run.sh` (see [implementation checks](../../verification/feed/README.md)).
 
+## Watch permissions
+
+`Access.tla` and `Access.spock` follow one watch through a read, model call, card, approval and dispatch. Actors include the owner, target, Captain, creating Subagent, sibling and outsider. Changes to MCP permissions invalidate the grant. Editing cancels pending work. The model checks scope, revalidation and owner confirmation, then disables each guard in turn and requires a counterexample. Spock also checks the inductive proof.
+
+The two models abstract the session tree, tool catalog and individual requests. The generated SQLite tests and Worker tests exercise those decisions in the real command handler. The SQLite harness additionally drops MCP access mid-read, during model preparation, on approval recheck and while persisting the attempt. It asserts the Subagent audience on both reads and writes. These four checks run alongside the trace comparisons. The models do not cover MCP server behavior, authentication transport or multiple watches racing each other.
+
 ## State
 
 Authoritative state in production: `automations.checkpoint`, `automations.next`,

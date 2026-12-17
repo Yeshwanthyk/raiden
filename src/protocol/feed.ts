@@ -25,7 +25,7 @@ const bounded: (value: Schema.Json, depth: number) => boolean = (value, depth) =
 export const objectArgs = (text: string) =>
   Option.filter(decodeArgs(text), (value) => bounded(value, 0));
 
-export const FeedSource = Schema.Struct({
+export const WatchInput = Schema.Struct({
   server: McpServerName,
   revision: Schema.String,
   read: tool,
@@ -38,6 +38,11 @@ export const FeedSource = Schema.Struct({
       field: Schema.String.check(Schema.isMaxLength(120)),
     }),
   ),
+});
+
+export const FeedSource = Schema.Struct({
+  ...WatchInput.fields,
+  audience: Schema.optionalKey(Schema.Literal("subagent")),
 });
 
 export type FeedSource = typeof FeedSource.Type;

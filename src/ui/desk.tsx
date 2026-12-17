@@ -41,7 +41,8 @@ import {
 } from "./layout.tsx";
 import { DeskHtml } from "./html-render.tsx";
 import { Markdown } from "./markdown.tsx";
-import { GLIDE, Reveal, still } from "./motion.tsx";
+import { BRIEF_LABEL, failureLabel, grouped, InboxList, InboxSlot } from "./inbox.tsx";
+import { Reveal, still } from "./motion.tsx";
 import { usePopover } from "./popover.ts";
 import { ProactiveFeed, ready, useFeed } from "./feed.tsx";
 import { PAGE, useDeskView, useSessions } from "./sessions.tsx";
@@ -90,11 +91,25 @@ export const Desk = ({ item }: { item: string | undefined }) => {
   const data = useFeed();
   const [tab, choose] = useState<"feed" | "inbox">();
   const count = ready(data.view, now);
+  const dismissal = useDismissal(dismissed);
+
+  const waiting =
+    blockers.length +
+    view.briefs.filter(
+      (brief) => needsReview(brief) && !brief.dismissed && !dismissal.hidden.has(brief.id),
+    ).length;
+
   const watch = item !== undefined && /^[a-f0-9-]{36}$/u.test(item);
 
   const showFeed = tab
     ? tab === "feed"
-    : watch || (!item && blockers.length === 0 && (count > 0 || !!data.view?.cards.length));
+    : watch ||
+      (!item &&
+        !loading &&
+        sessions.loaded &&
+        !dismissal.undo &&
+        waiting === 0 &&
+        (count > 0 || !!data.view?.cards.length));
 
   const [visit] = useState(readVisit);
 
@@ -116,8 +131,17 @@ export const Desk = ({ item }: { item: string | undefined }) => {
         <div className="header-title">
           <h1>Desk</h1>
         </div>
-        <Link to="/automations" className="check-link">
-          <Icon name="bolt" size={15} /> Automations
+        <nav className="pulse-tabs" aria-label="Desk views">
+          <button type="button" aria-pressed={!showFeed} onClick={() => choose("inbox")}>
+            Inbox {waiting ? <span>{waiting}</span> : null}
+          </button>
+          <button type="button" aria-pressed={showFeed} onClick={() => choose("feed")}>
+            Feed {count ? <span>{count}</span> : null}
+            {data.error ? <Icon name="alert" size={14} label="Feed unavailable" /> : null}
+          </button>
+        </nav>
+        <Link to="/automations" className="check-link" aria-label="Automations" title="Automations">
+          <Icon name="bolt" size={16} /> <span>Automations</span>
         </Link>
         <button
           type="button"
@@ -130,37 +154,28 @@ export const Desk = ({ item }: { item: string | undefined }) => {
         </button>
         <DeskMenu rows={sessions.rows} events={view.events} now={now} />
       </header>
-      <main className="desk" data-scroll>
+      <main className="desk" data-scroll onFocusCapture={()=>choose(showFeed?"feed":"inbox")}>
         {error === undefined ? null : (
           <div className="notice" data-tone="error">
             <Icon name="alert" size={14} />
             <span>{error}</span>
           </div>
         )}
-        <div className="pulse-tabs">
-          <button type="button" aria-pressed={!showFeed} onClick={() => choose("inbox")}>
-            Inbox {blockers.length || ""}
-          </button>
-          <button type="button" aria-pressed={showFeed} onClick={() => choose("feed")}>
-            Feed {count || ""}
-            {data.error ? " !" : ""}
-          </button>
-        </div>
-        {showFeed ? (
-          <ProactiveFeed data={data} item={item} now={now} />
-        ) : (
-          <DeskBoard
-            loading={loading}
-            unavailable={error !== undefined}
-            rowsLoaded={sessions.loaded}
-            item={watch ? undefined : item}
-            onDismissed={dismissed}
-            rows={sessions.rows}
-            view={view}
-            visit={visit}
-            now={now}
-          />
-        )}
+        {showFeed ? <ProactiveFeed data={data} item={item} now={now} /> : null}
+        <DeskBoard
+          key={item}
+          hidden={showFeed}
+          dismissal={dismissal}
+          loading={loading}
+          unavailable={error !== undefined}
+          rowsLoaded={sessions.loaded}
+          item={watch ? undefined : item}
+          onDismissed={dismissed}
+          rows={sessions.rows}
+          view={view}
+          visit={visit}
+          now={now}
+        />
       </main>
     </div>
   );
@@ -383,47 +398,17 @@ const useQueue = () => {
   const [later, setLater] = useState<ReadonlyArray<string>>([]);
   const postpone = (id: string) => setLater((ids) => [...ids.filter((each) => each !== id), id]);
 
-  return { blockers, later, postpone };
+  return {
+    blockers,
+    later,
+    postpone,
+    restore: (id: string) => setLater((ids) => ids.filter((each) => each !== id)),
+  };
 };
 
 const callOf = (brief: Brief) => brief.id.slice(brief.session.length + 1);
 
 type Failure = Extract<Blocker, { kind: "failure" }>;
-
-const failureLabel = (cause: Failure["cause"]) => {
-  const labels = {
-    clone: "Clone failed",
-    sign_in: "Sign-in needed",
-    run: "Run failed",
-    ship: "Hand-off failed",
-    blocked: "Work stopped",
-  };
-
-  return labels[cause];
-};
-
-const grouped = (entries: ReadonlyArray<FeedItem>) => {
-  const feed: Array<{ first: FeedItem; others: Array<Failure> }> = [];
-
-  for (const entry of entries) {
-    const last = feed.at(-1);
-
-    if (
-      entry.kind === "failure" &&
-      last?.first.kind === "failure" &&
-      last.first.cause === entry.cause &&
-      last.first.row.repo !== null &&
-      last.first.row.repo === entry.row.repo &&
-      last.first.detail === entry.detail
-    ) {
-      last.others.push(entry);
-    } else {
-      feed.push({ first: entry, others: [] });
-    }
-  }
-
-  return feed;
-};
 
 const Face = ({ rows, session }: { rows: Rows; session: string }) => {
   const row = rows.get(session);
@@ -698,6 +683,8 @@ const pending = (entry: FeedItem) =>
   (entry.kind === "brief" && needsReview(entry.brief));
 
 const DeskBoard = ({
+  hidden,
+  dismissal,
   loading,
   unavailable,
   rowsLoaded,
@@ -708,6 +695,8 @@ const DeskBoard = ({
   visit,
   now,
 }: {
+  hidden: boolean;
+  dismissal: ReturnType<typeof useDismissal>;
   loading: boolean;
   unavailable: boolean;
   rowsLoaded: boolean;
@@ -720,10 +709,8 @@ const DeskBoard = ({
 }) => {
   const [selection, setSelection] = useState(item);
   const [heldAsk, setHeldAsk] = useState<Ask>();
-  const { blockers, later, postpone } = useQueue();
-  const [limit, setLimit] = useState(15);
-
-  const dismissal = useDismissal(onDismissed);
+  const { blockers, later, postpone, restore } = useQueue();
+  const [replying, respond] = useState<string>();
 
   const selected = blockers.find((entry) => entry.id === selection);
 
@@ -749,12 +736,50 @@ const DeskBoard = ({
   const section = (entry: FeedItem) =>
     !pending(entry) ? "Recent activity" : deferred.has(entry.id) ? "Later" : "Needs you";
 
-  const visible = groups.filter(
-    ({ first, others }, index) =>
-      index < limit || first.id === selection || others.some(({ id }) => id === selection),
+  const match = groups.findIndex(
+    ({ first, others }) => first.id === selection || others.some(({ id }) => id === selection),
   );
 
-  const showSections = new Set(visible.map(({ first }) => section(first))).size > 1;
+  const reading = match >= 0;
+  const index = Math.max(match, 0);
+  const active = groups[index]?.first.id;
+  const reader = useRef<HTMLDivElement>(null);
+  const focus = useRef<HTMLDivElement>(null);
+  const origin = useRef<string>(undefined);
+
+  const select = (id: string | undefined) => {
+    respond(undefined);
+    setSelection(id);
+  };
+
+  const back = () => {
+    origin.current = active;
+    select(undefined);
+  };
+
+  useLayoutEffect(() => {
+    if (hidden) {
+      return;
+    }
+
+    if (origin.current) {
+      const id = origin.current;
+      origin.current = undefined;
+      const links = [...(focus.current?.querySelectorAll<HTMLButtonElement>("[data-row]") ?? [])];
+      const row = links.find((link) => link.dataset.row === id) ?? links[0];
+      row?.focus({ preventScroll: true });
+      row?.scrollIntoView({ block: "nearest" });
+    } else if (reading) {
+      reader.current?.scrollTo(0, 0);
+      focus.current
+        ?.querySelector<HTMLElement>('[aria-current="true"]')
+        ?.scrollIntoView({ block: "nearest" });
+
+      if (focus.current?.querySelector(".inbox-back")?.getClientRects().length) {
+        reader.current?.focus({ preventScroll: true });
+      }
+    }
+  }, [hidden, selection, reading, active]);
 
   const originId = selection?.replace(/^row:/u, "").split(/[:/]/u, 1)[0];
   const originRow = originId === undefined ? undefined : rows.get(originId);
@@ -762,109 +787,25 @@ const DeskBoard = ({
   const retained =
     originRow !== undefined && !Ui.guards.deleted(originRow.ui) ? originRow : undefined;
 
-  const focus = useRef<HTMLDivElement>(null);
-  const restore = useRef<{ index: number } | { id: string }>(undefined);
-  const positions = useRef(new Map<HTMLElement, number>());
-
-  const remember = () => {
-    if (still() || !focus.current) {
-      return;
-    }
-
-    for (const post of focus.current.querySelectorAll<HTMLElement>(".desk-post")) {
-      positions.current.set(post, post.offsetTop);
-    }
-  };
-
   const undo = () => {
-    remember();
-
     if (dismissal.undo) {
-      restore.current = { id: dismissal.undo.id };
+      select(dismissal.undo.id);
     }
 
     dismissal.cancel();
   };
 
   const advance = (id: string) => {
-    remember();
-    const active = focus.current?.querySelector<HTMLElement>("[data-item]:focus-within");
-
-    if (active?.dataset.item === id) {
-      restore.current = { index: groups.findIndex(({ first }) => first.id === id) };
+    if (active === id) {
+      origin.current = groups[index + 1]?.first.id ?? groups[index - 1]?.first.id ?? id;
+      select(undefined);
     }
-
-    setSelection((current) => (current === id ? undefined : current));
   };
 
   const defer = (id: string) => {
     advance(id);
     postpone(id);
   };
-
-  useLayoutEffect(() => {
-    const target = restore.current;
-    const before = positions.current;
-
-    if (!focus.current || (target === undefined && before.size === 0)) {
-      return;
-    }
-
-    restore.current = undefined;
-    const posts = [...focus.current.querySelectorAll<HTMLElement>(".desk-post")];
-
-    if (target !== undefined) {
-      const post =
-        "index" in target
-          ? posts[Math.min(target.index, posts.length - 1)]
-          : posts.find((element) => element.dataset.item === target.id);
-
-      if ("id" in target && !still()) {
-        post?.animate(
-          [
-            { opacity: 0, translate: "10px 0" },
-            { opacity: 1, translate: "none" },
-          ],
-          GLIDE,
-        );
-      }
-
-      const next = post?.matches(".brief-sheet")
-        ? post
-        : (post?.querySelector<HTMLElement>("button:enabled, a") ??
-          focus.current.querySelector<HTMLElement>(".desk-caught-up"));
-
-      next?.focus({ preventScroll: true });
-      next?.scrollIntoView({ block: "nearest" });
-    }
-
-    if (before.size > 0 && !still()) {
-      for (const element of posts) {
-        const top = before.get(element);
-
-        if (top === undefined) {
-          continue;
-        }
-
-        const dy = top - element.offsetTop;
-
-        if (dy !== 0) {
-          const distance = Math.sign(dy) * Math.min(Math.abs(dy), 48);
-          element.animate([{ translate: `0 ${distance}px` }, { translate: "none" }], GLIDE);
-        }
-      }
-    }
-
-    before.clear();
-  }, [later, blockers, view, dismissal.hidden]);
-
-  useEffect(() => {
-    if (selection !== undefined && !missing) {
-      focus.current
-        ?.querySelector<HTMLElement>("[data-desk-focus]")
-        ?.scrollIntoView({ block: "nearest" });
-    }
-  }, [missing, selection]);
 
   const dismiss = (id: string) => {
     advance(id);
@@ -874,7 +815,7 @@ const DeskBoard = ({
   const empty = feed.length === 0;
 
   return (
-    <div className="desk-board desk-feed" ref={focus}>
+    <div className="desk-board inbox-board" hidden={hidden} ref={focus}>
       {dismissal.error ? (
         <div className="notice" data-tone="error" role="alert">
           {dismissal.error}
@@ -910,156 +851,212 @@ const DeskBoard = ({
           )}
         </div>
       ) : null}
-      {visible
-        .map(({ first, others }) => {
-          if (first.kind === "brief") {
-            return (
-              <BriefPost
-                key={first.id}
-                brief={first.brief}
-                rows={rows}
-                now={now}
-                fresh={first.at > visit}
-                selected={first.id === selection}
-                canSkip={needsReview(first.brief) && first.id !== lastPending?.id}
-                onLater={defer}
-                onDismissed={() => {
-                  advance(first.id);
-                  dismissal.queue(first.brief);
-                }}
-              />
-            );
-          }
-
-          if (first.kind === "track") {
-            return (
-              <TrackCard
-                key={first.id}
-                track={first.track}
-                shown={first.shown}
-                rows={rows}
-                now={now}
-                selected={first.id === selection}
-                onDismissed={dismiss}
-              />
-            );
-          }
-
-          if (first.kind === "row") {
-            const { row, id } = first;
-
-            return (
-              <article
-                key={id}
-                className="desk-post"
-                data-item={id}
-                data-desk-focus={id === selection || undefined}
-              >
-                <PostBody rows={rows} session={row.id} label="Working" at={row.updated} now={now}>
-                  {row.summary ? <p className="post-detail">{row.summary}</p> : null}
-                  <PostActions rows={rows} session={row.id} />
-                </PostBody>
-              </article>
-            );
-          }
-
-          if (first.kind === "failure") {
-            const active = selection === first.id || others.some(({ id }) => id === selection);
-
-            return (
-              <FailurePost
-                key={first.id}
-                first={first}
-                others={others}
-                rows={rows}
-                now={now}
-                selected={active ? selection : undefined}
-              />
-            );
-          }
-
-          const ask = first;
-          const { id, row } = ask;
-          const open = selection === id;
-          const toggle = () => setSelection(open ? undefined : id);
-
-          return (
-            <QuestionPost
-              key={id}
-              id={id}
-              open={open}
-              stale={id === stale?.id || ask.call === undefined}
-              canSkip={id !== lastPending?.id}
-              onReply={() => setSelection(id)}
-              onLater={() => defer(id)}
-            >
-              <PostBody
-                rows={rows}
-                session={row.id}
-                call={ask.call}
-                label="Question"
-                at={row.updated}
-                now={now}
-              >
-                <button
-                  type="button"
-                  className="post-question"
-                  aria-expanded={open}
-                  onClick={toggle}
-                >
-                  {ask.question}
+      {empty ? null : (
+        <div className="inbox-split" data-inbox-open={reading || undefined}>
+          <InboxList
+            groups={groups}
+            section={section}
+            active={active}
+            rows={rows}
+            now={now}
+            select={select}
+          />
+          <div
+            className="inbox-reader"
+            ref={reader}
+            tabIndex={-1}
+            role="region"
+            aria-label="Inbox detail"
+            onKeyDown={(event) => {
+              if (
+                event.key === "Escape" &&
+                !event.defaultPrevented &&
+                !editing() &&
+                event.target === event.currentTarget
+              ) {
+                back();
+              }
+            }}
+          >
+            <div className="inbox-tools">
+              <span className="inbox-context">
+                {groups[index] ? section(groups[index].first) : null}
+              </span>
+              <button type="button" className="inbox-back" onClick={back}>
+                <Icon name="chevronLeft" size={16} />
+                Inbox
+              </button>
+              {active && deferred.has(active) ? (
+                <button type="button" onClick={() => restore(active)}>
+                  Move to Needs you
                 </button>
-                {ask.why === undefined ? null : <p className="post-detail">{ask.why}</p>}
-                <AskCard
-                  ask={ask}
-                  rows={rows}
-                  now={now}
-                  place="desk"
-                  expanded={open}
-                  onExpand={() => setSelection(id)}
-                  canSkip={id !== lastPending?.id}
-                  stale={id === stale?.id}
-                  replacement={
-                    open
-                      ? blockers.find(
-                          (next) => next.kind === "ask" && next.row.id === row.id && next.id !== id,
-                        )?.id
-                      : undefined
-                  }
-                  onReplacement={setSelection}
-                  onLater={() => defer(id)}
-                  onClose={() => advance(id)}
-                />
-              </PostBody>
-            </QuestionPost>
-          );
-        })
-        .flatMap((post, index) => {
-          const current = visible[index];
-          const previous = visible[index - 1];
+              ) : null}
+              <span>
+                {index + 1} of {groups.length}
+              </span>
+              <button
+                type="button"
+                aria-label="Previous item"
+                disabled={index === 0}
+                onClick={() => select(groups[index - 1]?.first.id)}
+              >
+                <Icon name="chevronUp" size={17} />
+              </button>
+              <button
+                type="button"
+                aria-label="Next item"
+                disabled={index === groups.length - 1}
+                onClick={() => select(groups[index + 1]?.first.id)}
+              >
+                <Icon name="chevronDown" size={17} />
+              </button>
+            </div>
+            {groups
+              .map(({ first, others }) => {
+                if (first.kind === "brief") {
+                  return (
+                    <BriefPost
+                      key={first.id}
+                      brief={first.brief}
+                      rows={rows}
+                      now={now}
+                      fresh={first.at > visit}
+                      selected={first.id === selection}
+                      canSkip={needsReview(first.brief) && first.id !== lastPending?.id}
+                      onLater={defer}
+                      onDismissed={() => {
+                        advance(first.id);
+                        dismissal.queue(first.brief);
+                      }}
+                    />
+                  );
+                }
 
-          if (!showSections || !current) {
-            return [post];
-          }
+                if (first.kind === "track") {
+                  return (
+                    <TrackCard
+                      key={first.id}
+                      track={first.track}
+                      shown={first.shown}
+                      rows={rows}
+                      now={now}
+                      selected={first.id === selection}
+                      onDismissed={dismiss}
+                    />
+                  );
+                }
 
-          const label = section(current.first);
+                if (first.kind === "row") {
+                  const { row, id } = first;
 
-          if (previous && section(previous.first) === label) {
-            return [post];
-          }
+                  return (
+                    <article
+                      key={id}
+                      className="desk-post"
+                      data-item={id}
+                      data-desk-focus={id === selection || undefined}
+                    >
+                      <PostBody
+                        rows={rows}
+                        session={row.id}
+                        label="Working"
+                        at={row.updated}
+                        now={now}
+                      >
+                        {row.summary ? <p className="post-detail">{row.summary}</p> : null}
+                        <PostActions rows={rows} session={row.id} />
+                      </PostBody>
+                    </article>
+                  );
+                }
 
-          return [
-            <h2 className="desk-group" key={label}>
-              {label}
-            </h2>,
-            post,
-          ];
-        })}
-      {groups.length > limit ? (
-        <button type="button" className="show-more" onClick={() => setLimit(limit + 15)}>
-          More posts
-        </button>
-      ) : null}
+                if (first.kind === "failure") {
+                  const active =
+                    selection === first.id || others.some(({ id }) => id === selection);
+
+                  return (
+                    <FailurePost
+                      key={first.id}
+                      first={first}
+                      others={others}
+                      rows={rows}
+                      now={now}
+                      selected={active ? selection : undefined}
+                    />
+                  );
+                }
+
+                const ask = first;
+                const { id, row } = ask;
+                const open = (replying === id || id === stale?.id) && selection === id;
+
+                const expand = () => {
+                  setSelection(id);
+                  respond(id);
+                };
+
+                const toggle = () => (open ? respond(undefined) : expand());
+
+                return (
+                  <QuestionPost
+                    key={id}
+                    id={id}
+                    open={open}
+                    stale={id === stale?.id || ask.call === undefined}
+                    canSkip={id !== lastPending?.id}
+                    onReply={expand}
+                    onLater={() => defer(id)}
+                  >
+                    <PostBody
+                      rows={rows}
+                      session={row.id}
+                      call={ask.call}
+                      label="Question"
+                      at={row.updated}
+                      now={now}
+                    >
+                      <button
+                        type="button"
+                        className="post-question"
+                        aria-expanded={open}
+                        onClick={toggle}
+                      >
+                        {ask.question}
+                      </button>
+                      {ask.why === undefined ? null : <p className="post-detail">{ask.why}</p>}
+                      <AskCard
+                        ask={ask}
+                        rows={rows}
+                        now={now}
+                        place="desk"
+                        expanded={open}
+                        onExpand={expand}
+                        canSkip={id !== lastPending?.id}
+                        stale={id === stale?.id}
+                        replacement={
+                          open
+                            ? blockers.find(
+                                (next) =>
+                                  next.kind === "ask" && next.row.id === row.id && next.id !== id,
+                              )?.id
+                            : undefined
+                        }
+                        onReplacement={select}
+                        onLater={() => defer(id)}
+                        onClose={() => advance(id)}
+                      />
+                    </PostBody>
+                  </QuestionPost>
+                );
+              })
+              .map((post, i) => (
+                <InboxSlot key={post.key} shown={!hidden && groups[i]?.first.id === active}>
+                  {post}
+                </InboxSlot>
+              ))}
+          </div>
+        </div>
+      )}
       {dismissal.undo ? (
         <div className="brief-undo" role="status" key={dismissal.undo.id}>
           <span className="brief-undo-text">
@@ -1542,8 +1539,6 @@ const SWIPE_THRESHOLD = 100;
 const SWIPE_FLY_MS = 210;
 
 const INTERACTIVE = "a, button, input, textarea, select, summary, details, iframe, pre, code";
-
-const BRIEF_LABEL = { progress: "Update", done: "Done", risk: "Risk", review: "Review" } as const;
 
 const PostActions = ({
   rows,
@@ -2109,34 +2104,16 @@ const BriefPost = ({
 
 const BriefContent = ({ brief }: { brief: Brief }) => {
   const [opened, setOpened] = useState<{ src: string; from: DOMRect }>();
-  const [expanded, setExpanded] = useState(false);
-
   const endpoint = { ...PAGE, session: brief.session };
-  const long = brief.body.length > 520 || brief.body.split("\n").length > 8;
-  const preview = long && !expanded;
-
-  const text = preview
-    ? `${brief.body.slice(0, 300).split("\n").slice(0, 5).join("\n")}…`
-    : brief.body;
 
   return (
     <>
       <div className="desk-brief-body">
-        <Markdown text={text} streaming={preview} />
+        <Markdown text={brief.body} streaming={false} />
       </div>
       {brief.html === null ? null : (
         <DeskHtml session={brief.session} rev={brief.html} title={brief.title} />
       )}
-      {long || brief.visual !== null ? (
-        <button
-          type="button"
-          className="post-expand"
-          aria-expanded={expanded}
-          onClick={() => setExpanded(!expanded)}
-        >
-          {expanded ? "Show less" : long ? "Read more" : "Show visual"}
-        </button>
-      ) : null}
       {brief.files.length === 0 ? null : (
         <div className="brief-files">
           {brief.files.map((file, index) => {
@@ -2158,9 +2135,7 @@ const BriefContent = ({ brief }: { brief: Brief }) => {
           })}
         </div>
       )}
-      {expanded && brief.visual !== null ? (
-        <Visual session={brief.session} rev={brief.visual} />
-      ) : null}
+      {brief.visual !== null ? <Visual session={brief.session} rev={brief.visual} /> : null}
       {opened === undefined ? null : (
         <Lightbox src={opened.src} from={opened.from} onClose={() => setOpened(undefined)} />
       )}
@@ -2185,7 +2160,7 @@ const TrackCard = ({
   selected: boolean;
   onDismissed: (id: string) => void;
 }) => {
-  const [open, setOpen] = useState(selected);
+  const [open, setOpen] = useState(true);
   const [saving, setSaving] = useState(false);
   const [failed, setFailed] = useState(false);
   const done = track.steps.filter((step) => step.state === "done").length;

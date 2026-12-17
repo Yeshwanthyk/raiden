@@ -127,7 +127,10 @@ running server. See [Automations](docs/automations.md) for access, limits and re
 
 ## Watch a connected app
 
-In **Desk → Feed → New watch**, choose a read-only MCP tool and schedule. A changed
+Ask your Captain or Thread to watch a connected app and prepare a draft on a schedule.
+They can inspect runs and manage shared watches within their MCP permissions.
+You control connections and confirm each proposed action in Desk.
+Watches you create in **Desk → Feed → New watch** start private by default. A changed
 response can produce a draft for review. Unchanged reads skip the model. Add an optional
 action from the same server to review and apply the exact arguments in Desk. Rune shows
 pending items and opens the matching web card for edits and confirmation.

@@ -6,6 +6,7 @@ import { payload, objectArgs } from "../protocol/feed.ts";
 import type { FeedCard, FeedRequest, FeedView } from "../protocol/feed.ts";
 import { PAGE, useSessions } from "./sessions.tsx";
 import { Icon } from "./icon.tsx";
+import { AppMark, appName, labelOf } from "./watch-summary.tsx";
 import "./feed.css";
 
 export const useFeed = () => {
@@ -89,12 +90,6 @@ export const useFeed = () => {
 
 type Data = ReturnType<typeof useFeed>;
 
-const badge = (source: string) => (
-  <i className="pulse-logo" aria-hidden="true">
-    {source.slice(0, 1).toUpperCase()}
-  </i>
-);
-
 const date = (at: number) =>
   new Date(at).toLocaleString(undefined, { weekday: "short", hour: "numeric", minute: "2-digit" });
 
@@ -139,7 +134,7 @@ const Review = ({ card, data, now }: { card: FeedCard; data: Data; now: number }
   return (
     <article className="pulse-card" id={"feed-" + id} data-state={status}>
       <header>
-        {badge(source.server)}
+        <AppMark server={source.server} />
         <strong>{card.title}</strong>
         {open ? (
           <div className="pulse-rate">
@@ -160,8 +155,8 @@ const Review = ({ card, data, now }: { card: FeedCard; data: Data; now: number }
         ) : null}
       </header>
       <div className="pulse-meta">
-        <span>
-          {source.server} · {source.read}
+        <span title={source.server + " · " + source.read}>
+          {appName(source.server)} · {labelOf(source.read)}
         </span>
         <Link to="/automations" search={{ id: card.rule, run: card.run }}>
           Run {date(card.at)} ↗
@@ -172,7 +167,7 @@ const Review = ({ card, data, now }: { card: FeedCard; data: Data; now: number }
         <div className="pulse-draft">
           {action ? (
             <>
-              <strong>Action · {action.tool}</strong>
+              <strong title={action.tool}>{labelOf(action.tool)}</strong>
               {Option.isSome(parsed)
                 ? Object.entries(parsed.value).map(([key, value]) =>
                     Predicate.isString(value) && key !== action.field ? (
@@ -189,23 +184,6 @@ const Review = ({ card, data, now }: { card: FeedCard; data: Data; now: number }
                     ) : null,
                   )
                 : null}
-              <details>
-                <summary>All arguments</summary>
-                <label>
-                  {action.field ? "Other arguments" : "Arguments to apply"}
-                  <textarea
-                    aria-label="Action arguments"
-                    rows={Math.min(7, Math.max(2, args.split("\n").length))}
-                    spellCheck={false}
-                    value={args}
-                    maxLength={16_000}
-                    onChange={(e) => {
-                      edit(e.target.value);
-                      preview(false);
-                    }}
-                  />
-                </label>
-              </details>
               {expired ? (
                 <p role="alert">
                   Approval expired. Open the run above and choose Run now to refresh this card.
@@ -214,12 +192,13 @@ const Review = ({ card, data, now }: { card: FeedCard; data: Data; now: number }
             </>
           ) : null}
           <label>
-            {action?.field ? "Draft · " + action.field : "Review notes"}
+            {action?.field ? "Draft" : "Review notes"}
             <textarea
               rows={Math.min(
                 15,
                 Math.max(5, Math.ceil(draft.length / 62) + draft.split("\n").length),
               )}
+              aria-label={action?.field ? "Draft · " + action.field : "Review notes"}
               value={draft}
               maxLength={8000}
               onChange={(e) => {
@@ -228,13 +207,45 @@ const Review = ({ card, data, now }: { card: FeedCard; data: Data; now: number }
               }}
             />
           </label>
+          {action ? (
+            <details>
+              <summary>MCP details</summary>
+              <label>
+                {action.field ? "Other arguments" : "Arguments to apply"}
+                <textarea
+                  aria-label="Action arguments"
+                  rows={Math.min(7, Math.max(2, args.split("\n").length))}
+                  spellCheck={false}
+                  value={args}
+                  maxLength={16_000}
+                  onChange={(e) => {
+                    edit(e.target.value);
+                    preview(false);
+                  }}
+                />
+              </label>
+            </details>
+          ) : null}
           {invalid ? <p role="alert">Provide a nonempty draft and valid JSON object.</p> : null}
           {confirm && action && !dirty ? (
             <div className="pulse-confirm">
               <strong>
                 Confirm {source.server} · {action.tool}
               </strong>
-              <pre>{JSON.stringify(saved, null, 2)}</pre>
+              <dl>
+                {Object.entries(saved ?? {}).map(([key, value]) => (
+                  <div key={key}>
+                    <dt>{key}</dt>
+                    <dd>
+                      {Predicate.isString(value) && value.trim() ? value : JSON.stringify(value)}
+                    </dd>
+                  </div>
+                ))}
+              </dl>
+              <details>
+                <summary>Exact request</summary>
+                <pre>{JSON.stringify(saved, null, 2)}</pre>
+              </details>
               <p>
                 This sends the values above to the connected app. Raiden will check the original
                 again first.
@@ -446,7 +457,7 @@ export const ProactiveFeed = ({
               aria-current={first === row.id}
               onClick={() => go(row.id)}
             >
-              {badge(row.app)}
+              <AppMark server={row.app} />
               {row.title}
             </button>
           ))}
@@ -507,7 +518,7 @@ export const ProactiveFeed = ({
         {suggestions.map((s) => (
           <article className="pulse-card" key={s.id} id={"feed-" + s.id}>
             <header>
-              {badge("Raiden")}
+              <AppMark server="Raiden" />
               <strong>You’ve asked for the same work {s.times} times</strong>
             </header>
             <div className="pulse-draft">

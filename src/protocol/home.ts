@@ -87,6 +87,7 @@ export const Row = Schema.Struct({
 export type Row = typeof Row.Type;
 
 export const Listing = Schema.Struct({
+  reviews: Schema.optionalKey(Schema.Int),
   projects: Schema.Array(Schema.String),
   sessions: Schema.Array(Row),
   boxes: Schema.optional(Schema.Array(BoxRow)),
@@ -99,7 +100,7 @@ export const ListFrame = Schema.TaggedUnion({
   removed: { id: Schema.String },
   box: { box: BoxRow },
   boxRemoved: { id: Schema.String },
-  desk: {},
+  desk: { reviews: Schema.optionalKey(Schema.Int) },
   mcp: {},
 });
 

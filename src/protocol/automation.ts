@@ -1,4 +1,4 @@
-import { FeedSource } from "./feed.ts";
+import { FeedSource, WatchInput } from "./feed.ts";
 import { Cron, Result, Schema } from "effect";
 import { Effort, Provider } from "../providers/contract.ts";
 import { SessionId, Spend } from "./home.ts";
@@ -40,7 +40,7 @@ export type RunModel = typeof RunModel.Type;
 
 export const AutomationArgs = Schema.Struct({
   mode,
-  feed: Schema.optionalKey(FeedSource),
+  feed: Schema.optionalKey(WatchInput),
   gate,
   gateCode,
   action: Schema.Literals([
@@ -90,6 +90,7 @@ export const Automation = Schema.Struct({
   creator: Schema.NullOr(SessionId),
   editor: Schema.NullOr(SessionId),
   private: Schema.Boolean,
+  sharedFrom: Schema.optionalKey(revision),
   next: Schema.NullOr(Schema.Number),
   failures: Schema.Int,
 });

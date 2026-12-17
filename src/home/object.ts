@@ -283,9 +283,9 @@ export class Home extends DurableObject<Env> {
   #desk = openDesk(this.ctx.storage.sql);
 
   #feed = openFeed(this.ctx.storage, {
-    tools: (source) => feedTools(this.#mcp, this.#vault, source),
-    invoke: async (id, server, name, args) =>
-      executeMcp(network, this.#mcp, this.#vault, "feed:" + id, "main", server, name, args),
+    tools: (source) => feedTools(this.#mcp, this.#vault, { source }),
+    invoke: async (id, server, name, args, audience) =>
+      executeMcp(network, this.#mcp, this.#vault, "feed:" + id, audience, server, name, args),
     active: (id, revision) => this.#checks.enabled(id, revision),
     changed: () => {
       this.#deskChanged();
@@ -594,7 +594,9 @@ export class Home extends DurableObject<Env> {
   }
 
   #deskChanged() {
-    this.#broadcastFrame(JSON.stringify(ListFrame.cases.desk.make({})));
+    this.#broadcastFrame(
+      JSON.stringify(ListFrame.cases.desk.make({ reviews: this.#desk.reviews() })),
+    );
   }
 
   track(session: string, call: string, posted: TrackPosted) {
@@ -900,6 +902,7 @@ export class Home extends DurableObject<Env> {
         .toArray()
         .flatMap((raw) => Option.toArray(this.#decode(raw))),
       boxes: this.#boxes(),
+      reviews: this.#desk.reviews(),
     } satisfies Listing;
   }
 
@@ -1818,6 +1821,15 @@ export class Home extends DurableObject<Env> {
     const row = this.#row(session);
 
     return !row || row.kind === "subagent" ? "subagent" : "main";
+  }
+  watchSources(session: string, server?: string) {
+    const row = this.#row(session);
+
+    if (!row || Ui.guards.deleted(row.ui)) {
+      return [];
+    }
+
+    return feedTools(this.#mcp, this.#vault, { server, audience: this.#audience(session) });
   }
   mcpTools(session?: string) {
     return sessionTools(this.#mcp, this.#audience(session), this.#vault);

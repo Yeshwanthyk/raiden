@@ -1,20 +1,13 @@
-.pulse-tabs,
 .pulse footer,
 .pulse header,
 .pulse-rate,
 .pulse-meta,
 .pulse button,
-.pulse footer a,
-.pulse-logo {
+.pulse footer a {
   display: flex;
   align-items: center;
   gap: 7px;
 }
-.pulse-tabs {
-  max-width: 64rem;
-  margin: 18px auto 0;
-}
-.pulse-tabs button,
 .pulse button,
 .pulse footer a {
   cursor: pointer;
@@ -26,12 +19,6 @@
   background: var(--surface);
   min-height: 32px;
 }
-.pulse-tabs button {
-  border: 0;
-  background: transparent;
-  color: var(--muted);
-}
-.pulse-tabs button[aria-pressed="true"],
 .pulse button:hover,
 .pulse button[aria-pressed="true"],
 .pulse footer a:hover {
@@ -42,8 +29,8 @@
   display: grid;
   grid-template-columns: minmax(0, 34fr) minmax(0, 58fr);
   gap: clamp(20px, 6cqw, 90px);
-  max-width: 64rem;
-  margin: 16px auto 0;
+  max-width: var(--desk-width);
+  margin: 30px auto 0;
   font-size: 14px;
   line-height: 1.53;
   color: var(--ink);
@@ -53,7 +40,7 @@
   align-self: start;
   position: sticky;
   top: 16px;
-  padding: 20px 0;
+  padding: 6px 0;
 }
 .pulse h2 {
   margin: 0;
@@ -89,19 +76,6 @@
   background: var(--raised);
   color: var(--ink);
   font-weight: 540;
-}
-.pulse-logo {
-  border-radius: 6px;
-  font-style: normal;
-  justify-content: center;
-  color: var(--ink);
-  background: var(--surface);
-  height: 22px;
-  width: 22px;
-  flex-shrink: 0;
-  border: 1px solid var(--line);
-  font-weight: 650;
-  font-size: 12px;
 }
 .pulse-stream {
   min-width: 0;
@@ -267,6 +241,8 @@
   display: flex;
   align-items: center;
   gap: 12px;
+  min-height: 42px;
+  margin: 0;
   text-transform: capitalize;
   border-bottom: 1px solid var(--line);
 }
@@ -281,4 +257,34 @@
 .pulse-card {
   content-visibility: auto;
   contain-intrinsic-size: auto 420px;
+}
+
+.pulse-draft > details {
+  margin: 12px 0;
+}
+.pulse-draft > details > label {
+  margin-top: 8px;
+}
+
+.pulse-draft > label:not(.pulse-field) {
+  margin-top: 15px;
+}
+.pulse-confirm dl div {
+  display: grid;
+  grid-template-columns: minmax(64px, 18%) minmax(0, 1fr);
+  padding: 6px 0;
+  gap: 10px;
+}
+.pulse-confirm dt {
+  color: var(--muted);
+  font-size: 13px;
+  white-space: pre-wrap;
+}
+.pulse-confirm dd {
+  margin: 0;
+  white-space: pre-wrap;
+}
+.pulse .pulse-confirm button:first-of-type {
+  background: var(--ink);
+  color: var(--surface);
 }
