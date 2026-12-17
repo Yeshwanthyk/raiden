@@ -34,11 +34,13 @@ export const catalog = async (client: Client) => {
       const listed = await client.listTools(next ? { cursor: next } : {}, { timeout: TIMEOUT_MS });
 
       for (const item of listed.tools) {
-        tools.push({
+        const tool: McpTool = {
           name: item.name,
           description: item.description ?? item.name,
           inputSchema: objectOf(item.inputSchema),
-        });
+        };
+
+        tools.push(item.annotations?.readOnlyHint === true ? { ...tool, readOnly: true } : tool);
 
         if (tools.length > MAX_TOOLS) {
           throw new Error("Too many MCP tools");

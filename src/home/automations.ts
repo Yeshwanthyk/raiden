@@ -16,6 +16,7 @@ import type { ModelsStatus } from "../providers/contract.ts";
 import { Ui } from "../session/state.ts";
 import { unfinished } from "../session/subagents.ts";
 import { evaluateGate } from "./gate.ts";
+import type { openFeed } from "./feed.ts";
 import type { Finding } from "./check.ts";
 import { sha256 } from "../core/sha256.ts";
 
@@ -29,6 +30,7 @@ const MAX_ACTIVE = 32;
 const MAX_CALLS = 100;
 
 type Host = {
+  feed: ReturnType<typeof openFeed>;
   row: (id: string) => Row | undefined;
   crew: (id: string) => ReadonlyArray<string>;
   resting: (id: string) => boolean;
@@ -136,6 +138,22 @@ const prepare = (
     next: old?.next === null ? null : next,
     failures: 0,
   };
+
+  if (mode === "feed") {
+    const source = args.feed ?? old?.feed;
+
+    if (actor !== null || !source) {
+      return "Select an MCP read in Desk and approve this watch.";
+    }
+
+    const watch: Automation = { ...rule, private: true, feed: source };
+
+    return enabled(watch, status) ?? watch;
+  }
+
+  if (args.feed) {
+    return "Choose Prepare for Desk to add an MCP source.";
+  }
 
   return enabled(rule, status) ?? rule;
 };
@@ -269,6 +287,13 @@ export const openAutomations = (storage: DurableObjectStorage, host: Host) => {
     return row ? runOf(row.data) : undefined;
   };
 
+  const retireWatch = (rule: Automation) => {
+    if (rule.feed) {
+      host.feed.retire(rule.id, false);
+      sql.exec("UPDATE automations SET checkpoint=NULL WHERE id=?", rule.id);
+    }
+  };
+
   const finish = (
     run: Run,
     status: Run["status"],
@@ -312,6 +337,7 @@ export const openAutomations = (storage: DurableObjectStorage, host: Host) => {
         save({ ...rule, failures, next: failures >= 3 ? null : rule.next });
 
         if (failures === 3) {
+          retireWatch(rule);
           const call = `automation:${rule.id}:${run.id}`;
 
           if (
@@ -375,6 +401,10 @@ export const openAutomations = (storage: DurableObjectStorage, host: Host) => {
   };
 
   const retire = (id: string, remove: boolean) => {
+    if (remove) {
+      host.feed.clear(id);
+    }
+
     if (remove && current(id)?.mode === "task") {
       cancel(id, "Run Thread deleted.");
     }
@@ -384,6 +414,12 @@ export const openAutomations = (storage: DurableObjectStorage, host: Host) => {
     for (const row of rows) {
       const rule = ruleOf(row.data);
       stop(rule);
+
+      if (remove) {
+        host.feed.retire(rule.id, true);
+      } else {
+        retireWatch(rule);
+      }
 
       if (remove) {
         sql.exec("DELETE FROM automation_runs WHERE rule=?", rule.id);
@@ -625,10 +661,95 @@ export const openAutomations = (storage: DurableObjectStorage, host: Host) => {
     finish(receipt, status, detail, undefined, posted ? deskItemId(rule.target, call) : null);
   };
 
+  const watch = async (rule: Automation, run: Run, signal: AbortSignal) => {
+    const source = rule.feed;
+
+    if (!source || host.resting(rule.target)) {
+      finish(run, "skipped", "Watch unavailable.");
+
+      return;
+    }
+
+    const observed = await host.feed.observe(rule.id, source).catch(() => undefined);
+
+    if (!current(run.id)) {
+      return;
+    }
+
+    if (!observed || signal.aborted || !host.feed.valid(source)) {
+      finish(
+        run,
+        "failed",
+        "MCP read failed. Check the connection, tool access and 48,000 character limit.",
+      );
+
+      return;
+    }
+
+    const { fingerprint, original } = observed;
+
+    if (
+      sql.exec("SELECT checkpoint FROM automations WHERE id=?", rule.id).one().checkpoint ===
+        fingerprint &&
+      !(run.trigger === "manual" && host.feed.refreshable(rule.id))
+    ) {
+      finish(run, "quiet", "MCP source unchanged. No model called.");
+
+      return;
+    }
+
+    if (!reserve(rule, run)) {
+      return;
+    }
+
+    const answer = await host.evaluate(
+      rule,
+      JSON.stringify({ source: rule.target, original }),
+      signal,
+    );
+
+    if (!current(run.id)) {
+      return;
+    }
+
+    storage.transactionSync(() => {
+      if (
+        !host.feed.valid(source) ||
+        read(rule.id)?.revision !== rule.revision ||
+        host.resting(rule.target)
+      ) {
+        finish(run, "skipped", "Watch changed during preparation.", answer);
+
+        return;
+      }
+
+      if (answer.status === "failed" || signal.aborted) {
+        finish(run, "failed", answer.detail, answer);
+
+        return;
+      }
+
+      if (answer.status === "posted" && answer.title) {
+        host.feed.post(rule, run, source, original, fingerprint, answer.title, answer.detail);
+      } else {
+        host.feed.retire(rule.id, false);
+      }
+
+      finish(run, answer.status, answer.detail, answer);
+      sql.exec("UPDATE automations SET checkpoint=? WHERE id=?", fingerprint, rule.id);
+    });
+  };
+
   const execute = async (rule: Automation, run: Run, control: AbortController) => {
     const timer = setTimeout(() => control.abort(), TIMEOUT - 5000);
 
     try {
+      if (rule.mode === "feed") {
+        await watch(rule, run, control.signal);
+
+        return;
+      }
+
       const state = snapshot(rule, run);
 
       if (Schema.is(Schema.String)(state)) {
@@ -774,8 +895,9 @@ export const openAutomations = (storage: DurableObjectStorage, host: Host) => {
       started: now,
       finished: null,
       status: "running",
-      detail:
-        rule.gate && rule.gate !== "always"
+      detail: rule.feed
+        ? "Reading MCP source…"
+        : rule.gate && rule.gate !== "always"
           ? "Evaluating gate…"
           : rule.mode === "task"
             ? "Starting a new Thread…"
@@ -924,13 +1046,25 @@ export const openAutomations = (storage: DurableObjectStorage, host: Host) => {
         return { error: rule };
       }
 
+      if (rule.feed && !host.feed.valid(rule.feed)) {
+        return {
+          error:
+            "Select an available read-only MCP tool and valid JSON arguments. Reopen the editor if permissions changed.",
+        };
+      }
+
       if (rule.gate === "commits" && !host.row(target)?.repo) {
         return { error: "The new commits gate requires a project." };
       }
 
+      if (old?.feed) {
+        retireWatch(old);
+      }
+
       if (
         old &&
-        (rule.prompt !== old.prompt ||
+        (old.feed ||
+          rule.prompt !== old.prompt ||
           rule.private !== old.private ||
           rule.mode !== old.mode ||
           rule.gate !== old.gate ||
@@ -946,10 +1080,16 @@ export const openAutomations = (storage: DurableObjectStorage, host: Host) => {
       switch (action) {
         case "pause":
         case "resume": {
+          if (action === "resume" && old.next !== null && old.feed) {
+            return { error: "This watch is already active." };
+          }
+
           const next = action === "pause" ? null : nextCheck(old, now);
 
           if (action === "pause") {
             stop(old);
+
+            retireWatch(old);
           } else {
             const blocked = enabled(old, host.models());
 
@@ -978,6 +1118,7 @@ export const openAutomations = (storage: DurableObjectStorage, host: Host) => {
           break;
         case "delete":
           stop(old);
+          host.feed.retire(old.id, true);
           sql.exec("DELETE FROM automation_runs WHERE rule=?", old.id);
           sql.exec("DELETE FROM automations WHERE id=?", old.id);
           selected = null;
@@ -1012,6 +1153,16 @@ export const openAutomations = (storage: DurableObjectStorage, host: Host) => {
       flushStops();
 
       return result;
+    },
+    enabled: (id: string, revision: number) => {
+      const rule = read(id);
+
+      return (
+        !!rule?.feed &&
+        rule.revision === revision &&
+        rule.next !== null &&
+        !host.resting(rule.target)
+      );
     },
     active: (id: string) => current(id)?.mode === "task",
     stopped: (id: string) => {

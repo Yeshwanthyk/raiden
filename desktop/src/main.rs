@@ -24,6 +24,10 @@ struct State {
     site: Option<web::Site>,
     files: HashMap<String, Vec<media::Attachment>>,
     list: Sidebar,
+    feed: Vec<bridge::FeedCard>,
+    feed_error: String,
+    feed_loaded: bool,
+    feed_busy: bool,
     connected: bool,
     host: String,
     local: bool,
@@ -56,6 +60,9 @@ impl State {
     fn web(&mut self, route: &str) {
         self.request(json!({"op":"web","route":route,"id":self.current}));
     }
+    fn web_card(&mut self, id: &str) {
+        self.request(json!({"op":"web","route":"desk","id":self.current,"item":id}));
+    }
     fn full(&mut self) {
         let route = if self.desk {
             "desk"
@@ -86,8 +93,21 @@ impl State {
             self.disconnected();
         }
     }
+    fn review_feed(&mut self, id: String, version: i64, action: &str) {
+        if self.feed_busy {
+            return;
+        }
+        self.feed_busy = true;
+        self.feed_error.clear();
+        self.request(json!({"op":"review","id":id,"version":version,"action":action}));
+    }
+    fn feed_refresh(&mut self) {
+        self.feed_busy = false;
+        self.request(json!({"op":"feed"}));
+    }
     fn disconnected(&mut self) {
         self.sending = None;
+        self.feed_busy = false;
         self.connected = false;
         self.connection_failed("Client stopped. Reconnect to your server.".into());
     }
@@ -105,6 +125,7 @@ impl State {
     }
     fn refresh(&mut self) {
         self.error.clear();
+        self.feed_busy = false;
         self.connected = false;
         self.models.clear();
         self.request(json!({"op":"refresh"}));
@@ -170,6 +191,12 @@ impl State {
                 self.connected = true;
             }
             Event::Models { models } => self.models = models,
+            Event::Feed(feed) => {
+                self.feed = feed.cards;
+                self.feed_error = feed.error;
+                self.feed_loaded = true;
+                self.feed_busy = false;
+            }
             Event::Chat(chat) => {
                 if chat.id == self.current {
                     if self.chat.is_none() {

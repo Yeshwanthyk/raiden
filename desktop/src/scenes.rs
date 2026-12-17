@@ -78,6 +78,15 @@ pub fn desk(s: &mut State) {
     s.list.items[1].call = Some("launch".into());
     s.list.items[1].status = "waiting".into();
     s.list.asks = vec![s.list.items[1].clone()];
+    s.feed = vec![super::bridge::FeedCard {
+        id: "card-1".into(),
+        version: 3,
+        title: "Deployment needs approval".into(),
+        body: "The nightly check found a change ready to apply.".into(),
+        action: true,
+        age: "4m".into(),
+    }];
+    s.feed_loaded = true;
     s.desk = true;
 }
 

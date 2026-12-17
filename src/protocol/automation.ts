@@ -1,3 +1,4 @@
+import { FeedSource } from "./feed.ts";
 import { Cron, Result, Schema } from "effect";
 import { Effort, Provider } from "../providers/contract.ts";
 import { SessionId, Spend } from "./home.ts";
@@ -23,7 +24,7 @@ export const taskSettings = (gate: TaskGate | undefined, gateCode?: string) => {
 const gate = Schema.optionalKey(TaskGate);
 const gateCode = Schema.optionalKey(label(4000));
 
-const mode = Schema.optionalKey(Schema.Literals(["task", "check"]));
+const mode = Schema.optionalKey(Schema.Literals(["task", "check", "feed"]));
 const days = Schema.Literals(["daily", "weekdays", "weekly"]);
 const time = Schema.String.check(Schema.isPattern(/^([01]\d|2[0-3]):[0-5]\d$/u));
 const weekday = Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 6 }));
@@ -39,6 +40,7 @@ export type RunModel = typeof RunModel.Type;
 
 export const AutomationArgs = Schema.Struct({
   mode,
+  feed: Schema.optionalKey(FeedSource),
   gate,
   gateCode,
   action: Schema.Literals([
@@ -72,6 +74,7 @@ export type AutomationArgs = typeof AutomationArgs.Type;
 
 export const Automation = Schema.Struct({
   mode,
+  feed: Schema.optionalKey(FeedSource),
   gate,
   gateCode,
   id: SessionId,

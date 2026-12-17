@@ -227,11 +227,16 @@ export const scripted = async (call: Call) => {
       await hold("/release/hold-check");
     }
 
-    const content = request.includes("scheduled read-only check")
-      ? request.includes("quiet-check")
-        ? "QUIET"
-        : JSON.stringify({ title: "Release blocked", body: "The build failed.", source: "release" })
-      : "Second model";
+    const content =
+      request.includes("Prepare one item") || request.includes("scheduled read-only check")
+        ? request.includes("quiet-check")
+          ? "QUIET"
+          : JSON.stringify({
+              title: "Release blocked",
+              body: "The build failed.",
+              source: "release",
+            })
+        : "Second model";
 
     const chunk = {
       choices: [{ index: 0, delta: { content }, finish_reason: "stop" }],

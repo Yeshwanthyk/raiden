@@ -58,6 +58,7 @@ import type { ModelChoice, ModelsStatus } from "../providers/contract.ts";
 import { localRuntime } from "../access/contract.ts";
 import { checkToken, openVault } from "./vault.ts";
 import { AutomationArgs, TASK_KEY } from "../protocol/automation.ts";
+import { openFeed } from "./feed.ts";
 import { openAutomations } from "./automations.ts";
 import { evaluateCheck } from "./check.ts";
 import { openDesk } from "./desk.ts";
@@ -69,7 +70,7 @@ import { openSkills, syncSkills } from "./skills.ts";
 import { openRunners } from "./runners.ts";
 import type { Down, ExecFrame } from "../runner/contract.ts";
 import { NoRunner, refuse } from "../runner/contract.ts";
-import { openMcp, executeMcp, mcpRoute, sessionTools } from "./mcp.ts";
+import { openMcp, executeMcp, mcpRoute, sessionTools, feedTools } from "./mcp.ts";
 import { BoxRow, CreateBoxBody, UpdateBoxBody } from "../protocol/box.ts";
 import { MCP_SERVERS_PATH, MCP_CALLBACK, MCP_ANSWER } from "../protocol/mcp.ts";
 import { Repo, sameRepo } from "../protocol/repo.ts";
@@ -281,7 +282,25 @@ export class Home extends DurableObject<Env> {
 
   #desk = openDesk(this.ctx.storage.sql);
 
+  #feed = openFeed(this.ctx.storage, {
+    tools: (source) => feedTools(this.#mcp, this.#vault, source),
+    invoke: async (id, server, name, args) =>
+      executeMcp(network, this.#mcp, this.#vault, "feed:" + id, "main", server, name, args),
+    active: (id, revision) => this.#checks.enabled(id, revision),
+    changed: () => {
+      this.#deskChanged();
+      this.ctx.waitUntil(this.#arm());
+    },
+  });
+  async recordPattern(target: string, text: string) {
+    const row = this.#row(target);
+
+    if (row && row.kind !== "subagent" && !this.resting(target)) {
+      await this.#feed.record(target, text);
+    }
+  }
   #checks = openAutomations(this.ctx.storage, {
+    feed: this.#feed,
     row: (id) => this.#row(id),
     crew: (id) => this.#crew(id),
     resting: (id) => this.resting(id),
@@ -1570,6 +1589,7 @@ export class Home extends DurableObject<Env> {
     const login = this.#vault.pending();
 
     const at = Math.min(
+      this.#feed.next(),
       this.#checks.next() ?? Infinity,
       login?.error === null ? Math.min(login.poll_at, login.expires_at) : Infinity,
     );
@@ -1612,6 +1632,7 @@ export class Home extends DurableObject<Env> {
 
   override async alarm() {
     const now = Date.now();
+    this.#feed.wake(now);
     this.#checks.tick(now);
     const login = this.#vault.pending();
 
@@ -2084,6 +2105,10 @@ export class Home extends DurableObject<Env> {
     create: (request) => this.#create(request),
     fork: (request) => this.#fork(request),
     automation: (request) => this.#automation(request),
+    feed: () => Response.json(this.#feed.view()),
+    review: async (request) => this.#feed.review(request),
+    feedOriginal: async (request) => this.#feed.original(await request.text()),
+    feedTools: () => Response.json(feedTools(this.#mcp, this.#vault)),
     desk: () => this.#deskView(),
     feedback: (request) => this.#deskFeedback(request),
     dismiss: (request) => this.#deskDismiss(request),

@@ -1,3 +1,5 @@
+import { FeedView, FeedTools } from "./feed.ts";
+import type { FeedRequest } from "./feed.ts";
 import { advance } from "./live.ts";
 import type { Held } from "./live.ts";
 import { AutomationView } from "./automation.ts";
@@ -714,6 +716,17 @@ export const stopPreview = (endpoint: Endpoint, port: number) =>
     "Stop preview",
     "{}",
   );
+
+export const feedView = (origin: Origin) => call(origin, ...homeApi.feed, json(FeedView), "Feed");
+
+export const feedOriginal = (origin: Origin, id: string) =>
+  call(origin, ...homeApi.feedOriginal, json(Schema.String), "Original", id);
+
+export const feedTools = (origin: Origin) =>
+  call(origin, ...homeApi.feedTools, json(FeedTools), "Feed tools");
+
+export const reviewFeed = (origin: Origin, request: FeedRequest) =>
+  call(origin, ...homeApi.review, json(FeedView), "Review", JSON.stringify(request));
 
 export const deskView = (origin: Origin) => call(origin, ...homeApi.desk, json(DeskView), "Desk");
 

@@ -17,6 +17,7 @@ export const automationTool = (manage: Manage) =>
       action:
         "Create requires name, prompt, time, zone and model. Inspect returns history. Run now leaves the calendar unchanged. Delete and private are owner UI only.",
       mode: "Use task for work, check for read-only monitoring. Required on create.",
+      feed: "Owner-only MCP feed setup. Direct the owner to Desk → Automations to authorize the read and optional write.",
       gate: "Task gate before any model call, including Run now. Use commits for new default-branch commits, activity for changed published facts, failures for changes to current errors, custom for JavaScript or always for every run. Choose a gate that fits the owner's request.",
       gateCode:
         "Custom gate only. JavaScript body with facts.sessions, facts.briefs and facts.tracks. Return true, false or {wakeAgent: boolean, key?: string}. No network, files or tools.",

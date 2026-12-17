@@ -133,6 +133,7 @@ const settings = createRoute({
 
 const checksSearch = Schema.decodeUnknownOption(
   Schema.Struct({
+    suggestion: Schema.optional(Schema.String),
     id: Schema.optional(Schema.String),
     target: Schema.optional(Schema.String),
     run: Schema.optional(Schema.String),
@@ -140,9 +141,17 @@ const checksSearch = Schema.decodeUnknownOption(
 );
 
 const AutomationsPage = () => {
-  const { id, target, run } = checks.useSearch();
+  const { id, target, run, suggestion } = checks.useSearch();
 
-  return <Automations key={JSON.stringify([id, target, run])} id={id} target={target} run={run} />;
+  return (
+    <Automations
+      suggestion={suggestion}
+      key={JSON.stringify([id, target, run, suggestion])}
+      id={id}
+      target={target}
+      run={run}
+    />
+  );
 };
 
 const checks = createRoute({
@@ -154,6 +163,7 @@ const checks = createRoute({
       id: undefined,
       target: undefined,
       run: undefined,
+      suggestion: undefined,
     })),
 });
 

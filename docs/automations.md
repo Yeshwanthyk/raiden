@@ -2,6 +2,17 @@
 
 Open **Desk → Automations → New automation** or **Actions → Automations** in a chat. Choose a Captain or Thread, an action, a schedule, a time zone and a model. The editor previews the next two dates in that zone. Each automation has its own model and effort. Changing a chat model or server default leaves saved automations alone.
 
+## MCP watches
+
+1. Connect a trusted MCP server in Settings. Refresh older connections to discover their read-only annotations. Choose **Desk → Feed → New watch**. Pick a Captain or Thread, read tool and JSON arguments that return one stable result, such as an issue or a conversation. The server must declare the read tool read-only or expose a resource. A server can mislabel a tool, so check its behavior first.
+2. Describe the draft you want. For example, “If this customer asked a new question, prepare a short answer using only the supplied facts. Otherwise return QUIET.” Choose a schedule, model and effort. The owner approves sending changed content to that model. A watch reads up to 48,000 characters, compares the trimmed response by SHA-256 and skips unchanged input before calling the model. Volatile timestamps can defeat this check. The model prepares at most one card per watch and has no tools.
+3. Optionally select an action from the same server. Supply the target and other arguments. Set **Draft field** to a top-level string field such as `body`. Leave it blank for fixed arguments, in which case the draft is just a review note. The model cannot select the action, recipients or other arguments.
+4. Save and choose **Run now**. Check the receipt for usage, errors or a link to the prepared item. In Feed, expand **Original**, edit and save the draft, and choose **Review changes**. Inspect every argument before **Confirm and apply**. Raiden rereads the source, checks access and card version, and records the attempt before calling the tool. The external app may still change between the read and write. If delivery is unconfirmed, inspect the app. Raiden never retries that write automatically.
+
+**Later** snoozes the current watch item. **Done** moves it to History without applying anything. Both are reversible while the item is current. A replacement inherits the remaining snooze. Changed or paused watches retire pending approvals. Approval expires after seven days. Use **Run now** to refresh an expired card. Recheck and save a watch after a connection, access or tool catalog change. Deleting a watch removes its cards and receipts. History shows recent cards, with pending items first and up to 100 cards total. Rune lists pending cards and supports Later and Done. Editing, rating, confirmation and History open in web Desk.
+
+Desk can suggest a weekly automation when the same owner request appears three times in a chat at least 20 hours apart. Only a digest is stored in the pattern table until the third occurrence. Suggestions expire after 35 days without a match. Dismiss or review the prefilled schedule, model and gate. Nothing is scheduled until the owner saves it.
+
 ## Run a task
 
 **Run a task** is the default in the editor. Write self-contained instructions that describe the result you want and how to verify it. For example, ask a Captain in a project.
@@ -86,7 +97,7 @@ Open an automation and expand any run. The receipt records the trigger, due and 
 
 For activity checks the [model call](../src/home/check.ts) runs outside the transaction. A second transaction rechecks the target, saves the receipt and checkpoint, and publishes the [Desk card](../src/home/desk.ts). An interrupted claim becomes visible as interrupted after the deadline.
 
-The [web client](../src/ui/automations.tsx) and [chat tool](../src/session/automation.ts) share the [request and response types](../src/protocol/automation.ts). The owner endpoint is `POST /api/automations`. Send `mode` as `task` or `check` on create. Tasks accept `gate` values `always` (default), `commits`, `activity`, `failures` or `custom`. Supply `gateCode` only for a custom gate. Legacy rules and API creates without a mode remain read-only. Use `list` or `inspect` for reads. Pass `id` and the current `revision` for changes to existing rules. Writes require an `Idempotency-Key`. The tool derives caller identity from the Session and uses the tool call ID as its key. Home checks scope again for every action.
+The [web client](../src/ui/automations.tsx) and [chat tool](../src/session/automation.ts) share the [request and response types](../src/protocol/automation.ts). The owner endpoint is `POST /api/automations`. Send `mode` as `task`, `check` or owner-only `feed` on create. For `feed`, select a pinned read and optional action from `GET /api/desk/tools`. Use `GET /api/desk/feed` for cards, `POST /api/desk/original` with the card ID as text for the saved original and `POST /api/desk/feed` for versioned reviews. Tasks accept `gate` values `always` (default), `commits`, `activity`, `failures` or `custom`. Supply `gateCode` only for a custom gate. Legacy rules and API creates without a mode remain read-only. Use `list` or `inspect` for reads. Pass `id` and the current `revision` for changes to existing rules. Writes require an `Idempotency-Key`. The tool derives caller identity from the Session and uses the tool call ID as its key. Home checks scope again for every action.
 
 ## Evidence and release checks
 

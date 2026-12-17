@@ -32,7 +32,7 @@ const callsBySuite = new Map<string, Array<Call>>();
 const reply = (id: string | number, result: Schema.Json) =>
   Response.json({ jsonrpc: "2.0", id, result });
 
-const answer = (rpc: typeof Rpc.Type, calls: Array<Call>) => {
+const answer = (rpc: typeof Rpc.Type, calls: Array<Call>, suite: string) => {
   if (rpc.id === undefined) {
     return new Response(null, { status: 202 });
   }
@@ -46,7 +46,19 @@ const answer = (rpc: typeof Rpc.Type, calls: Array<Call>) => {
   }
 
   if (rpc.method === "tools/list") {
+    if (suite.startsWith("feed-")) {
+      return reply(rpc.id, {
+        tools: [{ ...ADD, name: "read", annotations: { readOnlyHint: true } }, ADD],
+      });
+    }
+
     return reply(rpc.id, { tools: [ADD] });
+  }
+
+  if (rpc.method === "tools/call" && rpc.params?.name === "read" && suite.startsWith("feed-")) {
+    return reply(rpc.id, {
+      content: [{ type: "text", text: JSON.stringify({ id: 42, revision: calls.length }) }],
+    });
   }
 
   const args = rpc.params?.arguments;
@@ -79,6 +91,6 @@ export const mcpServer = (url: URL, method: string, body: ArrayBuffer) => {
 
   return Option.match(rpcOf(new TextDecoder().decode(body)), {
     onNone: () => new Response("Bad request", { status: 400 }),
-    onSome: (rpc) => answer(rpc, calls),
+    onSome: (rpc) => answer(rpc, calls, suite),
   });
 };

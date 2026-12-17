@@ -1,6 +1,7 @@
 import { evictDurableObject, runInDurableObject, SELF } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { describe, expect, it, vi } from "vitest";
+import type { FeedRequest, FeedView, FeedTools } from "../protocol/feed.ts";
 import { nextCheck } from "../protocol/automation.ts";
 import type { AutomationArgs, AutomationView } from "../protocol/automation.ts";
 import type { DeskView } from "../protocol/desk.ts";
@@ -50,6 +51,8 @@ const seed = async () => {
   expect(response.status).toBe(200);
   await response.text();
   await runInDurableObject(home(), (_, state) => {
+    state.storage.sql.exec("DELETE FROM feed_patterns");
+    state.storage.sql.exec("DELETE FROM feed_cards");
     state.storage.sql.exec("DELETE FROM automation_requests");
     state.storage.sql.exec("DELETE FROM desk_briefs");
     state.storage.sql.exec("DELETE FROM automation_runs");
@@ -120,6 +123,218 @@ const calls = async () =>
       )
       .one(),
   );
+
+const feed = async () => (await SELF.fetch(ORIGIN + "/api/desk/feed")).json<FeedView>();
+
+const review = async (body: FeedRequest) =>
+  SELF.fetch(ORIGIN + "/api/desk/feed", { method: "POST", body: JSON.stringify(body) });
+
+const sourceFor = async (server: string) => {
+  await seed();
+
+  const response = await SELF.fetch(ORIGIN + "/api/mcp/servers", {
+    method: "POST",
+    body: JSON.stringify({ name: server, url: "https://mcp.raiden.test/mcp?suite=feed-" + server }),
+  });
+
+  expect(response.status, await response.text()).toBe(200);
+  const list = await (await SELF.fetch(ORIGIN + "/api/desk/tools")).json<FeedTools>();
+  const read = list.find((tool) => tool.server === server && tool.name === "read");
+  expect.assert(read?.readable);
+  const write = list.find((tool) => tool.server === server && tool.name === "add");
+  expect.assert(write);
+
+  return {
+    ...create,
+    mode: "feed",
+    feed: {
+      server,
+      read: read.name,
+      revision: read.revision,
+      args: '{"a":1,"b":2}',
+      action: { tool: "add", revision: write.revision, args: '{"a":1,"b":2}', field: "" },
+    },
+  } satisfies AutomationArgs;
+};
+
+const firstCard = async (id: string) => {
+  const card = (await feed()).cards.find((c) => c.rule === id);
+  expect.assert(card);
+
+  return card;
+};
+
+describe("MCP Desk", () => {
+  it("admits only owner-approved reads and skips unchanged input across eviction", async () => {
+    const watch = await sourceFor("mail");
+    expect(await home().automation("release", watch, "denied")).toHaveProperty("error");
+    expect((await send({ ...watch, feed: { ...watch.feed, read: "add" } })).status).toBe(409);
+    expect(
+      (
+        await send({
+          ...watch,
+          feed: { ...watch.feed, action: { ...watch.feed.action, revision: "obsolete" } },
+        })
+      ).status,
+    ).toBe(409);
+    const rule = ruleOf(await command(watch));
+    expect(rule.private).toBe(true);
+    await fire(rule.id);
+    await finished(rule.id, "posted");
+    const card = await firstCard(rule.id);
+    expect(card).toMatchObject({ status: "open", draft: "The build failed.", target: "release" });
+
+    const original = await SELF.fetch(ORIGIN + "/api/desk/original", {
+      method: "POST",
+      body: card.id,
+    });
+
+    expect(await original.json()).toContain("revision");
+    expect(card).not.toHaveProperty("original");
+    const count = await calls();
+    await expect(
+      runInDurableObject(home(), async (_, state) => {
+        await state.storage.sync();
+        state.abort("reload");
+      }),
+    ).rejects.toThrow("reload");
+    await fire(rule.id, 3000);
+    expect((await finished(rule.id, "quiet")).runs[0]).toMatchObject({ actual: null, spend: null });
+    expect(await calls()).toEqual(count);
+    expect(await firstCard(rule.id)).toEqual(card);
+    const late = Date.now() + 60_000;
+    expect((await review({ id: card.id, version: 1, action: "later", until: late })).status).toBe(
+      200,
+    );
+    expect((await firstCard(rule.id)).until).toBe(late);
+    expect((await review({ id: card.id, version: 1, action: "done" })).status).toBe(409);
+    expect((await review({ id: card.id, version: 2, action: "restore" })).status).toBe(200);
+    expect((await firstCard(rule.id)).until).toBe(0);
+  });
+  it("uses only the saved payload and issues one write despite concurrent approvals and retries", async () => {
+    const rule = ruleOf(await command(await sourceFor("tickets")));
+    await fire(rule.id);
+    await finished(rule.id, "posted");
+    const { id } = await firstCard(rule.id);
+    expect(
+      (await review({ id, action: "save", draft: "Edited", args: '{"a":5,"b":7}', version: 1 }))
+        .status,
+    ).toBe(200);
+    const approve = { id, version: 2, action: "apply" } as const;
+    const responses = await Promise.all([review(approve), review(approve)]);
+    expect(responses.map((r) => r.status).toSorted((a, b) => a - b)).toEqual([200, 409]);
+    await expect(
+      runInDurableObject(home(), async (_, state) => {
+        await state.storage.sync();
+        state.abort("reload");
+      }),
+    ).rejects.toThrow("reload");
+    expect((await review(approve)).status).toBe(409);
+    const result = await firstCard(rule.id);
+    expect(result.status).toBe("applied");
+    expect(result.result).toContain('"sum":12');
+
+    const writes = await runInDurableObject(home(), async () =>
+      (await fetch("https://mcp.raiden.test/calls?suite=feed-tickets")).json(),
+    );
+
+    expect(writes).toEqual([{ a: 5, b: 7 }]);
+  });
+  it("keeps identical catalog refreshes valid and lets an owner renew an expired card", async () => {
+    const rule = ruleOf(await command(await sourceFor("renew")));
+    await fire(rule.id);
+    await finished(rule.id, "posted");
+    const { id } = await firstCard(rule.id);
+    await runInDurableObject(home(), (_, state) => {
+      state.storage.sql.exec("UPDATE mcp_servers SET updated=updated+100 WHERE name='renew'");
+      state.storage.sql.exec("UPDATE feed_cards SET data=json_set(data,'$.at',0) WHERE id=?", id);
+    });
+    expect((await review({ id, version: 1, action: "apply" })).status).toBe(409);
+    await fire(rule.id, 3000);
+    await finished(rule.id, "quiet");
+    await command({ id: rule.id, revision: rule.revision, action: "run" });
+    await finished(rule.id, "posted");
+    expect((await firstCard(rule.id)).id).not.toBe(id);
+    expect((await feed()).cards.find((c) => c.id === id)?.status).toBe("stale");
+  });
+  it("retires the open card and resets the checkpoint on automatic pause", async () => {
+    const rule = ruleOf(await command(await sourceFor("pausewatch")));
+    await fire(rule.id);
+    await finished(rule.id, "posted");
+    const { id } = await firstCard(rule.id);
+
+    const saved = await runInDurableObject(home(), (_, state) => {
+      const sql = state.storage.sql;
+
+      const tools = String(
+        sql.exec("SELECT tools FROM mcp_servers WHERE name='pausewatch'").one().tools,
+      );
+
+      sql.exec("UPDATE mcp_servers SET tools='[]' WHERE name='pausewatch'");
+
+      return tools;
+    });
+
+    expect((await review({ id, version: 1, action: "apply" })).status).toBe(409);
+
+    for (const delay of [3000, 6000, 9000]) {
+      await fire(rule.id, delay);
+      await finished(rule.id, "failed");
+    }
+
+    const paused = ruleOf(await command({ id: rule.id, action: "inspect" }));
+    expect(paused.next).toBeNull();
+    expect((await firstCard(rule.id)).status).toBe("stale");
+    await runInDurableObject(home(), (_, state) => {
+      state.storage.sql.exec("UPDATE mcp_servers SET tools=? WHERE name='pausewatch'", saved);
+    });
+    await command({ id: rule.id, action: "resume", revision: paused.revision });
+    await fire(rule.id, 13_000);
+    await finished(rule.id, "posted");
+    expect((await firstCard(rule.id)).status).toBe("open");
+  });
+  it("keeps only a digest until three distinct days of owner requests, then honors dismissal", async () => {
+    await seed();
+    const prompt = "Please prepare the weekly release notes.";
+
+    const repeat = async () => {
+      await runInDurableObject(home(), (_, state) => {
+        state.storage.sql.exec("UPDATE feed_patterns SET last=last-86400000");
+      });
+      await home().recordPattern("release", prompt);
+    };
+
+    await home().recordPattern("worker", prompt);
+    await home().recordPattern("release", prompt);
+    await home().recordPattern("release", prompt);
+    await repeat();
+    expect(
+      await runInDurableObject(home(), (_, state) =>
+        state.storage.sql.exec("SELECT prompt,times FROM feed_patterns").toArray(),
+      ),
+    ).toEqual([{ prompt: "", times: 2 }]);
+    expect((await feed()).suggestions).toHaveLength(0);
+    await repeat();
+    const [item] = (await feed()).suggestions;
+    expect.assert(item);
+    expect(item).toMatchObject({ target: "release", times: 3, prompt });
+    expect((await review({ id: item.id, action: "dismiss", version: 0 })).status).toBe(200);
+    await repeat();
+    expect((await feed()).suggestions).toHaveLength(0);
+  });
+  it("fences changed source content and removes retired cards", async () => {
+    const rule = ruleOf(await command(await sourceFor("issues")));
+    await fire(rule.id);
+    await finished(rule.id, "posted");
+    const { id } = await firstCard(rule.id);
+    await home().callMcp("issues", "add", { a: 3, b: 4 }, "release");
+    const result = await review({ id, version: 1, action: "apply" });
+    expect(result.status).toBe(200);
+    expect((await firstCard(rule.id)).status).toBe("stale");
+    await command({ id: rule.id, revision: rule.revision, action: "delete" });
+    expect((await feed()).cards.some((card) => card.id === id)).toBe(false);
+  });
+});
 
 describe("task gates", () => {
   it("keeps false gates out of both the model budget and the Thread list, including Run now", async () => {

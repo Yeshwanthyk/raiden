@@ -172,7 +172,17 @@ import type { Closing, Report, ReportHost, Stated } from "./report.ts";
 import { ownersItem, placeOf } from "./queue.ts";
 import { openEvents } from "./events.ts";
 import { reasonOf } from "./refusal.ts";
-import { BOX_EVENT, brief, DESK, REPORT, REVIEW, SEND, SPAWN, spokenByOwner } from "./words.ts";
+import {
+  BOX_EVENT,
+  brief,
+  DESK,
+  REPORT,
+  REVIEW,
+  SEND,
+  SPAWN,
+  ownersOwn,
+  spokenByOwner,
+} from "./words.ts";
 import type { Said } from "./words.ts";
 import { createWorkspaceTools, openLocalWorkspace, openWorkspace } from "./workspace.ts";
 import { runnerBox } from "./runner.ts";
@@ -3118,6 +3128,19 @@ export class Session extends DurableObject<Env> {
         whenBusy: "followUp",
       })
       .finally(() => this.#follow(key.value));
+
+    if (
+      submitted.accepted &&
+      !fromDesk &&
+      !this.#task() &&
+      this.#kind() !== "subagent" &&
+      ownersOwn(key.value) &&
+      Schema.is(Schema.String)(input.input)
+    ) {
+      this.ctx.waitUntil(
+        this.env.Home.getByName(OWNER).recordPattern(this.ctx.id.name ?? "", input.input),
+      );
+    }
 
     return Response.json(
       { operationId: submitted.operationId, accepted: submitted.accepted },

@@ -1,6 +1,7 @@
 import { Link, useNavigate } from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
-import { automation } from "../protocol/client.ts";
+import { automation, feedView } from "../protocol/client.ts";
+import type { FeedView } from "../protocol/feed.ts";
 import { nextCheck, TaskGate, taskSettings } from "../protocol/automation.ts";
 import type {
   Automation,
@@ -19,6 +20,7 @@ import { ModelMenu, useModels } from "./model-picker.tsx";
 import { PAGE, useSessions } from "./sessions.tsx";
 import { FIRST_DEFAULTS, useDefaults } from "./settings.tsx";
 import "./automations.css";
+import { FeedFields, useFeed } from "./watch.tsx";
 
 const week = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 
@@ -67,23 +69,70 @@ const outcomes = {
 
 const Outcome = ({ run }: { run: Run }) => (
   <span className="check-status" data-status={run.status}>
-    {outcomes[run.status]}
+    {run.mode === "feed" && run.status === "posted" ? "Prepared for Desk" : outcomes[run.status]}
   </span>
 );
 
+type Mode = "task" | "check" | "feed";
+
+const modeNames = { task: "Task", check: "Check", feed: "MCP feed" } as const;
+
+const modeLabels = {
+  task: "Run a task · Fresh Thread",
+  check: "Check activity · Read only",
+  feed: "Prepare for Desk · MCP watch",
+} as const;
+
+const nameHints = {
+  task: "Daily test run",
+  check: "Morning release check",
+  feed: "New issue watch",
+} as const;
+
+const promptLabels = {
+  task: "What should the agent do?",
+  check: "What should the model check?",
+  feed: "What should the watch prepare?",
+} as const;
+
+const promptHints = {
+  task: "Run the test suite, fix failures and verify the changes.",
+  check: "Flag newly failing Threads that still need attention.",
+  feed: "Prepare a draft reply when a new issue is assigned to me.",
+} as const;
+
+const modeName = (mode: Automation["mode"]) => modeNames[mode ?? "check"];
+
+const modeLabel = (mode: Automation["mode"]) => modeLabels[mode ?? "check"];
+
 type Commit = (args: AutomationArgs) => void;
 
-type Route = { id: string | undefined; target: string | undefined; run: string | undefined };
+type Route = {
+  id: string | undefined;
+  target: string | undefined;
+  run: string | undefined;
+  suggestion?: string | undefined;
+};
+
+type Suggestion = {
+  target: string;
+  prompt: string;
+  duplicate: boolean | undefined;
+};
 
 const Editor = ({
   rule,
   preset,
+  suggestion,
+  watch = false,
   commit,
   cancel,
   busy,
 }: {
   rule: Automation | undefined;
   preset: string | undefined;
+  suggestion?: Suggestion | undefined;
+  watch?: boolean;
   commit: Commit;
   cancel: () => void;
   busy: boolean;
@@ -92,15 +141,18 @@ const Editor = ({
   const { defaults } = useDefaults();
   const { status } = useModels(true);
   const [revision] = useState(rule?.revision);
-  const [target, setTarget] = useState(rule?.target ?? preset ?? "");
-  const [mode, setMode] = useState<"task" | "check">(rule ? (rule.mode ?? "check") : "task");
+  const [target, setTarget] = useState(rule?.target ?? suggestion?.target ?? preset ?? "");
+
+  const [mode, setMode] = useState<Mode>(rule ? (rule.mode ?? "check") : watch ? "feed" : "task");
+
   const [gate, setGate] = useState<TaskGate>(rule?.gate ?? "always");
+  const feed = useFeed(rule, mode === "feed");
 
   const [code, setCode] = useState(
     rule?.gateCode ?? 'return facts.sessions.some(s => s.ui._tag === "error");',
   );
 
-  const [prompt, setPrompt] = useState(rule?.prompt ?? "");
+  const [prompt, setPrompt] = useState(rule?.prompt ?? suggestion?.prompt ?? "");
   const [reading, setReading] = useState(false);
   const [fileError, setFileError] = useState<string>();
   const input = useRef<HTMLInputElement>(null);
@@ -127,7 +179,10 @@ const Editor = ({
     }
   };
 
-  const [days, setDays] = useState<Automation["days"]>(rule?.days ?? "weekdays");
+  const [days, setDays] = useState<Automation["days"]>(
+    rule?.days ?? (suggestion ? "weekly" : "weekdays"),
+  );
+
   const [weekday, setWeekday] = useState(rule?.weekday ?? 1);
   const [time, setTime] = useState(rule?.time ?? "09:00");
   const [zone, setZone] = useState(rule?.zone ?? Intl.DateTimeFormat().resolvedOptions().timeZone);
@@ -144,7 +199,7 @@ const Editor = ({
     (row) =>
       row.kind !== "subagent" &&
       !Ui.guards.deleted(row.ui) &&
-      (!row.settled || row.id === rule?.target),
+      (!row.settled || row.id === rule?.target || row.id === suggestion?.target),
   );
 
   return (
@@ -152,6 +207,11 @@ const Editor = ({
       className="check-form"
       onSubmit={(event) => {
         event.preventDefault();
+
+        if (suggestion && suggestion.duplicate !== false) {
+          return;
+        }
+
         const data = new FormData(event.currentTarget);
 
         const action =
@@ -159,18 +219,29 @@ const Editor = ({
             ? ({ action: "edit", id: rule.id, revision } as const)
             : ({ action: "create" } as const);
 
-        commit({
+        const shared = {
           ...action,
           ...schedule,
-          mode,
           target,
           name: String(data.get("name")).trim(),
           prompt: prompt.trim(),
           ...taskSettings(mode === "task" ? gate : undefined, code.trim()),
-          private: data.has("private"),
+          private: mode === "feed" ? true : data.has("private"),
           model: choice.provider + "/" + choice.model,
           effort: effortFor(choice.provider, choice.model, choice.effort),
-        });
+        };
+
+        if (mode === "feed") {
+          if (!feed.source) {
+            return;
+          }
+
+          commit({ ...shared, mode: "feed", private: true, feed: feed.source });
+
+          return;
+        }
+
+        commit({ ...shared, mode });
       }}
     >
       <h2>{rule ? "Edit automation" : "New automation"}</h2>
@@ -181,7 +252,7 @@ const Editor = ({
           maxLength={80}
           required
           defaultValue={rule?.name}
-          placeholder={mode === "task" ? "Daily test run" : "Morning release check"}
+          placeholder={nameHints[mode]}
         />
       </label>
       <label>
@@ -216,17 +287,22 @@ const Editor = ({
         Action
         <select
           value={mode}
-          onChange={(event) => setMode(event.target.value === "task" ? "task" : "check")}
+          onChange={(event) => {
+            const value = event.target.value;
+
+            if (value === "task" || value === "check" || value === "feed") {
+              setMode(value);
+            }
+          }}
         >
           <option value="task">Run a task</option>
           <option value="check">Check activity · read only</option>
+          <option value="feed">Prepare for Desk · MCP watch</option>
         </select>
       </label>
       <div className="check-instructions">
         <div className="check-heading">
-          <label htmlFor="check-prompt">
-            {mode === "task" ? "What should the agent do?" : "What should the model check?"}
-          </label>
+          <label htmlFor="check-prompt">{promptLabels[mode]}</label>
           <button
             type="button"
             className="check-link"
@@ -260,11 +336,7 @@ const Editor = ({
             value={prompt}
             readOnly={reading}
             onChange={(event) => setPrompt(event.target.value)}
-            placeholder={
-              mode === "task"
-                ? "Run the test suite, fix failures and verify the changes."
-                : "Flag newly failing Threads that still need attention."
-            }
+            placeholder={promptHints[mode]}
           />
         </label>
         {fileError ? <span role="alert">{fileError}</span> : null}
@@ -317,13 +389,24 @@ const Editor = ({
             </label>
           ) : null}
         </>
-      ) : (
+      ) : null}
+      {mode === "check" ? (
         <p>
           Reads published activity and Desk updates for this {tier}
           {tier === "captain" ? " and its crew" : ""}. New findings go to Desk. No tools or chat
           messages.
         </p>
-      )}
+      ) : null}
+      {mode === "feed" ? (
+        <>
+          <p>
+            Reads one MCP source on schedule. Unchanged source content uses zero tokens. Changed
+            content goes to the selected model with the instructions above. Prepared items appear on
+            Desk with an editable draft. Review before any action runs.
+          </p>
+          <FeedFields feed={feed} />
+        </>
+      ) : null}
       <div className="check-fields">
         <label>
           Repeat
@@ -409,15 +492,37 @@ const Editor = ({
         <p>Save with the current Ollama tag · {status?.ollamaModel}</p>
       ) : null}
       {status?.local ? <p>Local schedules run only while this server is running.</p> : null}
-      <label className="check-private">
-        <input type="checkbox" name="private" defaultChecked={rule?.private} /> Only I can manage
-        this automation and view its history
-      </label>
+      {mode === "feed" ? (
+        <label className="check-private">
+          <input type="checkbox" name="private" checked readOnly disabled /> Owner only · only I can
+          manage this automation and view its history
+        </label>
+      ) : (
+        <label className="check-private">
+          <input type="checkbox" name="private" defaultChecked={rule?.private} /> Only I can manage
+          this automation and view its history
+        </label>
+      )}
+      {suggestion && suggestion.duplicate === true ? (
+        <p>An automation with this target and instructions already exists.</p>
+      ) : suggestion && suggestion.duplicate === undefined ? (
+        <p>Checking existing automations…</p>
+      ) : null}
       <div className="check-actions">
         <button
           type="submit"
           className="check-button primary"
-          disabled={busy || reading || missingRepo || !next || !target || locked || !status}
+          disabled={
+            busy ||
+            reading ||
+            missingRepo ||
+            !next ||
+            !target ||
+            locked ||
+            !status ||
+            (mode === "feed" && (!feed.source || !feed.consent)) ||
+            (suggestion !== undefined && suggestion.duplicate !== false)
+          }
         >
           {rule ? "Save changes" : "Create automation"}
         </button>
@@ -484,11 +589,13 @@ const History = ({
                 ? "In progress"
                 : item.mode === "task" && !item.source
                   ? "No model called · 0 tokens"
-                  : item.status === "unknown" ||
-                      item.status === "cancelled" ||
-                      item.status === "failed"
-                    ? "No usage returned"
-                    : "No model called"}
+                  : item.mode === "feed" && item.status === "quiet" && !item.spend
+                    ? "Source unchanged · 0 tokens"
+                    : item.status === "unknown" ||
+                        item.status === "cancelled" ||
+                        item.status === "failed"
+                      ? "No usage returned"
+                      : "No model called"}
             {item.spend ? " · " + item.spend.tokens.toLocaleString() + " tokens" : ""}
           </span>
           <span>
@@ -499,7 +606,11 @@ const History = ({
           <span>
             Revision {item.revision} · Run {item.id}
           </span>
-          {item.brief ? (
+          {item.mode === "feed" && item.status === "posted" ? (
+            <Link to="/desk" search={{ item: item.id }}>
+              Review prepared item in Desk
+            </Link>
+          ) : item.brief ? (
             <Link to="/desk" search={{ item: item.brief }}>
               Open Desk brief
             </Link>
@@ -558,8 +669,30 @@ const Detail = ({
       <Link to="/s/$sessionId" params={{ sessionId: rule.target }}>
         {row ? displayName(row) : rule.target}
       </Link>
-      <p>{rule.mode === "task" ? "Run a task · Fresh Thread" : "Check activity · Read only"}</p>
+      <p>{modeLabel(rule.mode)}</p>
       {rule.mode === "task" ? <p>Run when · {gates[rule.gate ?? "always"]}</p> : null}
+      {rule.feed ? (
+        <div className="check-receipt">
+          <strong>
+            {rule.feed.server} · {rule.feed.read}
+          </strong>
+          <span>Read arguments · {rule.feed.args}</span>
+          {rule.feed.action ? (
+            <>
+              <span>
+                Action · {rule.feed.action.tool}
+                {rule.feed.action.field.trim()
+                  ? " · draft field " + rule.feed.action.field
+                  : " · fixed arguments"}
+              </span>
+              <span>Action arguments · {rule.feed.action.args}</span>
+            </>
+          ) : (
+            <span>Prepares items only · no action tool</span>
+          )}
+          <span>Owner only · prepared items wait for review in Desk</span>
+        </div>
+      ) : null}
       {rule.gateCode ? (
         <details>
           <summary>Gate code</summary>
@@ -632,17 +765,74 @@ const Detail = ({
   );
 };
 
-export const Automations = ({ id, target, run }: Route) => {
+export const Automations = ({ id, target, run, suggestion }: Route) => {
   const { desk, rows, connection } = useSessions();
   const navigate = useNavigate();
   const [view, setView] = useState<AutomationView>();
   const [editing, setEditing] = useState(false);
+  const [dismissed, setDismissed] = useState(false);
+  const [suggestions, setSuggestions] = useState<FeedView["suggestions"]>();
+  const [suggestionError, setSuggestionError] = useState<string>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
   const [before, older] = useState<number>();
   const [refresh, reload] = useState(0);
   const writing = useRef(false);
   const rule = id ? view?.entries[0]?.rule : undefined;
+  const watch = suggestion === "watch" && !dismissed;
+  const suggestionId = suggestion && suggestion !== "watch" && !dismissed ? suggestion : undefined;
+
+  useEffect(() => {
+    if (!suggestionId) {
+      return;
+    }
+
+    let fresh = true;
+
+    const load = async () => {
+      try {
+        const result = await feedView(PAGE);
+
+        if (fresh) {
+          setSuggestions(result.suggestions);
+          setSuggestionError(undefined);
+        }
+      } catch (error_) {
+        if (fresh) {
+          setSuggestionError(String(error_));
+        }
+      }
+    };
+
+    void load();
+
+    return () => {
+      fresh = false;
+    };
+  }, [suggestionId, desk, connection]);
+
+  const activeSuggestion = suggestionId
+    ? suggestions?.find((item) => item.id === suggestionId)
+    : undefined;
+
+  const duplicate = activeSuggestion
+    ? view
+      ? view.entries.some(
+          (entry) =>
+            entry.rule.target === activeSuggestion.target &&
+            entry.rule.prompt === activeSuggestion.prompt,
+        )
+      : undefined
+    : false;
+
+  const suggestionNotice =
+    suggestionId && !suggestionError && suggestions !== undefined && !activeSuggestion
+      ? "This suggestion is no longer available."
+      : suggestionId
+        ? suggestionError
+        : undefined;
+
+  const editorOpen = editing || watch || activeSuggestion !== undefined;
 
   const active = view?.entries.some((entry) => entry.running !== null);
   useEffect(() => {
@@ -678,6 +868,10 @@ export const Automations = ({ id, target, run }: Route) => {
       return;
     }
 
+    if (!args.id && args.action === "create" && activeSuggestion && duplicate !== false) {
+      return;
+    }
+
     writing.current = true;
     setBusy(true);
     setError(undefined);
@@ -705,7 +899,7 @@ export const Automations = ({ id, target, run }: Route) => {
     void send();
   };
 
-  const list = !editing && !id;
+  const list = !editorOpen && !id && !suggestionId;
 
   return (
     <div className="page">
@@ -742,7 +936,7 @@ export const Automations = ({ id, target, run }: Route) => {
               <p>
                 {target
                   ? "New automations will start with this chat selected."
-                  : "Run tasks or check activity on a schedule. Results go to Desk."}
+                  : "Run tasks, check activity or prepare MCP items on a schedule. Results go to Desk."}
               </p>
               {view?.entries.length === 0 ? (
                 <div className="check-empty">
@@ -764,8 +958,8 @@ export const Automations = ({ id, target, run }: Route) => {
                     <div>
                       <strong>{item.name}</strong>
                       <span>
-                        {item.mode === "task" ? "Task" : "Check"} ·{" "}
-                        {row ? displayName(row) : item.target} · {modelName(item.choice)}
+                        {modeName(item.mode)} · {row ? displayName(row) : item.target} ·{" "}
+                        {modelName(item.choice)}
                       </span>
                     </div>
                     <div>
@@ -782,19 +976,34 @@ export const Automations = ({ id, target, run }: Route) => {
               })}
             </>
           ) : null}
-          {editing ? (
+          {editorOpen ? (
             <Editor
               rule={rule}
               preset={target}
+              suggestion={
+                activeSuggestion
+                  ? {
+                      target: activeSuggestion.target,
+                      prompt: activeSuggestion.prompt,
+                      duplicate,
+                    }
+                  : undefined
+              }
+              watch={watch}
               busy={busy}
               cancel={() => {
                 setEditing(false);
+
+                if (suggestion) {
+                  setDismissed(true);
+                }
+
                 setError(undefined);
               }}
               commit={commit}
             />
           ) : null}
-          {view && rule && !editing ? (
+          {view && rule && !editorOpen ? (
             <>
               <Detail
                 running={view.entries[0]?.running ?? null}
@@ -807,7 +1016,9 @@ export const Automations = ({ id, target, run }: Route) => {
             </>
           ) : null}
           {error ? <p role="alert">{error}</p> : null}
-          {!view && !error && !editing ? <p>Loading automations…</p> : null}
+          {suggestionNotice ? <p role="alert">{suggestionNotice}</p> : null}
+          {suggestionId && !suggestionNotice && !suggestions ? <p>Loading suggestion…</p> : null}
+          {!view && !error && !editorOpen && !suggestionId ? <p>Loading automations…</p> : null}
         </div>
       </main>
     </div>

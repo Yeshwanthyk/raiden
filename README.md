@@ -125,6 +125,14 @@ Thread for commands, files and diffs. Desk links back to the run. **Cancel run**
 a stop. Completed changes and external actions can persist. Local schedules require a
 running server. See [Automations](docs/automations.md) for access, limits and recovery.
 
+## Watch a connected app
+
+In **Desk → Feed → New watch**, choose a read-only MCP tool and schedule. A changed
+response can produce a draft for review. Unchanged reads skip the model. Add an optional
+action from the same server to review and apply the exact arguments in Desk. Rune shows
+pending items and opens the matching web card for edits and confirmation.
+See [MCP watches](docs/automations.md#mcp-watches) for setup and recovery.
+
 ## Run locally
 
 Use Node 22.18 or newer and pnpm. From this checkout run

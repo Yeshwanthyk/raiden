@@ -55,7 +55,7 @@ const BUILT_IN = [
   {
     name: AUTOMATIONS,
     description:
-      "Schedule recurring work, choose a gate or run model, manage an automation, or investigate a run.",
+      "Schedule recurring work, set up an MCP watch for Desk, choose a gate or model, or investigate a run.",
     manual: AUTOMATION_MANUAL,
   },
 ];

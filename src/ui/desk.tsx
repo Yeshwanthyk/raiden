@@ -43,6 +43,7 @@ import { DeskHtml } from "./html-render.tsx";
 import { Markdown } from "./markdown.tsx";
 import { GLIDE, Reveal, still } from "./motion.tsx";
 import { usePopover } from "./popover.ts";
+import { ProactiveFeed, ready, useFeed } from "./feed.tsx";
 import { PAGE, useDeskView, useSessions } from "./sessions.tsx";
 import { Lightbox } from "./tiles.tsx";
 import { Visual } from "./visual.tsx";
@@ -85,7 +86,15 @@ export const Desk = ({ item }: { item: string | undefined }) => {
 
   const { view, error, loading, dismissed } = useDeskView(sessions.desk);
 
-  const { search } = useLayout();
+  const { search, blockers } = useLayout();
+  const data = useFeed();
+  const [tab, choose] = useState<"feed" | "inbox">();
+  const count = ready(data.view, now);
+  const watch = item !== undefined && /^[a-f0-9-]{36}$/u.test(item);
+
+  const showFeed = tab
+    ? tab === "feed"
+    : watch || (!item && blockers.length === 0 && (count > 0 || !!data.view?.cards.length));
 
   const [visit] = useState(readVisit);
 
@@ -128,17 +137,30 @@ export const Desk = ({ item }: { item: string | undefined }) => {
             <span>{error}</span>
           </div>
         )}
-        <DeskBoard
-          loading={loading}
-          unavailable={error !== undefined}
-          rowsLoaded={sessions.loaded}
-          item={item}
-          onDismissed={dismissed}
-          rows={sessions.rows}
-          view={view}
-          visit={visit}
-          now={now}
-        />
+        <div className="pulse-tabs">
+          <button type="button" aria-pressed={!showFeed} onClick={() => choose("inbox")}>
+            Inbox {blockers.length || ""}
+          </button>
+          <button type="button" aria-pressed={showFeed} onClick={() => choose("feed")}>
+            Feed {count || ""}
+            {data.error ? " !" : ""}
+          </button>
+        </div>
+        {showFeed ? (
+          <ProactiveFeed data={data} item={item} now={now} />
+        ) : (
+          <DeskBoard
+            loading={loading}
+            unavailable={error !== undefined}
+            rowsLoaded={sessions.loaded}
+            item={watch ? undefined : item}
+            onDismissed={dismissed}
+            rows={sessions.rows}
+            view={view}
+            visit={visit}
+            now={now}
+          />
+        )}
       </main>
     </div>
   );

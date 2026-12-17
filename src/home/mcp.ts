@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+import type { FeedSource } from "../protocol/feed.ts";
 import { Option, Schema } from "effect";
 import { connect, callTool, safeUrl } from "../mcp/client.ts";
 import type { McpTarget, McpCalled, SessionHandle } from "../mcp/client.ts";
@@ -485,27 +487,46 @@ export const removeServer = (store: McpStore, vault: McpVault, name: string) => 
   return Response.json(listServers(store, vault));
 };
 
-export const sessionTools = (store: McpStore, audience: Audience = "main", vault?: McpVault) =>
-  store.rows().flatMap((row) => {
-    const { access } = store.config(row.name);
+const catalog = (store: McpStore, audience: Audience, vault?: McpVault, source?: FeedSource) => {
+  const rows = source ? [store.row(source.server)] : store.rows();
 
-    if (vault && !usable(store, vault, row.name)) {
+  return rows.flatMap((row) => {
+    if (!row || (vault && !usable(store, vault, row.name))) {
       return [];
     }
 
-    return row.tools.flatMap((tool) =>
-      allowed(access, audience, tool.name)
-        ? [
-            {
-              server: row.name,
-              name: tool.name,
-              description: tool.description,
-              inputSchema: tool.inputSchema,
-            } satisfies SessionTool,
-          ]
-        : [],
-    );
+    const { access, revision } = store.config(row.name);
+
+    return row.tools.flatMap((tool) => {
+      if (
+        (source && tool.name !== source.read && tool.name !== source.action?.tool) ||
+        !allowed(access, audience, tool.name)
+      ) {
+        return [];
+      }
+
+      const item = {
+        server: row.name,
+        name: tool.name,
+        description: tool.description,
+        inputSchema: tool.inputSchema,
+      } satisfies SessionTool;
+
+      return [{ item, tool, revision }];
+    });
   });
+};
+
+export const sessionTools = (store: McpStore, audience: Audience = "main", vault?: McpVault) =>
+  catalog(store, audience, vault).map((entry) => entry.item);
+
+export const feedTools = (store: McpStore, vault: McpVault, source?: FeedSource) =>
+  catalog(store, "main", vault, source).map(({ item, tool, revision }) => ({
+    ...item,
+    revision: revision + "." + createHash("sha256").update(JSON.stringify(tool)).digest("hex"),
+    readable:
+      tool.readOnly === true || tool.operation === "resource" || tool.operation === "resources",
+  }));
 
 const targetFor = (
   store: McpStore,

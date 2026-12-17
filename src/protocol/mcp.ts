@@ -22,6 +22,7 @@ export const McpTool = Schema.Struct({
   name: Schema.String,
   description: Schema.String,
   inputSchema: JsonSchemaObject,
+  readOnly: Schema.optionalKey(Schema.Boolean),
   remote: Schema.optionalKey(Schema.String),
   operation: Schema.optionalKey(McpOperation),
 });

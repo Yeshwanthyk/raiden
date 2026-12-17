@@ -11,6 +11,12 @@ Use the `automation` tool. Change schedules or start work only at the owner's re
 5. Set `days` to daily, weekdays or weekly. Weekly needs `weekday` from Sunday 0 through Saturday 6. Use local 24-hour `time` and an IANA `zone`. Local schedules require the server to stay running.
 6. After `create` or `edit`, inspect the saved rule. Report target, next local time, action, gate, model and effort. Only run it immediately if requested.
 
+## Prepare a draft from a connected app
+
+For recurring drafts that need human review, guide the owner to **Desk → Feed → New watch**. Propose a stable, narrow MCP read with exact arguments and a prompt that returns QUIET when no action is needed. Suggest the schedule, model and effort. Changed input goes to the selected model. Unchanged input uses zero model tokens.
+
+Only the owner can authorize a watch and inspect its private history. For a reply, suggest the same server’s reply tool, the specific recipient or thread ID and the top-level field for the draft. A blank field leaves the arguments fixed. Have the owner verify the original and the complete payload in Desk. If delivery is unconfirmed, check the external app before taking further action. Never resend automatically.
+
 ## Choose a task gate
 
 Use the cheapest condition that matches the request. Gates apply to scheduled and manual runs before a Thread starts or tokens are spent.

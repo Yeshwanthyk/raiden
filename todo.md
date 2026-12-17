@@ -81,6 +81,8 @@ Build the entire desktop interface in [Rune](https://github.com/anomalyco/rune).
 
 ### Automations and run history
 
+- [x] [MCP watches](docs/automations.md#mcp-watches) prepare editable Feed cards on changed reads. Review exact arguments before applying, snooze or close from Rune, and inspect recent history on web.
+
 - [x] Create [scheduled tasks and checks](docs/automations.md) from Desk or a chat. Choose a Captain or Thread, time zone, daily, weekday or weekly schedule, server model and supported effort independently of chat defaults.
 - [x] Let Captains and Threads manage scoped automations and inspect recent or individual runs. Support owner-only rules, expected revisions, retry keys and cancellation.
 - [x] Run tasks in fresh Threads with the target project and runner. Link the result and diff through run history, pause on questions and stop a specific run.
