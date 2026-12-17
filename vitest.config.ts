@@ -34,7 +34,7 @@ export default defineConfig({
         test: {
           name: "lint-rules",
           globals: true,
-          include: ["tools/oxlint/anti-slop/**/*.test.ts"],
+          include: ["tools/oxlint/**/*.test.ts"],
         },
       },
       {
@@ -43,7 +43,6 @@ export default defineConfig({
           include: [
             ...unitSources,
             "src/ui/*.test.tsx",
-            "tools/oxlint/raiden/*.test.ts",
             "deploy/**/*.test.ts",
             "cli/*.test.ts",
             "eval/*.test.ts",

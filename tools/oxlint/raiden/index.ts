@@ -1,62 +1,8 @@
-import type { RuleTester } from "oxlint/plugins-dev";
-
-type Rule = Parameters<RuleTester["run"]>[1];
-
-type Create = NonNullable<Rule["create"]>;
-
-type Visitor = ReturnType<Create>;
-
-type NodeOf<K extends string> = Parameters<NonNullable<Visitor[K]>>[0];
-
-const staticKey = (node: NodeOf<"MemberExpression" | "Property">) => {
-  const key = node.type === "MemberExpression" ? node.property : node.key;
-
-  if (!node.computed && key.type === "Identifier") {
-    return key.name;
-  }
-
-  return key.type === "Literal" ? String(key.value) : undefined;
-};
-
-const memberPath = (node: NodeOf<"MemberExpression">) => {
-  const key = staticKey(node);
-
-  return node.object.type === "Identifier" && key !== undefined
-    ? ([node.object.name, key] as const)
-    : undefined;
-};
-
-const rule: (description: string, create: Create) => Rule = (description, create) => ({
-  meta: { type: "problem", docs: { description } },
-  create,
-});
-
-const noEffectRun = rule("Run Effects only at a host boundary", (context) => ({
-  MemberExpression(node) {
-    const path = memberPath(node);
-
-    if (path?.[0] === "Effect" && path[1].startsWith("run")) {
-      context.report({
-        node,
-        message: `Effect.${path[1]} runs an Effect outside a host boundary. Return the Effect, or add this file to the boundary list in oxlint.config.ts if it is the host's entrypoint.`,
-      });
-    }
-  },
-}));
-
-const noJsonParse = rule("Decode JSON text with Schema", (context) => ({
-  MemberExpression(node) {
-    const path = memberPath(node);
-
-    if (path?.[0] === "JSON" && path[1] === "parse") {
-      context.report({
-        node,
-        message:
-          "JSON.parse returns an unchecked value. Decode with Schema.decodeUnknown*(Schema.fromJsonString(X)).",
-      });
-    }
-  },
-}));
+import { globalName, globalObjects, rule, staticKey } from "./ast.ts";
+import type { NodeOf } from "./ast.ts";
+import { noDirectFetch, noAsyncTransaction, sessionProxy, noProxyToken } from "./boundaries.ts";
+import { browserImports } from "./imports.ts";
+import { noEffectRun, noJsonParse } from "./decode.ts";
 
 const noTypeAssertion = rule("No type assertions", (context) => {
   const report = (node: NodeOf<"TSAsExpression"> | NodeOf<"TSTypeAssertion">) =>
@@ -118,24 +64,15 @@ const impure = new Map([
   ["console", undefined],
 ]);
 
-const impureCalls = new Set(["fetch", "setTimeout", "setInterval", "queueMicrotask"]);
-const globalObjects = new Set(["globalThis", "self", "window"]);
-
-type Expression = NodeOf<"MemberExpression">["object"];
-
-const globalName: (node: Expression) => string | undefined = (node) => {
-  if (node.type === "Identifier") {
-    return node.name;
-  }
-
-  if (node.type !== "MemberExpression") {
-    return undefined;
-  }
-
-  const path = memberPath(node);
-
-  return path !== undefined && globalObjects.has(path[0]) ? path[1] : undefined;
-};
+const impureCalls = new Set([
+  "Date",
+  "fetch",
+  "setTimeout",
+  "setInterval",
+  "queueMicrotask",
+  "requestAnimationFrame",
+  "setImmediate",
+]);
 
 const pureFold = rule("The fold is pure", (context) => {
   const report = (
@@ -149,13 +86,13 @@ const pureFold = rule("The fold is pure", (context) => {
 
   return {
     MemberExpression(node) {
-      const key = staticKey(node);
+      const key = staticKey(context.sourceCode, node);
 
       if (key === undefined) {
         return;
       }
 
-      const name = globalName(node.object);
+      const name = globalName(context.sourceCode, node.object);
 
       if (name === undefined || !impure.has(name)) {
         return;
@@ -172,16 +109,17 @@ const pureFold = rule("The fold is pure", (context) => {
         return;
       }
 
-      const name = globalName(node.init);
+      const name = globalName(context.sourceCode, node.init);
 
-      if (name === undefined || !impure.has(name)) {
+      if (name === undefined || (!impure.has(name) && !globalObjects.has(name))) {
         return;
       }
 
-      const members = impure.get(name);
+      const members = globalObjects.has(name) ? impureCalls : impure.get(name);
 
       for (const property of node.id.properties) {
-        const key = property.type === "Property" ? staticKey(property) : undefined;
+        const key =
+          property.type === "Property" ? staticKey(context.sourceCode, property) : undefined;
 
         if (members === undefined || key === undefined || members.has(key)) {
           report(node, `${name}.${key ?? "*"}`);
@@ -191,12 +129,12 @@ const pureFold = rule("The fold is pure", (context) => {
       }
     },
     NewExpression(node) {
-      if (globalName(node.callee) === "Date" && node.arguments.length === 0) {
+      if (globalName(context.sourceCode, node.callee) === "Date" && node.arguments.length === 0) {
         report(node, "new Date()");
       }
     },
     CallExpression(node) {
-      const name = globalName(node.callee);
+      const name = globalName(context.sourceCode, node.callee);
 
       if (name !== undefined && impureCalls.has(name)) {
         report(node, name);
@@ -204,39 +142,6 @@ const pureFold = rule("The fold is pure", (context) => {
     },
   };
 });
-
-const PROXY_TOKENS = new Map([
-  [
-    "tokenForProxy",
-    "tokenForProxy hands out the GitHub token. Only src/github/proxy.ts calls it; a Session reaches GitHub through the GithubProxy binding.",
-  ],
-  [
-    "mcpForProxy",
-    "mcpForProxy hands out an MCP server's token. Only src/mcp/proxy.ts calls it; a Session reaches MCP servers through the McpProxy binding.",
-  ],
-]);
-
-const noProxyToken = rule("Only the proxies read vault tokens", (context) => ({
-  MemberExpression(node) {
-    const name = staticKey(node);
-
-    const message = name === undefined ? undefined : PROXY_TOKENS.get(name);
-
-    if (message !== undefined) {
-      context.report({ node, message });
-    }
-  },
-  ObjectPattern(node) {
-    for (const property of node.properties) {
-      const name = property.type === "Property" ? staticKey(property) : undefined;
-      const message = name === undefined ? undefined : PROXY_TOKENS.get(name);
-
-      if (message !== undefined) {
-        context.report({ node: property, message });
-      }
-    }
-  },
-}));
 
 const SUPPRESSION =
   /^(?:(?:eslint|oxlint)-(?:disable|enable)(?:-next-line|-line)?(?:\s|$)|@ts-(?:expect-error|ignore|nocheck)(?:\s|$)|(?:c8|v8|istanbul)\s+ignore\b|nosemgrep(?:\s|:|$))/iu;
@@ -289,6 +194,10 @@ const noComments = rule("No prose comments or lint/type suppressions", (context)
 export default {
   meta: { name: "raiden" },
   rules: {
+    "browser-imports": browserImports,
+    "no-direct-fetch": noDirectFetch,
+    "no-async-transaction": noAsyncTransaction,
+    "session-proxy": sessionProxy,
     "no-comments": noComments,
     "no-effect-run": noEffectRun,
     "no-json-parse": noJsonParse,
