@@ -34,7 +34,7 @@ const frame = (type: string, data: Readonly<Record<string, Wire>>) =>
 
 const USAGE = { input_tokens: 1, output_tokens: 1 };
 
-const message = (id: string, block: Wire, delta: Wire, stop: string) =>
+const message = (id: string, block: Wire, delta: Wire, stop: string, withStatus = false) =>
   [
     frame("message_start", {
       message: {
@@ -49,6 +49,24 @@ const message = (id: string, block: Wire, delta: Wire, stop: string) =>
     frame("content_block_start", { index: 0, content_block: block }),
     frame("content_block_delta", { index: 0, delta }),
     frame("content_block_stop", { index: 0 }),
+    ...(withStatus
+      ? [
+          frame("content_block_start", {
+            index: 1,
+            content_block: {
+              type: "tool_use",
+              id: "second_" + id,
+              name: "subagent_status",
+              input: {},
+            },
+          }),
+          frame("content_block_delta", {
+            index: 1,
+            delta: { type: "input_json_delta", partial_json: "{}" },
+          }),
+          frame("content_block_stop", { index: 1 }),
+        ]
+      : []),
     frame("message_delta", { delta: { stop_reason: stop }, usage: USAGE }),
     frame("message_stop", {}),
   ].join("");
@@ -56,12 +74,13 @@ const message = (id: string, block: Wire, delta: Wire, stop: string) =>
 const said = (id: string, text: string) =>
   message(id, { type: "text", text: "" }, { type: "text_delta", text }, "end_turn");
 
-const called = (id: string, name: string, input: string) =>
+const called = (id: string, name: string, input: string, withStatus: boolean) =>
   message(
     id,
     { type: "tool_use", id: `tool_${id}`, name, input: {} },
     { type: "input_json_delta", partial_json: input },
     "tool_use",
+    withStatus,
   );
 
 const textOf = (content: Message["content"]) =>
@@ -104,6 +123,16 @@ const turnOf = ({ messages, thread }: typeof Asked.Type) => {
 
   const before = turns.get(thread?.previous_message_id ?? "");
 
+  if (text.startsWith("<raiden-parent/>\nFile your previous answer now")) {
+    const next = [before?.text ?? "", ...messages.map((message) => textOf(message.content))]
+      .join("\n")
+      .match(/^retry (call .+)$/mu)?.[1];
+
+    if (next !== undefined) {
+      return { text: next, round: 0 };
+    }
+  }
+
   return text === "" && before !== undefined
     ? ({ text: before.text, round: before.round + 1 } satisfies Turn)
     : ({ text, round: 0 } satisfies Turn);
@@ -127,7 +156,7 @@ const answer = async (turn: Turn) => {
   const call = [...text.matchAll(CALL)][round]?.groups;
 
   if (call !== undefined) {
-    return called(id, call["tool"] ?? "", call["input"] ?? "{}");
+    return called(id, call["tool"] ?? "", call["input"] ?? "{}", text.includes("with-status\n"));
   }
 
   return said(
@@ -182,6 +211,27 @@ export const scripted = async (call: Call) => {
     return new Response(`data: ${JSON.stringify(chunk)}\n\ndata: [DONE]\n\n`, {
       headers: { "content-type": "text/event-stream" },
     });
+  }
+
+  if (url.host === "opencode.ai" && url.pathname.endsWith("/chat/completions")) {
+    const credential = new Headers([...call.headers].map(([name, value]) => [name, value])).get(
+      "authorization",
+    );
+
+    if (credential === "Bearer go-disabled") {
+      return Response.json({ error: { message: "Model access is disabled" } }, { status: 403 });
+    }
+
+    if (credential === "Bearer go-enabled") {
+      const chunk = {
+        choices: [{ index: 0, delta: { content: "Hi." }, finish_reason: "stop" }],
+        usage: { prompt_tokens: 7, completion_tokens: 2, total_tokens: 9 },
+      };
+
+      return new Response(`data: ${JSON.stringify(chunk)}\n\ndata: [DONE]\n\n`, {
+        headers: { "content-type": "text/event-stream" },
+      });
+    }
   }
 
   if (url.host === RELEASE_HOST) {

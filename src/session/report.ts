@@ -1,4 +1,6 @@
+import { Facts } from "./evidence.ts";
 import type { JsonValue } from "@earendil-works/chord/json";
+import { terminal } from "./terminal.ts";
 import type { ToolRegistration } from "@earendil-works/pi-durable";
 import { Option, Schema } from "effect";
 import { FILE, MAX_FILES } from "../files/media.ts";
@@ -33,13 +35,20 @@ const Proof = Schema.Struct({
 
 type Proof = typeof Proof.Type;
 
+const handoff = {
+  decision: Schema.optionalKey(said(SHORT_CHARS)),
+  next: Schema.optionalKey(said(SHORT_CHARS)),
+};
+
 const Done = Schema.Struct({
+  ...handoff,
   status: Schema.Literal("done"),
   summary: said(LONG_CHARS),
   proof: Schema.Array(Proof).check(Schema.isMinLength(1), Schema.isMaxLength(MAX_PROOF)),
 });
 
 const Blocked = Schema.Struct({
+  ...handoff,
   status: Schema.Literal("blocked"),
   summary: said(LONG_CHARS),
   needs: Schema.Literals(["parent", "owner"]),
@@ -47,6 +56,7 @@ const Blocked = Schema.Struct({
 });
 
 const Failed = Schema.Struct({
+  ...handoff,
   status: Schema.Literal("failed"),
   summary: said(LONG_CHARS),
   reason: said(SHORT_CHARS),
@@ -57,14 +67,16 @@ const Stated = Schema.Union([Done, Blocked, Failed]);
 
 const diff = Schema.optional(Schema.Struct({ files: Schema.Number, rev: Schema.String }));
 
-const Ended = Schema.Struct({ status: Schema.Literal("ended"), text: Schema.String });
+const facts = Schema.optionalKey(Facts);
 
-const Stopped = Schema.Struct({ status: Schema.Literal("stopped"), text: Schema.String });
+const Ended = Schema.Struct({ facts, status: Schema.Literal("ended"), text: Schema.String });
+
+const Stopped = Schema.Struct({ facts, status: Schema.Literal("stopped"), text: Schema.String });
 
 const Report = Schema.Union([
-  Schema.Struct({ ...Done.fields, diff }),
-  Schema.Struct({ ...Blocked.fields, diff, review: Schema.optionalKey(Schema.String) }),
-  Schema.Struct({ ...Failed.fields, diff }),
+  Schema.Struct({ ...Done.fields, facts, diff }),
+  Schema.Struct({ ...Blocked.fields, facts, diff, review: Schema.optionalKey(Schema.String) }),
+  Schema.Struct({ ...Failed.fields, facts, diff }),
   Ended,
   Stopped,
 ]).pipe(Schema.toTaggedUnion("status"));
@@ -178,7 +190,8 @@ const TAGS = /<(?=\/?raiden-)/giu;
 
 export const untagged = (text: string) => text.replaceAll(TAGS, "<\u200B");
 
-const spokenByChild = (text: string) => withoutHeadings(untagged(text.trim()));
+const spokenByChild = (text: string) =>
+  withoutHeadings(untagged(text.trim())).replaceAll(/^([ \t]*)Host check:/gimu, "$1Child claim:");
 
 const RESULTS = { passed: "passed", failed: "failed", not_run: "not run" } as const;
 
@@ -208,7 +221,7 @@ const NEEDS = {
 
 const textLines = (text: string) => (text.trim() === "" ? [] : [spokenByChild(text)]);
 
-const shown = (report: Report, kept: ReadonlySet<string>) =>
+const claimed = (report: Report, kept: ReadonlySet<string>) =>
   Report.match(report, {
     done: (done) => ({
       state: "done",
@@ -235,7 +248,7 @@ const shown = (report: Report, kept: ReadonlySet<string>) =>
       state: "failed",
       lines: [
         spokenByChild(failed.summary),
-        `Reason: ${spokenByChild(failed.reason)}`,
+        ...(failed.facts === undefined ? [`Reason: ${spokenByChild(failed.reason)}`] : []),
         ...proofLines(failed.proof ?? [], kept),
         ...diffLines(failed.diff),
       ],
@@ -250,16 +263,135 @@ const shown = (report: Report, kept: ReadonlySet<string>) =>
     }),
   });
 
+const field = (text: string) => spokenByChild(text).replaceAll(/\s+/gu, " ");
+
+export const evidenceLine = (facts: Facts) => {
+  const { receipt, revision, state, required } = facts;
+  const command = receipt?.command ?? required;
+  const check = command === undefined ? "" : ` · ${command}`;
+
+  const checked =
+    receipt === undefined
+      ? ""
+      : ` · ${field(receipt.backend)} exit ${receipt.exit} on ${receipt.input.slice(0, 12)} · call ${field(receipt.call)}`;
+
+  return `Host check: ${state}${check}${checked}${revision === undefined ? "" : ` · saved ${revision.slice(0, 12)}`}`;
+};
+
+const shown = (report: Report, kept: ReadonlySet<string>, abridged = false) => {
+  const body = claimed(report, kept);
+
+  const claim = {
+    state: body.state,
+    lines: [
+      ...body.lines,
+      ...("decision" in report ? [`Child decision: ${field(report.decision)}`] : []),
+      ...("next" in report ? [`Child next step: ${field(report.next)}`] : []),
+    ],
+  };
+
+  const info = report.facts;
+
+  if (info === undefined) {
+    return claim;
+  }
+
+  const next =
+    report.status === "done" && (info.state === "passed" || info.state === "not_required")
+      ? "Review this result against the brief."
+      : report.status === "blocked"
+        ? "Resolve the question before continuing."
+        : "Inspect the latest work and resolve missing or stale checks with the same child.";
+
+  return {
+    state: claim.state,
+    lines: [
+      ...claim.lines,
+      "",
+      `Assignment ${field(info.operation)}: ${field(info.objective)}`,
+      ...(info.scope === undefined ? [] : [`Scope: ${field(info.scope)}`]),
+      ...(info.success === undefined ? [] : [`Success: ${field(info.success)}`]),
+      ...(info.paths.length === 0
+        ? []
+        : [`Changed paths (first 12): ${info.paths.map(field).join(", ")}`]),
+      next,
+      abridged ? evidenceLine(info).replace(" · ", "\nCheck details: ") : evidenceLine(info),
+      ...(report.status === "failed" ? [`Failure reason: ${field(report.reason)}`] : []),
+    ],
+  };
+};
+
 export const reported = (report: Report) => {
   const { state, lines } = shown(report, new Set(filesIn([report])));
 
   return [state, ...lines].join("\n");
 };
 
-export const rendered = (child: Row, reports: ReadonlyArray<Report>, kept: ReadonlySet<string>) =>
+const digestReport = (report: Report, seq: number | undefined) => {
+  if (
+    seq === undefined ||
+    report.status === "ended" ||
+    report.status === "stopped" ||
+    report.status === "blocked"
+  ) {
+    return { report, more: [] };
+  }
+
+  let shortened = false;
+
+  const brief = (text: string, chars: number) => {
+    if (text.length <= chars) {
+      return text;
+    }
+
+    shortened = true;
+    const tail = Math.floor(chars / 2);
+
+    return `${text.slice(0, chars - tail)} […] ${text.slice(-tail)}`;
+  };
+
+  const proof = (items: ReadonlyArray<Proof>) =>
+    items.map((item) =>
+      item.detail === undefined ? item : { ...item, detail: brief(item.detail, 240) },
+    );
+
+  const facts = report.facts;
+
+  const core = {
+    summary: brief(report.summary, 800),
+    ...(facts === undefined
+      ? undefined
+      : { facts: { ...facts, objective: brief(facts.objective, 300) } }),
+  };
+
+  const digest = Report.match(report, {
+    done: (value) => ({ ...value, ...core, proof: proof(value.proof) }),
+    failed: (value) => ({ ...value, ...core, proof: proof(value.proof ?? []) }),
+    blocked: (value) => ({ ...value, ...core }),
+    ended: (value) => value,
+    stopped: (value) => value,
+  });
+
+  return {
+    report: digest,
+    more: shortened
+      ? [
+          `Excerpts marked […]. Optional subagent_read with this id and report ${seq} for the full text.`,
+        ]
+      : [],
+  };
+};
+
+export const rendered = (
+  child: Row,
+  reports: ReadonlyArray<Report>,
+  kept: ReadonlySet<string>,
+  sequences?: ReadonlyArray<number>,
+) =>
   reports
-    .map((report) => {
-      const { state, lines } = shown(report, kept);
+    .map((report, index) => {
+      const digest = digestReport(report, sequences?.[index]);
+      const { state, lines } = shown(digest.report, kept, digest.more.length > 0);
 
       return [
         headingOf({
@@ -268,6 +400,7 @@ export const rendered = (child: Row, reports: ReadonlyArray<Report>, kept: Reado
           child: child.id,
           state,
         }),
+        ...digest.more,
         ...lines,
       ].join("\n");
     })
@@ -343,6 +476,7 @@ export const openReports = (sql: SqlStorage) => {
 
   return {
     owed: () => Number(sql.exec("SELECT count(*) AS n FROM reports WHERE acked = 0").one().n) > 0,
+    find: (seq: number) => rows("seq = ?", seq)[0]?.report,
     last: () => rows("1 ORDER BY seq DESC LIMIT 1")[0],
     state: (
       id: string,
@@ -399,7 +533,11 @@ export const openReports = (sql: SqlStorage) => {
 
       return head === undefined
         ? undefined
-        : { id: head.seq, reports: frozen.map(({ report }) => report) };
+        : {
+            id: head.seq,
+            sequences: frozen.map(({ seq }) => seq),
+            reports: frozen.map(({ report }) => report),
+          };
     },
     ack: (batch: number) => {
       sql.exec("UPDATE reports SET acked = 1 WHERE batch = ?", batch);
@@ -467,6 +605,16 @@ export const createReportTool = (host: ReportHost) => {
           maxLength: LONG_CHARS,
           description: "Your complete answer, or what you changed.",
         },
+        decision: {
+          type: "string",
+          maxLength: SHORT_CHARS,
+          description: "A decision the next person needs to know and why.",
+        },
+        next: {
+          type: "string",
+          maxLength: SHORT_CHARS,
+          description: "The next action or unresolved risk for whoever continues.",
+        },
         proof: {
           type: "array",
           maxItems: MAX_PROOF,
@@ -502,5 +650,5 @@ export const createReportTool = (host: ReportHost) => {
     execute: async (args, api) => runReport(host, args, api.callId),
   };
 
-  return tool;
+  return terminal(tool);
 };

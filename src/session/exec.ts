@@ -1,3 +1,4 @@
+import { within } from "../core/within.ts";
 import type {
   RuntimeExecOptions,
   SyncProgress,
@@ -149,6 +150,7 @@ export type RunEvent =
   | { readonly name: "exit"; readonly code: number };
 
 export type Run = {
+  readonly manifest?: () => Promise<string>;
   readonly id: string;
   readonly events: () => AsyncIterable<RunEvent>;
   readonly kill: () => Promise<void>;
@@ -165,6 +167,7 @@ export type RunOptions = {
 export type Runner = (command: string, options: RunOptions) => Promise<Run>;
 
 export type Box = {
+  readonly manifest?: () => Promise<string>;
   readonly exec: Runner;
   readonly kill: (exec: string) => Promise<void>;
   readonly installed: (cwd: string) => Promise<boolean>;
@@ -179,7 +182,12 @@ export type Box = {
   };
 };
 
+export type Observation = (code: number, run: Run, box: Box) => Promise<void>;
+
+type Capture = () => Promise<Observation | undefined>;
+
 export type ExecHost = {
+  readonly observe?: (call: Call, exec: string) => Promise<Capture | undefined>;
   readonly writable: () => boolean;
   readonly take: (exec: string, command: string, wait?: Wait) => Promise<boolean>;
   readonly release: (exec: string, outcome: typeof ExecOutcome.Type) => void;
@@ -214,6 +222,7 @@ type Live = {
 export type Output = { readonly output: (chunk: string) => void };
 
 type Turn = {
+  readonly capture?: Capture | undefined;
   readonly queueMs?: number | undefined;
   readonly exec: string;
   readonly command: string;
@@ -380,18 +389,6 @@ const watch = (run: Run, signal: AbortSignal | undefined) =>
   signal?.addEventListener("abort", () => void run.kill().catch(() => undefined), {
     once: true,
   });
-
-const within = async <A>(work: Promise<A>, ms: number) => {
-  const late = Promise.withResolvers<never>();
-
-  const limit = setTimeout(() => late.reject(new Error("timed out")), ms);
-
-  try {
-    return await Promise.race([work, late.promise]);
-  } finally {
-    clearTimeout(limit);
-  }
-};
 
 export const settle = async (box: Box, exec: string, ms: number) => {
   await box.kill(exec).catch(() => undefined);
@@ -695,7 +692,7 @@ export const createExecTools = (
       return true;
     };
 
-    const finalize = async (exec: string) => {
+    const finalize = async (exec: string, record?: () => Promise<void>) => {
       const entry = live.get(exec);
 
       if (entry === undefined || entry.claimed) {
@@ -706,13 +703,25 @@ export const createExecTools = (
 
       const outcome = await settle(settled, exec, ms);
 
-      host.release(exec, outcome);
+      try {
+        if (
+          record !== undefined &&
+          outcome === "pulled" &&
+          Option.isNone(entry.killed) &&
+          Date.now() - entry.started < DEADLINE &&
+          Option.isNone(box.unsaved?.() ?? Option.none())
+        ) {
+          await record();
+        }
+      } finally {
+        host.release(exec, outcome);
+      }
 
       return Option.some(outcome);
     };
 
     const turn = async (
-      { exec, command, name, api, signal, queueMs }: Turn,
+      { exec, command, name, api, signal, queueMs, capture }: Turn,
       start: () => Promise<Run>,
       ended: (code: number) => Reply,
     ) => {
@@ -727,13 +736,20 @@ export const createExecTools = (
       }
 
       try {
+        const observe = await capture?.().catch(() => undefined);
         const started = await start();
 
         watch(started, signal);
 
         const code = await drain(started, api);
 
-        return Option.match(await finalize(exec), {
+        const record = async () => {
+          if (!signal?.aborted && code >= 0) {
+            await observe?.(code, started, box).catch(() => undefined);
+          }
+        };
+
+        return Option.match(await finalize(exec, record), {
           onNone: () => failure(api, `${name} exited ${code}, but ${EXPIRED}.`, Option.some(code)),
           onSome: (outcome) => {
             if (outcome === "lost") {
@@ -860,13 +876,15 @@ export const createExecTools = (
     };
 
     const run = async (call: Call, exec: string, api: Output, signal: AbortSignal | undefined) => {
+      const capture = await host.observe?.(call, exec);
+
       const stopped =
         call.setup === SKIP ? Option.none() : await prepared(`${exec}-setup`, { api, signal });
 
       return Option.isSome(stopped)
         ? stopped.value.reply
         : turn(
-            { exec, command: call.command, name: "The command", api, signal },
+            { exec, capture, command: call.command, name: "The command", api, signal },
             async () =>
               box.exec(call.command, {
                 id: exec,

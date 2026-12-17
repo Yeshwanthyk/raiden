@@ -17,6 +17,7 @@ export const encodeSparse = (paths: ReadonlyArray<string> | null | undefined) =>
   paths === null || paths === undefined || paths.length === 0 ? null : sparseText([...paths]);
 
 const Row = Schema.Struct({
+  revision: Schema.optionalKey(Schema.NullOr(Schema.String)),
   repo: Schema.String,
   origin: Schema.String,
   defaultBranch: Schema.String,
@@ -42,7 +43,10 @@ const partOf = Schema.decodeUnknownOption(
 
 export type Part = "bundle" | "patch";
 
-export type Headline = Pick<Saved, "head" | "base" | "branch" | "changes" | "full" | "agents">;
+export type Headline = Pick<
+  Saved,
+  "revision" | "head" | "base" | "branch" | "changes" | "full" | "agents"
+>;
 
 export const openSaves = (storage: DurableObjectStorage) => {
   const { sql } = storage;
@@ -58,6 +62,10 @@ export const openSaves = (storage: DurableObjectStorage) => {
       .map((column) => String(column["name"])),
   );
 
+  if (!cols.has("revision")) {
+    sql.exec("ALTER TABLE checkout ADD COLUMN revision TEXT");
+  }
+
   if (!cols.has("sparse")) {
     sql.exec("ALTER TABLE checkout ADD COLUMN sparse TEXT");
   }
@@ -69,7 +77,7 @@ export const openSaves = (storage: DurableObjectStorage) => {
   const row = () => {
     const [found] = sql
       .exec(
-        "SELECT repo, origin, default_branch AS defaultBranch, stale, note, gen, head, base, branch, changes, full, agents, sparse FROM checkout WHERE slot = 0",
+        "SELECT repo, origin, default_branch AS defaultBranch, stale, note, gen, head, base, branch, changes, full, agents, sparse, revision FROM checkout WHERE slot = 0",
       )
       .toArray()
       .flatMap((raw) => Option.toArray(rowOf(raw)));
@@ -154,7 +162,7 @@ export const openSaves = (storage: DurableObjectStorage) => {
 
   const put = (next: Omit<Saved, "stale" | "note">) => {
     sql.exec(
-      "INSERT OR REPLACE INTO checkout (slot, repo, origin, default_branch, stale, note, gen, head, base, branch, changes, full, agents, sparse) VALUES (0, ?, ?, ?, 0, NULL, ?, ?, ?, ?, ?, ?, ?, ?)",
+      "INSERT OR REPLACE INTO checkout (slot, repo, origin, default_branch, stale, note, gen, head, base, branch, changes, full, agents, sparse,revision) VALUES (0, ?, ?, ?, 0, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
       next.repo,
       next.origin,
       next.defaultBranch,
@@ -166,6 +174,7 @@ export const openSaves = (storage: DurableObjectStorage) => {
       next.full,
       next.agents,
       next.sparse,
+      next.revision ?? null,
     );
     tidy(next.gen);
   };

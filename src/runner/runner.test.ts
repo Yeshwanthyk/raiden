@@ -322,7 +322,10 @@ describe("runner exec", () => {
           events.push(event);
         }
 
+        const original = await run.manifest();
+        expect(await box.manifest()).toBe(original);
         const landed = await box.pull(new AbortController().signal, run.id);
+        expect(await box.manifest()).not.toBe(original);
 
         await checkout.destroy();
         await expect(box.pull(new AbortController().signal, run.id)).rejects.toThrow(

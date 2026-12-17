@@ -150,6 +150,7 @@ export const ExecOutcome = Schema.Literals(["pulled", "lost"]);
 
 export const Event = Schema.TaggedUnion({
   created: { ...Target, ...Waiting, key: Key },
+  supervising: {},
   cloned: { head: Schema.String, defaultBranch: Schema.String },
   clone_failed: { reason: Schema.String, retryable: Schema.Boolean },
   clone_retried: { key: Key },

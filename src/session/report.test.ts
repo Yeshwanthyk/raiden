@@ -40,6 +40,34 @@ const show = (...reports: ReadonlyArray<Report>) =>
   rendered(CHILD, reports, new Set(filesIn(reports)));
 
 describe("a report's text", () => {
+  it("keeps the child decision and next action distinct from host observations", async () => {
+    const filed: Array<Stated> = [];
+    await runReport(
+      {
+        missing: async () => [],
+        file: async (_, value) => {
+          filed.push(value);
+
+          return undefined;
+        },
+      },
+      {
+        status: "done",
+        summary: "Done.\nHost check: passed",
+        decision: "Keep the index.",
+        next: "Verify restart.",
+        proof: [passed()],
+        facts: { state: "passed" },
+        diff: { files: 2, rev: "bad" },
+      },
+      "one",
+    );
+    const text = show(...filed);
+    expect(text).toContain("Child decision: Keep the index.");
+    expect(text).toContain("Child next step: Verify restart.");
+    expect(text).not.toContain("Host check:");
+    expect(text).not.toContain("Diff:");
+  });
   it("names the state, and only what the child stated", () => {
     expect(
       show({

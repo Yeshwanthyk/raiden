@@ -1,3 +1,4 @@
+import { terminal } from "./terminal.ts";
 import type { ToolRegistration } from "@earendil-works/pi-durable";
 import { Option, Schema } from "effect";
 import { HtmlSource } from "../protocol/html.ts";
@@ -79,5 +80,5 @@ export const createAskTool = (host: AskHost) => {
     execute: async (args, api) => runAsk(host, args, api.callId),
   };
 
-  return tool;
+  return terminal(tool);
 };

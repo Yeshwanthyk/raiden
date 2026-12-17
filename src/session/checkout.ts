@@ -31,9 +31,10 @@ const KINDS = ["bundle", "patch"] as const;
 const RUNNER_LANDING = "runner-landing";
 
 const HEADER =
-  /^raiden-save (?<head>[0-9a-f]+) (?<base>[0-9a-f]+) (?<changes>[01]) (?<full>[01]) (?<bundle>\d+) (?<patch>\d+) (?<agents>\d+) (?<branch>\S+)$/u;
+  /^raiden-save (?<head>[0-9a-f]+) (?<base>[0-9a-f]+) (?<changes>[01]) (?<full>[01]) (?<bundle>\d+) (?<patch>\d+) (?<agents>\d+) (?<branch>\S+) (?<revision>[0-9a-f]{40,64})$/u;
 
 const Header = Schema.Struct({
+  revision: Schema.String,
   head: Schema.String,
   base: Schema.String,
   changes: Schema.NumberFromString,
@@ -148,7 +149,8 @@ const receive = async (stdout: ReadableStream<Uint8Array>, saves: Saves) => {
 
   return header.pipe(
     Option.filter((sizes) => sizes.bundle + sizes.patch + sizes.agents === seen),
-    Option.map(({ head, base, branch, changes, full, bundle }) => ({
+    Option.map(({ head, base, branch, changes, full, bundle, revision }) => ({
+      revision,
       head,
       base,
       branch,

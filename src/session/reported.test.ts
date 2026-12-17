@@ -1,3 +1,4 @@
+import { inCheckout, seedCheckout } from "../../tools/sandbox/seed.ts";
 import { evictDurableObject, runInDurableObject, SELF } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { Option } from "effect";
@@ -18,7 +19,8 @@ const REPO = "acme/seeded";
 
 const HEAD = "0".repeat(40);
 
-const CLONED = Event.cases.cloned.make({ head: HEAD, defaultBranch: "main" });
+const retry = "RAIDEN_REPORT_RETRY" in env && env.RAIDEN_REPORT_RETRY === "1";
+const supervise = "RAIDEN_SUPERVISE" in env && env.RAIDEN_SUPERVISE === "1";
 
 const WAIT = { timeout: 8000 };
 
@@ -45,14 +47,14 @@ const pick = async (session: string) => {
   await chosen.text();
 };
 
-const birth = (session: string) => [
+const birth = (session: string, head = HEAD) => [
   Event.cases.created.make({
     repo: REPO,
     branch: `raiden/${session}`,
     key: "seed",
     prompt: undefined,
   }),
-  CLONED,
+  Event.cases.cloned.make({ head, defaultBranch: "main" }),
 ];
 
 const listed = async (session: string, parent: string | null) => {
@@ -657,7 +659,7 @@ describe("project-free crews", () => {
       return crew[0]?.id ?? "";
     }, WAIT);
 
-    await settled(thread, 1);
+    await settled(thread, retry ? 2 : 1);
     await settled(id, 2);
     await evictDurableObject(env.Session.getByName(thread));
     await send(thread, "spawn", 'call subagent_spawn {"title":"Notes","prompt":"Summarize"}');
@@ -666,7 +668,7 @@ describe("project-free crews", () => {
         { repo: null, parent: thread, kind: "subagent" },
       ]);
     }, WAIT);
-    await settled(thread, 3);
+    await settled(thread, retry ? 4 : 3);
     const file = "c".repeat(32);
     await env.FILES.put(`sessions/${thread}/${file}`, "proof", {
       httpMetadata: { contentType: "video/mp4" },
@@ -676,7 +678,7 @@ describe("project-free crews", () => {
     await vi.waitFor(async () => {
       expect(await env.FILES.head(`sessions/${id}/${file}`)).not.toBeNull();
     }, WAIT);
-    await settled(thread, 4);
+    await settled(thread, retry ? 5 : 4);
     const listing = await SELF.fetch(`${ORIGIN}/api/sessions`);
     expect(await listing.json()).toMatchObject({
       projects: [],
@@ -716,7 +718,7 @@ describe("project-free crews", () => {
       return vi.waitFor(async () => {
         const [child] = await home.crew(parent);
         expect.assert(child);
-        await settled(child.id, 1);
+        await settled(child.id, retry ? 2 : 1);
 
         return child.id;
       }, WAIT);
@@ -744,7 +746,7 @@ describe("project-free crews", () => {
     expect.assert(read);
 
     await send(worker, "sources", 'call watch_sources {"server":"guide"}');
-    await settled(worker, 2);
+    await settled(worker, retry ? 3 : 2);
     expect(
       (await look(worker)).lines.some((line) => line.tool?.output?.includes(read.revision)),
     ).toBe(true);
@@ -768,7 +770,7 @@ describe("project-free crews", () => {
           feed: { server: "guide", read: "read", revision: read.revision, args: "{}" },
         }),
     );
-    await settled(worker, 3);
+    await settled(worker, retry ? 4 : 3);
 
     for (const actor of [captain, thread, worker]) {
       expect(await home.automation(actor, { action: "list" }, null)).toMatchObject({
@@ -785,7 +787,7 @@ describe("project-free crews", () => {
       "attempt",
       "call automation " + JSON.stringify({ ...settings, mode: "task" }),
     );
-    await settled(worker, 4);
+    await settled(worker, retry ? 5 : 4);
     expect(
       (await look(worker)).lines.some((line) =>
         line.tool?.output?.includes("No such automation in this scope"),
@@ -994,4 +996,257 @@ describe("a fan-out", () => {
       }
     },
   );
+});
+
+describe("Captain handoff efficiency", () => {
+  it("only retries prose when enabled and never repeats work", async () => {
+    const { parent, child } = await family("recover-answer");
+    const prompt = `retry call report ${done("Recovered")}\nPlain answer`;
+    await env.Session.getByName(child).deliver(prompt, "send:recover", "steer", [], {
+      objective: "Check",
+      originals: [],
+    });
+    expect(await states(parent, 1)).toStrictEqual([retry ? "done" : "ended without a report"]);
+    expect((await look(child)).users).toHaveLength(retry ? 2 : 1);
+  });
+
+  it.each(["plain answer", "retry call subagent_status {}\nplain answer"])(
+    "falls back once after %s",
+    async (prompt) => {
+      const { parent, child } = await family("retry-" + prompt.length);
+      await env.Session.getByName(child).deliver(prompt, "send:recover", "steer", [], {
+        objective: "Check",
+        originals: [],
+      });
+      const [report] = await told(parent, 1);
+      expect(report?.state).toBe("ended without a report");
+      expect(report?.body).toContain("Answer: plain answer");
+      const view = await look(child);
+      expect(view.users).toHaveLength(retry ? 2 : 1);
+
+      if (retry && prompt.startsWith("retry")) {
+        expect(view.lines.find((line) => line.tool)?.tool?.failed).toBe(true);
+      }
+    },
+  );
+
+  it("can retrieve an abridged report after eviction", async () => {
+    const { parent, child } = await family("abridged");
+    await runInDurableObject(env.Session.getByName(parent), (_, state) => {
+      state.storage.sql.exec(
+        "INSERT OR REPLACE INTO meta (slot, parent, kind) VALUES (0, NULL, 'captain')",
+      );
+    });
+    await evictDurableObject(env.Session.getByName(parent));
+    const full = "Summary." + "x".repeat(750) + "MIDDLE" + "x".repeat(750) + "ENDDETAIL";
+    await send(child, "1", `call report ${done(full)}`);
+    const [report] = await told(parent, 1);
+    expect(report?.body).toContain("report 1");
+    expect(report?.body).not.toContain("MIDDLE");
+    expect(report?.body).toContain("ENDDETAIL");
+    await evictDurableObject(env.Session.getByName(child));
+    const host = env.Session.getByName(parent);
+    expect(await host.childRead(child, { report: 1 })).toMatchObject({
+      ok: true,
+      text: expect.stringContaining(full),
+    });
+    expect(await host.childRead(child, { report: 2 })).toMatchObject({ ok: false });
+  });
+});
+
+describe("terminal tool admission", () => {
+  const nested = `call codemode ${JSON.stringify({ code: `await tools.report(${done("First")}); await tools.report(${done("Second")}); return "continued";` })}`;
+
+  it.each([nested, `with-status\ncall report ${done("Mixed")}`])(
+    "rejects the premature report in %s",
+    async (message) => {
+      const { parent, child } = await family(
+        message.startsWith("with-status") ? "premature-mixed" : "premature-nested",
+      );
+
+      await send(child, "start", message);
+      await settled(child, 1);
+      await quiet(child);
+      expect(await states(parent, 1)).toStrictEqual(["ended without a report"]);
+      expect((await look(child)).lines.find((line) => line.tool)?.tool?.failed).toBe(true);
+    },
+  );
+
+  it("accepts a direct retry after refusing nested reports", async () => {
+    const { parent, child } = await family("retry-report");
+    await send(child, "start", `${nested}\ncall report ${done("Final")}`);
+    await settled(child, 1);
+    await quiet(child);
+    expect((await told(parent, 1)).map((report) => report.body.split("\n")[0])).toStrictEqual([
+      "Final",
+    ]);
+    expect(
+      (await look(child)).lines.some((line) => line.text.includes("Answer: after the call")),
+    ).toBe(false);
+  });
+});
+
+const withCheckout = async (name: string) => {
+  const parent = `${name}-parent`;
+  const child = `${name}-child`;
+  await seed(parent, null);
+  await seed(child, parent, false);
+  const head = await seedCheckout(child);
+  await record(child, birth(child, head));
+
+  return { parent, child };
+};
+
+describe("handoffs under the running harness", () => {
+  it("forwards only the selected original owner excerpt through a second hop", async () => {
+    const { child } = await family("grant");
+    const parent = env.Session.getByName(child);
+
+    const text = 'call subagent_spawn {"prompt":"Review","inherit":1}';
+
+    const originals = ["Excluded", "Granted"].map((value, i) => ({
+      source: `owner:${i}`,
+      text: value,
+      at: i,
+
+      files: [],
+    }));
+
+    await parent.deliver(text, "send:review-task", "steer", [], {
+      objective: "Parent instruction",
+      originals,
+    });
+    const home = env.Home.getByName(OWNER);
+
+    await vi.waitFor(async () => {
+      const [row] = await home.crew(child);
+      expect(row).toBeDefined();
+
+      if (row) {
+        const saved = await runInDurableObject(env.Session.getByName(row.id), (_, state) =>
+          Array.from(state.storage.kv.list({ prefix: "assignment:" }), ([, value]) => value),
+        );
+
+        expect(saved).toMatchObject([{ originals: [originals[1]] }]);
+      }
+    }, WAIT);
+  });
+
+  it("keeps the Captain available with bounded structured reads and refuses script writes", async () => {
+    const captain = "supervisor";
+
+    const response = await start(captain, "Coordinate", "captain", null);
+    expect(response.status).toBe(202);
+
+    await settled(captain, 1);
+
+    await listed("below", captain);
+    await listed("elsewhere", null);
+
+    const ask = async (i: number, code: string) => {
+      await send(captain, String(i), `call codemode ${JSON.stringify({ code })}`);
+      await settled(captain, i);
+
+      return (await look(captain)).lines.findLast((line) => line.tool)?.tool;
+    };
+
+    expect(
+      await ask(2, 'return await tools.subagent_snapshot({ids:["below","elsewhere"]});'),
+    ).toMatchObject({ failed: false, output: expect.stringContaining("unavailable") });
+    expect(await ask(3, "return typeof await tools.subagent_status({});")).toMatchObject({
+      failed: false,
+      output: expect.stringContaining("string"),
+    });
+
+    if (!supervise) {
+      expect(await ask(4, "return typeof tools.subagent_spawn;")).toMatchObject({
+        failed: false,
+        output: expect.stringContaining("function"),
+      });
+
+      return;
+    }
+
+    expect(await ask(4, 'return await tools.subagent_spawn({prompt:"bypass"});')).toMatchObject({
+      failed: true,
+    });
+    expect((await env.Home.getByName(OWNER).crew(captain)).map((row) => row.id)).toStrictEqual([
+      "below",
+    ]);
+    await evictDurableObject(env.Session.getByName(captain));
+    await send(captain, "5", 'call container {"command":"sleep 10"}');
+    await settled(captain, 5);
+    expect((await look(captain)).lines.findLast((line) => line.tool)?.tool?.failed).toBe(true);
+  });
+
+  it("applies the configured Captain policy before and after restart", async () => {
+    const captain = "repo-supervisor";
+    await seed(captain, null, false);
+    const head = await seedCheckout(captain);
+    await record(captain, birth(captain, head));
+    await runInDurableObject(env.Session.getByName(captain), (_, state) => {
+      state.storage.sql.exec(
+        "INSERT OR REPLACE INTO meta (slot, parent, kind) VALUES (0, NULL, 'captain')",
+      );
+    });
+    await evictDurableObject(env.Session.getByName(captain));
+    await send(captain, "1", "Coordinate");
+    await settled(captain, 1);
+    const code = 'for(let i=0;i<9;i++) await tools.subagent_status({}); return "all nine";';
+    await send(captain, "2", `call codemode ${JSON.stringify({ code })}`);
+    await settled(captain, 2);
+    expect((await look(captain)).lines.findLast((line) => line.tool)?.tool).toMatchObject({
+      failed: supervise,
+      output: expect.stringContaining(supervise ? "eight" : "all nine"),
+    });
+    await evictDurableObject(env.Session.getByName(captain));
+    await send(captain, "3", 'call container {"command":"true"}');
+    await settled(captain, 3);
+    expect((await look(captain)).lines.findLast((line) => line.tool)?.tool?.failed).toBe(supervise);
+  });
+
+  it("includes failed direct checks and saved paths when a child ends without reporting", async () => {
+    const { parent, child } = await withCheckout("failed-check");
+    await inCheckout(child, async ({ write }) =>
+      write("/workspace/Makefile", "check:\n\t@false\n"),
+    );
+    await evictDurableObject(env.Session.getByName(child));
+    await env.Session.getByName(child).deliver(
+      'call container {"command":"make check"}',
+      "send:failed",
+      "steer",
+      [],
+      {
+        objective: "Run checks",
+        check: "make check",
+        originals: [],
+      },
+    );
+    const [report] = await told(parent, 1);
+    expect(report?.state).toBe("ended without a report");
+    expect(report?.body).toContain("Host check: failed · make check");
+    expect(report?.body).toContain("Makefile");
+  });
+
+  it("captures a real nested check, returns it automatically and invalidates it on a later edit", async () => {
+    const { parent, child } = await withCheckout("observed");
+    await inCheckout(child, async ({ write }) => {
+      await write("/workspace/Makefile", "check:\n\t@true\n");
+    });
+    await evictDurableObject(env.Session.getByName(child));
+    const text = `call codemode ${JSON.stringify({ code: 'return await tools.container({command:"make check"});' })}\ncall report ${done("Ready")}`;
+    await env.Session.getByName(child).deliver(text, "send:check", "steer", [], {
+      objective: "Check the files",
+      check: "make check",
+      success: "Exit zero",
+      originals: [],
+    });
+    const [report] = await told(parent, 1);
+    expect(report?.body).toContain("Host check: passed · make check");
+    expect(report?.body).toContain("/c1");
+    expect(report?.body).toContain("Success: Exit zero");
+    await evictDurableObject(env.Session.getByName(child));
+    await inCheckout(child, async ({ write }) => write("/workspace/file.bin", "\0new"));
+    expect(await excerpt(child)).toMatch(/^Host check: stale/u);
+  });
 });

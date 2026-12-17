@@ -1,3 +1,4 @@
+import { reportRecovery } from "./recovery.ts";
 import { localRuntime } from "../access/contract.ts";
 import { DurableObject } from "cloudflare:workers";
 import { createModels } from "@earendil-works/pi-ai/models";
@@ -111,8 +112,13 @@ import { openCheckout } from "./checkout.ts";
 import type { Legacy } from "./checkout.ts";
 import { Diff } from "./diff.ts";
 import { createExecTools, lockHost, PREVIEW_PORT, SAVED, ServeArgs, SETTLE } from "./exec.ts";
+import type { Call, Observation } from "./exec.ts";
+import { checkOf, openChecks, revisionOf, verdict } from "./evidence.ts";
+import type { Facts } from "./evidence.ts";
 import { openFiles } from "./files.ts";
-import { clone, commit, diff, inspect, probeHead, push } from "./git.ts";
+import { within } from "../core/within.ts";
+import { supervisionTools, supervisor } from "./supervision.ts";
+import { clone, commit, diff, inspect, probeHead, push, savedDiff } from "./git.ts";
 import { openLegacy } from "./legacy.ts";
 import { openLog } from "./log.ts";
 import {
@@ -161,10 +167,12 @@ import type { ChildRead, Delivery, ReadAt, Spawned, SubagentSummary } from "./su
 import {
   closing,
   createReportTool,
+  evidenceLine,
   filesIn as proofIn,
   openReports,
   owesReport,
   rendered,
+  reported,
   standing,
   unread,
 } from "./report.ts";
@@ -175,6 +183,7 @@ import { reasonOf } from "./refusal.ts";
 import {
   BOX_EVENT,
   brief,
+  included,
   DESK,
   REPORT,
   REVIEW,
@@ -183,7 +192,8 @@ import {
   ownersOwn,
   spokenByOwner,
 } from "./words.ts";
-import type { Said } from "./words.ts";
+import { instructions, openAssignments } from "./handoff.ts";
+import type { Assignment, Dispatch, Original, Requirements } from "./handoff.ts";
 import { createWorkspaceTools, openLocalWorkspace, openWorkspace } from "./workspace.ts";
 import { runnerBox } from "./runner.ts";
 import { IDLE_MS } from "../box/idle.ts";
@@ -191,6 +201,9 @@ import { containerSandbox, NO_SANDBOX } from "./sandbox.ts";
 import type { Sandbox } from "./sandbox.ts";
 import { decodeSparse, encodeSparse } from "./save.ts";
 import type { Part, Saved } from "./save.ts";
+
+const SUPERVISION =
+  "Stay available for steering. Delegate repository work, external tools, CI waits and deployment to a Thread. Check subagent_status first. Reuse the owning Thread via subagent_send for related work, even after settlement. Use Code Mode with subagent_snapshot for several children. Scripts have five seconds, eight reads and 4,000 output tokens. Use direct calls for actions. A child report is a claim. Check the latest saved revision and host evidence before relying on it. Send fixes back to the same child. A replacement needs access to the work and a stopped previous writer.";
 
 const PREAMBLE =
   "You are raiden, a coding assistant. Work in the owner's repository at /workspace. Answer plainly and briefly. Use container for npm, node, tests and builds. Start dev servers with serve and wait for readiness before judging a page. If the required tool is missing, say so. Show charts, diagrams and interactive mockups inline with html_render. Boxes share persistent data, compute and live previews across threads and projects. Verify sidebar publication with box_app separately from port readiness.";
@@ -214,7 +227,7 @@ const CREW = {
 
 Each child owns its branch, checks, screenshots and PR. Never copy, apply or merge its work into your checkout, even for testing. Send follow-ups and fixes back to that child, including checks broken outside its original scope. Stop it and tell the owner before taking over. Tell the Thread if you redirect its Subagent.
 
-Read subagent_diff before calling work ready. Use subagent_read for details. Resolve questions with subagent_decide from the owner's words or repository, or escalate the original once. The owner answers the child directly. Never duplicate a question or steer an answer. Batch subagent_settle for shipped work and answers you used. Keep undecided changes and questions open.
+Use subagent_status to confirm the latest host check and subagent_diff to review saved changes before calling work ready. A missing or stale check needs investigation. Use subagent_read for details. Resolve questions with subagent_decide from the owner's words or repository, or escalate the original once. The owner answers the child directly. Never duplicate a question or steer an answer. Batch subagent_settle for shipped work and answers you used. Keep undecided changes and questions open.
 
 Use track_work with a stable key for current and next steps. Use ask_owner for decisions. Post one post_brief per reviewable outcome or new risk. Combine related reports and skip routine updates. Lead with the result in the title and one plain sentence. Give 2–4 short bullets on proof, gaps and where to look. State failed checks, open questions and unshipped work plainly. Use [PR #49](url) links and visuals when useful. Offer 2–3 concrete actions, best first.`,
   session: `Delegate independent tasks to Subagents with subagent_spawn. Resolve or escalate questions with subagent_decide. Use subagent_settle after using the result. ${OWNERS_WIN}`,
@@ -490,6 +503,23 @@ export class Session extends DurableObject<Env> {
 
   #log = openLog(this.ctx.storage.sql);
 
+  #checks = openChecks(this.ctx.storage);
+
+  #recovery = reportRecovery(this.ctx.storage, async () => {
+    if (
+      this.#parent() === null ||
+      !this.#owing().some((key) => this.#assignments.incoming(key) !== undefined)
+    ) {
+      return [];
+    }
+
+    const placed = await this.#placed();
+
+    return placed.assignment === undefined ? [] : placed.answered;
+  });
+
+  #assignments = openAssignments(this.ctx.storage);
+
   #reports = openReports(this.ctx.storage.sql);
 
   #events = openEvents(this.ctx.storage.sql);
@@ -527,6 +557,14 @@ export class Session extends DurableObject<Env> {
     this.#local ??= openLocalWorkspace(this.ctx.storage);
 
     return this.#local;
+  }
+
+  #supervising() {
+    return (
+      this.#kind() === "captain" &&
+      "RAIDEN_SUPERVISE" in this.env &&
+      this.env.RAIDEN_SUPERVISE === "1"
+    );
   }
 
   #projectFree() {
@@ -680,7 +718,17 @@ export class Session extends DurableObject<Env> {
             for (const [index, task] of tasks.entries()) {
               const childId = await childIdOf(parentId, callId, index);
 
-              const sent = await this.enclose(childId, task.prompt, task.words, task.files);
+              const key = `${SPAWN}${callId}:${index}`;
+
+              const sent = await this.enclose(
+                childId,
+                task.prompt,
+                task.words,
+                task.files,
+                key,
+                task,
+                task.model,
+              );
 
               if (!sent.ok) {
                 results.push({ ok: false, title: task.title, reason: sent.detail });
@@ -690,16 +738,23 @@ export class Session extends DurableObject<Env> {
               const answer = await env.Home.getByName(OWNER).spawnChild(
                 parentId,
                 childId,
-                `${SPAWN}${callId}:${index}`,
+                key,
                 task.title,
                 task.prompt,
                 task.kind,
-                task.model,
-                { text: sent.text, files: sent.files },
+                sent.model,
+                { text: sent.text, files: sent.files, assignment: sent.assignment },
                 task.sparse,
               );
 
-              results.push({ ...answer, title: task.title });
+              results.push({
+                ...answer,
+                title: task.title,
+                ...(answer.ok
+                  ? { backend: projectFree ? "project-free" : this.#backend() }
+                  : undefined),
+                ...(sent.model === undefined ? undefined : { model: sent.model }),
+              });
             }
 
             return results;
@@ -716,17 +771,24 @@ export class Session extends DurableObject<Env> {
           },
           diff: async (childId, path) => this.childDiff(childId, path),
           read: async (childId, at) => this.childRead(childId, at),
-          send: async (childId, { message, delivery, words, files }, key) => {
+          send: async (childId, request, key) => {
+            const { message, delivery, words, files } = request;
             const meta = await env.Home.getByName(OWNER).crewMeta(this.ctx.id.name ?? "", childId);
 
             if (meta === null) {
               return { ok: false, detail: notInCrew(childId) };
             }
 
-            const sent = await this.enclose(childId, message, words, files);
+            const sent = await this.enclose(childId, message, words, files, key, request);
 
             return sent.ok
-              ? env.Session.getByName(childId).deliver(sent.text, key, delivery, sent.files)
+              ? env.Session.getByName(childId).deliver(
+                  sent.text,
+                  key,
+                  delivery,
+                  sent.files,
+                  sent.assignment,
+                )
               : sent;
           },
           review: async ({ id, call, answer }) => {
@@ -791,9 +853,56 @@ export class Session extends DurableObject<Env> {
 
     const install = () => {
       const projectFree = this.#projectFree();
-      const files = projectFree ? this.#workspace() : this.#files;
+      const captain = this.#supervising();
+      const files = projectFree || captain ? this.#workspace() : this.#files;
       const skills = { ...sharedSkills, files, projectFree };
       const task = this.#task();
+
+      const tools = [
+        ...createWorkspaceTools(files.fs, writable),
+        ...memory.tools,
+        createSkillTool(skills),
+        ...(projectFree ? [] : createBoxTools(boxesHost)),
+        ...(this.#kind() === "subagent" || task ? [] : subagents(projectFree)),
+        createScreenshotTool({
+          browser: env.BROWSER,
+          target: publicTarget,
+          fileFor: async (callId) => callFile(ctx.id.name ?? "", callId),
+          load: async (file) => readFile(env.FILES, ctx.id.name ?? "", file),
+          save: async (file, png) => saveScreenshot(env.FILES, ctx.id.name ?? "", file, png),
+          processor: this.#images,
+        }),
+        ...(projectFree
+          ? []
+          : [
+              createBrowseTool({
+                browser: env.BROWSER,
+                preview: async (port, path) => this.#previewFor(port, path),
+                fileFor: async (callId) => callFile(ctx.id.name ?? "", callId),
+                save: async (file, capture) =>
+                  saveCapture(env.FILES, ctx.id.name ?? "", file, capture),
+                processor: this.#images,
+              }),
+              ...this.#execs.tools,
+              this.#attachTool(),
+              this.#linkTool("link_pr"),
+              this.#linkTool("unlink_pr"),
+            ]),
+        this.#parent() === null ? createAskTool(asking) : createReportTool(reporting),
+        ...(task
+          ? []
+          : [
+              automationTool(async (args, key) =>
+                env.Home.getByName(OWNER).automation(ctx.id.name ?? "", args, key),
+              ),
+              watchSourcesTool(async (server) =>
+                env.Home.getByName(OWNER).watchSources(ctx.id.name ?? "", server),
+              ),
+            ]),
+        ...(this.#kind() === "subagent"
+          ? []
+          : [createBriefTool(briefing), createTrackTool(tracking), createHtmlRenderTool()]),
+      ];
 
       this.#registry.install({
         name: "raiden",
@@ -802,12 +911,14 @@ export class Session extends DurableObject<Env> {
             key: "preamble",
             render: () =>
               projectFree
-                ? `${this.#workspacePrompt()} ${MEMORY_PREAMBLE}`
-                : `${PREAMBLE} ${MEMORY_PREAMBLE} ${this.#kind() === "subagent" ? SUBAGENT_GITHUB : GITHUB} ${this.#crew()}`,
+                ? `${this.#workspacePrompt()} ${MEMORY_PREAMBLE}${captain ? " " + SUPERVISION : ""}`
+                : captain
+                  ? `${CREW.captain} ${SUPERVISION} ${MEMORY_PREAMBLE}`
+                  : `${PREAMBLE} ${MEMORY_PREAMBLE} ${this.#kind() === "subagent" ? SUBAGENT_GITHUB : GITHUB} ${this.#crew()}`,
             tag: false,
           },
           ...createSkillSections(skills),
-          ...(projectFree
+          ...(projectFree || captain
             ? []
             : [
                 createSetupSection({ sets: () => this.#sets(), last: () => this.#setup() }),
@@ -816,52 +927,17 @@ export class Session extends DurableObject<Env> {
           ...(this.#kind() === "subagent" ? [] : [createModelsSection(choosing)]),
           createDeskSection(async () => this.#guidance()),
         ],
-        hooks: memory.hooks,
-        tools: [
-          ...createWorkspaceTools(files.fs, writable),
-          ...memory.tools,
-          createSkillTool(skills),
-          ...(projectFree ? [] : createBoxTools(boxesHost)),
-          ...(this.#kind() === "subagent" || task ? [] : subagents(projectFree)),
-          createScreenshotTool({
-            browser: env.BROWSER,
-            target: publicTarget,
-            fileFor: async (callId) => callFile(ctx.id.name ?? "", callId),
-            load: async (file) => readFile(env.FILES, ctx.id.name ?? "", file),
-            save: async (file, png) => saveScreenshot(env.FILES, ctx.id.name ?? "", file, png),
-            processor: this.#images,
-          }),
-          ...(projectFree
-            ? []
-            : [
-                createBrowseTool({
-                  browser: env.BROWSER,
-                  preview: async (port, path) => this.#previewFor(port, path),
-                  fileFor: async (callId) => callFile(ctx.id.name ?? "", callId),
-                  save: async (file, capture) =>
-                    saveCapture(env.FILES, ctx.id.name ?? "", file, capture),
-                  processor: this.#images,
-                }),
-                ...this.#execs.tools,
-                this.#attachTool(),
-                this.#linkTool("link_pr"),
-                this.#linkTool("unlink_pr"),
-              ]),
-          this.#parent() === null ? createAskTool(asking) : createReportTool(reporting),
-          ...(task
-            ? []
-            : [
-                automationTool(async (args, key) =>
-                  env.Home.getByName(OWNER).automation(ctx.id.name ?? "", args, key),
-                ),
-                watchSourcesTool(async (server) =>
-                  env.Home.getByName(OWNER).watchSources(ctx.id.name ?? "", server),
-                ),
-              ]),
-          ...(this.#kind() === "subagent"
-            ? []
-            : [createBriefTool(briefing), createTrackTool(tracking), createHtmlRenderTool()]),
+        hooks: [
+          ...memory.hooks,
+          ...("RAIDEN_REPORT_RETRY" in env && env.RAIDEN_REPORT_RETRY === "1"
+            ? this.#recovery.hooks
+            : []),
+          supervisor(
+            () => this.#supervising(),
+            () => this.#projectFree(),
+          ),
         ],
+        tools: captain ? supervisionTools(tools, projectFree) : tools,
       });
     };
 
@@ -876,9 +952,11 @@ export class Session extends DurableObject<Env> {
   async #mcp() {
     const session = this.ctx.id.name ?? "";
 
-    const tools = await this.env.Home.getByName(OWNER)
-      .mcpTools(session)
-      .catch(() => null);
+    const tools = this.#supervising()
+      ? []
+      : await this.env.Home.getByName(OWNER)
+          .mcpTools(session)
+          .catch(() => null);
 
     if (tools === null) {
       return;
@@ -1286,7 +1364,11 @@ export class Session extends DurableObject<Env> {
     if (Decision.guards.append(decision)) {
       this.#log.append(decision.events, "user", op);
 
-      if (Command.guards.create(command) && this.#projectFree() && Option.isSome(this.#install)) {
+      if (
+        Command.guards.create(command) &&
+        (this.#projectFree() || this.#supervising()) &&
+        Option.isSome(this.#install)
+      ) {
         this.#install.value();
       }
 
@@ -1413,6 +1495,10 @@ export class Session extends DurableObject<Env> {
       const phase = this.#log.state().phase;
 
       if (!Phase.guards.ready(phase)) {
+        return { ok: false, reason: "not_ready" } as const;
+      }
+
+      if (phase.repo !== null && phase.base === null) {
         return { ok: false, reason: "not_ready" } as const;
       }
 
@@ -1596,6 +1682,121 @@ export class Session extends DurableObject<Env> {
     return row?.runner ?? null;
   }
 
+  #backend() {
+    const name = this.#runner();
+
+    return name === null ? "cloud" : `runner:${name}`;
+  }
+
+  async #observe(call: Call, exec: string) {
+    const parsed = checkOf(call.command);
+
+    if (this.#parent() === null || Option.isNone(parsed)) {
+      return undefined;
+    }
+
+    const { operation, assignment } = await this.#placed();
+
+    if (
+      operation === undefined ||
+      (assignment?.check !== undefined && assignment.check !== parsed.value)
+    ) {
+      return undefined;
+    }
+
+    this.#checks.begin(operation, exec);
+
+    if (
+      call.setup !== undefined ||
+      call.env !== undefined ||
+      (call.cwd !== undefined && call.cwd !== ROOT)
+    ) {
+      return undefined;
+    }
+
+    return async () => {
+      await this.#checkout.wake();
+      this.#checkout.touch();
+      await this.#checkout.save();
+      const input = revisionOf(this.#checkout.saved());
+      const backend = this.#backend();
+
+      if (input === undefined) {
+        return undefined;
+      }
+
+      const record: Observation = async (exit, run, box) => {
+        const manifest = await run.manifest?.();
+        const landed = await box.manifest?.();
+        const output = revisionOf(this.#checkout.saved());
+
+        if (output !== undefined) {
+          this.#checks.record({
+            version: 1,
+            operation,
+            call: exec,
+            command: parsed.value,
+            backend,
+            input,
+            output,
+            exit,
+            ...(manifest === undefined ? undefined : { manifest }),
+            ...(landed === undefined ? undefined : { landed }),
+          });
+        }
+      };
+
+      return record;
+    };
+  }
+
+  #savedPaths() {
+    const { phase } = this.#log.state();
+
+    if (!Phase.guards.ready(phase) || phase.base === null) {
+      return [];
+    }
+
+    const found = savedDiff(this.#checkout, phase.base);
+
+    return Diff.guards.changed(found) ? filesIn(found.patch).map((file) => file.path) : [];
+  }
+
+  #facts(operation: string | undefined, paths?: ReadonlyArray<string>) {
+    if (operation === undefined) {
+      return undefined;
+    }
+
+    const assignment = this.#assignments.incoming(operation);
+    const receipt = this.#checks.latest(operation);
+
+    if (assignment === undefined && receipt === undefined) {
+      return undefined;
+    }
+
+    const revision =
+      held(this.#log.state()) === "free" ? revisionOf(this.#checkout.saved()) : undefined;
+
+    const state = this.#projectFree()
+      ? "not_required"
+      : verdict(operation, assignment?.check, receipt, revision, this.#backend());
+
+    return {
+      operation,
+      objective:
+        assignment !== undefined && assignment.objective.length > 500
+          ? `${assignment.objective.slice(0, 499)}…`
+          : (assignment?.objective ?? ""),
+      state,
+      paths: (paths ?? this.#savedPaths()).slice(0, 12).map((path) => path.slice(0, 256)),
+      ...(assignment?.success === undefined ? undefined : { success: assignment.success }),
+      ...(assignment?.scope === undefined ? undefined : { scope: assignment.scope }),
+      ...(assignment?.check === undefined ? undefined : { required: assignment.check }),
+      ...(receipt === undefined ? undefined : { receipt }),
+      ...(revision === undefined ? undefined : { revision }),
+    } satisfies Facts;
+  }
+
   #execsFor(runner: string | null) {
     const link = (name: string) => ({
       exec: async (frame: ExecFrame) => this.env.Home.getByName(OWNER).runnerExec(name, frame),
@@ -1603,7 +1804,7 @@ export class Session extends DurableObject<Env> {
     });
 
     return createExecTools(
-      this.#lock.host,
+      { ...this.#lock.host, observe: async (call, exec) => this.#observe(call, exec) },
       runner === null
         ? Option.map(this.#sandbox, () => ({
             description: "Runs a shell command in this session's Linux sandbox.",
@@ -1644,8 +1845,13 @@ export class Session extends DurableObject<Env> {
     kind?: SessionKind,
     files: ReadonlyArray<string> = [],
     sparse?: ReadonlyArray<string>,
+    assignment?: Assignment,
   ) {
     await this.#lifecycle.start();
+
+    if (assignment !== undefined && parent !== undefined && key.startsWith(SPAWN)) {
+      this.#assignments.receive(key, assignment);
+    }
 
     if (repo === null && Phase.guards.new(this.#log.state().phase)) {
       await this.#workspace().fs.mkdir(ROOT, { recursive: true });
@@ -1717,6 +1923,10 @@ export class Session extends DurableObject<Env> {
 
     const runner = this.#runner();
 
+    const last = this.#reports.last();
+    const current = this.#facts(last?.report.facts?.operation, []);
+    const excerpt = standing(last, this.#model?.lines ?? []);
+
     const cloud =
       !this.#projectFree() && Option.isSome(this.#execs.container) ? "cloud" : "unavailable";
 
@@ -1727,7 +1937,20 @@ export class Session extends DurableObject<Env> {
       failure: Ui.guards.error(state) ? state : null,
       model: this.#own(),
       backend: runner === null ? cloud : `paired runner ${runner}`,
-      excerpt: standing(this.#reports.last(), this.#model?.lines ?? []),
+      ...(current === undefined
+        ? undefined
+        : {
+            evidence: {
+              state: this.#working() ? "unverified" : current.state,
+              revision: current.revision ?? null,
+              operation: current.operation,
+              call: current.receipt?.call ?? null,
+            },
+          }),
+      excerpt:
+        current === undefined
+          ? excerpt
+          : `${this.#working() ? "Working. Recheck after it stops." : evidenceLine(current)}\n\nAt report time and since:\n${excerpt}`,
     } satisfies SubagentSummary;
   }
 
@@ -1735,7 +1958,9 @@ export class Session extends DurableObject<Env> {
     const meta = await this.env.Home.getByName(OWNER).crewMeta(this.ctx.id.name ?? "", childId);
 
     const found: ChildDiff | null =
-      meta === null ? null : await this.env.Session.getByName(childId).readDiff(path);
+      meta === null
+        ? null
+        : await this.env.Session.getByName(childId).readDiff(path, this.#kind() === "captain");
 
     return found;
   }
@@ -1755,7 +1980,7 @@ export class Session extends DurableObject<Env> {
     return Ui.guards.running_turn(ui) || Ui.guards.running_command(ui) || Ui.guards.resuming(ui);
   }
 
-  async readDiff(path?: string) {
+  async readDiff(path?: string, savedOnly = false) {
     await this.#lifecycle.start();
 
     const { phase } = this.#log.state();
@@ -1768,7 +1993,7 @@ export class Session extends DurableObject<Env> {
 
     const { found, busy: working } = await during(
       () => this.#working(),
-      async () => diff(this.#checkout, base),
+      async () => (savedOnly ? savedDiff(this.#checkout, base) : diff(this.#checkout, base)),
     );
 
     const rev = Diff.guards.changed(found) ? await sha256(found.patch) : "";
@@ -1794,7 +2019,7 @@ export class Session extends DurableObject<Env> {
     });
   }
 
-  async readTranscript({ before, call }: ReadAt) {
+  async readTranscript({ before, call, report }: ReadAt) {
     await this.#lifecycle.start();
 
     const conversation = await this.#harness.conversation(ROOT_SESSION);
@@ -1805,6 +2030,20 @@ export class Session extends DurableObject<Env> {
     const state = view(this.#log.state(), this.#observed())._tag;
 
     const failure = this.#model?.failure;
+
+    if (report !== undefined) {
+      const found = this.#reports.find(report);
+
+      return found === undefined
+        ? ({ ok: false, detail: "No such report in this child." } satisfies ChildRead)
+        : ({
+            ok: true,
+            state,
+            failure,
+            text: reported(found),
+            before: undefined,
+          } satisfies ChildRead);
+    }
 
     if (call === undefined) {
       const shown = await newest(more, before, (lines, end) => {
@@ -1835,7 +2074,7 @@ export class Session extends DurableObject<Env> {
     const conversation = await this.#harness.conversation(ROOT_SESSION);
 
     return conversation.commit(async (tx) => {
-      const said: Array<Said> = [];
+      const said: Array<Original> = [];
 
       for (const key of keys) {
         if (said.length >= words) {
@@ -1849,17 +2088,56 @@ export class Session extends DurableObject<Env> {
             ? await tx.entry(submission.entry)
             : undefined;
 
-        said.unshift(...(entry === undefined ? [] : Option.toArray(saidIn(entry))));
+        said.unshift(
+          ...(entry === undefined
+            ? []
+            : Option.toArray(
+                Option.map(saidIn(entry), (value) => ({
+                  ...value,
+                  source: `${this.ctx.id.name}:${entry.id}`,
+                })),
+              )),
+        );
       }
 
       return said;
     }, BACKGROUND_CONTEXT);
   }
 
-  async enclose(childId: string, text: string, words: number, files: ReadonlyArray<string>) {
+  async enclose(
+    childId: string,
+    text: string,
+    words: number,
+    files: ReadonlyArray<string>,
+    key?: string,
+    requirements: Requirements = {},
+    model?: ModelChoice,
+  ) {
     await this.#lifecycle.start();
 
     const id = this.ctx.id.name ?? "";
+    const previous = key === undefined ? undefined : this.#assignments.outgoing(key);
+
+    const copy = async (sent: Dispatch) => {
+      if (sent.recipient !== childId || sent.assignment.objective !== text) {
+        return { ok: false, detail: "Conflicting delegation operation." } as const;
+      }
+
+      const copied = await copyListed(this.env.FILES, id, childId, sent.files);
+      const lost = sent.files.find((_, index) => copied[index] === false);
+
+      return lost === undefined
+        ? ({ ok: true, ...sent } as const)
+        : ({ ok: false, detail: `File ${lost} isn't in this chat.` } as const);
+    };
+
+    if (previous !== undefined) {
+      return copy(previous);
+    }
+
+    if (this.#projectFree() && requirements.check !== undefined) {
+      return { ok: false, detail: "Repository checks require a project." } as const;
+    }
 
     const [missing] = await missingFiles(this.env.FILES, id, files);
 
@@ -1867,25 +2145,49 @@ export class Session extends DurableObject<Env> {
       return { ok: false, detail: `File ${missing} isn't in this chat.` } as const;
     }
 
-    const said = words === 0 ? [] : await this.#said(words);
+    const { inherit = 0, scope, success, check } = requirements;
+
+    const inherited =
+      inherit > 0 ? ((await this.#placed()).assignment?.originals.slice(-inherit) ?? []) : [];
+
+    const direct = words === 0 ? [] : await this.#said(words);
+
+    const said = [...inherited, ...direct].toSorted((a, b) => a.at - b.at);
 
     const gone = await missingFiles(
       this.env.FILES,
       id,
-      said.flatMap((each) => each.files.map((tile) => tile.file)),
+      included(said).flatMap((each) => each.files.map((tile) => tile.file)),
     );
 
-    const sent = brief(text, said, files, new Set(gone));
+    const sent = brief(instructions(text, requirements), said, files, new Set(gone));
 
-    const copied = await copyListed(this.env.FILES, id, childId, sent.files);
-
-    const lost = sent.files.find((_, index) => copied[index] === false);
-
-    if (lost !== undefined) {
-      return { ok: false, detail: `File ${lost} isn't in this chat.` } as const;
+    if (new TextEncoder().encode(sent.text).length > 128 * 1024) {
+      return {
+        ok: false,
+        detail: "Brief exceeds 128 KiB. Shorten the instructions or include fewer owner messages.",
+      } as const;
     }
 
-    return { ok: true, ...sent } as const;
+    const originals = included(said).map((each) => ({
+      ...each,
+      files: each.files.filter((tile) => sent.files.includes(tile.file)),
+    }));
+
+    const dispatch: Dispatch = {
+      ...sent,
+      recipient: childId,
+      ...(model === undefined ? undefined : { model }),
+      assignment: {
+        objective: text,
+        originals,
+        ...(scope === undefined ? undefined : { scope }),
+        ...(success === undefined ? undefined : { success }),
+        ...(check === undefined ? undefined : { check }),
+      },
+    };
+
+    return copy(key === undefined ? dispatch : this.#assignments.freeze(key, dispatch));
   }
 
   #reviewing = new Set<string>();
@@ -1937,8 +2239,13 @@ export class Session extends DurableObject<Env> {
     key: string,
     delivery: Delivery = "steer",
     files: ReadonlyArray<string> = [],
+    assignment?: Assignment,
   ) {
     await this.#lifecycle.start();
+
+    if (assignment !== undefined && key.startsWith(SEND)) {
+      this.#assignments.receive(key, assignment);
+    }
 
     return this.#deliver(text, key, delivery, files);
   }
@@ -2071,6 +2378,7 @@ export class Session extends DurableObject<Env> {
     batch: number,
     reports: ReadonlyArray<Report>,
     kept: ReadonlyArray<string>,
+    sequences?: ReadonlyArray<number>,
   ) {
     await this.#lifecycle.start();
 
@@ -2095,7 +2403,12 @@ export class Session extends DurableObject<Env> {
       this.#publish();
     }
 
-    const note = rendered(meta, reports, new Set(kept));
+    const note = rendered(
+      meta,
+      reports,
+      new Set(kept),
+      this.#kind() === "captain" ? sequences : undefined,
+    );
 
     const found = kept.length === 0 ? undefined : await originals(this.env.FILES, id, kept);
 
@@ -2229,21 +2542,10 @@ export class Session extends DurableObject<Env> {
     return Phase.guards.ready(phase) ? phase.turns.filter((turn) => owesReport(turn)) : [];
   }
 
-  async #state(callId: string, stated: Stated) {
-    if (this.#parent() === null) {
-      return { detail: "No session started this one, so nothing reads its report." };
-    }
-
-    const found = this.#projectFree() ? undefined : await this.readDiff().catch(() => undefined);
-
-    const stat =
-      found !== undefined && ChildDiff.guards.changed(found)
-        ? { diff: { files: found.files.length, rev: found.rev } }
-        : {};
-
+  async #placed() {
     const conversation = await this.#harness.conversation(ROOT_SESSION);
 
-    const { answered, at } = await conversation.commit(async (tx) => {
+    const placed = await conversation.commit(async (tx) => {
       const placed: Array<string> = [];
 
       for (const turn of this.#owing()) {
@@ -2256,6 +2558,40 @@ export class Session extends DurableObject<Env> {
 
       return { answered: placed, at: await tx.latestEntryId(conversation.id) };
     }, BACKGROUND_CONTEXT);
+
+    const operation = placed.answered.findLast(
+      (key) => key.startsWith(SPAWN) || key.startsWith(SEND),
+    );
+
+    return {
+      ...placed,
+      operation,
+      assignment: operation === undefined ? undefined : this.#assignments.incoming(operation),
+    };
+  }
+
+  async #state(callId: string, stated: Stated) {
+    if (this.#parent() === null) {
+      return { detail: "No session started this one, so nothing reads its report." };
+    }
+
+    const found = this.#projectFree() ? undefined : await this.readDiff().catch(() => undefined);
+
+    const stat =
+      found !== undefined && ChildDiff.guards.changed(found)
+        ? { diff: { files: found.files.length, rev: found.rev } }
+        : {};
+
+    const { answered, at, operation } = await this.#placed();
+
+    const facts = this.#facts(
+      operation,
+      found !== undefined && ChildDiff.guards.changed(found)
+        ? found.files.map((file) => file.path)
+        : [],
+    );
+
+    const evidence = facts === undefined ? {} : { facts };
 
     const id = `${this.ctx.id.name ?? ""}:${callId}`;
 
@@ -2284,9 +2620,14 @@ export class Session extends DurableObject<Env> {
         this.#publish();
       }
 
-      this.#reports.state(id, { ...stated, ...stat, review: callId }, answered, at ?? 0);
+      this.#reports.state(
+        id,
+        { ...stated, ...stat, ...evidence, review: callId },
+        answered,
+        at ?? 0,
+      );
     } else {
-      this.#reports.state(id, { ...stated, ...stat }, answered, at ?? 0);
+      this.#reports.state(id, { ...stated, ...stat, ...evidence }, answered, at ?? 0);
     }
 
     await this.#hand();
@@ -2398,10 +2739,11 @@ export class Session extends DurableObject<Env> {
         operationId,
         record,
         live.runFailure,
-        Option.match(answer === undefined ? Option.none() : saidIn(answer), {
-          onNone: () => "",
-          onSome: (said) => said.text,
-        }),
+        this.#recovery.initial(operationId) ??
+          Option.match(answer === undefined ? Option.none() : saidIn(answer), {
+            onNone: () => "",
+            onSome: (said) => said.text,
+          }),
       );
 
       return { closed, at: answer?.id ?? (await tx.latestEntryId(conversation.id)) ?? 0 };
@@ -2437,6 +2779,7 @@ export class Session extends DurableObject<Env> {
       batch.id,
       batch.reports,
       files.filter((_, index) => copied[index] !== false),
+      batch.sequences,
     );
 
     if (settled) {
@@ -2480,6 +2823,7 @@ export class Session extends DurableObject<Env> {
     this.#following.add(operationId);
     void this.#harness
       .session()
+
       .wait(operationId)
       .catch(() => undefined)
       .then(async () => this.#closing(operationId))
@@ -2498,7 +2842,14 @@ export class Session extends DurableObject<Env> {
       this.#log.append([event], "turn", operationId);
 
       if (ended !== undefined) {
-        this.#reports.close(this.ctx.id.name ?? "", operationId, ended.closed, ended.at);
+        const facts = this.#facts(operationId);
+
+        const closed =
+          facts === undefined
+            ? ended.closed
+            : { ...ended.closed, report: { ...ended.closed.report, facts } };
+
+        this.#reports.close(this.ctx.id.name ?? "", operationId, closed, ended.at);
       }
     }
 
@@ -2570,8 +2921,11 @@ export class Session extends DurableObject<Env> {
 
       const started = Date.now();
 
-      const probed =
-        this.#kind() === "captain" ? await probeHead(this.#proxy(), phase.repo) : undefined;
+      const probed = this.#supervising()
+        ? await within(probeHead(this.#proxy(), phase.repo), 3000).catch(() => undefined)
+        : this.#kind() === "captain"
+          ? await probeHead(this.#proxy(), phase.repo)
+          : undefined;
 
       if (probed !== undefined) {
         this.#checkout.deferred(
@@ -2587,6 +2941,8 @@ export class Session extends DurableObject<Env> {
           [Event.cases.cloned.make({ head: probed.head, defaultBranch: probed.defaultBranch })],
           "clone",
         );
+      } else if (this.#supervising()) {
+        this.#log.append([Event.cases.supervising.make({})], "clone");
       } else {
         const cloned = await clone(this.#checkout, phase.repo, phase.branch, sparse);
 

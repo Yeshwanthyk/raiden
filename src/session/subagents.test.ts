@@ -185,6 +185,19 @@ const member = (id: string, parent: string, kind: SessionKind, ui: Row["ui"], se
   }) satisfies Row;
 
 describe("subagent tools", () => {
+  it("refuses repository checks in a project-free crew before dispatch", async () => {
+    const { host, spawned, sent } = makeHost();
+    const check = "npm test";
+    expect(
+      (await runSpawn(host, { tasks: [{ title: "A", prompt: "test", check }] }, "one", true))
+        .isError,
+    ).toBe(true);
+    expect(
+      (await runSend(host, { id: "sub_0", message: "test", check }, "two", true)).isError,
+    ).toBe(true);
+    expect(spawned).toHaveLength(0);
+    expect(sent).toHaveLength(0);
+  });
   it("accepts a batch with overrides and rejects invalid nested tasks before dispatch", () => {
     const { host } = makeHost();
     const spawn = createSubagentTools(host).find((tool) => tool.name === "subagent_spawn");

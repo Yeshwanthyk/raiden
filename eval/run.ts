@@ -1,3 +1,4 @@
+import { familyOrder } from "./efficiency.ts";
 import { randomUUID } from "node:crypto";
 import { Clock, Effect, FileSystem, Option, Queue, Ref, Schedule } from "effect";
 import { capture, child, failure, served } from "../cli/client.ts";
@@ -179,6 +180,15 @@ const noted = Effect.fn("eval.noted")(function* (origin: Origin, log: Log, id: s
   return [...all.values()].toSorted((a, b) => a.seq - b.seq);
 });
 
+const observed = ({ row, seen }: Known) => {
+  const usage = usageOf(seen);
+  const spend = row.spend;
+
+  return spend && spend.tokens > usage.tokens
+    ? { ...usage, tokens: spend.tokens, dollars: spend.dollars, billed: !spend.estimated }
+    : usage;
+};
+
 const sessionOf = Effect.fn("eval.session")(function* (
   origin: Origin,
   held: Held,
@@ -212,7 +222,7 @@ const sessionOf = Effect.fn("eval.session")(function* (
     failure: seen.failure,
     aborted: seen.aborted,
     models: modelsOf(seen),
-    usage: usageOf(seen),
+    usage: observed(known),
   } satisfies Session;
 });
 
@@ -270,14 +280,11 @@ const opened = Effect.fn("eval.open")(function* (
 const stopAll = Effect.fn("eval.stop")(function* (origin: Origin, held: Held, captain: string) {
   const { sessions } = yield* asked(async () => listSessions(origin));
 
-  const all = sessions.reduce(
-    (known, row) => {
-      const kin = row.parent !== null && row.parent !== undefined && known.has(row.parent);
+  const all = new Set([captain, ...held.known.keys()]);
 
-      return kin ? known.add(row.id) : known;
-    },
-    new Set([captain, ...held.known.keys()]),
-  );
+  for (const row of familyOrder(sessions, all)) {
+    all.add(row.id);
+  }
 
   all.delete(captain);
 
@@ -358,7 +365,7 @@ const watch = Effect.fn("eval.watch")(function* (
     } else {
       const { sessions } = yield* asked(async () => listSessions(origin));
 
-      for (const row of sessions) {
+      for (const row of familyOrder(sessions, [captain, ...held.known.keys()])) {
         held = yield* admit(held, row);
       }
     }
@@ -488,7 +495,8 @@ export const runTask = Effect.fn("eval.run")(function* (
     commit,
     dir,
     answer,
-    model: `${model.provider}/${model.model}`,
+    model: `${model.provider}/${model.model}@${model.effort ?? "default"}`,
+    elapsedMs: stopped - began,
     minutes: Math.round((stopped - began) / 6000) / 10,
     ended,
   });
@@ -502,6 +510,7 @@ type Run = {
   readonly dir: string;
   readonly answer: Answer;
   readonly model: string | null;
+  readonly elapsedMs?: number;
   readonly minutes: number;
   readonly ended: Recording["ended"];
 };
@@ -518,7 +527,7 @@ const recorded = Effect.fn("eval.recorded")(function* (
     sessionOf(origin, held, one, run.captain, log),
   );
 
-  const spent = known.map(({ seen }) => usageOf(seen));
+  const spent = known.map(observed);
 
   return {
     task: run.task.id,
@@ -533,6 +542,7 @@ const recorded = Effect.fn("eval.recorded")(function* (
       tokens: spent.reduce((sum, { tokens }) => sum + tokens, 0),
       dollars: spent.reduce((sum, { dollars }) => sum + dollars, 0),
     },
+    ...(run.elapsedMs === undefined ? undefined : { elapsedMs: run.elapsedMs }),
     minutes: run.minutes,
     ended: run.ended,
   } satisfies Recording;

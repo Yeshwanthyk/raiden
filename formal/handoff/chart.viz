@@ -1,0 +1,42 @@
+title Crew handoff
+== graph From assignment to review
+view: states
+[*] -> start
+start: Parent delegates
+work: Child has the frozen brief
+checking: Check running
+ready: Check recorded
+repair: One chance to file a plain answer
+repeat: Repeated recovery
+  fails: Bounded
+filed: Report saved
+read: Parent received the report
+done: Delivery acknowledged
+rewrite: A retry replaced the original brief
+  fails: Stable
+early: A script or mixed round filed the report
+  fails: Direct
+old: Check passed for different work
+  fails: Current
+duplicate: Parent saw the same batch twice
+  fails: Once
+blocked: Captain launched a blocking command
+  fails: Available
+start -> work: freeze
+work -> checking: start check
+checking -> ready: land
+work -> repair: plain answer
+ready -> repair: plain answer after checking
+repeat -> filed: late fallback
+repair -> filed: report or fallback
+repair -> repeat: retry again
+work -> filed: no check
+ready -> filed: report
+filed -> read: deliver
+read -> done: acknowledge
+work -> rewrite: retry with new instructions
+work -> blocked: run command as Captain
+read -> duplicate: lose acknowledgment
+
+checked: start > work > checking > ready > filed > read => done | Checked work | Review the checked revision.
+missing: start > work > filed > read => done | No result | Inspect the missing proof.

@@ -99,6 +99,10 @@ export const fold: (state: State, event: Event) => State = (state, event) => {
 
       return to(state, next, key);
     },
+    supervising: () =>
+      Phase.guards.cloning(phase)
+        ? to(state, opened({ ...phase, defaultBranch: null }, null, [], phase.prompt))
+        : state,
     cloned: (cloned) =>
       Phase.guards.cloning(phase)
         ? to(
@@ -345,7 +349,7 @@ export const decide: (state: State, observed: Observed, command: Command) => Dec
 
   if (
     Phase.guards.ready(phase) &&
-    phase.repo === null &&
+    phase.base === null &&
     (Command.guards.exec(command) ||
       Command.guards.serve(command) ||
       Command.guards.preview(command) ||

@@ -1,3 +1,4 @@
+import { sha256 } from "../core/sha256.ts";
 import { Option } from "effect";
 import { partsOf, takeParts, Down, kept, Relay, relative, relayOf } from "../runner/contract.ts";
 import type { ExecFrame, FileEntry, FilePart, Incoming } from "../runner/contract.ts";
@@ -55,6 +56,15 @@ const relativeCwd = (cwd: string) =>
     : cwd.startsWith(`${ROOT}/`)
       ? Option.some(cwd.slice(ROOT.length + 1)).pipe(Option.filter(relative))
       : Option.none();
+
+const digestOf = async (entries: ReadonlyArray<FileEntry>) =>
+  sha256(
+    JSON.stringify(
+      entries
+        .toSorted((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0))
+        .map(({ path, mode, hash }) => [path, mode, hash]),
+    ),
+  );
 
 export const runnerBox = (
   files: Pick<Files, "list" | "read" | "landRunner" | "discardRunner">,
@@ -221,6 +231,7 @@ export const runnerBox = (
 
       return {
         id,
+        manifest: async () => digestOf(entries),
         events: () => follow(record, stream, listed),
         kill: async () => {
           await link.send(Down.cases.kill.make({ id }));
@@ -230,6 +241,7 @@ export const runnerBox = (
     kill: async (exec) => {
       await link.send(Down.cases.kill.make({ id: exec }));
     },
+    manifest: async () => digestOf(await manifest()),
     installed: async () => true,
     push: async () => 0,
     pull: async (signal, exec) => {

@@ -53,7 +53,7 @@ const fitting = (blocks: ReadonlyArray<string>) => {
   for (const block of blocks.toReversed()) {
     bytes += encoder.encode(block).length;
 
-    if (kept.length > 0 && bytes > WORDS_BYTES) {
+    if (bytes > WORDS_BYTES) {
       break;
     }
 
@@ -61,6 +61,12 @@ const fitting = (blocks: ReadonlyArray<string>) => {
   }
 
   return kept;
+};
+
+export const included = <A extends Said>(said: ReadonlyArray<A>) => {
+  const blocks = fitting(said.map(blockOf));
+
+  return said.slice(said.length - blocks.length);
 };
 
 const OWNERS = /<(?=raiden-owner)/giu;
@@ -75,7 +81,9 @@ export const brief = (
   files: ReadonlyArray<string>,
   gone: ReadonlySet<string> = new Set(),
 ) => {
-  const tiles = said.toReversed().flatMap((each) => each.files);
+  const originals = included(said);
+
+  const tiles = originals.toReversed().flatMap((each) => each.files);
 
   const all = [...new Set([...files, ...tiles.map((tile) => tile.file)])];
 
@@ -89,7 +97,7 @@ export const brief = (
     return { text: asked, files: sent };
   }
 
-  const blocks = fitting(said.map(blockOf));
+  const blocks = originals.map(blockOf);
 
   const dropped = said.length - blocks.length;
 

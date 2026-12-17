@@ -152,6 +152,10 @@ export const PARENT_TAG = "<raiden-parent/>\n";
 
 export const OWNER_TAG = "<raiden-owner/>\n";
 
+export const REPORT_RETRY =
+  PARENT_TAG +
+  "File your previous answer now using only report. Include actual proof or mark checks not_run. Do no further work.";
+
 const PARENT = /^<raiden-parent\/>\n?/u;
 
 export const SHIP_TAG = "<raiden-ship/>\n";
