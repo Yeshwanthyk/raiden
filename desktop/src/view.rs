@@ -508,6 +508,9 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     if let Some(site) = &s.site {
         return site.view(t, &s.host);
     }
+    if s.servers.choosing {
+        return crate::chooser::view(s, t, cx);
+    }
     let mut page = row().w_full().h_full().fill(t.bg);
     let mut width = cx.window_size().0;
     let mut main = col().grow(1.).min_w(0.).h_full();

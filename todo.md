@@ -36,6 +36,7 @@ Build the entire desktop interface in [Rune](https://github.com/anomalyco/rune).
 - [x] Pin Rune and connect the macOS client to the deployed evaluation Worker with Cloudflare Access. Keep loopback as a development URL on the same protocol.
 - [x] Share sidebar status and Captain identity with web. Use the web SVGs, palettes, portraits and animated mascot. Check the macOS title bar in a real window.
 - [x] Add the native composer, attachment strip, upload, chat stream, open Desk questions, model choices, per-thread drafts and full web view.
+- [x] Choose a server on launch, sign in through Cloudflare per server and switch from the sidebar. Keep drafts, attachments and late replies isolated across servers.
 - [ ] Verify interactive Cloudflare login in both clients, WebKit popups, downloads, credential expiry and authenticated previews on the live host.
 - [ ] Match the full web sidebar and composer, including settled trees, Boxes, keyboard commands, project search, effort controls, attachment lightbox, rich message history and queued edits.
 - [ ] Capture the current React app in light and dark modes at matching window sizes. Use the same fixtures for loading, streaming, empty, error, waiting and settled states. Preserve the existing layout, typography, line wrapping, spacing, colors, shadows, icons, avatars and motion.

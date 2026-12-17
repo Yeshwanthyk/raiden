@@ -1,8 +1,10 @@
 #![forbid(unsafe_code)]
 
 mod bridge;
+mod chooser;
 mod media;
 mod scenes;
+mod servers;
 mod sidebar;
 mod theme;
 mod view;
@@ -15,6 +17,7 @@ use std::{collections::HashMap, sync::mpsc::Sender};
 
 #[derive(Default)]
 struct State {
+    servers: servers::Servers,
     out: Option<Sender<Value>>,
     handle: Option<rune::AppHandle<State>>,
     site: Option<web::Site>,
@@ -83,7 +86,7 @@ impl State {
     fn disconnected(&mut self) {
         self.sending = None;
         self.connected = false;
-        self.error = "Client stopped. Restart Raiden Desktop.".into();
+        self.connection_failed("Client stopped. Reconnect to your server.".into());
     }
     fn login(&mut self) {
         if self.logging_in || self.local {
@@ -132,6 +135,7 @@ impl State {
             }
             Event::Sidebar(list) => {
                 self.logging_in = false;
+                self.server_ready();
                 self.list = list;
                 self.connected = true;
             }
@@ -145,8 +149,7 @@ impl State {
                 }
             }
             Event::Problem { message } => {
-                self.logging_in = false;
-                self.error = message;
+                self.connection_failed(message);
             }
             Event::Rejected { message } => {
                 self.error = message;
@@ -221,6 +224,7 @@ fn main() {
         poll: Some(web::mount),
         min_size: Some((680., 540.)),
         scenes: &[
+            ("servers", scenes::servers),
             ("home", scenes::home),
             ("chat", scenes::chat),
             ("image", scenes::image),
@@ -237,7 +241,14 @@ fn main() {
         return;
     }
     let handle = app.handle();
-    app.on_ready(move |_| bridge::launch(handle.clone())).run();
+    app.on_ready(move |_| {
+        let main = handle.clone();
+        handle.update(move |s, _| {
+            s.handle = Some(main);
+            s.servers = servers::Servers::load();
+        });
+    })
+    .run();
 }
 
 #[cfg(test)]

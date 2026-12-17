@@ -83,3 +83,11 @@ pub fn image(s: &mut State) {
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../public/avatars/captain-owl.png");
     super::media::attach(s, path, None);
 }
+
+pub fn servers(s: &mut State) {
+    s.servers.choosing = true;
+    s.servers.saved = ["https://raiden.example.com", "http://127.0.0.1:5173"]
+        .into_iter()
+        .map(|url| crate::servers::Server::parse(url).unwrap())
+        .collect();
+}

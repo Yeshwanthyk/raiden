@@ -64,9 +64,10 @@ pub enum Event {
     Sent { id: String },
 }
 
-pub fn launch(handle: AppHandle<State>) {
+pub fn launch(handle: AppHandle<State>, server: crate::servers::Server, generation: u64) {
     thread::spawn(move || {
         let child = Command::new("node")
+            .env("RAIDEN_URL", server.url())
             .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/.."))
             .args([
                 "--experimental-strip-types",
@@ -77,8 +78,12 @@ pub fn launch(handle: AppHandle<State>) {
             .stdout(Stdio::piped())
             .spawn();
         let Ok(mut child) = child else {
-            handle.update(|s, _| {
-                s.error = "Could not launch Node. Start Raiden with pnpm desktop.".into()
+            handle.update(move |s, _| {
+                if s.servers.generation == generation {
+                    s.connection_failed(
+                        "Could not launch Node. Start Raiden with pnpm desktop.".into(),
+                    );
+                }
             });
             return;
         };
@@ -92,23 +97,42 @@ pub fn launch(handle: AppHandle<State>) {
                 }
             }
         });
-        let main = handle.clone();
+
         handle.update(move |s, _| {
-            s.out = Some(send);
-            s.handle = Some(main);
-            if std::env::var_os("RAIDEN_DESKTOP_WEB").is_some() {
-                s.web("home");
+            if s.servers.generation != generation {
+                return;
             }
-            s.refresh();
+            s.out = Some(send);
+            if s.logging_in {
+                s.request(serde_json::json!({"op":"login"}));
+            } else {
+                s.refresh();
+            }
         });
         for line in BufReader::new(output).lines().map_while(Result::ok) {
             let event = serde_json::from_str::<Event>(&line);
-            handle.update(move |s, tx| match event {
-                Ok(event) => s.apply(event, tx),
-                Err(_) => s.error = "Unexpected response from the Raiden client.".into(),
-            });
+            handle.update(move |s, tx| deliver(s, tx, generation, event));
         }
-        handle.update(|s, _| s.disconnected());
+        handle.update(move |s, _| {
+            if s.servers.generation == generation {
+                s.disconnected();
+            }
+        });
         let _ = child.wait();
     });
+}
+
+pub fn deliver(
+    s: &mut State,
+    tx: &mut rune::Tx,
+    generation: u64,
+    event: serde_json::Result<Event>,
+) {
+    if s.servers.generation != generation {
+        return;
+    }
+    match event {
+        Ok(event) => s.apply(event, tx),
+        Err(_) => s.connection_failed("Unexpected response from the Raiden client.".into()),
+    }
 }
