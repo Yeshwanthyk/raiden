@@ -109,6 +109,18 @@ Only HTTP on `127.0.0.1` skips Cloudflare Access. Use HTTPS for remote servers.
 - `pnpm bench:crew --compare` runs independently of the demo. It checks crew lookups and
   compares building a 10,050-row list with applying those rows as individual updates.
 
+## Schedule a check
+
+Open **Desk → Automations → New automation**, or use **Actions → Automations** in a chat.
+Pick an existing Captain or Thread, describe what deserves attention and choose a schedule,
+time zone, model and effort. You can also ask a Captain to set up a check and inspect its runs.
+Each check uses its own saved model. It reads published activity and Desk updates without
+calling tools, writing to chat or answering questions. Local checks require a running server.
+
+Open the automation for **Run now**, **Pause**, **Edit** and expandable run history. While a
+check is running, **Cancel run** stops just that occurrence. New findings appear on Desk with
+a link to the run. See [Automations](docs/automations.md) for scope, costs and missed runs.
+
 ## Run locally
 
 Use Node 22.18 or newer and pnpm. From this checkout run

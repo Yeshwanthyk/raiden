@@ -107,6 +107,9 @@ export const Desk = ({ item }: { item: string | undefined }) => {
         <div className="header-title">
           <h1>Desk</h1>
         </div>
+        <Link to="/automations" className="check-link">
+          <Icon name="bolt" size={15} /> Automations
+        </Link>
         <button
           type="button"
           className="icon-button pressable"
@@ -2028,7 +2031,7 @@ const BriefPost = ({
         rows={rows}
         session={brief.session}
         call={callOf(brief)}
-        label={BRIEF_LABEL[brief.tone]}
+        label={callOf(brief).startsWith("automation:") ? "Automation" : BRIEF_LABEL[brief.tone]}
         at={brief.at}
         now={now}
       >
@@ -2037,6 +2040,15 @@ const BriefPost = ({
           {brief.title}
         </h3>
         <BriefContent brief={brief} />
+        {callOf(brief).startsWith("automation:") ? (
+          <Link
+            className="check-link"
+            to="/automations"
+            search={{ id: callOf(brief).split(":")[1], run: callOf(brief).split(":")[2] }}
+          >
+            <Icon name="bolt" size={14} /> View automation run
+          </Link>
+        ) : null}
         <PostActions
           rows={rows}
           session={brief.session}

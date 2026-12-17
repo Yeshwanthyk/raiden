@@ -1,5 +1,7 @@
 import { advance } from "./live.ts";
 import type { Held } from "./live.ts";
+import { AutomationView } from "./automation.ts";
+import type { AutomationArgs } from "./automation.ts";
 import { Option, Schema } from "effect";
 import { foldList, initialList } from "./list.ts";
 import type { SessionList } from "./list.ts";
@@ -490,6 +492,15 @@ const models = (
   method: "GET" | "POST" | "PUT" | "DELETE",
   body?: string,
 ) => call(origin, path, method, json(ModelsStatus), path, body);
+
+export const automation = async (origin: Origin, args: AutomationArgs, key = crypto.randomUUID()) =>
+  call(
+    { ...origin, headers: { ...origin.headers, "Idempotency-Key": key } },
+    ...homeApi.automation,
+    json(AutomationView),
+    "Automation",
+    JSON.stringify(args),
+  );
 
 export const modelsStatus = (origin: Origin) => models(origin, "/api/models", "GET");
 

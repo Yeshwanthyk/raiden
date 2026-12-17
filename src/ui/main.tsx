@@ -11,6 +11,7 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { BoxPage, NEW_BOX_PROMPT } from "./box.tsx";
 import { Chat } from "./chat.tsx";
+import { Automations } from "./automations.tsx";
 import { Desk } from "./desk.tsx";
 import { Layout } from "./layout.tsx";
 import { pageTravel, watchHandoff } from "./motion.tsx";
@@ -130,6 +131,32 @@ const settings = createRoute({
   component: Settings,
 });
 
+const checksSearch = Schema.decodeUnknownOption(
+  Schema.Struct({
+    id: Schema.optional(Schema.String),
+    target: Schema.optional(Schema.String),
+    run: Schema.optional(Schema.String),
+  }),
+);
+
+const AutomationsPage = () => {
+  const { id, target, run } = checks.useSearch();
+
+  return <Automations key={JSON.stringify([id, target, run])} id={id} target={target} run={run} />;
+};
+
+const checks = createRoute({
+  getParentRoute: () => root,
+  path: "/automations",
+  component: AutomationsPage,
+  validateSearch: (search) =>
+    Option.getOrElse(checksSearch(search), () => ({
+      id: undefined,
+      target: undefined,
+      run: undefined,
+    })),
+});
+
 const DeskPage = () => {
   const { item } = desk.useSearch();
 
@@ -146,7 +173,7 @@ const desk = createRoute({
 watchHandoff();
 
 const router = createRouter({
-  routeTree: root.addChildren([home, start, chat, newBox, boxRoute, settings, desk]),
+  routeTree: root.addChildren([home, start, chat, newBox, boxRoute, settings, desk, checks]),
   defaultViewTransition: { types: pageTravel },
 });
 

@@ -138,6 +138,7 @@ export const homeApi = {
   sessions: ["/api/sessions", "GET"],
   create: ["/api/sessions", "POST"],
   fork: ["/api/sessions/fork", "POST"],
+  automation: ["/api/automations", "POST"],
   desk: ["/api/desk", "GET"],
   feedback: ["/api/desk/feedback", "POST"],
   dismiss: ["/api/desk/dismiss", "POST"],

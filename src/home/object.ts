@@ -57,6 +57,9 @@ import {
 import type { ModelChoice, ModelsStatus } from "../providers/contract.ts";
 import { localRuntime } from "../access/contract.ts";
 import { checkToken, openVault } from "./vault.ts";
+import { AutomationArgs } from "../protocol/automation.ts";
+import { openAutomations } from "./automations.ts";
+import { evaluateCheck } from "./check.ts";
 import { openDesk } from "./desk.ts";
 import { DismissBody, FeedbackBody } from "../protocol/desk.ts";
 import type { AnsweredBy, DeskView, Posted, Tracked, TrackPosted } from "../protocol/desk.ts";
@@ -281,6 +284,23 @@ export class Home extends DurableObject<Env> {
   #mcp = openMcp(this.ctx.storage.sql);
 
   #desk = openDesk(this.ctx.storage.sql);
+
+  #checks = openAutomations(this.ctx.storage, {
+    row: (id) => this.#row(id),
+    crew: (id) => this.#crew(id),
+    resting: (id) => this.resting(id),
+    desk: () => this.#desk.view(Date.now()),
+    models: () => this.models(),
+    evaluate: async (rule, facts, signal) =>
+      evaluateCheck(this.env, this.#ai, async (id) => this.modelKey(id), rule, facts, signal),
+    post: (target, call, brief) => this.#desk.brief(target, call, brief, Date.now()),
+    changed: () => {
+      this.#deskChanged();
+      this.ctx.waitUntil(this.#arm());
+    },
+    later: (work) => this.ctx.waitUntil(work),
+  });
+
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS projects (repo TEXT PRIMARY KEY)");
@@ -1488,12 +1508,70 @@ export class Home extends DurableObject<Env> {
     }
 
     this.#vault.wait(started.success, Date.now() + DEVICE_CODE_TTL_MS);
-    await this.ctx.storage.setAlarm(Date.now() + started.success.intervalMs);
+    await this.#arm();
 
     return Response.json(this.models());
   }
 
+  async #arm() {
+    const login = this.#vault.pending();
+
+    const at = Math.min(
+      this.#checks.next() ?? Infinity,
+      login?.error === null ? Math.min(login.poll_at, login.expires_at) : Infinity,
+    );
+
+    if (Number.isFinite(at)) {
+      await this.ctx.storage.setAlarm(at);
+    } else {
+      await this.ctx.storage.deleteAlarm();
+    }
+  }
+
+  async automation(actor: string | null, args: AutomationArgs, key: string | null) {
+    const result = await this.#checks.command(actor, args, key);
+
+    if (!("error" in result) && args.action !== "list" && args.action !== "inspect") {
+      await this.#arm();
+      this.#deskChanged();
+    }
+
+    return result;
+  }
+
+  async #automation(request: Request) {
+    const args = Schema.decodeUnknownOption(Schema.fromJsonString(AutomationArgs))(
+      await request.text(),
+    );
+
+    if (Option.isNone(args)) {
+      return Response.json(
+        { error: "Invalid automation request. Check the time, model, name and prompt." },
+        { status: 400 },
+      );
+    }
+
+    const key = Option.getOrNull(keyOf(request.headers.get("Idempotency-Key")));
+    const result = await this.automation(null, args.value, key);
+
+    return Response.json(result, { status: "error" in result ? 409 : 200 });
+  }
+
   override async alarm() {
+    const now = Date.now();
+    this.#checks.tick(now);
+    const login = this.#vault.pending();
+
+    try {
+      if (login?.error === null && Math.min(login.poll_at, login.expires_at) <= now) {
+        await this.#pollLogin();
+      }
+    } finally {
+      await this.#arm();
+    }
+  }
+
+  async #pollLogin() {
     const pending = this.#vault.pending();
 
     if (pending === undefined || pending.error !== null) {
@@ -1521,12 +1599,10 @@ export class Home extends DurableObject<Env> {
       const at = Math.min(Date.now() + slower.intervalMs, pending.expires_at);
 
       this.#vault.slower(slower, at);
-      await this.ctx.storage.setAlarm(at);
     } else if (Result.isFailure(polled)) {
       this.#vault.ended(polled.failure.refusal);
     } else if (polled.success === "pending") {
       this.#vault.later(Date.now() + pending.device.intervalMs);
-      await this.ctx.storage.setAlarm(Date.now() + pending.device.intervalMs);
     } else {
       this.#vault.putLogin(polled.success);
       this.#vault.done();
@@ -1555,7 +1631,7 @@ export class Home extends DurableObject<Env> {
 
   async #forget() {
     this.#vault.dropLogin();
-    await this.ctx.storage.deleteAlarm();
+    await this.#arm();
 
     return Response.json(this.models());
   }
@@ -1831,7 +1907,15 @@ export class Home extends DurableObject<Env> {
 
     const ids = [...rest];
 
-    if (this.#desk.withdraw(ids, Date.now(), "settled")) {
+    let paused = false;
+
+    for (const id of ids) {
+      paused = this.#checks.retire(id, false) || paused;
+    }
+
+    this.ctx.waitUntil(this.#arm());
+
+    if (this.#desk.withdraw(ids, Date.now(), "settled") || paused) {
       this.#deskChanged();
     }
 
@@ -1893,6 +1977,7 @@ export class Home extends DurableObject<Env> {
       let changed = false;
 
       for (const each of ids) {
+        changed = this.#checks.retire(each, true) || changed;
         this.ctx.storage.sql.exec(
           "UPDATE activity_clock SET generation = generation + 1, fact = '' WHERE id = ?",
           each,
@@ -1921,6 +2006,8 @@ export class Home extends DurableObject<Env> {
       Promise.allSettled(ids.map(async (each) => this.env.Session.getByName(each).remove())),
     );
 
+    this.ctx.waitUntil(this.#arm());
+
     return Response.json({ id, removed: ids } satisfies Deleted);
   }
 
@@ -1946,6 +2033,7 @@ export class Home extends DurableObject<Env> {
     sessions: () => Response.json(this.#listing()),
     create: (request) => this.#create(request),
     fork: (request) => this.#fork(request),
+    automation: (request) => this.#automation(request),
     desk: () => this.#deskView(),
     feedback: (request) => this.#deskFeedback(request),
     dismiss: (request) => this.#deskDismiss(request),

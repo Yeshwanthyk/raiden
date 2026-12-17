@@ -79,10 +79,12 @@ Build the entire desktop interface in [Rune](https://github.com/anomalyco/rune).
 - [ ] Try a CLI stdio bridge that reuses Access login. Verify initialization, discovery, authentication failure and reconnection in both clients.
 - [ ] Support Captain and Thread creation, crew filtering, progress, explicit call-bound answers and settlement. Test retry keys and conflicts. Restrict outbound tool access before exposing run_code.
 
-### Simple automations, discuss before building
+### Automations and run history
 
-- [ ] Decide the smallest useful schedule with the owner. Scotty supports calendar, interval and event triggers. Start the discussion with one time zone, one recurring prompt and one existing Captain or Thread.
-- [ ] Agree on delivery, pause, run now, missed runs, overlapping work and cancellation before implementation.
+- [x] Create [scheduled checks](docs/automations.md) from Desk or a chat. Choose a Captain or Thread, time zone, daily, weekday or weekly schedule, server model and supported effort independently of chat defaults.
+- [x] Let Captains and Threads manage scoped checks and inspect recent or individual runs. Support owner-only rules, expected revisions, retry keys and cancellation.
+- [x] Record the saved model, actual model and reported usage. Link new Desk briefs to run history. Skip unchanged activity, avoid overlap and pause after repeated failures.
+- [ ] Verify a deployed alarm and provider on raiden-eval, then check Desk delivery on physical iOS and add Rune-native controls. Consider event triggers and permission-scoped actions separately.
 
 ## Continuing checks
 

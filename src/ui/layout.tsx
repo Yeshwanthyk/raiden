@@ -52,6 +52,7 @@ const ROUTES = {
   "/b/$boxId": "chat",
   "/settings": "settings",
   "/desk": "settings",
+  "/automations": "settings",
 } as const;
 
 const usePage = () => useMatches({ select: (matches) => matches.at(-1)?.fullPath }) ?? "/";
