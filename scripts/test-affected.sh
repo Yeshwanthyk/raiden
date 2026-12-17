@@ -19,7 +19,7 @@ rules=false
 full=${2:-false}
 while IFS= read -r -d '' path; do
   case "$path" in
-    tools/oxlint/anti-slop/*) rules=true ;;
+    tools/oxlint/*) rules=true ;;
     oxlint.config.ts|vitest.config.ts|package.json|pnpm-lock.yaml|.nvmrc|.github/workflows/*|scripts/test-affected.sh) rules=true; full=true ;;
     src/*.test.ts|src/*.test.tsx|cli/*.test.ts|deploy/*.test.ts|eval/*.test.ts|tools/*.test.ts)
       if [[ ! -f "$path" ]]; then
