@@ -1,6 +1,7 @@
 import { DurableObject } from "cloudflare:workers";
 import { ContainerBackend, withWorkspaceContainer } from "@cloudflare/computer/backends/container";
 import { Option, Schema } from "effect";
+import { sha256Bytes } from "../core/sha256.ts";
 import { OWNER } from "../home/object.ts";
 import {
   BoxCallBody,
@@ -24,7 +25,7 @@ import type {
   BoxSqlResult,
   BoxStatus,
 } from "../protocol/box.ts";
-import type { Server } from "../session/exec.ts";
+import type { Run } from "../session/exec.ts";
 import {
   AUTO_INSTALL,
   CONTAINER,
@@ -33,6 +34,7 @@ import {
   SETTLE,
   boxOf,
   pushed,
+  readyOf,
   serial,
   tailOf,
 } from "../session/exec.ts";
@@ -82,8 +84,6 @@ const FILES_LOST = "unsavedFilesLost";
 const LINUX_LAST_FLUSH = "linuxLastFlush";
 
 const BOOTSTRAP_TIMEOUT = 120_000;
-
-const POLL_INTERVAL = 350;
 
 const MAX_OUTPUT = 64_000;
 
@@ -174,19 +174,7 @@ export class Box extends withWorkspaceContainer(class extends DurableObject<Env>
 
   #followers = openFollowers(this.ctx.storage.sql);
 
-  #served = new Map<
-    number,
-    Server & {
-      readonly run: {
-        readonly id: string;
-        readonly events: () => AsyncIterable<
-          | { readonly name: "stdout" | "stderr"; readonly value: string }
-          | { readonly name: "exit"; readonly code: number }
-        >;
-        readonly kill: () => Promise<void>;
-      };
-    }
-  >();
+  #served = new Map<number, BoxStatus["servers"][number] & { readonly run: Run }>();
 
   #deleted: boolean;
 
@@ -236,10 +224,13 @@ export class Box extends withWorkspaceContainer(class extends DurableObject<Env>
     return this.#opened;
   }
 
-  get #box() {
+  protected openSandbox() {
     return Option.map(this.#container, () =>
       boxOf(this.#workspace, {
-        destroy: async () => this.ctx.container?.destroy().catch(() => undefined),
+        destroy: async () => {
+          this.#killServers();
+          await this.ctx.container?.destroy().catch(() => undefined);
+        },
         fetchPort: async (port, request) => this.getWorkspaceContainer().fetchPort(port, request),
       }),
     );
@@ -417,7 +408,7 @@ export class Box extends withWorkspaceContainer(class extends DurableObject<Env>
   }
 
   async #saved() {
-    const box = Option.getOrUndefined(this.#box);
+    const box = Option.getOrUndefined(this.openSandbox());
 
     if (box === undefined) {
       return true;
@@ -562,7 +553,7 @@ export class Box extends withWorkspaceContainer(class extends DurableObject<Env>
       command,
       state,
       tail,
-    })) satisfies ReadonlyArray<Server>;
+    })) satisfies BoxStatus["servers"];
   }
 
   #tables() {
@@ -762,7 +753,7 @@ export class Box extends withWorkspaceContainer(class extends DurableObject<Env>
       });
     }
 
-    const box = Option.getOrUndefined(this.#box);
+    const box = Option.getOrUndefined(this.openSandbox());
 
     if (box === undefined) {
       return { ok: false, error: "This stage has no containers." } as const;
@@ -789,7 +780,20 @@ export class Box extends withWorkspaceContainer(class extends DurableObject<Env>
           return { ok: false, error: DELETED } as const;
         }
 
-        await box.pull(AbortSignal.timeout(SETTLE)).catch(() => undefined);
+        const saved = await this.#saved();
+
+        if (this.#gone()) {
+          return { ok: false, error: DELETED } as const;
+        }
+
+        if (!saved) {
+          return {
+            ok: false,
+            error:
+              "The command ran, but its files did not reach Box storage. Check the published app before retrying.",
+          } as const;
+        }
+
         this.#filesKept();
 
         return { ok: true, result: result satisfies BoxExecResult } as const;
@@ -811,16 +815,7 @@ export class Box extends withWorkspaceContainer(class extends DurableObject<Env>
     }
   }
 
-  async #keep(
-    port: number,
-    run: {
-      readonly id: string;
-      readonly events: () => AsyncIterable<
-        | { readonly name: "stdout" | "stderr"; readonly value: string }
-        | { readonly name: "exit"; readonly code: number }
-      >;
-    },
-  ) {
+  async #keep(port: number, run: Run) {
     let code = -1;
 
     for await (const event of run.events()) {
@@ -847,10 +842,18 @@ export class Box extends withWorkspaceContainer(class extends DurableObject<Env>
       return { ok: false, detail: DELETED } satisfies BoxServeResult;
     }
 
-    return this.#working(async () => this.#serve(input));
+    const port = input.port ?? PREVIEW_PORT;
+
+    if (this.#restarting.has(port)) {
+      return { ok: false, detail: `Port ${port} is already starting.` } satisfies BoxServeResult;
+    }
+
+    return shared(this.#restarting, port, async (current) =>
+      this.#working(async () => this.#serve(input, current)),
+    );
   }
 
-  async #serve(input: BoxServeBody) {
+  async #serve(input: BoxServeBody, current: () => boolean) {
     if ((await this.#resolveKind()) === "linux") {
       return {
         ok: false,
@@ -858,7 +861,7 @@ export class Box extends withWorkspaceContainer(class extends DurableObject<Env>
       } satisfies BoxServeResult;
     }
 
-    const box = Option.getOrUndefined(this.#box);
+    const box = Option.getOrUndefined(this.openSandbox());
 
     if (box === undefined) {
       return {
@@ -891,14 +894,20 @@ export class Box extends withWorkspaceContainer(class extends DurableObject<Env>
 
     const env = { ...input.env, HOST: "0.0.0.0", PORT: String(port) };
 
-    const started = await this.#chain(async () => {
-      if (this.#gone()) {
-        return { kind: "deleted" as const };
+    const stopped = () => ({ ok: false, detail: this.#gone() ? DELETED : STOPPED }) as const;
+
+    return this.#chain(async () => {
+      if (!current() || this.#gone()) {
+        return stopped();
       }
 
       try {
         await this.#wake();
         await this.#workspace.ready();
+
+        if (!current()) {
+          return stopped();
+        }
 
         const before = this.#served.get(port);
 
@@ -908,149 +917,97 @@ export class Box extends withWorkspaceContainer(class extends DurableObject<Env>
         }
 
         if ((await pushed(box, SETTLE)) === "lost") {
-          return { kind: "lost" as const };
+          return {
+            ok: false,
+            detail: "Files did not reach the Box container in time; it was restarted. Try again.",
+          };
         }
 
-        const missingDeps = !(await box.installed(cwd).catch(() => true));
+        const setup = input.setup?.trim() || "auto";
 
-        const setupCmd = input.setup?.trim() || "auto";
+        if (setup !== "auto" || !(await box.installed(cwd).catch(() => true))) {
+          if (!current()) {
+            return stopped();
+          }
 
-        if (setupCmd !== "" && (setupCmd !== "auto" || missingDeps)) {
-          const setupRun = await box.exec(setupCmd === "auto" ? AUTO_INSTALL : setupCmd, {
+          const install = await box.exec(setup === "auto" ? AUTO_INSTALL : setup, {
             cwd,
             env,
             timeoutMs: BOOTSTRAP_TIMEOUT,
           });
 
-          const setupResult = await drainRun(setupRun);
+          const result = await drainRun(install);
 
-          if (setupResult.exit !== 0) {
-            return {
-              kind: "setup_failed" as const,
-              code: setupResult.exit,
-              output: setupResult.output,
-            };
+          if (result.exit !== 0) {
+            return { ok: false, detail: `Setup failed (exit ${result.exit}):\n${result.output}` };
           }
+        }
+
+        if (!current()) {
+          return stopped();
         }
 
         const run = await box.exec(command, { cwd, base: PREVIEW_BASE, env });
 
-        return { kind: "started" as const, run };
-      } catch (error) {
-        if (this.#gone()) {
-          return { kind: "deleted" as const };
+        if (!current()) {
+          await run.kill().catch(() => undefined);
+
+          return stopped();
         }
 
+        this.#served.set(port, { port, command, state: "starting", tail: [], run });
+
+        const ended = this.#keep(port, run).catch(() => {
+          this.#stopped(port, run.id);
+
+          return -1;
+        });
+
+        const probe = await readyOf(box, port, ended, { wait: SETTLE, signal: undefined });
+        const url = probe.kind === "answered" ? await this.previewUrl(port) : undefined;
+        const server = this.#served.get(port);
+
+        if (
+          !current() ||
+          server?.run !== run ||
+          (probe.kind === "answered" && server.state !== "starting")
+        ) {
+          return stopped();
+        }
+
+        if (probe.kind !== "answered") {
+          if (probe.kind === "starting") {
+            this.#stopped(port, run.id);
+            await run.kill().catch(() => undefined);
+          }
+
+          const reason =
+            probe.kind === "exited"
+              ? `never answered: exited ${probe.code}`
+              : "did not answer in time";
+
+          const last = server.tail.length > 0 ? `\n${server.tail.join("\n")}` : "";
+
+          return { ok: false, detail: `Port ${port} ${reason}.${last}` };
+        }
+
+        this.#served.set(port, { ...server, state: "serving" });
+
+        return {
+          ok: true,
+          detail: `Port ${port} answers ${probe.status}.`,
+          url,
+          server: this.#servers().find((each) => each.port === port),
+        };
+      } catch (error) {
+        if (!current() || this.#gone()) {
+          return stopped();
+        }
+
+        await this.stopServer(port);
         throw error;
       }
     });
-
-    if (started.kind === "deleted" || this.#gone()) {
-      return { ok: false, detail: DELETED } satisfies BoxServeResult;
-    }
-
-    if (started.kind === "lost") {
-      return {
-        ok: false,
-        detail: "Files did not reach the Box container in time; it was restarted. Try again.",
-      } satisfies BoxServeResult;
-    }
-
-    if (started.kind === "setup_failed") {
-      return {
-        ok: false,
-        detail: `Setup failed (exit ${started.code}):\n${started.output}`,
-      } satisfies BoxServeResult;
-    }
-
-    const server = started.run;
-
-    this.#served.set(port, { port, command, state: "serving", tail: [], run: server });
-    this.#filesKept();
-
-    const ended = this.#keep(port, server).catch(() => {
-      this.#stopped(port, server.id);
-
-      return -1;
-    });
-
-    const deadline = Date.now() + SETTLE;
-
-    let answer = "does not answer yet";
-
-    while (Date.now() < deadline) {
-      const remaining = Math.max(1, deadline - Date.now());
-
-      const probe = await Promise.race([
-        box.fetchPort(port, new Request(`http://localhost${PREVIEW_BASE}`)).then(
-          (response) => ({ kind: "answered" as const, status: response.status }),
-          () => ({ kind: "refused" as const }),
-        ),
-        ended.then((code) => ({ kind: "exited" as const, code })),
-        new Promise<{ readonly kind: "timeout" }>((resolve) => {
-          AbortSignal.timeout(remaining).addEventListener("abort", () =>
-            resolve({ kind: "timeout" }),
-          );
-        }),
-      ]);
-
-      if (probe.kind === "answered") {
-        answer = `answers ${probe.status}`;
-        break;
-      }
-
-      if (probe.kind === "exited") {
-        answer = `never answered: exited ${probe.code}`;
-        break;
-      }
-
-      if (probe.kind === "timeout") {
-        break;
-      }
-
-      const wait = Math.min(POLL_INTERVAL, Math.max(0, deadline - Date.now()));
-
-      if (wait <= 0) {
-        break;
-      }
-
-      const paused = await Promise.race([
-        ended.then((code) => ({ kind: "exited" as const, code })),
-        new Promise<{ readonly kind: "next" }>((resolve) => {
-          AbortSignal.timeout(wait).addEventListener("abort", () => resolve({ kind: "next" }), {
-            once: true,
-          });
-        }),
-      ]);
-
-      if (paused.kind === "exited") {
-        answer = `never answered: exited ${paused.code}`;
-        break;
-      }
-    }
-
-    const origin = previewOrigin(this.env);
-
-    const url = Option.isSome(origin)
-      ? await previewLink(origin.value, this.ctx.id.name ?? "", port, Date.now())
-      : undefined;
-
-    if (this.#gone()) {
-      return { ok: false, detail: DELETED } satisfies BoxServeResult;
-    }
-
-    const current = this.#servers().find((each) => each.port === port);
-
-    const tail = current?.tail ?? [];
-
-    const last = !answer.startsWith("answers") && tail.length > 0 ? `\n${tail.join("\n")}` : "";
-
-    return {
-      ok: answer.startsWith("answers"),
-      detail: `Port ${port} ${answer}.${last}`,
-      url,
-      server: current,
-    } satisfies BoxServeResult;
   }
 
   async stopServer(port: number) {
@@ -1058,6 +1015,7 @@ export class Box extends withWorkspaceContainer(class extends DurableObject<Env>
       return this.status();
     }
 
+    this.#restarting.delete(port);
     const existing = this.#served.get(port);
 
     if (existing !== undefined) {
@@ -1073,7 +1031,7 @@ export class Box extends withWorkspaceContainer(class extends DurableObject<Env>
       return { ok: false, error: DELETED } as const;
     }
 
-    const box = Option.getOrUndefined(this.#box);
+    const box = Option.getOrUndefined(this.openSandbox());
 
     if (box === undefined) {
       return { ok: false, error: "This stage has no containers." } as const;
@@ -1149,6 +1107,39 @@ export class Box extends withWorkspaceContainer(class extends DurableObject<Env>
     return this.#gone() ? undefined : url;
   }
 
+  async checkApp(path: string) {
+    if (this.#gone()) {
+      return { ok: false, error: DELETED } as const;
+    }
+
+    if (Option.isNone(previewOrigin(this.env))) {
+      return { ok: false, error: "Preview link unavailable." } as const;
+    }
+
+    if (path === BOX_SQL_PATH || path === BOX_CALL_PATH) {
+      return { ok: false, error: "This app route only accepts POST." } as const;
+    }
+
+    const response = await appResponse(this.#workspace.fs, "GET", path);
+
+    if (!response.ok) {
+      return {
+        ok: false,
+        error: `HTTP ${response.status} for ${path}. Publish the sidebar page at /workspace/app/index.html and its assets under /workspace/app.`,
+      } as const;
+    }
+
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    const digest = await sha256Bytes(bytes);
+
+    return this.#gone()
+      ? ({ ok: false, error: DELETED } as const)
+      : ({
+          ok: true,
+          detail: `Box app GET ${path} returned HTTP 200, ${response.headers.get("Content-Type")}, ${bytes.length} bytes, sha256 ${digest}.`,
+        } as const);
+  }
+
   async #appLink() {
     const url = await this.appUrl();
 
@@ -1168,6 +1159,7 @@ export class Box extends withWorkspaceContainer(class extends DurableObject<Env>
   }
 
   #killServers() {
+    this.#restarting.clear();
     const servers = [...this.#served.values()];
 
     this.#served.clear();
@@ -1218,6 +1210,8 @@ export class Box extends withWorkspaceContainer(class extends DurableObject<Env>
     if (this.#gone()) {
       return this.status();
     }
+
+    this.#restarting.clear();
 
     for (const [port, server] of this.#served) {
       this.#stopped(port, server.run.id);
@@ -1305,22 +1299,21 @@ export class Box extends withWorkspaceContainer(class extends DurableObject<Env>
       return refuse(STOPPED, 503);
     }
 
-    const saved = await this.env.Home.getByName(OWNER).boxById(this.ctx.id.name ?? "");
+    const result = await shared(this.#restarting, port, async (current) =>
+      this.#working(async () => {
+        const saved = await this.env.Home.getByName(OWNER).boxById(this.ctx.id.name ?? "");
 
-    if (this.#gone()) {
-      return refuse(DELETED, DELETED_STATUS);
-    }
+        if (
+          !current() ||
+          saved === undefined ||
+          saved.port !== port ||
+          saved.command.trim() === ""
+        ) {
+          return { ok: false, detail: STOPPED };
+        }
 
-    if (this.#serving(port) && !this.#restarting.has(port)) {
-      return undefined;
-    }
-
-    if (saved === undefined || saved.port !== port || saved.command.trim() === "") {
-      return refuse(STOPPED, 503);
-    }
-
-    const result = await shared(this.#restarting, port, async () =>
-      this.serve({ command: saved.command, setup: saved.setup.trim() || "auto", port }),
+        return this.#serve({ command: saved.command, setup: saved.setup, port }, current);
+      }),
     );
 
     if (this.#gone()) {
@@ -1364,14 +1357,16 @@ export class Box extends withWorkspaceContainer(class extends DurableObject<Env>
         return this.#fromApp(request, url, async () => this.#pageCall(request));
       }
 
-      const response = await appResponse(this.#workspace.fs, request, url.pathname);
+      const response = await appResponse(this.#workspace.fs, request.method, url.pathname);
 
       return this.#gone() ? refuse(DELETED, DELETED_STATUS) : response;
     }
 
     const port = admission.target;
 
-    if (!this.#serving(port) || (this.#restarting.has(port) && navigates(request))) {
+    const reopening = !this.#serving(port) || (this.#restarting.has(port) && navigates(request));
+
+    if (reopening) {
       const refused = await this.#reopen(request, port);
 
       if (refused !== undefined) {
@@ -1379,7 +1374,7 @@ export class Box extends withWorkspaceContainer(class extends DurableObject<Env>
       }
     }
 
-    const box = Option.getOrUndefined(this.#box);
+    const box = Option.getOrUndefined(this.openSandbox());
 
     if (box === undefined) {
       return refuse("This stage has no containers.", 404);
@@ -1393,7 +1388,7 @@ export class Box extends withWorkspaceContainer(class extends DurableObject<Env>
       this.#lastUsed = Date.now();
     }
 
-    if (!isUpgrade && (dest === null || NAVIGATION.has(dest))) {
+    if (!reopening && !isUpgrade && (dest === null || NAVIGATION.has(dest))) {
       await this.#chain(async () => {
         if (!this.#gone() && this.#serving(port)) {
           await pushed(box, SETTLE);
@@ -1413,7 +1408,7 @@ export class Box extends withWorkspaceContainer(class extends DurableObject<Env>
 
     headers.set("Cookie", withoutToken(request.headers.get("Cookie")));
 
-    return this.getWorkspaceContainer().fetchPort(
+    return box.fetchPort(
       port,
       new Request(new Request(`http://localhost${url.pathname}${url.search}`, request), {
         headers,
@@ -1519,8 +1514,30 @@ export class Box extends withWorkspaceContainer(class extends DurableObject<Env>
         return refuse("Preview link unavailable.", 400);
       }
 
+      const target = await previewLink(
+        origin.value,
+        this.ctx.id.name ?? "",
+        open.value,
+        Date.now(),
+      );
+
+      if (this.#gone()) {
+        return refuse(DELETED, DELETED_STATUS);
+      }
+
+      if (url.searchParams.get("open") === "1") {
+        return new Response(null, {
+          status: 303,
+          headers: {
+            Location: target,
+            "Cache-Control": "no-store",
+            "Referrer-Policy": "no-referrer",
+          },
+        });
+      }
+
       return Response.json({
-        url: await previewLink(origin.value, this.ctx.id.name ?? "", open.value, Date.now()),
+        url: target,
         ...Option.match(
           Option.fromUndefinedOr(this.#servers().find((server) => server.port === open.value)),
           { onNone: () => ({}), onSome: (server) => ({ server }) },

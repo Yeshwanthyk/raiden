@@ -433,23 +433,45 @@ const BoxMain = ({
     );
   }
 
+  const server = box?.kind === "container" && box.command.trim() !== "";
+
   return (
     <div className="box-empty">
       <Icon name="box" size={24} />
-      <h2>This Box has no app yet</h2>
-      <p>
-        Ask an agent to create <code>/workspace/app/index.html</code>. The page keeps its data in
-        this Box’s SQLite tables through <code>/_box/sql</code>.
-      </p>
-      <Link
-        to="/new"
-        search={{ repo: box?.repo, box: boxId }}
-        className="button pressable"
-        data-primary="true"
-      >
-        <Icon name="sparkles" size={13} />
-        <span>Ask an agent to build an app</span>
-      </Link>
+      {server ? (
+        <>
+          <h2>{box.name}</h2>
+          <p>Open the server on port {box.port} in a new tab. It starts automatically if asleep.</p>
+          <form
+            action={`/api/boxes/${encodeURIComponent(boxId)}/preview-link/${box.port}?open=1`}
+            method="post"
+            target="_blank"
+            rel="noopener"
+          >
+            <button className="button pressable" data-primary="true" type="submit">
+              <Icon name="external" size={13} />
+              <span>Open server</span>
+            </button>
+          </form>
+        </>
+      ) : (
+        <>
+          <h2>This Box has no app yet</h2>
+          <p>
+            Ask an agent to create <code>/workspace/app/index.html</code>. The page keeps its data
+            in this Box’s SQLite tables through <code>/_box/sql</code>.
+          </p>
+          <Link
+            to="/new"
+            search={{ repo: box?.repo, box: boxId }}
+            className="button pressable"
+            data-primary="true"
+          >
+            <Icon name="sparkles" size={13} />
+            <span>Ask an agent to build an app</span>
+          </Link>
+        </>
+      )}
       <div className="box-empty-more">
         <button type="button" className="button pressable" onClick={() => onPanel("settings")}>
           Settings

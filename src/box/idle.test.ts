@@ -111,6 +111,20 @@ describe("Box restart on open", () => {
     expect(starts).toBe(3);
   });
 
+  it("never lets an old completion release a replacement start", async () => {
+    const running = new Map<number, Promise<number>>();
+    const old = Promise.withResolvers<number>();
+    const next = Promise.withResolvers<number>();
+    const first = shared(running, 5173, async () => old.promise);
+    running.delete(5173);
+    const second = shared(running, 5173, async () => next.promise);
+    old.resolve(1);
+    await first;
+    const third = shared(running, 5173, async () => 3);
+    next.resolve(2);
+    expect(await Promise.all([second, third])).toEqual([2, 2]);
+  });
+
   it("forgets a start that failed", async () => {
     const running = new Map<number, Promise<number>>();
 

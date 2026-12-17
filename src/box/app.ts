@@ -23,6 +23,8 @@ const TYPES = new Map([
   ["webp", "image/webp"],
   ["ico", "image/x-icon"],
   ["txt", "text/plain; charset=utf-8"],
+  ["pdf", "application/pdf"],
+  ["woff2", "font/woff2"],
   ["wasm", "application/wasm"],
 ]);
 
@@ -59,8 +61,8 @@ export const appFile = async (files: Files, segments: ReadonlyArray<string>) => 
   return Option.some(path);
 };
 
-export const appResponse = async (files: Files, request: Request, pathname: string) => {
-  if (request.method !== "GET" && request.method !== "HEAD") {
+export const appResponse = async (files: Files, method: string, pathname: string) => {
+  if (method !== "GET" && method !== "HEAD") {
     return refuse("Method not allowed.", 405);
   }
 
@@ -80,8 +82,7 @@ export const appResponse = async (files: Files, request: Request, pathname: stri
     return refuse("Not found.", 404);
   }
 
-  const body =
-    request.method === "HEAD" ? null : await files.readFile(file.value).catch(() => undefined);
+  const body = method === "HEAD" ? null : await files.readFile(file.value).catch(() => undefined);
 
   if (body === undefined) {
     return refuse("Not found.", 404);

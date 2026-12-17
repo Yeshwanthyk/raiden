@@ -71,7 +71,7 @@ export const Changes = Schema.Struct({ diff: Schema.String });
 export const Server = Schema.Struct({
   port: Schema.Number,
   command: Schema.String,
-  state: Schema.Literals(["serving", "stopped"]),
+  state: Schema.Literals(["starting", "serving", "stopped"]),
   tail: Schema.Array(Schema.String),
 });
 

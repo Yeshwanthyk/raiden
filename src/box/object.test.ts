@@ -24,7 +24,7 @@ import {
   previewLink,
 } from "../session/preview.ts";
 import { openWorkspace, ROOT } from "../session/workspace.ts";
-import { BOX_INTERNAL_PREFIX, IDLE_MS } from "./object.ts";
+import { Box, BOX_INTERNAL_PREFIX, IDLE_MS } from "./object.ts";
 
 const ORIGIN = "https://raiden.test";
 
@@ -160,6 +160,8 @@ const seedApp = async (id: string) =>
   seedFiles(id, {
     [`${ROOT}/app/index.html`]: PAGE,
     [`${ROOT}/app/app.js`]: "export const one = 1;",
+    [`${ROOT}/app/book.pdf`]: "book",
+    [`${ROOT}/app/font.woff2`]: "font",
     [`${ROOT}/app/app.js.bin`]: "bytes",
     [`${ROOT}/app/sub/index.html`]: "<p>sub</p>",
     [`${ROOT}/app/sub/style.css`]: "p { color: red }",
@@ -214,6 +216,69 @@ const query = async (
   });
 
 describe("Box app", () => {
+  it("checks the sidebar app for agents, even after eviction, independently of a saved server", async () => {
+    const repo = "acme/publish";
+
+    const { id, name } = await createBox(repo, "course", {
+      command: "python3 -m http.server 5173",
+      port: 5173,
+    });
+
+    const check = (project: string, path = "/") => {
+      const tools = createBoxTools(createBoxesHost(() => project, env, callerOf, ignore));
+
+      return read(tools[9].execute({ box: name, path }));
+    };
+
+    await seedFiles(id, { [`${ROOT}/course/index.html`]: PAGE });
+
+    const tools = createBoxTools({
+      ...createBoxesHost(() => repo, env, callerOf, ignore),
+      serve: async () => ({ ok: true, detail: "Port 5173 answers 200." }),
+    });
+
+    const serve = async () => read(tools[3].execute({ box: name }));
+    expect((await serve()).text).toContain("Port 5173 answers 200.\nSidebar app: HTTP 404");
+    expect((await appLink(id)).ready).toBe(false);
+    expect(await check(repo)).toMatchObject({
+      isError: true,
+      text: expect.stringContaining("/workspace/app/index.html"),
+    });
+    await seedApp(id);
+    const stub = env.Box.getByName(id);
+    await evictDurableObject(stub);
+    expect((await appLink(id)).ready).toBe(true);
+    expect((await serve()).text).toContain("Sidebar app: Box app GET / returned HTTP 200");
+    expect(await check(repo)).toMatchObject({
+      isError: false,
+      text: expect.stringContaining("text/html"),
+    });
+    expect(await check(repo, "/app.js")).toMatchObject({
+      isError: false,
+      text: expect.stringContaining("text/javascript"),
+    });
+    expect((await check(repo, "/missing")).isError).toBe(true);
+    expect((await check(repo, "/../secret.txt")).isError).toBe(true);
+    expect((await check("acme/other")).isError).toBe(true);
+    expect((await stub.status()).running).toBe(false);
+    expect(await alarmOf(stub)).toBeNull();
+  });
+
+  it("opens a fresh server link on explicit form submission without waking on mint", async () => {
+    const { id } = await createBox("acme/link", "course", { command: "serve", port: 5173 });
+
+    const reply = await SELF.fetch(`${ORIGIN}/api/boxes/${id}/preview-link/5173?open=1`, {
+      method: "POST",
+      redirect: "manual",
+    });
+
+    expect(reply.status).toBe(303);
+    const location = reply.headers.get("Location") ?? "";
+    expect(new URL(location).hostname).toBe(`${await labelOf(id)}-5173${PREVIEW.suffix}`);
+    await redeem(location);
+    expect(await alarmOf(env.Box.getByName(id))).toBeNull();
+  });
+
   it("opens the page from the Workspace through the preview host with no container", async () => {
     const id = newBoxId();
 
@@ -252,7 +317,15 @@ describe("Box app", () => {
 
     const served: Record<string, string> = {};
 
-    for (const path of ["/app.js", "/app.js.bin", "/sub/", "/sub/style.css", "/app.js?v=2"]) {
+    for (const path of [
+      "/app.js",
+      "/app.js.bin",
+      "/book.pdf",
+      "/font.woff2",
+      "/sub/",
+      "/sub/style.css",
+      "/app.js?v=2",
+    ]) {
       const answer = await visit(`${at.origin}${path}`, at.cookie);
 
       served[path] =
@@ -261,6 +334,8 @@ describe("Box app", () => {
 
     expect(served).toStrictEqual({
       "/app.js": "200 text/javascript; charset=utf-8 | export const one = 1;",
+      "/book.pdf": "200 application/pdf | book",
+      "/font.woff2": "200 font/woff2 | font",
       "/app.js.bin": "200 application/octet-stream | bytes",
       "/sub/": "200 text/html; charset=utf-8 | <p>sub</p>",
       "/sub/style.css": "200 text/css; charset=utf-8 | p { color: red }",
@@ -816,6 +891,80 @@ describe("Box idle stop", () => {
 
 describe("a stopped Box port", () => {
   const SAVED = { command: "npx vite --port 5173", port: 5173 };
+
+  it("waits for one probe across two tabs, ignores a late answer after Stop and allows retry", async () => {
+    const { id } = await createBox("acme/wake", "wake", SAVED);
+    const at = await openPort(id, 5173);
+
+    const result = await runInDurableObject(env.Box.getByName(id), async (_, ctx) => {
+      let starts = 0;
+      let pushes = 0;
+      let probing = Promise.withResolvers<void>();
+      let answer = Promise.withResolvers<Response>();
+
+      class Controlled extends Box {
+        protected override openSandbox() {
+          return Option.some({
+            push: async () => ++pushes,
+            installed: async () => true,
+            destroy: async () => undefined,
+            kill: async () => undefined,
+            pull: async () => 0,
+            exec: async () => {
+              starts += 1;
+              const exited = Promise.withResolvers<void>();
+
+              return {
+                id: String(starts),
+                kill: async () => exited.resolve(),
+                async *events() {
+                  await exited.promise;
+                  yield { name: "exit" as const, code: 0 };
+                },
+              };
+            },
+            fetchPort: async () => {
+              probing.resolve();
+
+              return answer.promise.then((r) => r.clone());
+            },
+          });
+        }
+      }
+
+      const box = new Controlled(ctx, env);
+
+      const open = async () =>
+        box.fetch(new Request(at.origin, { headers: { ...NAVIGATE.headers, Cookie: at.cookie } }));
+
+      const first = open();
+      await probing.promise;
+      const state = box.status().servers[0]?.state;
+      await box.alarm();
+      await box.stopServer(5173);
+      answer.resolve(new Response("old"));
+      const cancelled = (await first).status;
+      probing = Promise.withResolvers<void>();
+      answer = Promise.withResolvers<Response>();
+      const tabs = [open(), open()];
+      await probing.promise;
+      answer.resolve(new Response("course"));
+      const pages = await Promise.all(tabs.map(async (tab) => (await tab).text()));
+      const ready = box.status().servers[0]?.state;
+      await box.stopServer(5173);
+
+      return { state, cancelled, pages, starts, pushes, ready };
+    });
+
+    expect(result).toEqual({
+      state: "starting",
+      cancelled: 503,
+      pages: ["course", "course"],
+      starts: 2,
+      pushes: 2,
+      ready: "serving",
+    });
+  });
 
   it("answers 503 to anything but a top-level navigation, sets no alarm, and starts nothing", async () => {
     const created = await createBox("acme/stopped-plain", "plain", SAVED);
