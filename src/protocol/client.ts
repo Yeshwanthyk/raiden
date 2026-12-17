@@ -1,5 +1,9 @@
+import { FeedView, FeedTools } from "./feed.ts";
+import type { FeedRequest } from "./feed.ts";
 import { advance } from "./live.ts";
 import type { Held } from "./live.ts";
+import { AutomationView } from "./automation.ts";
+import type { AutomationArgs } from "./automation.ts";
 import { Option, Schema } from "effect";
 import { foldList, initialList } from "./list.ts";
 import type { SessionList } from "./list.ts";
@@ -25,7 +29,7 @@ import type { CreateSession, ForkSession, SessionIdentity } from "./home.ts";
 import { NewCode, RunnerList } from "../runner/contract.ts";
 import { Instructions, SkillsStatus } from "./skills.ts";
 import { McpServers } from "./mcp.ts";
-import type { AddMcpServer } from "./mcp.ts";
+import type { AddMcpServer, McpAccess, McpAnswer } from "./mcp.ts";
 import {
   BoxAppLink,
   BoxExecResult,
@@ -432,6 +436,7 @@ export const followList = async (
   origin: Origin,
   socket: WebSocket,
   publish: (list: SessionList, refreshDesk: boolean) => void,
+  refreshMcp?: () => void,
 ) => {
   const pending: Array<ListFrame> = [];
   let current: SessionList | undefined;
@@ -440,6 +445,12 @@ export const followList = async (
     const frame = decodeListFrame(event.data);
 
     if (socket.readyState !== WebSocket.OPEN || Option.isNone(frame)) {
+      return;
+    }
+
+    if (ListFrame.guards.mcp(frame.value)) {
+      refreshMcp?.();
+
       return;
     }
 
@@ -467,6 +478,7 @@ export const followList = async (
     );
   });
 
+  refreshMcp?.();
   const listing = await listSessions(origin);
 
   if (socket.readyState !== WebSocket.OPEN) {
@@ -490,6 +502,15 @@ const models = (
   method: "GET" | "POST" | "PUT" | "DELETE",
   body?: string,
 ) => call(origin, path, method, json(ModelsStatus), path, body);
+
+export const automation = async (origin: Origin, args: AutomationArgs, key = crypto.randomUUID()) =>
+  call(
+    { ...origin, headers: { ...origin.headers, "Idempotency-Key": key } },
+    ...homeApi.automation,
+    json(AutomationView),
+    "Automation",
+    JSON.stringify(args),
+  );
 
 export const modelsStatus = (origin: Origin) => models(origin, "/api/models", "GET");
 
@@ -696,6 +717,17 @@ export const stopPreview = (endpoint: Endpoint, port: number) =>
     "{}",
   );
 
+export const feedView = (origin: Origin) => call(origin, ...homeApi.feed, json(FeedView), "Feed");
+
+export const feedOriginal = (origin: Origin, id: string) =>
+  call(origin, ...homeApi.feedOriginal, json(Schema.String), "Original", id);
+
+export const feedTools = (origin: Origin) =>
+  call(origin, ...homeApi.feedTools, json(FeedTools), "Feed tools");
+
+export const reviewFeed = (origin: Origin, request: FeedRequest) =>
+  call(origin, ...homeApi.review, json(FeedView), "Review", JSON.stringify(request));
+
 export const deskView = (origin: Origin) => call(origin, ...homeApi.desk, json(DeskView), "Desk");
 
 export const answerAsk = async (endpoint: Endpoint, ask: AnswerBody, key: string) => {
@@ -735,3 +767,12 @@ export const htmlSource = (origin: Origin, session: string, rev: number) =>
 
 export const dismissBrief = (origin: Origin, id: string) =>
   call(origin, ...homeApi.dismiss, json(Ok), "Dismiss", JSON.stringify({ id }));
+
+export const saveMcpAccess = (origin: Origin, name: string, access: McpAccess) =>
+  mcp(origin, `/api/mcp/servers/${encodeURIComponent(name)}/access`, "PUT", JSON.stringify(access));
+
+export const reconnectMcp = (origin: Origin, name: string) =>
+  mcp(origin, `/api/mcp/servers/${encodeURIComponent(name)}/authorize`, "POST", "{}");
+
+export const answerMcp = (origin: Origin, answer: McpAnswer) =>
+  mcp(origin, "/api/mcp/answer", "POST", JSON.stringify(answer));

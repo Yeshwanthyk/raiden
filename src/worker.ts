@@ -7,7 +7,8 @@ import { RUNNER_PATH, RUNNERS_PATH } from "./home/runners.ts";
 import { ownerCall } from "./mcp/proxy.ts";
 import { mcp } from "./mcp/server.ts";
 import { homeApi, SECRETS_SCAN } from "./protocol/home.ts";
-import { MCP_SERVERS_PATH } from "./protocol/mcp.ts";
+import { clientDocument } from "./home/mcp-auth.ts";
+import { MCP_SERVERS_PATH, MCP_ANSWER, MCP_CALLBACK, MCP_METADATA } from "./protocol/mcp.ts";
 import { Vendor } from "./providers/contract.ts";
 import type { Origin } from "./session/preview.ts";
 import { admit, onPreview, previewOrigin } from "./session/preview.ts";
@@ -115,6 +116,8 @@ const route: Route = async (request, env, url, codemodeInterruptBudget) => {
     RUNNER_PATH.test(url.pathname) ||
     RUNNERS_PATH.test(url.pathname) ||
     MCP_SERVERS_PATH.test(url.pathname) ||
+    url.pathname === MCP_CALLBACK ||
+    url.pathname === MCP_ANSWER ||
     (url.pathname === SECRETS_SCAN && Option.exists(stageOf(env), devOnly))
   ) {
     return env.Home.getByName(OWNER).fetch(request);
@@ -167,6 +170,10 @@ export const worker = (access: Access, codemodeInterruptBudget?: number) =>
 
         if (runnerEntry(url.pathname) && !devWithAccess(env)) {
           return await env.Home.getByName(OWNER).fetch(request);
+        }
+
+        if (url.pathname === MCP_METADATA && request.method === "GET") {
+          return Response.json(clientDocument(url.origin));
         }
 
         const refused = await access.refuse(request, env);

@@ -66,6 +66,7 @@ export const openDesk = (sql: SqlStorage) => {
   sql.exec(
     "CREATE TABLE IF NOT EXISTS desk_events (seq INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, session TEXT NOT NULL, call TEXT NOT NULL, kind TEXT NOT NULL, by TEXT, verdict TEXT, text TEXT)",
   );
+  sql.exec("CREATE INDEX IF NOT EXISTS desk_open ON desk_briefs(tone) WHERE dismissed=0");
   sql.exec("CREATE INDEX IF NOT EXISTS desk_events_call ON desk_events (session, call, kind)");
   sql.exec(
     "CREATE TABLE IF NOT EXISTS desk_tracks (session TEXT NOT NULL, key TEXT NOT NULL, title TEXT NOT NULL, status TEXT NOT NULL, steps TEXT NOT NULL, note TEXT, visual INTEGER, rev INTEGER NOT NULL, at INTEGER NOT NULL, dismissed INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (session, key))",
@@ -147,6 +148,16 @@ export const openDesk = (sql: SqlStorage) => {
     ).rowsWritten > 0;
 
   return {
+    reviews: () =>
+      Number(
+        sql
+          .exec(
+            "SELECT count(*) AS n FROM (SELECT 1 FROM desk_briefs WHERE dismissed=0 AND tone IN (?,?) LIMIT ?)",
+            ...REVIEW_TONES,
+            BRIEFS_SHOWN,
+          )
+          .one().n,
+      ),
     activeTrack: (sessions: ReadonlyArray<string>) =>
       sql
         .exec(

@@ -87,6 +87,7 @@ export const Row = Schema.Struct({
 export type Row = typeof Row.Type;
 
 export const Listing = Schema.Struct({
+  reviews: Schema.optionalKey(Schema.Int),
   projects: Schema.Array(Schema.String),
   sessions: Schema.Array(Row),
   boxes: Schema.optional(Schema.Array(BoxRow)),
@@ -99,7 +100,8 @@ export const ListFrame = Schema.TaggedUnion({
   removed: { id: Schema.String },
   box: { box: BoxRow },
   boxRemoved: { id: Schema.String },
-  desk: {},
+  desk: { reviews: Schema.optionalKey(Schema.Int) },
+  mcp: {},
 });
 
 export type ListFrame = typeof ListFrame.Type;
@@ -138,6 +140,11 @@ export const homeApi = {
   sessions: ["/api/sessions", "GET"],
   create: ["/api/sessions", "POST"],
   fork: ["/api/sessions/fork", "POST"],
+  automation: ["/api/automations", "POST"],
+  feed: ["/api/desk/feed", "GET"],
+  review: ["/api/desk/feed", "POST"],
+  feedOriginal: ["/api/desk/original", "POST"],
+  feedTools: ["/api/desk/tools", "GET"],
   desk: ["/api/desk", "GET"],
   feedback: ["/api/desk/feedback", "POST"],
   dismiss: ["/api/desk/dismiss", "POST"],

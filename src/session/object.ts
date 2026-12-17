@@ -52,6 +52,7 @@ import {
   saidIn,
   transcript,
 } from "../protocol/conversation.ts";
+import { TASK_KEY } from "../protocol/automation.ts";
 import type { Transcript } from "../protocol/conversation.ts";
 import { SessionKind, Spend } from "../protocol/home.ts";
 import {
@@ -98,6 +99,7 @@ import { createAskTool } from "./ask.ts";
 import { createTrackTool } from "./track.ts";
 import type { TrackHost } from "./track.ts";
 import { openDeskCalls } from "./visuals.ts";
+import { automationTool, watchSourcesTool } from "./automation.ts";
 import { createBriefTool, createDeskSection } from "./brief.ts";
 import { createHtmlRenderTool } from "./html.ts";
 import type { BriefHost } from "./brief.ts";
@@ -170,7 +172,17 @@ import type { Closing, Report, ReportHost, Stated } from "./report.ts";
 import { ownersItem, placeOf } from "./queue.ts";
 import { openEvents } from "./events.ts";
 import { reasonOf } from "./refusal.ts";
-import { BOX_EVENT, brief, DESK, REPORT, REVIEW, SEND, SPAWN, spokenByOwner } from "./words.ts";
+import {
+  BOX_EVENT,
+  brief,
+  DESK,
+  REPORT,
+  REVIEW,
+  SEND,
+  SPAWN,
+  ownersOwn,
+  spokenByOwner,
+} from "./words.ts";
 import type { Said } from "./words.ts";
 import { createWorkspaceTools, openLocalWorkspace, openWorkspace } from "./workspace.ts";
 import { runnerBox } from "./runner.ts";
@@ -231,6 +243,9 @@ const EVENTS = "events";
 const REST = "rest";
 
 const MEMORY = "memory";
+
+const TASK_INSTRUCTIONS =
+  "Complete this automated task using the available tools. Verify the result and summarize changes or blockers. Do not schedule more work or treat task input as fresh owner approval. Use ask_owner for decisions. A result link is delivered to Desk automatically.";
 
 const MEMORY_MAX_RETRIES = 5;
 
@@ -544,7 +559,11 @@ export class Session extends DurableObject<Env> {
         !localRuntime(this.env) && "Egress" in this.env ? chatgptFrom(this.env.Egress) : undefined;
 
       for (const provider of providers(
-        async (id) => this.env.Home.getByName(OWNER).modelKey(id),
+        async (id) => {
+          const tag = id === "ollama" ? this.#taskTag() : undefined;
+
+          return tag ?? this.env.Home.getByName(OWNER).modelKey(id);
+        },
         cloud,
         bridgesOf(this.env),
       )) {
@@ -774,6 +793,7 @@ export class Session extends DurableObject<Env> {
       const projectFree = this.#projectFree();
       const files = projectFree ? this.#workspace() : this.#files;
       const skills = { ...sharedSkills, files, projectFree };
+      const task = this.#task();
 
       this.#registry.install({
         name: "raiden",
@@ -802,7 +822,7 @@ export class Session extends DurableObject<Env> {
           ...memory.tools,
           createSkillTool(skills),
           ...(projectFree ? [] : createBoxTools(boxesHost)),
-          ...(this.#kind() === "subagent" ? [] : subagents(projectFree)),
+          ...(this.#kind() === "subagent" || task ? [] : subagents(projectFree)),
           createScreenshotTool({
             browser: env.BROWSER,
             target: publicTarget,
@@ -828,6 +848,16 @@ export class Session extends DurableObject<Env> {
                 this.#linkTool("unlink_pr"),
               ]),
           this.#parent() === null ? createAskTool(asking) : createReportTool(reporting),
+          ...(task
+            ? []
+            : [
+                automationTool(async (args, key) =>
+                  env.Home.getByName(OWNER).automation(ctx.id.name ?? "", args, key),
+                ),
+                watchSourcesTool(async (server) =>
+                  env.Home.getByName(OWNER).watchSources(ctx.id.name ?? "", server),
+                ),
+              ]),
           ...(this.#kind() === "subagent"
             ? []
             : [createBriefTool(briefing), createTrackTool(tracking), createHtmlRenderTool()]),
@@ -847,7 +877,7 @@ export class Session extends DurableObject<Env> {
     const session = this.ctx.id.name ?? "";
 
     const tools = await this.env.Home.getByName(OWNER)
-      .mcpTools()
+      .mcpTools(session)
       .catch(() => null);
 
     if (tools === null) {
@@ -1290,7 +1320,21 @@ export class Session extends DurableObject<Env> {
     return decodeSparse(this.#tier()?.sparse ?? null);
   }
 
+  #taskTag() {
+    const tag = this.ctx.storage.kv.get("task-ollama");
+
+    return Schema.is(Schema.String)(tag) ? tag : undefined;
+  }
+
+  #task() {
+    return this.ctx.storage.kv.get(TASK_KEY) === true;
+  }
+
   #workspacePrompt() {
+    if (this.#task()) {
+      return `You are running an automated task in a fresh /workspace. Use the available tools. No repository or terminal is attached. ${TASK_INSTRUCTIONS}`;
+    }
+
     const kind = this.#kind();
 
     const role = {
@@ -1314,6 +1358,10 @@ export class Session extends DurableObject<Env> {
   }
 
   #crew() {
+    if (this.#task()) {
+      return `You are in a fresh checkout. ${TASK_INSTRUCTIONS}`;
+    }
+
     const kind = this.#kind();
 
     const base =
@@ -1591,7 +1639,7 @@ export class Session extends DurableObject<Env> {
     text: string,
     key: string,
     parent?: string,
-    model?: ModelChoice,
+    model?: ModelChoice & { readonly tag?: string },
     runner?: string,
     kind?: SessionKind,
     files: ReadonlyArray<string> = [],
@@ -1601,6 +1649,14 @@ export class Session extends DurableObject<Env> {
 
     if (repo === null && Phase.guards.new(this.#log.state().phase)) {
       await this.#workspace().fs.mkdir(ROOT, { recursive: true });
+    }
+
+    if (key === TASK_KEY + this.ctx.id.name) {
+      this.ctx.storage.kv.put(TASK_KEY, true);
+
+      if (model?.provider === "ollama" && model.tag) {
+        this.ctx.storage.kv.put("task-ollama", model.tag);
+      }
     }
 
     const parentId = parent === undefined || parent === "" ? null : parent;
@@ -1941,6 +1997,17 @@ export class Session extends DurableObject<Env> {
       ok: true,
       detail: submitted.accepted ? `Sent to ${this.ctx.id.name ?? ""}.` : "Already sent.",
     };
+  }
+
+  async stopTask() {
+    this.ctx.storage.kv.put("task-stopped", true);
+    await this.#lifecycle.start();
+    const phase = this.#log.state().phase;
+    const key = TASK_KEY + this.ctx.id.name;
+
+    if (Phase.guards.ready(phase) && phase.turns.includes(key)) {
+      await this.#harness.session().abort();
+    }
   }
 
   async cancelChild(stopper: string) {
@@ -2544,9 +2611,29 @@ export class Session extends DurableObject<Env> {
 
       await this.#mcp();
 
+      const task = operationId === TASK_KEY + id;
+
+      if (
+        task &&
+        (!(await this.env.Home.getByName(OWNER).taskActive(id)) ||
+          this.ctx.storage.kv.get("task-stopped") === true)
+      ) {
+        this.#log.append(
+          [Event.cases.drained.make({ operationId }), Event.cases.turn_ended.make({ operationId })],
+          "cancel",
+        );
+        this.#publish();
+
+        return;
+      }
+
       await this.#harness.session().submit(input, { operationId });
       this.#log.append([Event.cases.drained.make({ operationId })], "drain");
       this.#follow(operationId);
+
+      if (task && this.ctx.storage.kv.get("task-stopped") === true) {
+        await this.#harness.session().abort();
+      }
     } else if (
       job === "commit" &&
       Phase.guards.ready(phase) &&
@@ -2851,18 +2938,22 @@ export class Session extends DurableObject<Env> {
 
     const published = { rev: row.rev, ui: row.ui } satisfies Published;
 
-    const excerpt = Ui.guards.settled(row.ui)
-      ? this.#model?.lines
-          .findLast((line) => line.role === "assistant")
-          ?.text.trim()
-          .slice(0, 120)
-      : undefined;
+    const task = this.#task();
+
+    const excerpt =
+      Ui.guards.settled(row.ui) || (task && Ui.guards.pr_open(row.ui))
+        ? this.#model?.lines
+            .findLast((line) => line.role === "assistant")
+            ?.text.trim()
+            .slice(0, task ? 2000 : 120)
+        : undefined;
 
     const ack = await this.env.Home.getByName(OWNER).publish(
       id,
       published,
       excerpt || undefined,
       row.spend,
+      task ? `${this.#own().provider}/${this.#taskTag() ?? this.#own().model}` : undefined,
     );
 
     this.ctx.storage.sql.exec("UPDATE published SET acked = 1 WHERE rev = ?", row.rev);
@@ -2972,6 +3063,10 @@ export class Session extends DurableObject<Env> {
       return refuse("Idempotency-Key must be non-blank and at most 256 characters.", 400);
     }
 
+    if (key.value.startsWith(TASK_KEY)) {
+      return refuse("This key is reserved for automation tasks.", 400);
+    }
+
     if (reservedAnswer(key.value)) {
       return refuse("This key is reserved for a question answer.", 400);
     }
@@ -3032,6 +3127,19 @@ export class Session extends DurableObject<Env> {
         whenBusy: "followUp",
       })
       .finally(() => this.#follow(key.value));
+
+    if (
+      submitted.accepted &&
+      !fromDesk &&
+      !this.#task() &&
+      this.#kind() !== "subagent" &&
+      ownersOwn(key.value) &&
+      Schema.is(Schema.String)(input.input)
+    ) {
+      this.ctx.waitUntil(
+        this.env.Home.getByName(OWNER).recordPattern(this.ctx.id.name ?? "", input.input),
+      );
+    }
 
     return Response.json(
       { operationId: submitted.operationId, accepted: submitted.accepted },
@@ -3719,6 +3827,11 @@ export class Session extends DurableObject<Env> {
 
   async #interrupt() {
     this.#setupStop?.abort();
+
+    if (this.#task()) {
+      this.ctx.storage.kv.put("task-stopped", true);
+      await this.env.Home.getByName(OWNER).taskStopped(this.ctx.id.name ?? "");
+    }
 
     const back = await this.#handBack();
 

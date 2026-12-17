@@ -486,3 +486,12 @@ describe("crew spend", () => {
     expect(tokensLabel(tokens)).toBe(label);
   });
 });
+
+it("keeps the waiting count on old Desk frames and clears it on the last review", () => {
+  const start = initialList({ sessions: [], projects: [], reviews: 2 });
+  expect(start.reviews).toBe(2);
+  const old = Option.getOrThrow(decodeListFrame('{"_tag":"desk"}'));
+  expect(foldList(start, old)).toBe(start);
+  const cleared = Option.getOrThrow(decodeListFrame('{"_tag":"desk","reviews":0}'));
+  expect(foldList(start, cleared).reviews).toBe(0);
+});

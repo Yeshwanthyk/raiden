@@ -31,7 +31,7 @@ import { captainsOf, crewOf, crewSpend, displayName, threadsOf } from "../protoc
 import type { Rows } from "../protocol/list.ts";
 import { SETUP } from "../protocol/session.ts";
 import type { HandedBack } from "../protocol/session.ts";
-import { REPO_SETUP } from "../protocol/skills.ts";
+import { AUTOMATIONS, REPO_SETUP } from "../protocol/skills.ts";
 import { Ui } from "../session/state.ts";
 import { CaptainAvatar, CaptainIdentityMenu, TierBadge } from "./captain.tsx";
 import { CaptainChanges, Changes, useChanges, useCrewChanges } from "./changes.tsx";
@@ -1322,7 +1322,7 @@ export const Chat = ({
     }
   }, [session, seen]);
 
-  const [skills, setSkills] = useState<ReadonlyArray<string>>([REPO_SETUP]);
+  const [skills, setSkills] = useState<ReadonlyArray<string>>([REPO_SETUP, AUTOMATIONS]);
 
   useEffect(() => {
     let current = true;
@@ -1330,7 +1330,9 @@ export const Chat = ({
     void skillsStatus(endpoint).then(
       (status) => {
         if (current) {
-          setSkills([...new Set([REPO_SETUP, ...status.skills.map((skill) => skill.name)])]);
+          setSkills([
+            ...new Set([REPO_SETUP, AUTOMATIONS, ...status.skills.map((skill) => skill.name)]),
+          ]);
         }
       },
       () => undefined,

@@ -1,3 +1,4 @@
+import { McpRequests } from "./mcp.tsx";
 import { Link, Outlet, useMatches, useNavigate, useParams } from "@tanstack/react-router";
 import {
   createContext,
@@ -59,6 +60,7 @@ const ROUTES = {
   "/b/$boxId": "chat",
   "/settings": "settings",
   "/desk": "settings",
+  "/automations": "settings",
 } as const;
 
 const usePage = () => useMatches({ select: (matches) => matches.at(-1)?.fullPath }) ?? "/";
@@ -878,7 +880,7 @@ export const Sidebar = ({
 
   const settled = useStableOrder(settledRoots(sessions.rows), (row) => row.id);
 
-  const asking = blockers.length;
+  const asking = blockers.length + (sessions.reviews ?? 0);
 
   const [oldest] = blockers;
 
@@ -1104,7 +1106,7 @@ const Shell = () => {
 
   const page = usePage();
 
-  const { rows, boxes, desk, loaded, connection } = useSessions();
+  const { rows, reviews, boxes, desk, loaded, connection } = useSessions();
 
   const pending = useMemo(() => blockersOf(rows), [rows]);
   const [answers, setAnswers] = useState<ReadonlyMap<string, "sending" | "sent">>(new Map());
@@ -1314,7 +1316,7 @@ const Shell = () => {
             <Outlet />
           </div>
           {route === "list" || route === "settings" ? (
-            <MobileTabs asking={blockers.length} />
+            <MobileTabs asking={blockers.length + (reviews ?? 0)} />
           ) : null}
         </div>
         {pickingBox ? <BoxesPicker boxes={boxes} onClose={() => setPickingBox(false)} /> : null}
@@ -1337,5 +1339,6 @@ const Shell = () => {
 export const Layout = () => (
   <SessionsProvider>
     <Shell />
+    <McpRequests />
   </SessionsProvider>
 );

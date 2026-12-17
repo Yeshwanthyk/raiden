@@ -30,7 +30,13 @@ export type RailActions = {
   readonly spend: RailSpend | undefined;
 };
 
-const Actions = ({ settle, fork, remove, spend }: RailActions) => {
+const Actions = ({
+  settle,
+  fork,
+  remove,
+  spend,
+  target,
+}: RailActions & { target: string | undefined }) => {
   const { open, setOpen, rootRef, mounted, menu } = usePopover();
 
   const [confirming, setConfirming] = useState(false);
@@ -120,6 +126,16 @@ const Actions = ({ settle, fork, remove, spend }: RailActions) => {
             <Icon name={resolved === "dark" ? "sun" : "moon"} size={15} />
             <span>{resolved === "dark" ? "Light mode" : "Dark mode"}</span>
           </button>
+          <Link
+            to="/automations"
+            search={{ target }}
+            role="menuitem"
+            className="popover-item"
+            onClick={() => setOpen(false)}
+          >
+            <Icon name="bolt" size={15} />
+            <span>Automations</span>
+          </Link>
           <Link
             to="/settings"
             role="menuitem"
@@ -309,6 +325,7 @@ export const Rail = ({
     <div className="rail-tools">
       <div className="rail-top">
         <Actions
+          target={row?.kind === "subagent" ? undefined : session}
           settle={actions.settle}
           fork={actions.fork}
           remove={actions.remove}

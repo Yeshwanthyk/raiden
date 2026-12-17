@@ -1,3 +1,4 @@
+import { TASK_KEY } from "../protocol/automation.ts";
 import { MAX_FILES } from "../files/media.ts";
 import type { Tile } from "../files/media.ts";
 import { OWNER_TAG } from "../protocol/conversation.ts";
@@ -26,7 +27,7 @@ export type Said = {
 
 export const spokenByOwner = (key: string) =>
   key.startsWith(`${SEND}${DESK}`) ||
-  ![SPAWN, SEND, REPORT, BOX_EVENT].some((prefix) => key.startsWith(prefix));
+  ![SPAWN, SEND, REPORT, BOX_EVENT, TASK_KEY].some((prefix) => key.startsWith(prefix));
 
 export const DESCRIBE = "describe:";
 

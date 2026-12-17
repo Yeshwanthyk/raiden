@@ -329,40 +329,165 @@ fn home(s: &State, t: &Theme, cx: &mut Cx<State>, width: f32) -> El {
         .child(crate::theme::field(width, cx.window_size().1, t))
         .child(appear(content.key("home-content")))
 }
+fn review_card(card: &crate::bridge::FeedCard, busy: bool, t: &Theme) -> El {
+    let id = card.id.clone();
+    let card_id = card.id.clone();
+    let version = card.version;
+    let open_label = if card.action {
+        "Edit & confirm"
+    } else {
+        "Open in Desk"
+    };
+    col()
+        .key(format!("card-{}", card.id))
+        .w_full()
+        .padding(18.)
+        .gap(8.)
+        .radius(16.)
+        .border(1., t.border)
+        .fill(t.surface)
+        .child(
+            row()
+                .w_full()
+                .center_y()
+                .gap(8.)
+                .child(
+                    label(&card.title, 15., 550., t.ink)
+                        .grow(1.)
+                        .min_w(0.)
+                        .wrap_anywhere(),
+                )
+                .child(label(&card.age, 11.5, 400., t.quiet)),
+        )
+        .child(
+            label(&card.body, 14., 400., t.muted)
+                .w_full()
+                .wrap_anywhere(),
+        )
+        .child(
+            row()
+                .w_full()
+                .gap(6.)
+                .center_y()
+                .child(
+                    button(&format!("snooze-{}", card.id), "Snooze", t)
+                        .disabled(busy)
+                        .on_press({
+                            let id = id.clone();
+                            move |s: &mut State| s.review_feed(id.clone(), version, "later")
+                        }),
+                )
+                .child(
+                    button(&format!("done-{}", card.id), "Done", t)
+                        .disabled(busy)
+                        .fill(t.raised)
+                        .on_press({
+                            let id = id.clone();
+                            move |s: &mut State| s.review_feed(id.clone(), version, "done")
+                        }),
+                )
+                .child(grow())
+                .child(
+                    button(&format!("open-{}", card.id), open_label, t)
+                        .on_press(move |s: &mut State| s.web_card(&card_id)),
+                ),
+        )
+}
 fn desk(s: &State, t: &Theme) -> El {
+    let caught_up = s.connected
+        && s.feed_loaded
+        && s.feed_error.is_empty()
+        && s.list.asks.is_empty()
+        && s.feed.is_empty();
     let mut queue = col()
         .key("questions")
         .max_w(628.)
         .w_full()
         .gap(12.)
         .pt(68.)
-        .child(label("Desk", 24., 600., t.ink))
-        .child(label("Waiting on you", 14., 500., t.muted));
-    if s.list.asks.is_empty() && s.connected {
-        queue = queue.child(label("No open questions", 14., 400., t.quiet));
-    }
-    for item in &s.list.asks {
-        let id = item.id.clone();
+        .child(label("Desk", 24., 600., t.ink));
+    if !s.feed_error.is_empty() {
         queue = queue.child(
-            action(&id, &item.question, t)
+            col()
+                .key("feed-error")
                 .w_full()
-                .padding(18.)
+                .padding(14.)
+                .gap(8.)
                 .radius(16.)
                 .border(1., t.border)
-                .fill(t.surface)
+                .fill(t.raised)
                 .child(
-                    col()
+                    row()
                         .w_full()
-                        .gap(6.)
-                        .child(label(&item.title, 13., 500., t.muted))
+                        .gap(8.)
+                        .center_y()
+                        .child(glyph("alert", 16., t.danger))
                         .child(
-                            label(&item.question, 16., 400., t.ink)
-                                .w_full()
+                            label(&s.feed_error, 13., 500., t.danger)
+                                .grow(1.)
+                                .min_w(0.)
                                 .wrap_anywhere(),
                         ),
                 )
-                .on_press(move |s: &mut State| s.navigate(id.clone(), false)),
+                .child(
+                    row()
+                        .w_full()
+                        .gap(6.)
+                        .center_y()
+                        .child(
+                            button("feed-retry", "Retry", t)
+                                .fill(t.surface)
+                                .disabled(s.feed_busy)
+                                .on_press(State::feed_refresh),
+                        )
+                        .child(
+                            button("feed-web", "Open web Desk", t)
+                                .fill(t.surface)
+                                .on_press(State::full),
+                        ),
+                ),
         );
+    }
+    if caught_up {
+        queue = queue.child(label("You’re all caught up.", 14., 400., t.quiet).key("desk-empty"));
+    } else {
+        queue = queue.child(label("Waiting on you", 14., 500., t.muted));
+        if s.list.asks.is_empty() && s.connected {
+            queue = queue.child(label("No open questions", 14., 400., t.quiet));
+        }
+        for item in &s.list.asks {
+            let id = item.id.clone();
+            queue = queue.child(
+                action(&id, &item.question, t)
+                    .w_full()
+                    .padding(18.)
+                    .radius(16.)
+                    .border(1., t.border)
+                    .fill(t.surface)
+                    .child(
+                        col()
+                            .w_full()
+                            .gap(6.)
+                            .child(label(&item.title, 13., 500., t.muted))
+                            .child(
+                                label(&item.question, 16., 400., t.ink)
+                                    .w_full()
+                                    .wrap_anywhere(),
+                            ),
+                    )
+                    .on_press(move |s: &mut State| s.navigate(id.clone(), false)),
+            );
+        }
+        queue = queue.child(label("Pending reviews", 14., 500., t.muted));
+        if s.connected && !s.feed_loaded && s.feed_error.is_empty() {
+            queue = queue.child(label("Loading reviews…", 14., 400., t.quiet));
+        }
+        if s.feed_loaded && s.feed.is_empty() && s.connected && s.feed_error.is_empty() {
+            queue = queue.child(label("No pending reviews", 14., 400., t.quiet));
+        }
+        for card in &s.feed {
+            queue = queue.child(review_card(card, s.feed_busy, t));
+        }
     }
     scroll("desk-list")
         .px(16.)

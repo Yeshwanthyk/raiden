@@ -57,6 +57,10 @@ import {
 import type { ModelChoice, ModelsStatus } from "../providers/contract.ts";
 import { localRuntime } from "../access/contract.ts";
 import { checkToken, openVault } from "./vault.ts";
+import { AutomationArgs, TASK_KEY } from "../protocol/automation.ts";
+import { openFeed } from "./feed.ts";
+import { openAutomations } from "./automations.ts";
+import { evaluateCheck } from "./check.ts";
 import { openDesk } from "./desk.ts";
 import { DismissBody, FeedbackBody } from "../protocol/desk.ts";
 import type { AnsweredBy, DeskView, Posted, Tracked, TrackPosted } from "../protocol/desk.ts";
@@ -66,17 +70,9 @@ import { openSkills, syncSkills } from "./skills.ts";
 import { openRunners } from "./runners.ts";
 import type { Down, ExecFrame } from "../runner/contract.ts";
 import { NoRunner, refuse } from "../runner/contract.ts";
-import {
-  openMcp,
-  addServer,
-  listServers,
-  removeServer,
-  sessionTools,
-  syncServer,
-  targetFor,
-} from "./mcp.ts";
+import { openMcp, executeMcp, mcpRoute, sessionTools, feedTools } from "./mcp.ts";
 import { BoxRow, CreateBoxBody, UpdateBoxBody } from "../protocol/box.ts";
-import { MCP_SERVERS_PATH } from "../protocol/mcp.ts";
+import { MCP_SERVERS_PATH, MCP_CALLBACK, MCP_ANSWER } from "../protocol/mcp.ts";
 import { Repo, sameRepo } from "../protocol/repo.ts";
 
 export const OWNER = "owner";
@@ -278,9 +274,82 @@ export class Home extends DurableObject<Env> {
 
   #runners = openRunners(this.ctx);
 
-  #mcp = openMcp(this.ctx.storage.sql);
+  #mcp = openMcp(this.ctx.storage.sql, {
+    local: localRuntime(this.env),
+    bridge: this.#runners.bridge,
+    notify: () => this.#broadcastFrame(JSON.stringify(ListFrame.cases.mcp.make({}))),
+  });
 
   #desk = openDesk(this.ctx.storage.sql);
+
+  #feed = openFeed(this.ctx.storage, {
+    tools: (source) => feedTools(this.#mcp, this.#vault, { source }),
+    invoke: async (id, server, name, args, audience) =>
+      executeMcp(network, this.#mcp, this.#vault, "feed:" + id, audience, server, name, args),
+    active: (id, revision) => this.#checks.enabled(id, revision),
+    changed: () => {
+      this.#deskChanged();
+      this.ctx.waitUntil(this.#arm());
+    },
+  });
+  async recordPattern(target: string, text: string) {
+    const row = this.#row(target);
+
+    if (row && row.kind !== "subagent" && !this.resting(target)) {
+      await this.#feed.record(target, text);
+    }
+  }
+  #checks = openAutomations(this.ctx.storage, {
+    feed: this.#feed,
+    row: (id) => this.#row(id),
+    crew: (id) => this.#crew(id),
+    resting: (id) => this.resting(id),
+    desk: () => this.#desk.view(Date.now()),
+    models: () => this.models(),
+    githubToken: () => this.#vault.token(),
+    startTask: async (rule, id, target) => {
+      const key = TASK_KEY + id;
+
+      const text = `Scheduled task · ${rule.name}\n\n${rule.prompt}`.replaceAll(
+        /<(?=raiden-)/giu,
+        "<\u200B",
+      );
+
+      this.#register(key, id, {
+        id,
+        repo: target.repo,
+        prompt: firstLine(rule.prompt).slice(0, PROMPT_CHARS),
+        title: `Run · ${rule.name}`.slice(0, 80).trim(),
+        parent: null,
+        kind: "session",
+        runner: target.runner ?? null,
+      });
+
+      const result = await this.env.Session.getByName(id).begin(
+        target.repo,
+        text,
+        key,
+        undefined,
+        rule.choice,
+        target.runner ?? undefined,
+        "session",
+      );
+
+      if (!result.accepted) {
+        throw new Error("Task Thread was not started.");
+      }
+    },
+    stopTask: async (id) => this.env.Session.getByName(id).stopTask(),
+    evaluate: async (rule, facts, signal) =>
+      evaluateCheck(this.env, this.#ai, async (id) => this.modelKey(id), rule, facts, signal),
+    post: (target, call, brief) => this.#desk.brief(target, call, brief, Date.now()),
+    changed: () => {
+      this.#deskChanged();
+      this.ctx.waitUntil(this.#arm());
+    },
+    later: (work) => this.ctx.waitUntil(work),
+  });
+
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS projects (repo TEXT PRIMARY KEY)");
@@ -525,7 +594,9 @@ export class Home extends DurableObject<Env> {
   }
 
   #deskChanged() {
-    this.#broadcastFrame(JSON.stringify(ListFrame.cases.desk.make({})));
+    this.#broadcastFrame(
+      JSON.stringify(ListFrame.cases.desk.make({ reviews: this.#desk.reviews() })),
+    );
   }
 
   track(session: string, call: string, posted: TrackPosted) {
@@ -831,6 +902,7 @@ export class Home extends DurableObject<Env> {
         .toArray()
         .flatMap((raw) => Option.toArray(this.#decode(raw))),
       boxes: this.#boxes(),
+      reviews: this.#desk.reviews(),
     } satisfies Listing;
   }
 
@@ -877,6 +949,10 @@ export class Home extends DurableObject<Env> {
 
     if (Option.isNone(key)) {
       return answer(new NoKey());
+    }
+
+    if (key.value.startsWith(TASK_KEY)) {
+      return answer(new BadBody());
     }
 
     const body = sessionOf(await request.text());
@@ -1231,7 +1307,21 @@ export class Home extends DurableObject<Env> {
     return new Response(null, { status: 101, webSocket: pair[0] });
   }
 
-  publish(id: string, incoming: Published, excerpt?: string, spend?: Spend | null) {
+  taskStopped(id: string) {
+    this.#checks.stopped(id);
+  }
+
+  taskActive(id: string) {
+    return this.#checks.active(id);
+  }
+
+  publish(
+    id: string,
+    incoming: Published,
+    excerpt?: string,
+    spend?: Spend | null,
+    taskModel?: string,
+  ) {
     const stored = this.#row(id);
 
     if (stored === undefined) {
@@ -1262,6 +1352,11 @@ export class Home extends DurableObject<Env> {
       };
 
       this.#write(row);
+
+      if (taskModel) {
+        this.#checks.progress(row, excerpt, taskModel);
+      }
+
       this.#broadcast(row);
 
       if (
@@ -1488,12 +1583,72 @@ export class Home extends DurableObject<Env> {
     }
 
     this.#vault.wait(started.success, Date.now() + DEVICE_CODE_TTL_MS);
-    await this.ctx.storage.setAlarm(Date.now() + started.success.intervalMs);
+    await this.#arm();
 
     return Response.json(this.models());
   }
 
+  async #arm() {
+    const login = this.#vault.pending();
+
+    const at = Math.min(
+      this.#feed.next(),
+      this.#checks.next() ?? Infinity,
+      login?.error === null ? Math.min(login.poll_at, login.expires_at) : Infinity,
+    );
+
+    if (Number.isFinite(at)) {
+      await this.ctx.storage.setAlarm(at);
+    } else {
+      await this.ctx.storage.deleteAlarm();
+    }
+  }
+
+  async automation(actor: string | null, args: AutomationArgs, key: string | null) {
+    const result = await this.#checks.command(actor, args, key);
+
+    if (!("error" in result) && args.action !== "list" && args.action !== "inspect") {
+      await this.#arm();
+      this.#deskChanged();
+    }
+
+    return result;
+  }
+
+  async #automation(request: Request) {
+    const args = Schema.decodeUnknownOption(Schema.fromJsonString(AutomationArgs))(
+      await request.text(),
+    );
+
+    if (Option.isNone(args)) {
+      return Response.json(
+        { error: "Invalid automation request. Check the time, model, name and prompt." },
+        { status: 400 },
+      );
+    }
+
+    const key = Option.getOrNull(keyOf(request.headers.get("Idempotency-Key")));
+    const result = await this.automation(null, args.value, key);
+
+    return Response.json(result, { status: "error" in result ? 409 : 200 });
+  }
+
   override async alarm() {
+    const now = Date.now();
+    this.#feed.wake(now);
+    this.#checks.tick(now);
+    const login = this.#vault.pending();
+
+    try {
+      if (login?.error === null && Math.min(login.poll_at, login.expires_at) <= now) {
+        await this.#pollLogin();
+      }
+    } finally {
+      await this.#arm();
+    }
+  }
+
+  async #pollLogin() {
     const pending = this.#vault.pending();
 
     if (pending === undefined || pending.error !== null) {
@@ -1521,12 +1676,10 @@ export class Home extends DurableObject<Env> {
       const at = Math.min(Date.now() + slower.intervalMs, pending.expires_at);
 
       this.#vault.slower(slower, at);
-      await this.ctx.storage.setAlarm(at);
     } else if (Result.isFailure(polled)) {
       this.#vault.ended(polled.failure.refusal);
     } else if (polled.success === "pending") {
       this.#vault.later(Date.now() + pending.device.intervalMs);
-      await this.ctx.storage.setAlarm(Date.now() + pending.device.intervalMs);
     } else {
       this.#vault.putLogin(polled.success);
       this.#vault.done();
@@ -1555,7 +1708,7 @@ export class Home extends DurableObject<Env> {
 
   async #forget() {
     this.#vault.dropLogin();
-    await this.ctx.storage.deleteAlarm();
+    await this.#arm();
 
     return Response.json(this.models());
   }
@@ -1660,32 +1813,38 @@ export class Home extends DurableObject<Env> {
     return Response.json({ text: this.#skills.instructions() });
   }
 
-  mcpTools() {
-    return sessionTools(this.#mcp);
+  #audience(session?: string) {
+    if (session === undefined) {
+      return "external";
+    }
+
+    const row = this.#row(session);
+
+    return !row || row.kind === "subagent" ? "subagent" : "main";
   }
+  watchSources(session: string, server?: string) {
+    const row = this.#row(session);
 
-  mcpForProxy(server: string, tool: string) {
-    return targetFor(this.#mcp, this.#vault, server, tool);
+    if (!row || Ui.guards.deleted(row.ui)) {
+      return [];
+    }
+
+    return feedTools(this.#mcp, this.#vault, { server, audience: this.#audience(session) });
   }
-
-  async #mcpServers(request: Request, name: string | undefined, sync: boolean) {
-    if (name === undefined && request.method === "GET") {
-      return Response.json(listServers(this.#mcp, this.#vault));
-    }
-
-    if (name === undefined && request.method === "POST") {
-      return addServer(network, this.#mcp, this.#vault, await request.text());
-    }
-
-    if (name !== undefined && sync && request.method === "POST") {
-      return syncServer(network, this.#mcp, this.#vault, name);
-    }
-
-    if (name !== undefined && !sync && request.method === "DELETE") {
-      return removeServer(this.#mcp, this.#vault, name);
-    }
-
-    return Response.json({ error: "Not found." }, { status: 404 });
+  mcpTools(session?: string) {
+    return sessionTools(this.#mcp, this.#audience(session), this.#vault);
+  }
+  async callMcp(server: string, tool: string, args: Schema.Json, session?: string) {
+    return executeMcp(
+      network,
+      this.#mcp,
+      this.#vault,
+      session === undefined ? "external" : "session:" + session,
+      this.#audience(session),
+      server,
+      tool,
+      args,
+    );
   }
 
   async #identity(id: string, request: Request) {
@@ -1831,7 +1990,15 @@ export class Home extends DurableObject<Env> {
 
     const ids = [...rest];
 
-    if (this.#desk.withdraw(ids, Date.now(), "settled")) {
+    let paused = false;
+
+    for (const id of ids) {
+      paused = this.#checks.retire(id, false) || paused;
+    }
+
+    this.ctx.waitUntil(this.#arm());
+
+    if (this.#desk.withdraw(ids, Date.now(), "settled") || paused) {
       this.#deskChanged();
     }
 
@@ -1893,6 +2060,7 @@ export class Home extends DurableObject<Env> {
       let changed = false;
 
       for (const each of ids) {
+        changed = this.#checks.retire(each, true) || changed;
         this.ctx.storage.sql.exec(
           "UPDATE activity_clock SET generation = generation + 1, fact = '' WHERE id = ?",
           each,
@@ -1921,6 +2089,8 @@ export class Home extends DurableObject<Env> {
       Promise.allSettled(ids.map(async (each) => this.env.Session.getByName(each).remove())),
     );
 
+    this.ctx.waitUntil(this.#arm());
+
     return Response.json({ id, removed: ids } satisfies Deleted);
   }
 
@@ -1946,6 +2116,11 @@ export class Home extends DurableObject<Env> {
     sessions: () => Response.json(this.#listing()),
     create: (request) => this.#create(request),
     fork: (request) => this.#fork(request),
+    automation: (request) => this.#automation(request),
+    feed: () => Response.json(this.#feed.view()),
+    review: async (request) => this.#feed.review(request),
+    feedOriginal: async (request) => this.#feed.original(await request.text()),
+    feedTools: () => Response.json(feedTools(this.#mcp, this.#vault)),
     desk: () => this.#deskView(),
     feedback: (request) => this.#deskFeedback(request),
     dismiss: (request) => this.#deskDismiss(request),
@@ -1992,10 +2167,8 @@ export class Home extends DurableObject<Env> {
       return this.#key(request, vendor.value);
     }
 
-    const mcpServers = MCP_SERVERS_PATH.exec(pathname);
-
-    if (mcpServers !== null) {
-      return this.#mcpServers(request, mcpServers[1], mcpServers[2] !== undefined);
+    if (MCP_SERVERS_PATH.test(pathname) || pathname === MCP_ANSWER || pathname === MCP_CALLBACK) {
+      return mcpRoute(network, this.#mcp, this.#vault, request);
     }
 
     if (pathname === SECRETS_SCAN && request.method === "POST") {

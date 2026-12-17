@@ -10,17 +10,20 @@ import { avatarOf } from "../src/protocol/avatar.ts";
 import {
   answerAsk,
   createSession,
+  feedView,
   followSession,
   followList,
   interrupt,
   listUrl,
   liveUrl,
   modelsStatus,
+  reviewFeed,
   setModel,
   submit,
   upload,
 } from "../src/protocol/client.ts";
 import type { Origin } from "../src/protocol/client.ts";
+import type { FeedRequest, FeedView } from "../src/protocol/feed.ts";
 import { transcript } from "../src/protocol/conversation.ts";
 import { fenceDiffs } from "../src/protocol/markdown.ts";
 import { desktopLine } from "./desktop-line.ts";
@@ -48,6 +51,15 @@ const Command = Schema.Union([
     op: Schema.Literal("web"),
     route: Schema.Literals(["settings", "box", "newBox", "desk", "home", "chat", "new"]),
     id: Schema.String,
+    item: Schema.optionalKey(Schema.String),
+  }),
+  Schema.Struct({ op: Schema.Literal("feed") }),
+  Schema.Struct({
+    op: Schema.Literal("review"),
+    id: Schema.String,
+    version: Schema.Number,
+    action: Schema.Literals(["done", "later"]),
+    until: Schema.optionalKey(Schema.Number),
   }),
   Schema.Struct({ op: Schema.Literal("open"), id: Schema.String }),
   Schema.Struct({ op: Schema.Literal("stop"), id: Schema.String }),
@@ -68,6 +80,23 @@ const Command = Schema.Union([
 const decode = Schema.decodeUnknownOption(Schema.fromJsonString(Command));
 const emit = (message: Schema.Json) => process.stdout.write(JSON.stringify(message) + "\n");
 const problem = (message: string) => emit({ type: "problem", message });
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+const pendingFeed = (view: FeedView, now: number) =>
+  view.cards.flatMap((card) =>
+    card.status === "open" && card.until <= now
+      ? [
+          {
+            id: card.id,
+            version: card.version,
+            title: card.title,
+            body: card.body,
+            action: card.source.action !== undefined,
+            age: ago(card.at, now),
+          },
+        ]
+      : [],
+  );
 
 const item = (row: Row) => ({
   id: row.id,
@@ -248,6 +277,50 @@ const start = async (origin: Origin) => {
   let order = new Map<string, number>();
   let closed = false;
   let closeChat: (() => void) | undefined;
+  let feedCards: ReturnType<typeof pendingFeed> = [];
+  let feedBusy = false;
+  let feedAgain = false;
+  let generation = 0;
+
+  const publishFeed = (view: FeedView) => {
+    feedCards = pendingFeed(view, Date.now());
+    emit({ type: "feed", cards: feedCards, error: "" });
+  };
+
+  const failFeed = (message: string) => {
+    emit({ type: "feed", cards: feedCards, error: message });
+  };
+
+  const loadFeed = async () => {
+    if (feedBusy) {
+      feedAgain = true;
+
+      return;
+    }
+
+    feedBusy = true;
+
+    try {
+      do {
+        feedAgain = false;
+
+        try {
+          const ticket = generation;
+          const view = await feedView(origin);
+
+          if (!closed && ticket === generation) {
+            publishFeed(view);
+          }
+        } catch (error) {
+          if (!closed) {
+            failFeed(error instanceof Error ? error.message : "The server did not answer.");
+          }
+        }
+      } while (feedAgain && !closed);
+    } finally {
+      feedBusy = false;
+    }
+  };
 
   const timer = setInterval(() => {
     if (current !== undefined) {
@@ -269,10 +342,14 @@ const start = async (origin: Origin) => {
   });
 
   try {
-    await followList(origin, socket, (list) => {
+    await followList(origin, socket, (list, refreshDesk) => {
       if (current !== list) {
         current = list;
         order = sidebar(list, order);
+      }
+
+      if (refreshDesk) {
+        void loadFeed();
       }
     });
   } catch (error) {
@@ -296,6 +373,12 @@ const start = async (origin: Origin) => {
     });
 
   const run = async (command: typeof Command.Type) => {
+    if (command.op === "feed") {
+      await loadFeed();
+
+      return;
+    }
+
     if (command.op === "refresh" || command.op === "login" || command.op === "web") {
       return;
     }
@@ -304,6 +387,33 @@ const start = async (origin: Origin) => {
     const endpoint = { ...origin, session: id };
 
     switch (command.op) {
+      case "review": {
+        try {
+          const request: FeedRequest =
+            command.action === "later"
+              ? {
+                  id,
+                  version: command.version,
+                  action: "later",
+                  until: command.until ?? Date.now() + DAY_MS,
+                }
+              : { id, version: command.version, action: "done" };
+
+          const view = await reviewFeed(origin, request);
+          generation++;
+
+          if (!closed) {
+            publishFeed(view);
+          }
+        } catch (error) {
+          if (!closed) {
+            failFeed(error instanceof Error ? error.message : "The server did not answer.");
+          }
+        }
+
+        break;
+      }
+
       case "open": {
         closeChat?.();
         closeChat = id === "" ? undefined : stream(origin, id);
@@ -399,7 +509,12 @@ const handle = (line: string) => {
           new: "/new",
         };
 
-        emit({ type: "web", url: new URL(paths[command.route], base.origin).href });
+        const path =
+          command.route === "desk" && command.item !== undefined && command.item !== ""
+            ? `/desk?item=${encodeURIComponent(command.item)}`
+            : paths[command.route];
+
+        emit({ type: "web", url: new URL(path, base.origin).href });
 
         return;
       }

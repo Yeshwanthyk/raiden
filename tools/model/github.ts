@@ -381,6 +381,14 @@ export const github = async ({ url: from, method, body }: Call) => {
     return undefined;
   }
 
+  if (
+    url.pathname === "/repos/scripted/gated/commits" &&
+    method === "GET" &&
+    url.search === "?per_page=1"
+  ) {
+    return Response.json([{ sha: "a".repeat(40) }]);
+  }
+
   if (url.pathname === "/user/repos") {
     return refused(401, "Bad credentials");
   }

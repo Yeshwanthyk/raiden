@@ -221,8 +221,25 @@ export const scripted = async (call: Call) => {
       return Response.json(REFUSED, { status: 403 });
     }
 
+    const request = new TextDecoder().decode(call.body);
+
+    if (request.includes("hold-check")) {
+      await hold("/release/hold-check");
+    }
+
+    const content =
+      request.includes("Prepare one item") || request.includes("scheduled read-only check")
+        ? request.includes("quiet-check")
+          ? "QUIET"
+          : JSON.stringify({
+              title: "Release blocked",
+              body: "The build failed.",
+              source: "release",
+            })
+        : "Second model";
+
     const chunk = {
-      choices: [{ index: 0, delta: { content: "Second model" }, finish_reason: "stop" }],
+      choices: [{ index: 0, delta: { content }, finish_reason: "stop" }],
     };
 
     return new Response(`data: ${JSON.stringify(chunk)}\n\ndata: [DONE]\n\n`, {

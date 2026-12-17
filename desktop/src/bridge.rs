@@ -89,6 +89,20 @@ pub struct Chat {
     pub lines: Vec<Line>,
     pub model: String,
 }
+#[derive(Deserialize, Default, Clone)]
+pub struct FeedCard {
+    pub id: String,
+    pub version: i64,
+    pub title: String,
+    pub body: String,
+    pub action: bool,
+    pub age: String,
+}
+#[derive(Deserialize, Default)]
+pub struct Feed {
+    pub cards: Vec<FeedCard>,
+    pub error: String,
+}
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "lowercase")]
 pub enum Event {
@@ -96,6 +110,7 @@ pub enum Event {
     Host { name: String, local: bool },
     Sidebar(Sidebar),
     Chat(Chat),
+    Feed(Feed),
     Models { models: Vec<Model> },
     Problem { message: String },
     Rejected { message: String },

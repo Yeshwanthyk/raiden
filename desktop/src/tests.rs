@@ -183,6 +183,88 @@ fn only_answer_resolves_the_desk_question() {
 }
 
 #[test]
+fn desk_shows_questions_and_pending_reviews_with_safe_actions() {
+    let mut app = render(scenes::desk);
+    assert!(app.find("thread").is_some());
+    assert!(app.find("card-card-1").is_some());
+    let (send, recv) = mpsc::channel();
+    app.state.out = Some(send);
+    tap(&mut app, "snooze-card-1");
+    assert_eq!(
+        recv.try_recv().unwrap(),
+        json!({"op":"review","id":"card-1","version":3,"action":"later"})
+    );
+    assert!(app.state.feed_busy);
+    settle(&mut app);
+    tap(&mut app, "done-card-1");
+    assert!(recv.try_recv().is_err());
+    app.update(|s, tx| {
+        s.apply(
+            Event::Feed(bridge::Feed {
+                cards: vec![],
+                error: String::new(),
+            }),
+            tx,
+        )
+    });
+    settle(&mut app);
+    assert!(!app.state.feed_busy);
+    assert!(app.find("done-card-1").is_none());
+    assert!(app.find("thread").is_some());
+}
+
+#[test]
+fn desk_reviews_can_finish_and_open_the_exact_card_in_web() {
+    let mut app = render(scenes::desk);
+    let (send, recv) = mpsc::channel();
+    app.state.out = Some(send);
+    tap(&mut app, "done-card-1");
+    assert_eq!(
+        recv.try_recv().unwrap(),
+        json!({"op":"review","id":"card-1","version":3,"action":"done"})
+    );
+    tap(&mut app, "open-card-1");
+    assert_eq!(
+        recv.try_recv().unwrap(),
+        json!({"op":"web","route":"desk","id":"","item":"card-1"})
+    );
+}
+
+#[test]
+fn desk_reports_review_failures_and_offers_retry_and_empty_state() {
+    let mut app = render(scenes::desk);
+    let (send, recv) = mpsc::channel();
+    app.state.out = Some(send);
+    app.update(|s, tx| {
+        s.list.asks.clear();
+        s.apply(
+            Event::Feed(bridge::Feed {
+                cards: vec![],
+                error: "This card changed. Refresh before acting.".into(),
+            }),
+            tx,
+        );
+    });
+    settle(&mut app);
+    assert!(app.find("feed-error").is_some());
+    assert!(app.find("desk-empty").is_none());
+    tap(&mut app, "feed-retry");
+    assert_eq!(recv.try_recv().unwrap(), json!({"op":"feed"}));
+    app.update(|s, tx| {
+        s.apply(
+            Event::Feed(bridge::Feed {
+                cards: vec![],
+                error: String::new(),
+            }),
+            tx,
+        )
+    });
+    settle(&mut app);
+    assert!(app.find("feed-retry").is_none());
+    assert!(app.find("desk-empty").is_some());
+}
+
+#[test]
 fn sidebar_folds_search_theme_and_navigation_are_interactive() {
     let mut app = render(scenes::home);
     tap(&mut app, "fold-No project");
