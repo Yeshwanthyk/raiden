@@ -32,6 +32,7 @@ const messageOf = Schema.decodeUnknownSync(
   Schema.fromJsonString(
     Schema.Struct({
       method: Schema.String,
+      params: Schema.optional(Schema.Struct({ cursor: Schema.optional(Schema.String) })),
       id: Schema.optional(Schema.Union([Schema.Number, Schema.String])),
     }),
   ),
@@ -42,7 +43,12 @@ const decode = Schema.decodeUnknownSync(Schema.fromJsonString(McpServers));
 const add = () =>
   new Request(servers, { method: "POST", body: JSON.stringify({ name: "test", url: server }) });
 
-const service = () => {
+const toolsOf = (names: Array<string>) =>
+  names.map((name) => ({ name, inputSchema: { type: "object" } }));
+
+const service = (
+  list: (cursor?: string) => Schema.Json = () => ({ tools: toolsOf(["read", "write"]) }),
+) => {
   const sent: Array<string> = [];
   const tokenRequests: Array<URLSearchParams> = [];
   const calls: Array<string | null> = [];
@@ -131,12 +137,7 @@ const service = () => {
       case "notifications/initialized":
         return new Response(null, { status: 202 });
       case "tools/list":
-        return reply({
-          tools: [
-            { name: "read", inputSchema: { type: "object" } },
-            { name: "write", inputSchema: { type: "object" } },
-          ],
-        });
+        return reply(list(message.params?.cursor));
       case "resources/read":
         return reply({ contents: [{ uri: "test://a", text: "resource contents" }] });
       case "prompts/get":
@@ -176,8 +177,7 @@ const service = () => {
   };
 };
 
-const fixture = (sql: SqlStorage) => {
-  const provider = service();
+const fixture = (sql: SqlStorage, provider = service()) => {
   const store = openMcp(sql);
   const vault = openVault(sql);
   const handle = async (request: Request) => mcpRoute(provider.network, store, vault, request);
@@ -204,6 +204,56 @@ const fixture = (sql: SqlStorage) => {
 const testHome = (id: string) => env.Home.getByName("mcp-" + id);
 
 describe("MCP grants", () => {
+  it.each([129, 256])("exposes all %i OAuth tools to sessions", async (count) => {
+    await runInDurableObject(testHome("large-catalog-" + count), async (_, ctx) => {
+      const names = Array.from({ length: count }, (_, i) => "tool_" + i);
+
+      const provider = service((cursor) => {
+        if (count === 129) {
+          return { tools: toolsOf(names) };
+        }
+
+        return cursor === undefined
+          ? { tools: toolsOf(names.slice(0, 128)), nextCursor: "" }
+          : { tools: toolsOf(names.slice(128)) };
+      });
+
+      const { signIn, handle, vault } = fixture(ctx.storage.sql, provider);
+      const { cookie, url } = await signIn();
+      const done = await handle(new Request(url, { headers: { cookie } }));
+      expect(done.headers.get("location")).toContain("connected");
+      const tools = sessionTools(openMcp(ctx.storage.sql), "main", vault);
+      expect(tools.map((tool) => tool.name)).toEqual([
+        ...names,
+        "raiden_resources",
+        "raiden_templates",
+        "raiden_resource",
+        "raiden_prompts",
+        "raiden_prompt",
+      ]);
+    });
+  });
+
+  it("keeps the previous catalog if pages together exceed the UTF-8 byte budget", async () => {
+    await runInDurableObject(testHome("catalog-bytes"), async (_, ctx) => {
+      const { store, vault, handle, signIn } = fixture(ctx.storage.sql);
+      const { cookie, url } = await signIn();
+      await handle(new Request(url, { headers: { cookie } }));
+      const previous = store.row("test")?.tools;
+      expect(previous).toBeDefined();
+      const description = "字".repeat(180_000);
+
+      const provider = service((cursor) => ({
+        tools: [{ name: cursor ?? "first", description, inputSchema: { type: "object" } }],
+        ...(cursor === undefined && { nextCursor: "second" }),
+      }));
+
+      const response = await syncServer(provider.network, store, vault, "test");
+      expect(response.status).toBe(502);
+      expect(store.row("test")?.tools).toEqual(previous);
+    });
+  });
+
   it("protects scoped consent and consumes the browser-bound callback once across a reload", async () => {
     await runInDurableObject(testHome("auth"), async (_, ctx) => {
       const { provider, signIn, handle } = fixture(ctx.storage.sql);
