@@ -4,7 +4,6 @@ import { JsonSchemaObject, toolName, TOOL_NAME } from "../protocol/mcp.ts";
 import type { McpTool } from "../protocol/mcp.ts";
 
 export const MAX_BYTES = 1 << 20;
-export const MAX_TOOLS = 128;
 export const TIMEOUT_MS = 30_000;
 const objectOf = Schema.decodeUnknownSync(JsonSchemaObject);
 const argsOf = Schema.decodeUnknownSync(Schema.Record(Schema.String, Schema.String));
@@ -28,34 +27,16 @@ export const catalog = async (client: Client) => {
   const tools: Array<McpTool> = [];
 
   if (caps?.tools) {
-    let next: string | undefined;
+    const listed = await client.listTools({}, { timeout: TIMEOUT_MS });
 
-    for (let page = 0; page < 10; page += 1) {
-      const listed = await client.listTools(next ? { cursor: next } : {}, { timeout: TIMEOUT_MS });
+    for (const item of listed.tools) {
+      const tool: McpTool = {
+        name: item.name,
+        description: item.description ?? item.name,
+        inputSchema: objectOf(item.inputSchema),
+      };
 
-      for (const item of listed.tools) {
-        const tool: McpTool = {
-          name: item.name,
-          description: item.description ?? item.name,
-          inputSchema: objectOf(item.inputSchema),
-        };
-
-        tools.push(item.annotations?.readOnlyHint === true ? { ...tool, readOnly: true } : tool);
-
-        if (tools.length > MAX_TOOLS) {
-          throw new Error("Too many MCP tools");
-        }
-      }
-
-      next = listed.nextCursor;
-
-      if (!next) {
-        break;
-      }
-    }
-
-    if (next) {
-      throw new Error("Too many MCP pages");
+      tools.push(item.annotations?.readOnlyHint === true ? { ...tool, readOnly: true } : tool);
     }
   }
 
@@ -82,7 +63,7 @@ export const catalog = async (client: Client) => {
     );
   }
 
-  if (JSON.stringify(tools).length > MAX_BYTES) {
+  if (new TextEncoder().encode(JSON.stringify(tools)).byteLength > MAX_BYTES) {
     throw new Error("MCP catalog too large");
   }
 
