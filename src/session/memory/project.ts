@@ -47,7 +47,11 @@ export type MemoryItem = {
   readonly revision: number;
 };
 
-export const MEMORY_TOOLS: ReadonlySet<string> = new Set(["memory_recall", "memory_zoom"]);
+export const MEMORY_TOOLS: ReadonlySet<string> = new Set([
+  "memory_recall",
+  "memory_zoom",
+  "optmem",
+]);
 
 const EXCLUDED_STOP_REASONS: ReadonlySet<string> = new Set(["aborted", "error", "deferred"]);
 

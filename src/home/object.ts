@@ -277,9 +277,36 @@ export class Home extends DurableObject<Env> {
     this.env.Box.getByName(MEMO_BOX).memo(job),
   );
 
+  #memoryRoot(session: string) {
+    const row = this.#row(session);
+
+    if (
+      !row ||
+      row.parent !== null ||
+      (row.kind !== "session" && row.kind !== "captain") ||
+      Ui.guards.deleted(row.ui)
+    ) {
+      return undefined;
+    }
+
+    const task = this.ctx.storage.sql
+      .exec("SELECT 1 FROM creates WHERE id = ? AND key = ?", session, TASK_KEY + session)
+      .toArray();
+
+    return task.length === 0 ? row : undefined;
+  }
+
+  optmemScopes(session: string) {
+    return this.#optmem.scopes(this.#memoryRoot(session));
+  }
+
+  optmemSelection(session: string, ids: ReadonlyArray<string>) {
+    return this.#optmem.select(this.#memoryRoot(session), ids);
+  }
+
   async optmem(session: string, args: OptMemArgs) {
     try {
-      return await this.#optmem.call(this.#row(session), args);
+      return await this.#optmem.call(this.#memoryRoot(session), args);
     } catch {
       return "OptMem unavailable. Continue without shared memory.";
     }

@@ -2,7 +2,7 @@ import { Option, Schema } from "effect";
 import { OptMemArgs, OptMemEdit, OptMemScope } from "../protocol/optmem.ts";
 import type { Row } from "../protocol/home.ts";
 import { serial } from "../session/exec.ts";
-import { Ui } from "../session/state.ts";
+
 import { Tree } from "./memo.ts";
 import type { MemoRequest, MemoResult } from "./memo.ts";
 
@@ -123,7 +123,7 @@ export const openOptMem = (
             ? [note]
             : action === "forget" || text === undefined
               ? []
-              : [{ ...note, text, corrected: true }],
+              : [{ ...note, id: crypto.randomUUID(), text, corrected: true }],
         );
 
         save({ ...state, revision: revision + 1, notes, tree: {}, log: null });
@@ -134,13 +134,7 @@ export const openOptMem = (
   };
 
   const call = async (row: Row | undefined, args: OptMemArgs) => {
-    if (
-      !row ||
-      row.parent ||
-      row.kind === "subagent" ||
-      Ui.guards.deleted(row.ui) ||
-      !Schema.is(OptMemArgs)(args)
-    ) {
+    if (!row || !Schema.is(OptMemArgs)(args)) {
       return "OptMem unavailable for this session or invalid arguments.";
     }
 
@@ -217,13 +211,34 @@ export const openOptMem = (
         save({ ...state, notes, revision, log: result.log, tree: result.tree });
       }
 
-      const sources = notes.flatMap(({ session, entryId, corrected }, index) =>
-        result.output.includes(`#${index} `) ? [{ index, session, entryId, corrected }] : [],
+      const sources = notes.flatMap(({ id, session, entryId, corrected }, index) =>
+        result.output.includes(`#${index} `) ? [{ id, index, session, entryId, corrected }] : [],
       );
 
       return JSON.stringify({ revision, output: result.output, sources });
     });
   };
 
-  return { view, edit, call };
+  const enabled = (row: Row | undefined) =>
+    row === undefined
+      ? []
+      : [load("personal"), ...(row.repo === null ? [] : [load(row.repo)])].filter(
+          (state) => state.enabled,
+        );
+
+  const scopes = (row: Row | undefined) =>
+    enabled(row).map((state) => (state.scope === "personal" ? "personal" : "project"));
+
+  const select = (row: Row | undefined, ids: ReadonlyArray<string>) => {
+    if (row?.kind !== "captain" || ids.length > 4) {
+      return null;
+    }
+
+    const notes = enabled(row).flatMap((state) => state.notes);
+    const selected = ids.flatMap((id) => notes.filter((note) => note.id === id));
+
+    return selected.length === ids.length ? selected : null;
+  };
+
+  return { view, edit, call, scopes, select };
 };

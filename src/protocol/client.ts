@@ -1,3 +1,5 @@
+import { OptMemView } from "./optmem.ts";
+import type { OptMemEdit } from "./optmem.ts";
 import { FeedView, FeedTools } from "./feed.ts";
 import type { FeedRequest } from "./feed.ts";
 import { advance } from "./live.ts";
@@ -780,3 +782,8 @@ export const reconnectMcp = (origin: Origin, name: string) =>
 
 export const answerMcp = (origin: Origin, answer: McpAnswer) =>
   mcp(origin, "/api/mcp/answer", "POST", JSON.stringify(answer));
+
+export const sharedMemory = (origin: Origin, edit?: typeof OptMemEdit.Type) =>
+  edit === undefined
+    ? read(origin, homeApi.optmem[0], json(OptMemView), "Shared memory")
+    : call(origin, ...homeApi.editOptmem, json(OptMemView), "Shared memory", JSON.stringify(edit));

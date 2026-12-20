@@ -32,7 +32,7 @@ export const MemoResult = Schema.Struct({
 });
 
 export const MEMO_SERVER = String.raw`
-import hashlib, json, os, re, subprocess, sys, tempfile
+import hashlib, json, re, subprocess, sys, tempfile
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
@@ -117,7 +117,11 @@ export const runMemo = async (container: ServiceContainer, job: MemoRequest) => 
     throw new Error("OptMem runner unavailable.");
   }
 
-  const source = await fetch(MEMO_URL, { redirect: "error", signal: AbortSignal.timeout(10_000) });
+  return invokeMemo(port, job);
+};
+
+export const invokeMemo = async (port: Pick<Fetcher, "fetch">, job: MemoRequest) => {
+  const source = await fetch(MEMO_URL, { redirect: "manual", signal: AbortSignal.timeout(10_000) });
 
   if (!source.ok) {
     throw new Error("Pinned OptMem source unavailable.");

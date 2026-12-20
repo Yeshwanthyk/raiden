@@ -71,6 +71,7 @@ export default defineConfig({
               },
               bindings: {
                 RAIDEN_DEV: "1",
+                RAIDEN_OPTMEM_TEST: process.env.RAIDEN_OPTMEM_TEST ? "1" : "0",
                 RAIDEN_SUPERVISE: process.env.RAIDEN_SUPERVISE ?? "0",
                 RAIDEN_REPORT_RETRY: process.env.RAIDEN_REPORT_RETRY ?? "0",
                 RAIDEN_PROBE_GO: process.env.RAIDEN_PROBE_GO ?? "0",
