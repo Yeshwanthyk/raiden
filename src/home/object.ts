@@ -59,12 +59,14 @@ import {
 import type { ModelChoice, ModelsStatus } from "../providers/contract.ts";
 import { localRuntime } from "../access/contract.ts";
 import { checkToken, openVault } from "./vault.ts";
-import { AutomationArgs, TASK_KEY } from "../protocol/automation.ts";
+import { AutomationArgs, FOLLOW_KEY, TASK_KEY } from "../protocol/automation.ts";
 import { openFeed } from "./feed.ts";
 import { openAutomations } from "./automations.ts";
 import { evaluateCheck } from "./check.ts";
 import { openDesk } from "./desk.ts";
-import { DismissBody, FeedbackBody } from "../protocol/desk.ts";
+import { openReceiver } from "./event-receiver.ts";
+import { openMcpEvents } from "./mcp-events.ts";
+import { blockersOf, DismissBody, FeedbackBody } from "../protocol/desk.ts";
 import type { AnsweredBy, DeskView, Posted, Tracked, TrackPosted } from "../protocol/desk.ts";
 import { listRepos } from "../github/repos.ts";
 import { Instructions, SkillSource } from "../protocol/skills.ts";
@@ -326,10 +328,38 @@ export class Home extends DurableObject<Env> {
 
   #desk = openDesk(this.ctx.storage.sql);
 
+  #events = openMcpEvents(network, this.#mcp, this.#vault);
+  #receiver: ReturnType<typeof openReceiver> = openReceiver(
+    this.ctx.storage,
+    this.#vault,
+    (id, revision, event) => this.#checks.signal(id, revision, event),
+  );
+
   #feed = openFeed(this.ctx.storage, {
-    tools: (source) => feedTools(this.#mcp, this.#vault, { source }),
-    invoke: async (id, server, name, args, audience) =>
-      executeMcp(network, this.#mcp, this.#vault, "feed:" + id, audience, server, name, args),
+    tools: (source) => {
+      const tools = feedTools(this.#mcp, this.#vault, { source });
+      const server = source.action?.server;
+
+      return server && server !== source.server
+        ? [
+            ...tools,
+            ...feedTools(this.#mcp, this.#vault, { server, audience: source.audience ?? "main" }),
+          ]
+        : tools;
+    },
+    invoke: async (id, server, name, args, audience, revision, authorized) =>
+      executeMcp(
+        network,
+        this.#mcp,
+        this.#vault,
+        "feed:" + id,
+        audience,
+        server,
+        name,
+        args,
+        revision,
+        authorized,
+      ),
     active: (id, revision) => this.#checks.enabled(id, revision),
     changed: () => {
       this.#deskChanged();
@@ -345,6 +375,19 @@ export class Home extends DurableObject<Env> {
   }
   #checks = openAutomations(this.ctx.storage, {
     feed: this.#feed,
+    events: this.#events,
+    receiver: this.#receiver,
+    dismiss: (id) => this.#desk.dismiss(id, Date.now()),
+    resurface: (id) => this.#desk.resurface(id, Date.now()),
+    lookup: async (rule, operation) =>
+      this.env.Session.getByName(rule.target).lookupFollow(rule.id, operation),
+    follow: async (rule, operation) =>
+      this.env.Session.getByName(rule.target).followAutomation(
+        rule.id,
+        rule.revision,
+        operation,
+        rule.prompt,
+      ),
     row: (id) => this.#row(id),
     crew: (id) => this.#crew(id),
     resting: (id) => this.resting(id),
@@ -637,10 +680,18 @@ export class Home extends DurableObject<Env> {
     }
   }
 
+  #reviews() {
+    const count = this.ctx.storage.sql
+      .exec(
+        "SELECT count(*) AS n FROM (SELECT state,wake FROM feed_cards ORDER BY state='open' DESC,rowid DESC LIMIT 100) WHERE state='open' AND wake IS NULL",
+      )
+      .one();
+
+    return this.#desk.reviews() + Number(count.n);
+  }
+
   #deskChanged() {
-    this.#broadcastFrame(
-      JSON.stringify(ListFrame.cases.desk.make({ reviews: this.#desk.reviews() })),
-    );
+    this.#broadcastFrame(JSON.stringify(ListFrame.cases.desk.make({ reviews: this.#reviews() })));
   }
 
   track(session: string, call: string, posted: TrackPosted) {
@@ -676,6 +727,10 @@ export class Home extends DurableObject<Env> {
 
   deskAnswered(session: string, call: string, by: AnsweredBy) {
     if (this.#desk.answered(session, call, by, Date.now())) {
+      if (this.#checks.published(session)) {
+        this.ctx.waitUntil(this.#arm());
+      }
+
       this.#deskChanged();
     }
   }
@@ -946,7 +1001,7 @@ export class Home extends DurableObject<Env> {
         .toArray()
         .flatMap((raw) => Option.toArray(this.#decode(raw))),
       boxes: this.#boxes(),
-      reviews: this.#desk.reviews(),
+      reviews: this.#reviews(),
     } satisfies Listing;
   }
 
@@ -995,7 +1050,7 @@ export class Home extends DurableObject<Env> {
       return answer(new NoKey());
     }
 
-    if (key.value.startsWith(TASK_KEY)) {
+    if (key.value.startsWith(TASK_KEY) || key.value.startsWith(FOLLOW_KEY)) {
       return answer(new BadBody());
     }
 
@@ -1540,6 +1595,7 @@ export class Home extends DurableObject<Env> {
     excerpt?: string,
     spend?: Spend | null,
     taskModel?: string,
+    evidence?: { operation: string; accepted: number },
   ) {
     const stored = this.#row(id);
 
@@ -1574,6 +1630,20 @@ export class Home extends DurableObject<Env> {
         this.#write(row);
       } else {
         this.#publishRow(row);
+      }
+
+      if (stored.parent && evidence) {
+        this.ctx.storage.sql.exec(
+          "INSERT OR REPLACE INTO crew_evidence(child,parent,operation,accepted) VALUES(?,?,?,?)",
+          id,
+          stored.parent,
+          evidence.operation,
+          evidence.accepted,
+        );
+      }
+
+      if (this.#checks.published(id)) {
+        this.ctx.waitUntil(this.#arm());
       }
 
       if (taskModel) {
@@ -1815,6 +1885,7 @@ export class Home extends DurableObject<Env> {
     const login = this.#vault.pending();
 
     const at = Math.min(
+      this.#desk.next(),
       this.#feed.next(),
       this.#checks.next() ?? Infinity,
       login?.error === null ? Math.min(login.poll_at, login.expires_at) : Infinity,
@@ -1827,10 +1898,34 @@ export class Home extends DurableObject<Env> {
     }
   }
 
-  async automation(actor: string | null, args: AutomationArgs, key: string | null) {
-    const result = await this.#checks.command(actor, args, key);
+  currentFollow(target: string, rule: string, revision: number, operation: string, prompt: string) {
+    return this.#checks.currentFollow(target, rule, revision, operation, prompt);
+  }
 
-    if (!("error" in result) && args.action !== "list" && args.action !== "inspect") {
+  async receiveEvent(id: string, revision: number, request: Request) {
+    const result = await this.#receiver.receive(id, revision, request);
+
+    if (result.ok) {
+      await this.#arm();
+    }
+
+    return result;
+  }
+
+  async automation(
+    actor: string | null,
+    args: AutomationArgs,
+    key: string | null,
+    origin?: string,
+  ) {
+    const result = await this.#checks.command(actor, args, key, origin);
+
+    if (
+      !("error" in result) &&
+      args.action !== "list" &&
+      args.action !== "inspect" &&
+      args.action !== "preview"
+    ) {
       await this.#arm();
       this.#deskChanged();
     }
@@ -1851,18 +1946,23 @@ export class Home extends DurableObject<Env> {
     }
 
     const key = Option.getOrNull(keyOf(request.headers.get("Idempotency-Key")));
-    const result = await this.automation(null, args.value, key);
+    const result = await this.automation(null, args.value, key, new URL(request.url).origin);
 
     return Response.json(result, { status: "error" in result ? 409 : 200 });
   }
 
   override async alarm() {
     const now = Date.now();
-    this.#feed.wake(now);
-    this.#checks.tick(now);
-    const login = this.#vault.pending();
 
     try {
+      if (this.#desk.wake(now)) {
+        this.#deskChanged();
+      }
+
+      this.#feed.wake(now);
+      this.#checks.tick(now);
+      const login = this.#vault.pending();
+
       if (login?.error === null && Math.min(login.poll_at, login.expires_at) <= now) {
         await this.#pollLogin();
       }
@@ -2046,6 +2146,16 @@ export class Home extends DurableObject<Env> {
     const row = this.#row(session);
 
     return !row || row.kind === "subagent" ? "subagent" : "main";
+  }
+  async watchEvents(session: string, server: string) {
+    if (
+      this.#audience(session) !== "main" ||
+      !this.watchSources(session, server).some((tool) => tool.readable)
+    ) {
+      return "[]";
+    }
+
+    return JSON.stringify(await this.#events.list(server));
   }
   watchSources(session: string, server?: string) {
     const row = this.#row(session);
@@ -2292,6 +2402,11 @@ export class Home extends DurableObject<Env> {
         );
         this.ctx.storage.sql.exec("DELETE FROM sessions WHERE id = ?", each);
         this.ctx.storage.sql.exec("DELETE FROM creates WHERE id = ?", each);
+        this.ctx.storage.sql.exec(
+          "DELETE FROM crew_evidence WHERE child=? OR parent=?",
+          each,
+          each,
+        );
         changed = this.#desk.remove(each) || changed;
       }
 
@@ -2350,6 +2465,32 @@ export class Home extends DurableObject<Env> {
     feedTools: () => Response.json(feedTools(this.#mcp, this.#vault)),
     desk: () => this.#deskView(),
     feedback: (request) => this.#deskFeedback(request),
+    snooze: async (request) => {
+      const body = Schema.decodeUnknownOption(
+        Schema.fromJsonString(Schema.Struct({ id: Schema.String, until: Schema.Int })),
+      )(await request.text());
+
+      if (Option.isNone(body)) {
+        return Response.json({ error: "Invalid snooze." }, { status: 400 });
+      }
+
+      const { id, until } = body.value;
+      const rows = new Map(this.#listing().sessions.map((row) => [row.id, row]));
+
+      if (
+        (until !== 0 &&
+          !blockersOf(rows).some((item) => item.id === id) &&
+          !this.#desk.view(Date.now()).briefs.some((item) => item.id === id && !item.dismissed)) ||
+        !this.#desk.snooze(id, until, Date.now())
+      ) {
+        return Response.json({ error: "Item changed or time unavailable." }, { status: 409 });
+      }
+
+      this.#deskChanged();
+      await this.#arm();
+
+      return Response.json({ ok: true });
+    },
     dismiss: (request) => this.#deskDismiss(request),
     preferences: () => Response.json(this.#preferences()),
     savePreferences: (request) => this.#savePreferences(request),

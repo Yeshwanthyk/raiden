@@ -2,7 +2,7 @@ import { Option } from "effect";
 import { useEffect, useState } from "react";
 import { feedTools } from "../protocol/client.ts";
 import type { Automation } from "../protocol/automation.ts";
-import { objectArgs } from "../protocol/feed.ts";
+import { actionServer, draftField, objectArgs } from "../protocol/feed.ts";
 import type { FeedSource, FeedTools } from "../protocol/feed.ts";
 import { PAGE } from "./sessions.tsx";
 
@@ -42,7 +42,7 @@ export const useFeed = (rule: Automation | undefined, enabled: boolean) => {
 
   const [action, setAction] = useState(
     rule?.feed?.action
-      ? toolKey(rule.feed.server, rule.feed.action.revision, rule.feed.action.tool)
+      ? toolKey(actionServer(rule.feed), rule.feed.action.revision, rule.feed.action.tool)
       : "",
   );
 
@@ -82,9 +82,7 @@ export const useFeed = (rule: Automation | undefined, enabled: boolean) => {
   const readable = (tools ?? []).filter((tool) => tool.readable);
   const readTool = readable.find((tool) => keyOf(tool) === read);
 
-  const actionTools = readTool
-    ? (tools ?? []).filter((tool) => tool.server === readTool.server)
-    : [];
+  const actionTools = readTool ? (tools ?? []) : [];
 
   const actionTool = actionTools.find((tool) => keyOf(tool) === action);
   const readArgsCheck = readTool ? argsOf(readArgs, "Read arguments") : undefined;
@@ -93,7 +91,9 @@ export const useFeed = (rule: Automation | undefined, enabled: boolean) => {
   const actionArgsError = errorOf(actionArgsCheck);
 
   const fieldError =
-    action && field.trim().length > 120 ? "Draft field name is too long." : undefined;
+    actionTool && !draftField(field.trim(), actionTool.inputSchema)
+      ? "Choose a top-level text content field supported by this tool, or leave it blank."
+      : undefined;
 
   let problem: string | undefined;
 
@@ -104,7 +104,7 @@ export const useFeed = (rule: Automation | undefined, enabled: boolean) => {
   } else if (tools && action && !readTool) {
     problem = "Choose a readable MCP tool before adding an action.";
   } else if (tools && action && !actionTool) {
-    problem = "Choose an available action tool from the same server, or prepare only.";
+    problem = "Choose an available action tool, or prepare only.";
   } else {
     problem = readArgsError ?? actionArgsError ?? fieldError;
   }
@@ -119,18 +119,22 @@ export const useFeed = (rule: Automation | undefined, enabled: boolean) => {
         read: readTool.name,
         args: readArgsCheck.json,
       };
-    } else if (actionTool && actionArgsCheck && "json" in actionArgsCheck) {
+    } else if (actionTool && !fieldError && actionArgsCheck && "json" in actionArgsCheck) {
+      const action = {
+        tool: actionTool.name,
+        revision: actionTool.revision,
+        args: actionArgsCheck.json,
+        field: field.trim(),
+      };
+
+      const server = actionTool.server;
+
       source = {
         server: readTool.server,
         revision: readTool.revision,
         read: readTool.name,
         args: readArgsCheck.json,
-        action: {
-          tool: actionTool.name,
-          revision: actionTool.revision,
-          args: actionArgsCheck.json,
-          field: field.trim(),
-        },
+        action: server === readTool.server ? action : { ...action, server },
       };
     }
   }
@@ -138,11 +142,12 @@ export const useFeed = (rule: Automation | undefined, enabled: boolean) => {
   const chooseRead = (value: string) => {
     setRead(value);
 
-    const next = readable.find((tool) => keyOf(tool) === value);
+    setConsent(false);
+  };
 
-    if (action && (!next || !action.startsWith(next.server + SEP))) {
-      setAction("");
-    }
+  const chooseAction = (value: string) => {
+    setAction(value);
+    setConsent(false);
   };
 
   return {
@@ -157,7 +162,7 @@ export const useFeed = (rule: Automation | undefined, enabled: boolean) => {
     actionTools,
     actionTool,
     action,
-    setAction,
+    chooseAction,
     actionArgs,
     setActionArgs,
     actionArgsError,
@@ -220,15 +225,15 @@ export const FeedFields = ({ feed }: { feed: ReturnType<typeof useFeed> }) => (
       />
     </label>
     <label>
-      Optional action tool · same server
+      Optional action tool · owner approval required
       <select
         value={feed.actionTool ? feed.action : ""}
-        onChange={(event) => feed.setAction(event.target.value)}
+        onChange={(event) => feed.chooseAction(event.target.value)}
       >
         <option value="">Prepare only · no action</option>
         {feed.actionTools.map((tool) => (
           <option key={keyOf(tool)} value={keyOf(tool)}>
-            {tool.name}
+            {tool.server} · {tool.name}
             {tool.readable ? " · read only" : ""}
           </option>
         ))}
@@ -237,6 +242,12 @@ export const FeedFields = ({ feed }: { feed: ReturnType<typeof useFeed> }) => (
     {feed.actionTool ? (
       <>
         <Hint label="Action" tool={feed.actionTool} />
+        {feed.actionTool.server !== feed.readTool?.server ? (
+          <p>
+            This watch proposes sending content to {feed.actionTool.server}. Nothing is sent until
+            you review and confirm the request in Desk.
+          </p>
+        ) : null}
         <label>
           Action arguments · JSON object
           <textarea
@@ -252,7 +263,7 @@ export const FeedFields = ({ feed }: { feed: ReturnType<typeof useFeed> }) => (
           <input
             maxLength={120}
             value={feed.field}
-            placeholder="Top-level field for the edited draft · blank for fixed arguments"
+            placeholder="Content field (for example, body) · blank for fixed arguments"
             onChange={(event) => feed.setField(event.target.value)}
           />
         </label>

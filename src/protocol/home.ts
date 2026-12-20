@@ -149,6 +149,7 @@ export const homeApi = {
   feedTools: ["/api/desk/tools", "GET"],
   desk: ["/api/desk", "GET"],
   feedback: ["/api/desk/feedback", "POST"],
+  snooze: ["/api/desk/snooze", "POST"],
   dismiss: ["/api/desk/dismiss", "POST"],
   preferences: ["/api/preferences", "GET"],
   savePreferences: ["/api/preferences", "PUT"],

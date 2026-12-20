@@ -209,6 +209,83 @@ beforeEach(async () => {
 });
 
 describe("each run's answer reaches the parent once", () => {
+  it("publishes acceptance of the current assignment to Home before notifying Desk", async () => {
+    const { parent, child } = await family("crew-follow");
+    const home = env.Home.getByName(OWNER);
+    const operation = "send:current";
+    await runInDurableObject(home, (_, state) => {
+      state.storage.sql.exec(
+        "INSERT INTO creates (id,key,body) VALUES (?, 'spawn:first', 'assignment')",
+        child,
+      );
+    });
+
+    const sent = await env.Session.getByName(child).deliver(
+      `hold crew-report\ncall report ${done("Checked.")}`,
+      operation,
+      "queue",
+      [],
+      { objective: "Check the release", originals: [] },
+    );
+
+    expect(sent.ok).toBe(true);
+    await working(child, 1);
+
+    const evidence = () =>
+      runInDurableObject(
+        home,
+        (_, state) =>
+          state.storage.sql
+            .exec("SELECT operation,accepted FROM crew_evidence WHERE child=?", child)
+            .toArray()[0],
+      );
+
+    await vi.waitFor(
+      async () => expect(await evidence()).toEqual({ operation, accepted: 0 }),
+      WAIT,
+    );
+
+    const saved = await home.automation(
+      parent,
+      {
+        action: "create",
+        target: parent,
+        name: "Review report",
+        prompt: "Review the receipt",
+        when: { crew: [child], reports: true },
+        then: "notify",
+      },
+      "notify-report",
+    );
+
+    expect(saved).not.toHaveProperty("error");
+    await runInDurableObject(home, (instance) => instance.alarm());
+
+    const count = () =>
+      runInDurableObject(
+        home,
+        (_, state) =>
+          state.storage.sql
+            .exec(
+              "SELECT count(*) AS n FROM desk_briefs WHERE session=? AND id LIKE '%:reminder:%'",
+              parent,
+            )
+            .one().n,
+      );
+
+    expect(await count()).toBe(0);
+    await release("crew-report");
+    expect(await states(parent, 1)).toEqual(["done"]);
+    await vi.waitFor(
+      async () => expect(Number((await evidence())?.accepted)).toBeGreaterThan(0),
+      WAIT,
+    );
+    await runInDurableObject(home, (instance) => instance.alarm());
+    await vi.waitFor(async () => expect(await count()).toBe(1), WAIT);
+    await runInDurableObject(home, (instance) => instance.alarm());
+    expect(await count()).toBe(1);
+  });
+
   it("reports the answer of a run that ends normally, and its queued successor's", async () => {
     const { parent, child } = await family("queued");
 

@@ -13,16 +13,7 @@ import {
   retryClone,
   sendFeedback,
 } from "../protocol/client.ts";
-import {
-  audit,
-  chainOf,
-  needsReview,
-  feedOf,
-  queueOf,
-  workingOf,
-  pending,
-  readingFeed,
-} from "../protocol/desk.ts";
+import { audit, chainOf, needsReview, feedOf, workingOf, readingFeed } from "../protocol/desk.ts";
 import type {
   Ask,
   Blocker,
@@ -54,7 +45,7 @@ import { useDeskDraft, useWorkingDrafts } from "./desk-drafts.ts";
 import { Reveal, still, useStableOrder } from "./motion.tsx";
 import { usePopover } from "./popover.ts";
 import { ProactiveFeed, ready, useFeed } from "./feed.tsx";
-import { PAGE, useDeskView, useSessions } from "./sessions.tsx";
+import { PAGE, resurfacedFirst, SNOOZE_DURATIONS, useDeskView, useSessions } from "./sessions.tsx";
 import { Lightbox } from "./tiles.tsx";
 import { Visual } from "./visual.tsx";
 import { Ui } from "../session/state.ts";
@@ -94,7 +85,7 @@ export const Desk = ({ item }: { item: string | undefined }) => {
 
   const now = useNow();
 
-  const { view, error, loading, dismissed } = useDeskView();
+  const { view, error, loading, dismissed, snoozed } = useDeskView();
 
   const { search, blockers } = useLayout();
   const data = useFeed();
@@ -103,9 +94,13 @@ export const Desk = ({ item }: { item: string | undefined }) => {
   const dismissal = useDismissal(dismissed);
 
   const waiting =
-    blockers.length +
+    blockers.filter(({ id }) => !snoozed.has(id)).length +
     view.briefs.filter(
-      (brief) => needsReview(brief) && !brief.dismissed && !dismissal.hidden.has(brief.id),
+      (brief) =>
+        needsReview(brief) &&
+        !brief.dismissed &&
+        !snoozed.has(brief.id) &&
+        !dismissal.hidden.has(brief.id),
     ).length;
 
   const watch = item !== undefined && /^[a-f0-9-]{36}$/u.test(item);
@@ -118,7 +113,7 @@ export const Desk = ({ item }: { item: string | undefined }) => {
         sessions.loaded &&
         !dismissal.undo &&
         waiting === 0 &&
-        (count > 0 || !!data.view?.cards.length));
+        (count > 0 || (!snoozed.size && !!data.view?.cards.length)));
 
   const target = item?.startsWith("row:") ? item.slice(4) : undefined;
 
@@ -202,6 +197,7 @@ const DeskMenu = ({
   const saved = useWorkingDrafts().filter((id) => rows.has(id));
   const { open, setOpen, rootRef, mounted, menu } = usePopover();
   const { blockers, openBoxes } = useLayout();
+  const { snoozed } = useDeskView();
   const trigger = useRef<HTMLButtonElement>(null);
   const dialog = useRef<HTMLDialogElement>(null);
 
@@ -326,7 +322,9 @@ const DeskMenu = ({
             {panel === "Captains" ? (
               <CaptainStrip
                 rows={rows}
-                asks={blockers.filter((item) => item.kind === "ask")}
+                asks={blockers.filter(
+                  (item): item is Ask => item.kind === "ask" && !snoozed.has(item.id),
+                )}
                 now={now}
               />
             ) : null}
@@ -567,17 +565,80 @@ const CaptainStrip = ({
   );
 };
 
-const useQueue = () => {
-  const { blockers } = useLayout();
-  const [later, setLater] = useState<ReadonlyArray<string>>([]);
-  const postpone = (id: string) => setLater((ids) => [...ids.filter((each) => each !== id), id]);
+const SnoozePicker = ({
+  id,
+  onClose,
+  onSaved,
+}: {
+  id: string;
+  onClose: () => void;
+  onSaved?: (id: string) => void;
+}) => {
+  const { snooze } = useDeskView();
+  const dialog = useRef<HTMLDialogElement>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string>();
 
-  return {
-    blockers,
-    later,
-    postpone,
-    restore: (id: string) => setLater((ids) => ids.filter((each) => each !== id)),
+  useLayoutEffect(() => dialog.current?.showModal(), []);
+
+  const save = async (hours: number) => {
+    setBusy(true);
+    setError(undefined);
+
+    try {
+      await snooze(id, Date.now() + hours * 3_600_000);
+      dialog.current?.close();
+      onClose();
+      onSaved?.(id);
+    } catch (error_) {
+      setError(String(error_));
+      setBusy(false);
+    }
   };
+
+  return (
+    <dialog
+      ref={dialog}
+      className="visual-viewer desk-panel snooze-picker"
+      aria-label="Snooze until"
+      onClose={onClose}
+      onCancel={(event) => {
+        if (busy) {
+          event.preventDefault();
+        }
+      }}
+    >
+      <div className="visual-viewer-head">
+        <h2>Snooze until</h2>
+        <span className="desk-spacer" />
+        <button
+          type="button"
+          className="icon-button pressable"
+          aria-label="Cancel snooze"
+          disabled={busy}
+          onClick={() => dialog.current?.close()}
+        >
+          <Icon name="x" />
+        </button>
+      </div>
+      <div className="visual-viewer-body">
+        <div className="desk-actions">
+          {SNOOZE_DURATIONS.map(({ hours, label }) => (
+            <button
+              key={hours}
+              type="button"
+              className="button pressable"
+              disabled={busy}
+              onClick={() => void save(hours)}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+        {error === undefined ? null : <p role="alert">{error}</p>}
+      </div>
+    </dialog>
+  );
 };
 
 const callOf = (brief: Brief) => brief.id.slice(brief.session.length + 1);
@@ -878,7 +939,11 @@ const DeskBoard = ({
 }) => {
   const [selection, setSelection] = useState(item);
   const [heldAsk, setHeldAsk] = useState<Ask>();
-  const { blockers, later, postpone, restore } = useQueue();
+  const { blockers } = useLayout();
+  const { snoozed, snooze } = useDeskView();
+  const [snoozing, setSnoozing] = useState<string>();
+  const [restoring, setRestoring] = useState(false);
+  const [restoreError, setRestoreError] = useState<string>();
   const [replying, respond] = useState<string>();
 
   const selected = blockers.find((entry) => entry.id === selection);
@@ -889,12 +954,14 @@ const DeskBoard = ({
 
   const stale = selected === undefined && heldAsk?.id === selection ? heldAsk : undefined;
 
-  const incoming = feedOf(
-    rows,
-    view,
-    later,
-    stale === undefined ? blockers : [stale, ...blockers],
-  ).filter(({ id }) => !dismissal.hidden.has(id));
+  const later = [...snoozed.keys()];
+
+  const incoming = resurfacedFirst(
+    feedOf(rows, view, later, stale === undefined ? blockers : [stale, ...blockers]).filter(
+      ({ id }) => !dismissal.hidden.has(id),
+    ),
+    view.resurfaced?.filter((id) => !snoozed.has(id)),
+  );
 
   const [focused, setFocused] = useState(false);
   const [heldIds, setHeldIds] = useState<ReadonlyArray<string>>();
@@ -913,7 +980,6 @@ const DeskBoard = ({
   const groups = grouped(feed);
   const missing = selection !== undefined && !incoming.some(({ id }) => id === selection);
 
-  const lastPending = feed.findLast(pending);
   const deferred = new Set(later);
 
   const match = groups.findIndex(
@@ -923,6 +989,7 @@ const DeskBoard = ({
   const reading = match >= 0;
   const index = Math.max(match, 0);
   const active = groups[index]?.first.id;
+  const until = active === undefined ? undefined : snoozed.get(active);
   const reader = useRef<HTMLDivElement>(null);
   const focus = useRef<HTMLDivElement>(null);
   const origin = useRef<string>(undefined);
@@ -982,9 +1049,17 @@ const DeskBoard = ({
     }
   };
 
-  const defer = (id: string) => {
-    advance(id);
-    postpone(id);
+  const restore = async (id: string) => {
+    setRestoring(true);
+    setRestoreError(undefined);
+
+    try {
+      await snooze(id, 0);
+    } catch (error) {
+      setRestoreError(String(error));
+    } finally {
+      setRestoring(false);
+    }
   };
 
   const dismiss = (id: string) => {
@@ -1024,9 +1099,9 @@ const DeskBoard = ({
           </button>
         </div>
       ) : null}
-      {dismissal.error ? (
+      {dismissal.error || restoreError ? (
         <div className="notice" data-tone="error" role="alert">
-          {dismissal.error}
+          {restoreError ?? dismissal.error}
         </div>
       ) : null}
       {missing && !unavailable && rowsLoaded && !loading ? (
@@ -1094,9 +1169,9 @@ const DeskBoard = ({
                 <Icon name="chevronLeft" size={16} />
                 Inbox
               </button>
-              {active && deferred.has(active) ? (
-                <button type="button" onClick={() => restore(active)}>
-                  Move to Needs you
+              {active !== undefined && until !== undefined ? (
+                <button type="button" disabled={restoring} onClick={() => void restore(active)}>
+                  Restore
                 </button>
               ) : null}
               <span>
@@ -1119,6 +1194,9 @@ const DeskBoard = ({
                 <Icon name="chevronDown" size={17} />
               </button>
             </div>
+            {until === undefined ? null : (
+              <p className="inbox-snooze-until">Snoozed until {new Date(until).toLocaleString()}</p>
+            )}
             {groups
               .map(({ first, others }) => {
                 if (first.kind === "brief") {
@@ -1130,8 +1208,8 @@ const DeskBoard = ({
                       now={now}
                       fresh={first.at > visit}
                       selected={first.id === selection}
-                      canSkip={needsReview(first.brief) && first.id !== lastPending?.id}
-                      onLater={defer}
+                      canSkip={needsReview(first.brief) && !snoozed.has(first.id)}
+                      onLater={setSnoozing}
                       onDismissed={() => {
                         advance(first.id);
                         dismissal.queue(first.brief);
@@ -1173,6 +1251,7 @@ const DeskBoard = ({
                 const ask = first;
                 const { id, row } = ask;
                 const open = (replying === id || id === stale?.id) && selection === id;
+                const canSkip = ask.call !== undefined && !snoozed.has(id) && id !== stale?.id;
 
                 const expand = () => {
                   setSelection(id);
@@ -1187,9 +1266,9 @@ const DeskBoard = ({
                     id={id}
                     open={open}
                     stale={id === stale?.id || ask.call === undefined}
-                    canSkip={id !== lastPending?.id}
+                    canSkip={canSkip}
                     onReply={expand}
-                    onLater={() => defer(id)}
+                    onLater={() => setSnoozing(id)}
                   >
                     <PostBody
                       rows={rows}
@@ -1215,7 +1294,7 @@ const DeskBoard = ({
                         place="desk"
                         expanded={open}
                         onExpand={expand}
-                        canSkip={id !== lastPending?.id}
+                        canSkip={canSkip}
                         stale={id === stale?.id}
                         replacement={
                           open
@@ -1226,7 +1305,7 @@ const DeskBoard = ({
                             : undefined
                         }
                         onReplacement={select}
-                        onLater={() => defer(id)}
+                        onLater={() => setSnoozing(id)}
                         onClose={() => advance(id)}
                       />
                     </PostBody>
@@ -1256,16 +1335,18 @@ const DeskBoard = ({
           />
         </div>
       ) : null}
+      {snoozing === undefined ? null : (
+        <SnoozePicker id={snoozing} onClose={() => setSnoozing(undefined)} onSaved={advance} />
+      )}
     </div>
   );
 };
 
 export const Waiting = ({ rows, now }: { rows: Rows; now: number }) => {
-  const { blockers, later, postpone } = useQueue();
-  const questions = blockers.filter((item) => item.kind === "ask");
-  const top = queueOf(questions, later)[0] ?? blockers[0];
+  const { attention, nextAttention: top } = useLayout();
+  const [snoozing, setSnoozing] = useState<string>();
 
-  if (top === undefined) {
+  if (attention === 0) {
     return null;
   }
 
@@ -1273,14 +1354,18 @@ export const Waiting = ({ rows, now }: { rows: Rows; now: number }) => {
     <section className="waiting" aria-labelledby="waiting-label">
       <div className="waiting-head">
         <h2 id="waiting-label">Waiting on you</h2>
-        <span className="desk-count">{blockers.length}</span>
-        <Link to="/desk" search={{ item: top.id }} className="waiting-all pressable">
+        <span className="desk-count">{attention}</span>
+        <Link to="/desk" search={{ item: top?.id }} className="waiting-all pressable">
           Open Desk <Icon name="arrowRight" size={12} />
         </Link>
       </div>
-      {top.kind === "failure" ? (
+      {top === undefined ? null : top.kind === "failure" ? (
         <p className="desk-why">
           {failureLabel(top.cause)} · {displayName(top.row)}
+        </p>
+      ) : top.kind === "brief" ? (
+        <p className="desk-why">
+          {top.brief.title} · {nameOf(rows, top.brief.session)}
         </p>
       ) : (
         <AskCard
@@ -1289,9 +1374,12 @@ export const Waiting = ({ rows, now }: { rows: Rows; now: number }) => {
           rows={rows}
           now={now}
           place="home"
-          canSkip={questions.length > 1}
-          onLater={() => postpone(top.id)}
+          canSkip={top.call !== undefined}
+          onLater={() => setSnoozing(top.id)}
         />
+      )}
+      {snoozing === undefined ? null : (
+        <SnoozePicker id={snoozing} onClose={() => setSnoozing(undefined)} />
       )}
     </section>
   );
@@ -2240,7 +2328,13 @@ const BriefPost = ({
         rows={rows}
         session={brief.session}
         call={callOf(brief)}
-        label={callOf(brief).startsWith("automation:") ? "Automation" : BRIEF_LABEL[brief.tone]}
+        label={
+          brief.id.includes(":reminder:")
+            ? "Reminder"
+            : callOf(brief).startsWith("automation:")
+              ? "Automation"
+              : BRIEF_LABEL[brief.tone]
+        }
         at={brief.at}
         now={now}
       >
@@ -2255,7 +2349,8 @@ const BriefPost = ({
             to="/automations"
             search={{ id: callOf(brief).split(":")[1], run: callOf(brief).split(":")[2] }}
           >
-            <Icon name="bolt" size={14} /> View automation run
+            <Icon name="bolt" size={14} />{" "}
+            {callOf(brief).split(":")[2] ? "View automation run" : "Review automation"}
           </Link>
         ) : null}
         <PostActions

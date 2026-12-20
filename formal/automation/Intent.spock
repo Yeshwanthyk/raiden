@@ -1,0 +1,75 @@
+// The two review cards refer to one already-authorized business intent.
+// A lost response is not evidence that it is safe to send again.
+const SHARE: Bool;
+const WRITE_FIRST: Bool;
+type Stage = | Review | Ready | InFlight | Unknown | Done
+struct State {
+    ui: Stage,
+    replaced: Bool,
+    reserved: Bool,
+    sends: Int,
+}
+impl State {
+    action init() -> State {
+        State { ui: Review, replaced: false, reserved: false, sends: 0 }
+    }
+    action confirm(self) -> State {
+        require self.ui == Review && !self.reserved;
+        Self { ..self, ui: Ready, reserved: WRITE_FIRST }
+    }
+    action dispatch(self) -> State {
+        require self.ui == Ready && self.sends < 2;
+        Self { ..self, ui: InFlight, sends: self.sends + 1 }
+    }
+    action lost(self) -> State {
+        require self.ui == InFlight;
+        Self { ..self, ui: Unknown }
+    }
+    action replace(self) -> State {
+        require self.ui == Unknown && !self.replaced;
+        Self { ..self, ui: Review, replaced: true, reserved: SHARE && self.reserved }
+    }
+    action reconcile(self) -> State {
+        require self.ui == InFlight || self.ui == Unknown || (self.ui == Review && self.reserved);
+        Self { ..self, ui: Done, reserved: true }
+    }
+    action next(self) -> State {
+        any { self.confirm(), self.dispatch(), self.lost(), self.replace(), self.reconcile() }
+    }
+    fn finished(self) -> Bool { self.ui == Done }
+    fn once(self) -> Bool { self.sends <= 1 }
+    fn shape(self) -> Bool {
+        (self.ui == Ready && self.sends == 0 && self.reserved) ||
+        (self.ui == Review && self.sends == 0 && !self.reserved) ||
+        (self.ui != Ready && self.sends == 1 && self.reserved)
+    }
+}
+model fixed {
+    const SHARE = true;
+    const WRITE_FIRST = true;
+    init = State::init;
+    next = State::next;
+    invariants = [State::once, State::shape];
+    terminal = State::finished;
+}
+model card_only {
+    ..fixed;
+    const SHARE = false;
+    invariants = [State::once];
+    expect = invariant(State::once);
+}
+model late_write {
+    ..fixed;
+    const WRITE_FIRST = false;
+    invariants = [State::once];
+    expect = invariant(State::once);
+}
+model safety {
+    const SHARE = true;
+    const WRITE_FIRST = true;
+    init = State::init;
+    next = State::next;
+    invariants = [State::once, State::shape];
+    inductive = [State::shape, State::once];
+    deadlock = false;
+}

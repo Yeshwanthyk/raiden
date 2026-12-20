@@ -1,4 +1,5 @@
 import { McpRequests } from "./mcp.tsx";
+import { Match } from "effect";
 import { Link, Outlet, useMatches, useNavigate, useParams } from "@tanstack/react-router";
 import {
   createContext,
@@ -25,8 +26,8 @@ import {
   settledRoots,
 } from "../protocol/list.ts";
 import type { Boxes, Group, Rows } from "../protocol/list.ts";
-import { blockersOf, chainOf, deskItemId } from "../protocol/desk.ts";
-import type { Blocker } from "../protocol/desk.ts";
+import { blockersOf, chainOf, deskItemId, needsReview } from "../protocol/desk.ts";
+import type { Blocker, Brief } from "../protocol/desk.ts";
 import { slotOf, slotToneOf, subtitleOf } from "../protocol/sidebar.ts";
 import { Ui } from "../session/state.ts";
 import { CaptainAvatar, CaptainIdentityMenu } from "./captain.tsx";
@@ -40,6 +41,7 @@ import {
   DeskContext,
   useDeskData,
   PAGE,
+  resurfacedFirst,
   seenRev,
   SessionsProvider,
   useSessions,
@@ -65,10 +67,19 @@ const ROUTES = {
 
 const usePage = () => useMatches({ select: (matches) => matches.at(-1)?.fullPath }) ?? "/";
 
+type AttentionItem =
+  | Blocker
+  | { readonly kind: "brief"; readonly id: string; readonly brief: Brief };
+
+const attentionCount = (blockers: ReadonlyArray<Blocker>, reviews: number | undefined) =>
+  blockers.length + (reviews ?? 0);
+
 type LayoutState = {
   readonly answer: typeof answerAsk;
   readonly answers: ReadonlyMap<string, "sending" | "sent">;
   readonly blockers: ReadonlyArray<Blocker>;
+  readonly attention: number;
+  readonly nextAttention: AttentionItem | undefined;
   readonly sidebar: boolean;
   readonly showSidebar: () => void;
   readonly toggleSidebar: () => void;
@@ -78,6 +89,8 @@ type LayoutState = {
 
 const LayoutContext = createContext<LayoutState>({
   blockers: [],
+  attention: 0,
+  nextAttention: undefined,
   answer: answerAsk,
   answers: new Map(),
   sidebar: true,
@@ -858,7 +871,7 @@ export const Sidebar = ({
 
   const arriving = useArriving(sessions.loaded);
 
-  const { openBoxes } = useLayout();
+  const { nextAttention, openBoxes } = useLayout();
   const { boxId } = useParams({ strict: false });
 
   const [traveler, setTraveler] = useState(current);
@@ -880,9 +893,16 @@ export const Sidebar = ({
 
   const settled = useStableOrder(settledRoots(sessions.rows), (row) => row.id);
 
-  const asking = blockers.length + (sessions.reviews ?? 0);
+  const asking = attentionCount(blockers, sessions.reviews);
+  const next = nextAttention ?? blockers[0];
+  const source = next?.kind === "brief" ? sessions.rows.get(next.brief.session) : next?.row;
 
-  const [oldest] = blockers;
+  const waitingTitle = Match.value(next).pipe(
+    Match.when({ kind: "ask" }, ({ question }) => question),
+    Match.when({ kind: "brief" }, ({ brief }) => brief.title),
+    Match.when({ kind: "failure" }, () => "Recovery needed"),
+    Match.orElse(() => "Review ready"),
+  );
 
   return (
     <aside className="sidebar" aria-label="Sessions">
@@ -925,10 +945,10 @@ export const Sidebar = ({
         aria-label="Session list"
       >
         {sessions.loaded ? null : <Waking lost={sessions.connection === "reconnecting"} />}
-        {oldest === undefined ? null : (
+        {asking === 0 ? null : (
           <Link
             to="/desk"
-            search={{ item: oldest.id }}
+            search={{ item: next?.id }}
             className="sidebar-waiting mobile-only-block pressable"
           >
             <span className="sidebar-waiting-head">
@@ -936,10 +956,10 @@ export const Sidebar = ({
               <span>Waiting on you</span>
               <Icon name="chevronRight" size={14} />
             </span>
-            <span className="sidebar-waiting-question">
-              {oldest.kind === "ask" ? oldest.question : "Recovery needed"}
-            </span>
-            <span className="sidebar-waiting-from">{displayName(oldest.row)}</span>
+            <span className="sidebar-waiting-question">{waitingTitle}</span>
+            {source === undefined ? null : (
+              <span className="sidebar-waiting-from">{displayName(source)}</span>
+            )}
           </Link>
         )}
         {captains.length === 0 ? null : (
@@ -1159,10 +1179,25 @@ const Shell = () => {
 
   const palette = usePresence(menu);
   const [pickingBox, setPickingBox] = useState(false);
-  const wantsDesk = page === "/desk" || palette.mounted;
+  const data = useDeskData(loaded || connection === "reconnecting" ? desk : undefined);
 
-  const data = useDeskData(
-    wantsDesk && (loaded || connection === "reconnecting") ? desk : undefined,
+  const available = resurfacedFirst(
+    blockers.filter(({ id }) => !data.snoozed.has(id)),
+    data.view.resurfaced,
+  );
+
+  const attention = attentionCount(available, reviews);
+
+  const [nextAttention] = resurfacedFirst<AttentionItem>(
+    [
+      ...available.filter(({ kind }) => kind === "ask"),
+      ...available.filter(({ kind }) => kind === "failure"),
+      ...data.view.briefs
+        .filter((brief) => !brief.dismissed && needsReview(brief) && !data.snoozed.has(brief.id))
+        .toSorted((a, b) => a.at - b.at)
+        .map((brief) => ({ kind: "brief", id: brief.id, brief }) as const),
+    ],
+    data.view.resurfaced,
   );
 
   useEffect(() => {
@@ -1295,6 +1330,8 @@ const Shell = () => {
       <LayoutContext
         value={{
           blockers,
+          attention,
+          nextAttention,
           answer,
           answers,
           sidebar,
@@ -1306,7 +1343,7 @@ const Shell = () => {
       >
         <div className="app" data-route={route} data-sidebar={sidebar ? "open" : "closed"}>
           <Sidebar
-            blockers={blockers}
+            blockers={available}
             current={sessionId}
             now={now}
             onSearch={openSearch}
@@ -1315,14 +1352,12 @@ const Shell = () => {
           <div className="main">
             <Outlet />
           </div>
-          {route === "list" || route === "settings" ? (
-            <MobileTabs asking={blockers.length + (reviews ?? 0)} />
-          ) : null}
+          {route === "list" || route === "settings" ? <MobileTabs asking={attention} /> : null}
         </div>
         {pickingBox ? <BoxesPicker boxes={boxes} onClose={() => setPickingBox(false)} /> : null}
         {palette.mounted ? (
           <CommandMenu
-            blockers={blockers}
+            blockers={available}
             state={palette.state}
             sidebar={sidebar}
             onToggleSidebar={toggleSidebar}

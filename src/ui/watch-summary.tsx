@@ -1,5 +1,5 @@
 import { Option, Predicate } from "effect";
-import { objectArgs } from "../protocol/feed.ts";
+import { actionServer, objectArgs } from "../protocol/feed.ts";
 import type { FeedSource } from "../protocol/feed.ts";
 import { Icon } from "./icon.tsx";
 import "./watch-summary.css";
@@ -42,6 +42,7 @@ export const WatchSummary = ({
   editor: string;
 }) => {
   const { server, action } = source;
+  const destination = actionServer(source);
   const fields = action ? objectArgs(action.args) : Option.none();
 
   const rows = Option.isSome(fields)
@@ -56,7 +57,12 @@ export const WatchSummary = ({
         <AppMark server={server} />
         <strong>{appName(server)}</strong>
         <Icon name="arrowRight" size={15} />
-        <strong>{action ? labelOf(action.tool) : "Desk brief"}</strong>
+        {destination !== server ? <AppMark server={destination} /> : null}
+        <strong>
+          {action
+            ? (destination !== server ? appName(destination) + " · " : "") + labelOf(action.tool)
+            : "Desk brief"}
+        </strong>
       </header>
       {rows.length ? (
         <dl>
@@ -89,7 +95,7 @@ export const WatchSummary = ({
               <>
                 <b>Action</b>
                 <code>
-                  {server} · {action.tool}
+                  {destination} · {action.tool}
                 </code>
                 <pre>{action.args}</pre>
                 <span>{action.field ? "Draft field · " + action.field : "Fixed arguments"}</span>

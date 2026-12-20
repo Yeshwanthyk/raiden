@@ -1,9 +1,10 @@
 import { CODEMODE_OPTIONS_PREFIX, parseCodemodeSource } from "@earendil-works/pi-codemode/source";
 import { Schema } from "effect";
 import { within } from "../core/within.ts";
-import { hook, ToolTask } from "@earendil-works/pi-durable";
-import type { ToolRegistration } from "@earendil-works/pi-durable";
+import { hook, LiveDoc, ToolTask } from "@earendil-works/pi-durable";
+import type { ToolHooks, ToolRegistration } from "@earendil-works/pi-durable";
 import { fail } from "./result.ts";
+import { AUTOMATION_FOLLOW } from "./words.ts";
 
 const READS = new Set([
   "memory_zoom",
@@ -32,6 +33,47 @@ const DIRECT = new Set([
 ]);
 
 const LOCAL = new Set(["read", "ls", "find", "grep", "write", "edit", "delete"]);
+
+const FOLLOW_TOOLS = new Set([
+  ...READS,
+  "read",
+  "ls",
+  "find",
+  "grep",
+  "ask_owner",
+  "report",
+  "post_brief",
+]);
+
+const beforeFollowTool: ToolHooks["beforeTool"] = async (call, api, context) => {
+  if (call.parent === undefined && FOLLOW_TOOLS.has(call.name)) {
+    return;
+  }
+
+  const live = await api.snapshot(LiveDoc, api.conversationId, context);
+  const first = live?.run?.first;
+
+  if (first === undefined) {
+    return;
+  }
+
+  const query = { minEntryId: first, order: "ascending" } as const;
+  let page = await api.entries(query, 64, undefined, context);
+
+  for (;;) {
+    if (page.items.some(({ kind }) => kind === AUTOMATION_FOLLOW)) {
+      return { block: "Automation follow-ups can only read, ask, report, or post a brief." };
+    }
+
+    if (page.next === undefined) {
+      return;
+    }
+
+    page = await api.entries(query, 64, page.next, context);
+  }
+};
+
+export const followSupervisor = hook(ToolTask, { beforeTool: beforeFollowTool });
 
 export const permitted = (name: string, nested: boolean, local: boolean) =>
   READS.has(name) || (!nested && (DIRECT.has(name) || (local && LOCAL.has(name))));

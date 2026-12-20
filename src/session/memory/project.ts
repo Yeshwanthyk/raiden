@@ -1,5 +1,6 @@
 import { Option, Predicate, Schema } from "effect";
 import type { ContextEdit, EntryRecord } from "@earendil-works/pi-durable";
+import { AUTOMATION_FOLLOW } from "../words.ts";
 import { readFiles } from "../../files/media.ts";
 import {
   BOX_EVENTS,
@@ -55,7 +56,11 @@ export const MEMORY_TOOLS: ReadonlySet<string> = new Set([
 
 const EXCLUDED_STOP_REASONS: ReadonlySet<string> = new Set(["aborted", "error", "deferred"]);
 
-const EXCLUDED_ENTRY_KINDS: ReadonlySet<string> = new Set(["pi.system", "pi.compaction"]);
+const EXCLUDED_ENTRY_KINDS: ReadonlySet<string> = new Set([
+  "pi.system",
+  "pi.compaction",
+  AUTOMATION_FOLLOW,
+]);
 
 const PARENT = new RegExp(`^${PARENT_TAG.replace(/\n$/u, "")}\\n?`, "u");
 

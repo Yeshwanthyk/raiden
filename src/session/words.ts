@@ -1,4 +1,4 @@
-import { TASK_KEY } from "../protocol/automation.ts";
+import { FOLLOW_KEY, TASK_KEY } from "../protocol/automation.ts";
 import { MAX_FILES } from "../files/media.ts";
 import type { Tile } from "../files/media.ts";
 import { OWNER_TAG } from "../protocol/conversation.ts";
@@ -19,6 +19,8 @@ export const REPORT = "subagent-report:";
 
 export const BOX_EVENT = "box-event:";
 
+export const AUTOMATION_FOLLOW = "raiden.automation-follow";
+
 export type Said = {
   readonly at: number;
   readonly text: string;
@@ -27,7 +29,7 @@ export type Said = {
 
 export const spokenByOwner = (key: string) =>
   key.startsWith(`${SEND}${DESK}`) ||
-  ![SPAWN, SEND, REPORT, BOX_EVENT, TASK_KEY].some((prefix) => key.startsWith(prefix));
+  ![SPAWN, SEND, REPORT, BOX_EVENT, TASK_KEY, FOLLOW_KEY].some((prefix) => key.startsWith(prefix));
 
 export const DESCRIBE = "describe:";
 

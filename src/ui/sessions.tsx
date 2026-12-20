@@ -1,7 +1,7 @@
-import { createContext, useCallback, useContext, useEffect, useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
 import type { ReactNode } from "react";
 import type { Origin } from "../protocol/client.ts";
-import { deskView, followList, listUrl } from "../protocol/client.ts";
+import { deskView, followList, listUrl, snoozeDesk } from "../protocol/client.ts";
 import type { DeskView } from "../protocol/desk.ts";
 import type { SessionList } from "../protocol/list.ts";
 import { keepOpen } from "./live.ts";
@@ -62,12 +62,45 @@ export const useSessions = () => useContext(SessionsContext);
 
 const EMPTY_DESK: DeskView = { briefs: [], tracks: [], events: [] };
 
+export const SNOOZE_DURATIONS = [
+  { hours: 1, label: "In an hour" },
+  { hours: 4, label: "In four hours" },
+  { hours: 24, label: "Tomorrow" },
+  { hours: 72, label: "In three days" },
+] as const;
+
+export const resurfacedFirst = <T extends { readonly id: string }>(
+  items: ReadonlyArray<T>,
+  resurfaced: ReadonlyArray<string> | undefined,
+) => {
+  if (!resurfaced?.length) {
+    return items;
+  }
+
+  const rank = new Map(resurfaced.map((id, index) => [id, index]));
+
+  return items.toSorted((a, b) => (rank.get(a.id) ?? rank.size) - (rank.get(b.id) ?? rank.size));
+};
+
 export const useDeskData = (seq: number | undefined) => {
   const [view, setView] = useState(EMPTY_DESK);
 
   const [error, setError] = useState<string>();
 
   const [revision, setRevision] = useState(0);
+
+  const snoozed = useMemo(
+    () => new Map(view.snoozed?.map(({ id, until }) => [id, until])),
+    [view.snoozed],
+  );
+
+  const snooze = useCallback(async (id: string, until: number) => {
+    try {
+      await snoozeDesk(PAGE, id, until);
+    } finally {
+      setRevision((value) => value + 1);
+    }
+  }, []);
 
   const dismissed = useCallback((id: string) => {
     setView((current) => ({
@@ -107,7 +140,14 @@ export const useDeskData = (seq: number | undefined) => {
     };
   }, [seq, revision]);
 
-  return { view, error, dismissed, loading: view === EMPTY_DESK && error === undefined };
+  return {
+    view,
+    error,
+    dismissed,
+    snoozed,
+    snooze,
+    loading: view === EMPTY_DESK && error === undefined,
+  };
 };
 
 export const DeskContext = createContext<ReturnType<typeof useDeskData>>({
@@ -115,6 +155,8 @@ export const DeskContext = createContext<ReturnType<typeof useDeskData>>({
   loading: true,
   error: undefined,
   dismissed: () => undefined,
+  snoozed: new Map(),
+  snooze: () => Promise.resolve(),
 });
 
 export const useDeskView = () => useContext(DeskContext);

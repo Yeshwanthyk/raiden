@@ -1,10 +1,16 @@
-import { Schema } from "effect";
+import { openFollowUps } from "./follow-ups.ts";
+import type { openMcpEvents } from "./mcp-events.ts";
+import type { openReceiver } from "./event-receiver.ts";
+
+import { WatchInput, objectArgs } from "../protocol/feed.ts";
+import { Option, Schema } from "effect";
 import { Automation, Run, nextCheck, taskSettings } from "../protocol/automation.ts";
 import type { AutomationArgs, AutomationView } from "../protocol/automation.ts";
 import type { Row, Spend } from "../protocol/home.ts";
 import { deskItemId } from "../protocol/desk.ts";
 import type { DeskView, Posted } from "../protocol/desk.ts";
 import {
+  FIRST_MODEL,
   effortFor,
   lockedOut,
   modelNamed,
@@ -20,6 +26,7 @@ import type { openFeed } from "./feed.ts";
 import type { Finding } from "./check.ts";
 import { sha256 } from "../core/sha256.ts";
 
+const sameSource = Schema.toEquivalence(WatchInput);
 const ruleOf = Schema.decodeUnknownSync(Schema.fromJsonString(Automation));
 const runOf = Schema.decodeUnknownSync(Schema.fromJsonString(Run));
 const PAGE = 20;
@@ -29,7 +36,13 @@ const GRACE = 600_000;
 const MAX_ACTIVE = 32;
 const MAX_CALLS = 100;
 
-type Host = {
+export type AutomationHost = {
+  events?: ReturnType<typeof openMcpEvents>;
+  receiver?: ReturnType<typeof openReceiver>;
+  resurface?: (id: string) => void;
+  dismiss?: (id: string) => void;
+  lookup?: (rule: Automation, operation: string) => Promise<"accepted" | "absent" | "invalid">;
+  follow?: (rule: Automation, operation: string) => Promise<"accepted" | "busy" | "invalid">;
   feed: ReturnType<typeof openFeed>;
   row: (id: string) => Row | undefined;
   crew: (id: string) => ReadonlyArray<string>;
@@ -74,6 +87,160 @@ const prepare = (
 ) => {
   const name = args.name ?? old?.name;
   const prompt = args.prompt ?? old?.prompt;
+
+  if (args.when) {
+    const when = args.when;
+    const then = args.then ?? "notify";
+    const source = args.feed;
+
+    const at = when.at
+      ? Date.parse(when.at)
+      : when.afterMinutes
+        ? now + when.afterMinutes * 60_000
+        : undefined;
+
+    if (
+      !name ||
+      !prompt ||
+      args.gate ||
+      args.gateCode ||
+      args.time ||
+      args.days ||
+      args.weekday ||
+      args.zone ||
+      args.mode === "task" ||
+      delegated ||
+      old
+    ) {
+      return "Give the follow-up a name and prompt. Replace it to change its trigger.";
+    }
+
+    if (
+      (when.at && (when.afterMinutes || !/(Z|[+-]\d\d:\d\d)$/u.test(when.at))) ||
+      (at !== undefined && (!Number.isFinite(at) || at <= now))
+    ) {
+      return "Use a future ISO timestamp with offset or afterMinutes.";
+    }
+
+    if (when.call && (at === undefined || source || when.crew || then !== "notify")) {
+      return "An unanswered question needs a notification deadline.";
+    }
+
+    if (when.crew && (source || at !== undefined || new Set(when.crew).size !== when.crew.length)) {
+      return "Choose distinct direct children only.";
+    }
+
+    if (
+      !source &&
+      (when.condition ||
+        when.intervalMinutes ||
+        when.event ||
+        (!when.crew && !at) ||
+        then === "draft")
+    ) {
+      return "Choose a deadline, crew or readable MCP source.";
+    }
+
+    if (
+      source &&
+      ((when.condition === "unchanged") !== !!at || (!at && !when.event && !when.intervalMinutes))
+    ) {
+      return "For a source, use unchanged with a deadline, or choose event or intervalMinutes.";
+    }
+
+    if (when.condition === "matches" ? !when.field || !when.equals : when.field || when.equals) {
+      return "matches needs field and equals.";
+    }
+
+    if (
+      when.collection &&
+      (!source || then !== "notify" || (when.condition && when.condition !== "changed"))
+    ) {
+      return "Collections support changed notifications only.";
+    }
+
+    if (when.reports && !when.crew) {
+      return "Choose direct assignments for report verification.";
+    }
+
+    if (when.require && !source) {
+      return "Source evidence needs a pinned read.";
+    }
+
+    if (
+      when.require === "each" &&
+      (when.collection || then !== "notify" || (when.condition && when.condition !== "changed"))
+    ) {
+      return "Each occurrence requires a complete history read and notifications.";
+    }
+
+    if (when.require === "absence" && when.condition !== "unchanged") {
+      return "Absence requires unchanged with a deadline.";
+    }
+
+    if (when.require === "latest" && when.condition === "unchanged") {
+      return "A current snapshot cannot prove absence.";
+    }
+
+    if (source?.action && then !== "draft") {
+      return "Only a draft can propose an action.";
+    }
+
+    if (when.event && Option.isNone(objectArgs(when.event.args))) {
+      return "Use JSON object arguments for the event.";
+    }
+
+    const found = args.model ? modelNamed(args.model) : undefined;
+
+    if (then === "draft" && !found) {
+      return "Choose a model for draft preparation.";
+    }
+
+    if (found && !found.ok) {
+      return found.reason;
+    }
+
+    const choice = found
+      ? {
+          ...found.choice,
+          effort: args.effort ?? effortFor(found.choice.provider, found.choice.model),
+          ...(found.choice.provider === "ollama" &&
+            status.ollamaModel && { tag: status.ollamaModel }),
+        }
+      : FIRST_MODEL;
+
+    const pending = actor !== null && (then === "resume" || !!source);
+
+    const rule: Automation = {
+      id: crypto.randomUUID(),
+      revision: 1,
+      target,
+      name,
+      prompt,
+      creator: actor,
+      editor: actor,
+      private: args.private ?? (actor === null && !!source),
+      failures: 0,
+      days: "daily",
+      weekday: 1,
+      time: "00:00",
+      zone: "UTC",
+      choice,
+      mode: source ? "feed" : "check",
+      ...(source && { feed: source }),
+      when: { ...when, ...(at && { at: new Date(at).toISOString() }) },
+      then,
+      next: pending ? null : source || when.crew ? now : (at ?? null),
+      coverage: pending ? "Awaiting owner approval" : "Scheduled",
+    };
+
+    return then === "draft" ? (enabled(rule, status) ?? rule) : rule;
+  }
+
+  if (args.then || old?.when) {
+    return "Replace this follow-up to change its trigger.";
+  }
+
   const time = args.time ?? old?.time;
   const zone = args.zone ?? old?.zone;
   const days = args.days ?? old?.days ?? "daily";
@@ -166,7 +333,7 @@ const prepare = (
 
 const denied = { error: "No such automation in this scope." };
 
-export const openAutomations = (storage: DurableObjectStorage, host: Host) => {
+export const openAutomations = (storage: DurableObjectStorage, host: AutomationHost) => {
   const { sql } = storage;
   sql.exec(
     "CREATE TABLE IF NOT EXISTS automations (id TEXT PRIMARY KEY, target TEXT NOT NULL, due INTEGER, data TEXT NOT NULL, checkpoint TEXT)",
@@ -366,6 +533,7 @@ export const openAutomations = (storage: DurableObjectStorage, host: Host) => {
 
     if (
       rule &&
+      !rule.when &&
       rule.revision === run.revision &&
       (status === "failed" ||
         status === "unknown" ||
@@ -403,6 +571,14 @@ export const openAutomations = (storage: DurableObjectStorage, host: Host) => {
       }
     }
   };
+
+  const follow = openFollowUps(storage, host, {
+    read,
+    save,
+    finish,
+    current,
+    modelReady: (rule) => !enabled(rule, host.models()),
+  });
 
   const requestStop = (run: Run) => {
     if (run.mode === "task" && run.source) {
@@ -442,7 +618,17 @@ export const openAutomations = (storage: DurableObjectStorage, host: Host) => {
     for (const row of sql
       .exec("SELECT id FROM automation_runs WHERE rule=? AND deadline IS NOT NULL", rule.id)
       .toArray()) {
-      cancel(String(row.id), "Cancelled before delivery.");
+      const run = current(String(row.id));
+
+      if (run && follow.authorized(run.id)) {
+        finish(
+          run,
+          "unknown",
+          "Admission already authorized. Check the linked chat for the outcome.",
+        );
+      } else {
+        cancel(String(row.id), "Cancelled before delivery.");
+      }
     }
   };
 
@@ -460,9 +646,10 @@ export const openAutomations = (storage: DurableObjectStorage, host: Host) => {
     for (const row of rows) {
       const rule = ruleOf(row.data);
       stop(rule);
+      follow.stop(rule, remove, !remove);
 
-      if (remove) {
-        host.feed.retire(rule.id, true);
+      if (remove || rule.when) {
+        host.feed.retire(rule.id, remove);
       } else {
         retireWatch(rule);
       }
@@ -687,10 +874,13 @@ export const openAutomations = (storage: DurableObjectStorage, host: Host) => {
 
     if (waiting) {
       save({ ...rule, next: null, revision: rule.revision + 1 });
+      finish(receipt, status, detail, undefined, ui.call ? deskItemId(row.id, ui.call) : null);
+
+      return;
     }
 
     const call = `automation:${rule.id}:${run.id}`;
-    const label = failed ? "Failed" : waiting ? "Needs input" : "Finished";
+    const label = failed ? "Failed" : "Finished";
 
     if (failed && rule.failures === 2 && rule.revision === run.revision) {
       finish(receipt, status, detail);
@@ -790,6 +980,12 @@ export const openAutomations = (storage: DurableObjectStorage, host: Host) => {
     const timer = setTimeout(() => control.abort(), TIMEOUT - 5000);
 
     try {
+      if (rule.when) {
+        await follow.execute(rule, run, control);
+
+        return;
+      }
+
       if (rule.mode === "feed") {
         await watch(rule, run, control.signal);
 
@@ -1006,6 +1202,7 @@ export const openAutomations = (storage: DurableObjectStorage, host: Host) => {
     args: AutomationArgs,
     key: string | null,
     body: string,
+    origin?: string,
   ) => {
     const { action, id } = args;
 
@@ -1030,14 +1227,14 @@ export const openAutomations = (storage: DurableObjectStorage, host: Host) => {
       return old ? view(actor, old.id, null, args.before, args.run) : denied;
     }
 
-    if (!key) {
+    if (action !== "preview" && !key) {
       return { error: "An Idempotency-Key is required." };
     }
 
     const request = JSON.stringify([actor, key]);
     const [prior] = sql.exec("SELECT * FROM automation_requests WHERE key=?", request).toArray();
 
-    if (prior) {
+    if (prior && action !== "preview") {
       if (prior.body !== body) {
         return { error: "Retry key already used for a different request." };
       }
@@ -1054,11 +1251,11 @@ export const openAutomations = (storage: DurableObjectStorage, host: Host) => {
       };
     }
 
-    if (action !== "create" && !old) {
+    if (action !== "create" && action !== "preview" && !old) {
       return denied;
     }
 
-    if (action === "create" && id) {
+    if ((action === "create" || action === "preview") && id) {
       return { error: "Omit id when creating." };
     }
 
@@ -1092,8 +1289,42 @@ export const openAutomations = (storage: DurableObjectStorage, host: Host) => {
     let selected = old?.id ?? null;
     let receipt: string | null = null;
 
-    if (action === "create" || action === "edit") {
-      if (!old && Number(sql.exec("SELECT count(*) AS n FROM automations").one().n) >= MAX_ACTIVE) {
+    if (
+      old?.when &&
+      (action === "run" ||
+        action === "edit" ||
+        (action === "resume" &&
+          (old.ended ||
+            old.next !== null ||
+            (actor !== null && (old.feed || old.then === "resume")))))
+    ) {
+      return {
+        error:
+          "Follow-ups run on their trigger. Only the owner can enable external sources or continuations. Replace a completed rule to run it again.",
+      };
+    }
+
+    if (
+      actor !== null &&
+      old?.feed &&
+      action === "edit" &&
+      args.feed &&
+      !sameSource(args.feed, old.feed)
+    ) {
+      return { error: "Only the owner can change the source or destination." };
+    }
+
+    if (action === "preview" || action === "create" || action === "edit") {
+      if (
+        !old &&
+        Number(
+          sql
+            .exec(
+              "SELECT count(*) AS n FROM automations WHERE coalesce(json_extract(data,'$.ended'),0)=0",
+            )
+            .one().n,
+        ) >= MAX_ACTIVE
+      ) {
         return { error: "Automation limit reached." };
       }
 
@@ -1112,6 +1343,58 @@ export const openAutomations = (storage: DurableObjectStorage, host: Host) => {
 
       if (rule.gate === "commits" && !host.row(target)?.repo) {
         return { error: "The new commits gate requires a project." };
+      }
+
+      const invalid = follow.start(rule, origin, action === "preview");
+
+      if (invalid) {
+        return { error: invalid };
+      }
+
+      if (action === "preview") {
+        const w = rule.when;
+
+        const evidence =
+          w?.require === "each"
+            ? "Requires complete occurrence history with stable IDs. Verified on first read."
+            : w?.require === "absence"
+              ? "Requires complete history through the deadline. Unknown coverage blocks delivery."
+              : w?.condition === "unchanged"
+                ? "Snapshot equality only. Intermediate changes may be missed."
+                : w?.crew
+                  ? w.reports
+                    ? "Accepted assignment reports"
+                    : "Published terminal states only"
+                  : w?.call
+                    ? "Exact unanswered question"
+                    : rule.feed
+                      ? "Current snapshot only"
+                      : "Clock";
+
+        return {
+          entries: [],
+          selected: null,
+          runs: [],
+          before: null,
+          receipt: null,
+          preview: {
+            rule,
+            evidence,
+            approval: rule.next === null,
+            cost: rule.then
+              ? { notify: "No model", resume: "Current chat model", draft: rule.choice.model }[
+                  rule.then
+                ]
+              : rule.choice.model,
+            delivery:
+              [
+                w?.event?.delivery,
+                w?.intervalMinutes && "Snapshot every " + w.intervalMinutes + " minutes",
+              ]
+                .filter(Boolean)
+                .join(" + ") || (w?.crew ? "Crew publication" : "Scheduled"),
+          },
+        } satisfies AutomationView;
       }
 
       if (old?.feed) {
@@ -1140,8 +1423,56 @@ export const openAutomations = (storage: DurableObjectStorage, host: Host) => {
       const sharedFrom = restricted ? rule.revision : old?.sharedFrom;
 
       save(sharedFrom ? { ...rule, sharedFrom } : rule);
+
+      if (rule.when && rule.next === null) {
+        host.post(rule.target, "automation:" + rule.id, {
+          title: "Review automation",
+          body: rule.name + " · Review the saved trigger and action before enabling.",
+          tone: "review",
+        });
+      }
+
       selected = rule.id;
       sql.exec("UPDATE automations SET checkpoint=NULL WHERE id=?", rule.id);
+    } else if (old?.when && (action === "pause" || action === "resume" || action === "cancel")) {
+      const resume = action === "resume";
+
+      const next = resume
+        ? old.feed || old.when.crew
+          ? now
+          : Math.max(now, Date.parse(old.when.at ?? ""))
+        : null;
+
+      const updated = {
+        ...old,
+        next,
+        revision: old.revision + 1,
+        editor: actor,
+        failures: 0,
+        coverage: resume ? "Scheduled" : action === "cancel" ? "Cancelled" : "Paused",
+        ended: old.ended || action === "cancel",
+      };
+
+      if (resume) {
+        if (old.feed && !host.feed.valid(old.feed)) {
+          return { error: "Source access changed." };
+        }
+
+        const invalid = follow.start(updated, origin);
+
+        if (invalid) {
+          return { error: invalid };
+        }
+      } else {
+        stop(old);
+        follow.stop(old, false, action === "pause");
+
+        if (old.feed) {
+          host.feed.retire(old.id, false);
+        }
+      }
+
+      save(updated);
     } else if (old) {
       switch (action) {
         case "pause":
@@ -1184,12 +1515,17 @@ export const openAutomations = (storage: DurableObjectStorage, host: Host) => {
           break;
         case "delete":
           stop(old);
+          follow.stop(old, true);
           host.feed.retire(old.id, true);
           sql.exec("DELETE FROM automation_runs WHERE rule=?", old.id);
           sql.exec("DELETE FROM automations WHERE id=?", old.id);
           selected = null;
           break;
       }
+    }
+
+    if (old?.when && old.next === null) {
+      host.dismiss?.(deskItemId(old.target, "automation:" + old.id));
     }
 
     sql.exec(
@@ -1204,19 +1540,29 @@ export const openAutomations = (storage: DurableObjectStorage, host: Host) => {
   };
 
   return {
-    command: async (actor: string | null, args: AutomationArgs, key: string | null) => {
+    signal: follow.signal,
+    published: follow.published,
+    currentFollow: follow.admitted,
+    command: async (
+      actor: string | null,
+      args: AutomationArgs,
+      key: string | null,
+      origin?: string,
+    ) => {
       const body =
         args.action === "inspect" || args.action === "list"
           ? ""
           : await sha256(JSON.stringify(args));
 
-      const result = storage.transactionSync(() => command(actor, args, key, body));
+      const result = storage.transactionSync(() => command(actor, args, key, body, origin));
 
       if (!("error" in result) && result.receipt && !("replay" in result)) {
         launch(result.receipt);
       }
 
-      flushStops();
+      if (args.action !== "preview") {
+        flushStops();
+      }
 
       return result;
     },
@@ -1226,7 +1572,8 @@ export const openAutomations = (storage: DurableObjectStorage, host: Host) => {
       return (
         !!rule?.feed &&
         rule.revision === revision &&
-        rule.next !== null &&
+        (rule.next !== null ||
+          (rule.ended === true && rule.then === "draft" && rule.coverage !== "Cancelled")) &&
         !host.resting(rule.target)
       );
     },
@@ -1255,7 +1602,9 @@ export const openAutomations = (storage: DurableObjectStorage, host: Host) => {
         )
         .one();
 
-      return row.at === null ? undefined : Number(row.at);
+      const at = Math.min(row.at === null ? Infinity : Number(row.at), follow.nextSource());
+
+      return Number.isFinite(at) ? at : undefined;
     },
     tick: (now: number) => {
       let expired = false;
@@ -1276,6 +1625,13 @@ export const openAutomations = (storage: DurableObjectStorage, host: Host) => {
           .toArray()
           .flatMap((row) => {
             const rule = ruleOf(row.data);
+
+            if (rule.when) {
+              const claimed = follow.claim(rule, now);
+
+              return claimed ? [claimed] : [];
+            }
+
             const recent = nextCheck(rule, now - GRACE - 1);
             const slot = recent !== null && recent <= now ? recent : rule.next;
             save({ ...rule, next: nextCheck(rule, now) });
@@ -1290,6 +1646,8 @@ export const openAutomations = (storage: DurableObjectStorage, host: Host) => {
       for (const id of ids) {
         launch(id);
       }
+
+      follow.refreshDue(now);
 
       if (expired || ids.length) {
         host.changed();

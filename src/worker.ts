@@ -168,6 +168,14 @@ export const worker = (access: Access, codemodeInterruptBudget?: number) =>
           return await previewRoute(request, env, origin.value);
         }
 
+        const hook = /^\/hooks\/events\/([0-9a-f-]{36})\/([1-9]\d{0,9})$/u.exec(url.pathname);
+
+        if (hook?.[1] && request.method === "POST") {
+          return await env.Home.getByName(OWNER)
+            .receiveEvent(hook[1], Number(hook[2]), request)
+            .catch(() => new Response(null, { status: 503 }));
+        }
+
         if (runnerEntry(url.pathname) && !devWithAccess(env)) {
           return await env.Home.getByName(OWNER).fetch(request);
         }

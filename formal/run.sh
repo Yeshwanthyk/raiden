@@ -63,3 +63,4 @@ PY
 }
 mutant finalize 'await finalize\(exec(?:, record)?\)' 'Option.some("pulled" as const)' 2
 mutant chain 'const chain = serial\(\);' 'const chain = async <A>(work: () => Promise<A>) => work();' 1
+bash "$here/automation/run.sh"

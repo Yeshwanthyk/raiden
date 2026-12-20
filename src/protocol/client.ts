@@ -771,6 +771,9 @@ export const visualSource = (origin: Origin, session: string, rev: number) =>
 export const htmlSource = (origin: Origin, session: string, rev: number) =>
   source(origin, htmlPath(session, rev), HtmlSource, "Preview");
 
+export const snoozeDesk = (origin: Origin, id: string, until: number) =>
+  call(origin, ...homeApi.snooze, json(Ok), "Snooze", JSON.stringify({ id, until }));
+
 export const dismissBrief = (origin: Origin, id: string) =>
   call(origin, ...homeApi.dismiss, json(Ok), "Dismiss", JSON.stringify({ id }));
 

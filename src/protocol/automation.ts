@@ -38,7 +38,40 @@ export const RunModel = Schema.Struct({
 
 export type RunModel = typeof RunModel.Type;
 
+export const FOLLOW_KEY = "automation-follow:";
+
+const minutes = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 525_600 }));
+
+const When = Schema.Struct({
+  at: Schema.optionalKey(label(48)),
+  require: Schema.optionalKey(Schema.Literals(["latest", "each", "absence"])),
+  reports: Schema.optionalKey(Schema.Boolean),
+  afterMinutes: Schema.optionalKey(minutes),
+  call: Schema.optionalKey(label(256)),
+  crew: Schema.optionalKey(
+    Schema.Array(SessionId).check(Schema.isMinLength(1), Schema.isMaxLength(32)),
+  ),
+  event: Schema.optionalKey(
+    Schema.Struct({
+      name: label(160),
+      args: label(8000),
+      delivery: Schema.Literals(["poll", "webhook"]),
+    }),
+  ),
+  intervalMinutes: Schema.optionalKey(minutes),
+  collection: Schema.optionalKey(Schema.Boolean),
+  condition: Schema.optionalKey(Schema.Literals(["changed", "unchanged", "matches"])),
+  field: Schema.optionalKey(label(160)),
+  equals: Schema.optionalKey(label(500)),
+});
+
+const trigger = {
+  when: Schema.optionalKey(When),
+  then: Schema.optionalKey(Schema.Literals(["notify", "draft", "resume"])),
+};
+
 export const AutomationArgs = Schema.Struct({
+  ...trigger,
   mode,
   feed: Schema.optionalKey(WatchInput),
   gate,
@@ -46,6 +79,7 @@ export const AutomationArgs = Schema.Struct({
   action: Schema.Literals([
     "list",
     "inspect",
+    "preview",
     "create",
     "edit",
     "pause",
@@ -73,6 +107,9 @@ export const AutomationArgs = Schema.Struct({
 export type AutomationArgs = typeof AutomationArgs.Type;
 
 export const Automation = Schema.Struct({
+  ...trigger,
+  coverage: Schema.optionalKey(Schema.String),
+  ended: Schema.optionalKey(Schema.Boolean),
   mode,
   feed: Schema.optionalKey(FeedSource),
   gate,
@@ -98,6 +135,7 @@ export const Automation = Schema.Struct({
 export type Automation = typeof Automation.Type;
 
 export const Run = Schema.Struct({
+  admitted: Schema.optionalKey(Schema.Boolean),
   mode,
   gate,
   gateKey: Schema.optionalKey(Schema.String),
@@ -131,6 +169,15 @@ export const Run = Schema.Struct({
 export type Run = typeof Run.Type;
 
 export const AutomationView = Schema.Struct({
+  preview: Schema.optionalKey(
+    Schema.Struct({
+      rule: Automation,
+      evidence: Schema.String,
+      cost: Schema.String,
+      approval: Schema.Boolean,
+      delivery: Schema.String,
+    }),
+  ),
   entries: Schema.Array(
     Schema.Struct({
       rule: Automation,
