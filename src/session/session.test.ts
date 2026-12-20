@@ -797,6 +797,7 @@ describe("OptMem", () => {
       if (!corrected) {
         throw new Error("Missing correction");
       }
+
       expect(await home().optmemSelection("captain", [corrected.id])).toMatchObject([
         {
           text: "Synthetic water",
