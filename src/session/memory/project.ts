@@ -342,6 +342,13 @@ export const projectEntry = (
   return projectMessages(entry.id, entry.kind, decoded.value, scopeStartId, revision);
 };
 
+export type ProjectedEdit = {
+  readonly targetId: number;
+  readonly sourceEntryId: number;
+  readonly scopeStartId: number;
+  readonly action: "omit" | "replace";
+};
+
 export type ProjectedDelta = {
   readonly scopeStartId: number;
   readonly cursorEntryId: number;
@@ -351,6 +358,7 @@ export type ProjectedDelta = {
     readonly targetId: number;
     readonly items: ReadonlyArray<MemoryItem>;
   }>;
+  readonly edits: ReadonlyArray<ProjectedEdit>;
   readonly invalidateFromEntryId: number | null;
 };
 
@@ -374,6 +382,8 @@ export const projectBatch = (
     readonly targetId: number;
     readonly items: ReadonlyArray<MemoryItem>;
   }> = [];
+
+  const edits: Array<ProjectedEdit> = [];
 
   let invalidateFromEntryId: number | null = null;
 
@@ -399,12 +409,19 @@ export const projectBatch = (
       invalidateFromEntryId =
         invalidateFromEntryId === null ? targetId : Math.min(invalidateFromEntryId, targetId);
 
+      const targetScope = batchScopes.get(targetId) ?? knownScope(targetId) ?? scopeStartId;
+
+      edits.push({
+        targetId: Number(targetId),
+        sourceEntryId: Number(entry.id),
+        scopeStartId: targetScope,
+        action: edit.action,
+      });
+
       if (edit.action === "omit") {
         omittedEntryIds.push(targetId);
       } else {
         const targetKind = batchKinds.get(targetId) ?? knownKind(targetId) ?? "pi.user";
-
-        const targetScope = batchScopes.get(targetId) ?? knownScope(targetId) ?? scopeStartId;
 
         const nextRevision = knownRevision(targetId) + 1;
 
@@ -431,6 +448,7 @@ export const projectBatch = (
     upsert,
     omittedEntryIds,
     replacedEntries,
+    edits,
     invalidateFromEntryId,
   } satisfies ProjectedDelta;
 };
