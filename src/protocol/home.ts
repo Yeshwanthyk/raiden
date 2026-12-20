@@ -127,6 +127,8 @@ export const ForkSession = Schema.Struct({
 export type ForkSession = typeof ForkSession.Type;
 
 export const homeApi = {
+  optmem: ["/api/optmem", "GET"],
+  editOptmem: ["/api/optmem", "POST"],
   vault: ["/api/vault", "GET"],
   storeGithub: ["/api/vault/github", "PUT"],
   repos: ["/api/repos", "GET"],

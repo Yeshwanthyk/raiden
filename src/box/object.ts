@@ -2,6 +2,8 @@ import { DurableObject } from "cloudflare:workers";
 import { ContainerBackend, withWorkspaceContainer } from "@cloudflare/computer/backends/container";
 import { Option, Schema } from "effect";
 import { sha256Bytes } from "../core/sha256.ts";
+import { MEMO_BOX, runMemo } from "../home/memo.ts";
+import type { MemoRequest } from "../home/memo.ts";
 import { OWNER } from "../home/object.ts";
 import {
   BoxCallBody,
@@ -1416,7 +1418,19 @@ export class Box extends withWorkspaceContainer(class extends DurableObject<Env>
     );
   }
 
+  async memo(job: MemoRequest) {
+    if (this.ctx.id.name !== MEMO_BOX || !this.ctx.container) {
+      throw new Error("OptMem requires an isolated container.");
+    }
+
+    return runMemo(this.ctx.container, job);
+  }
+
   override async fetch(request: Request) {
+    if (this.ctx.id.name === MEMO_BOX) {
+      return refuse("Not found.", 404);
+    }
+
     if (this.#gone()) {
       return refuse(DELETED, DELETED_STATUS);
     }

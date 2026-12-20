@@ -5012,6 +5012,14 @@ button.diff-line:active:not(:disabled) {
   text-wrap: pretty;
 }
 
+#memory .settings-card + .settings-intro {
+  margin-top: 12px;
+}
+
+#memory select {
+  max-inline-size: 100%;
+}
+
 .settings-section .notice {
   margin-bottom: 12px;
 }

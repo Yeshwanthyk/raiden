@@ -376,7 +376,8 @@ const modelOf = (own: ModelChoice, spec: string | undefined, effort: Effort | un
 const runsOn = ({ provider, model, effort }: ModelChoice) =>
   `${provider}/${model}${effort === undefined ? "" : `, effort ${effort}`}`;
 
-const requested = ({ scope, success, check, inherit }: Requirements) => ({
+const requested = ({ scope, success, check, inherit, memories }: Requirements) => ({
+  ...(memories === undefined ? undefined : { memories }),
   ...(scope === undefined ? undefined : { scope }),
   ...(success === undefined ? undefined : { success }),
   ...(check === undefined ? undefined : { check }),
@@ -769,6 +770,8 @@ const SPARSE_PROPERTY =
 const CREW_ID = "Id of a Thread or Subagent below you, as subagent_status lists it.";
 
 const Conditions = {
+  memories:
+    "Captain only: up to four OptMem source IDs to share as data. No other shared memory is inherited.",
   scope: "Work and files this child owns. Guidance only.",
   success: "Observable criteria for accepting the result.",
   check: "Exact command to run alone at the repo root. The host records the checked revision.",

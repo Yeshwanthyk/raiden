@@ -1,3 +1,4 @@
+import type { OptMemView, OptMemEdit } from "../protocol/optmem.ts";
 import { Permissions } from "./mcp.tsx";
 import { Option, Predicate, Schema } from "effect";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -17,6 +18,7 @@ import {
   removeMcpServer,
   saveInstructions,
   savePreferences,
+  sharedMemory,
   skillsStatus,
   storeKey,
   syncMcpServer,
@@ -1404,8 +1406,189 @@ const APPEARANCES: ReadonlyArray<{ readonly id: Appearance; readonly label: stri
 const sections = [
   ["agent-defaults", "Agent defaults"],
   ["connections", "Connections"],
+  ["memory", "Memory"],
   ["customization", "Customization"],
 ] as const;
+
+type Change = typeof OptMemEdit.Type;
+
+export const SharedMemory = () => {
+  const [view, setView] = useState<OptMemView>();
+  const [scope, setScope] = useState("personal");
+  const [error, setError] = useState<string>();
+  const [pending, setPending] = useState(true);
+  const [editing, setEditing] = useState<Change>();
+  const current = view?.scopes.find((item) => item.scope === scope);
+
+  const update = useCallback((change?: Change) => {
+    const request = async () => {
+      setPending(true);
+
+      try {
+        setView(await sharedMemory(PAGE, change));
+        setError(undefined);
+        setEditing(undefined);
+      } catch (error_) {
+        setError(Predicate.isError(error_) ? error_.message : "Could not load shared memory.");
+      } finally {
+        setPending(false);
+      }
+    };
+
+    void request();
+  }, []);
+
+  useEffect(() => {
+    update();
+  }, [update]);
+
+  return (
+    <section className="settings-section" aria-label="Shared memory" id="memory">
+      <h2 className="settings-heading">Shared memory</h2>
+      <p className="settings-intro">
+        Ask to remember a short note with OptMem. Independent chats and Captains can read enabled
+        notes. Crew members see only what a Captain shares. Turning memory off keeps your notes.
+      </p>
+      {error && (
+        <div role="alert" className="notice" data-tone="error">
+          {error}
+          <button type="button" className="state-button pressable" onClick={() => update()}>
+            Refresh
+          </button>
+        </div>
+      )}
+      {pending && <p role="status">{view ? "Updating memory…" : "Loading memory…"}</p>}
+      <div className="settings-card">
+        <Row
+          title="Scope"
+          detail={
+            scope === "personal"
+              ? "Personal notes are available across projects."
+              : "Project notes stay in this repository."
+          }
+        >
+          <select
+            aria-label="Memory scope"
+            className="state-button"
+            disabled={pending}
+            value={scope}
+            onChange={(event) => {
+              setEditing(undefined);
+              setScope(event.target.value);
+            }}
+          >
+            {view?.scopes.map((item) => (
+              <option key={item.scope} value={item.scope}>
+                {item.scope === "personal" ? "Personal" : item.scope}
+              </option>
+            ))}
+          </select>
+        </Row>
+        {current && (
+          <Row
+            title={current.enabled ? "On" : "Off"}
+            detail={`${current.notes.length} saved ${current.notes.length === 1 ? "note" : "notes"} · No chat history is imported.`}
+          >
+            <button
+              type="button"
+              className="state-button pressable"
+              disabled={pending}
+              onClick={() =>
+                update({
+                  scope,
+                  revision: current.revision,
+                  action: current.enabled ? "disable" : "enable",
+                })
+              }
+            >
+              {current.enabled ? "Turn off" : "Turn on"}
+            </button>
+          </Row>
+        )}
+        {current?.notes.length === 0 && <Row title="No saved notes yet." detail="" />}
+        {current?.notes.map((note) => {
+          const target = { scope, revision: current.revision, id: note.id };
+
+          return (
+            <Row
+              key={note.id}
+              title={note.text}
+              detail={`${note.date} · Entry #${note.entryId}${note.corrected ? " · Owner correction in Settings; original source may differ" : ""}`}
+            >
+              {editing?.id === note.id ? (
+                <form
+                  className="key-form"
+                  onSubmit={(event) => {
+                    event.preventDefault();
+                    update(editing);
+                  }}
+                >
+                  {editing.action === "correct" ? (
+                    <input
+                      aria-label="Edit note"
+                      value={editing.text}
+                      onChange={(event) => setEditing({ ...editing, text: event.target.value })}
+                      required
+                      maxLength={280}
+                    />
+                  ) : null}
+                  <button
+                    type="button"
+                    className="state-button pressable"
+                    onClick={() => setEditing(undefined)}
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    className="state-button pressable"
+                    disabled={pending}
+                    data-tone={editing.action === "forget" ? "danger" : undefined}
+                  >
+                    {editing.action === "forget" ? "Confirm forget" : "Save"}
+                  </button>
+                </form>
+              ) : (
+                <div className="runner-confirm">
+                  <a
+                    className="state-button pressable"
+                    href={`/s/${encodeURIComponent(note.session)}`}
+                    target="_blank"
+                    rel="noreferrer"
+                  >
+                    Source
+                  </a>
+                  <button
+                    type="button"
+                    className="state-button pressable"
+                    disabled={pending}
+                    onClick={() => setEditing({ ...target, action: "correct", text: note.text })}
+                  >
+                    Edit
+                  </button>
+                  <button
+                    type="button"
+                    className="state-button pressable"
+                    disabled={pending}
+                    onClick={() => setEditing({ ...target, action: "forget" })}
+                  >
+                    Forget
+                  </button>
+                </div>
+              )}
+            </Row>
+          );
+        })}
+      </div>
+      {current && current.notes.length > 0 && (
+        <p className="settings-intro">
+          Forget removes the note and derived summaries from shared memory. It doesn’t erase source
+          chats or earlier handoffs.
+        </p>
+      )}
+    </section>
+  );
+};
 
 const SectionMenu = () => {
   const { open, setOpen, rootRef, mounted, menu } = usePopover();
@@ -1533,6 +1716,7 @@ export const Settings = () => {
           <Runners />
           <Mcp />
         </div>
+        <SharedMemory />
         <div id="customization">
           <section className="settings-section" aria-label="Reading">
             <h2 className="settings-heading">Reading</h2>

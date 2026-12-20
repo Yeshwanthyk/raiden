@@ -15,6 +15,7 @@ const READS = new Set([
 ]);
 
 const DIRECT = new Set([
+  "optmem",
   "codemode",
   "skill",
   "ask_owner",

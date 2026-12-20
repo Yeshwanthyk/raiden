@@ -68,6 +68,9 @@ import { DismissBody, FeedbackBody } from "../protocol/desk.ts";
 import type { AnsweredBy, DeskView, Posted, Tracked, TrackPosted } from "../protocol/desk.ts";
 import { listRepos } from "../github/repos.ts";
 import { Instructions, SkillSource } from "../protocol/skills.ts";
+import { openOptMem } from "./optmem.ts";
+import { MEMO_BOX } from "./memo.ts";
+import type { OptMemArgs } from "../protocol/optmem.ts";
 import { openSkills, syncSkills } from "./skills.ts";
 import { openRunners } from "./runners.ts";
 import type { Down, ExecFrame } from "../runner/contract.ts";
@@ -269,6 +272,45 @@ export class Home extends DurableObject<Env> {
   #edge = openEdge(Layer.empty);
 
   #renewing: Promise<string | null> | undefined;
+
+  #optmem = openOptMem(this.ctx.storage.sql, async (job) =>
+    this.env.Box.getByName(MEMO_BOX).memo(job),
+  );
+
+  #memoryRoot(session: string) {
+    const row = this.#row(session);
+
+    if (
+      !row ||
+      row.parent !== null ||
+      (row.kind !== "session" && row.kind !== "captain") ||
+      Ui.guards.deleted(row.ui)
+    ) {
+      return undefined;
+    }
+
+    const task = this.ctx.storage.sql
+      .exec("SELECT 1 FROM creates WHERE id = ? AND key = ?", session, TASK_KEY + session)
+      .toArray();
+
+    return task.length === 0 ? row : undefined;
+  }
+
+  optmemScopes(session: string) {
+    return this.#optmem.scopes(this.#memoryRoot(session));
+  }
+
+  optmemSelection(session: string, ids: ReadonlyArray<string>) {
+    return this.#optmem.select(this.#memoryRoot(session), ids);
+  }
+
+  async optmem(session: string, args: OptMemArgs) {
+    try {
+      return await this.#optmem.call(this.#memoryRoot(session), args);
+    } catch {
+      return "OptMem unavailable. Continue without shared memory.";
+    }
+  }
 
   #skills = openSkills(this.ctx.storage);
 
@@ -2292,6 +2334,8 @@ export class Home extends DurableObject<Env> {
     models: () => Response.json(this.models()),
     beginChatgpt: () => this.#begin(),
     forgetChatgpt: () => this.#forget(),
+    optmem: () => this.#optmem.view(),
+    editOptmem: (request) => this.#optmem.edit(request),
     skills: () => Response.json(this.#skills.status(this.#syncing)),
     syncSkills: (request) => this.#sync(request),
     instructions: () => Response.json({ text: this.#skills.instructions() }),

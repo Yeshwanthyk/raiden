@@ -21,6 +21,9 @@ const condition = Schema.optionalKey(
 );
 
 export const requirements = {
+  memories: Schema.optionalKey(
+    Schema.Array(Schema.String.check(Schema.isUUID())).check(Schema.isMaxLength(4)),
+  ),
   scope: condition,
   success: condition,
   check: Schema.optionalKey(Check),
