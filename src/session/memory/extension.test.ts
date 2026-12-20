@@ -1,7 +1,7 @@
 import { env, runInDurableObject } from "cloudflare:test";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { AssistantMessage } from "@earendil-works/pi-ai";
-import { createModels } from "@earendil-works/pi-ai/models";
+import { createModels, createProvider } from "@earendil-works/pi-ai/models";
 import { createRegistry, Harness, MemoryStorage } from "@earendil-works/pi-durable";
 import type { EntryRecord } from "@earendil-works/pi-durable";
 import { describe, expect, it } from "vitest";
@@ -19,6 +19,42 @@ import { runMemoryRecall, runMemoryZoom } from "./tools.ts";
 
 const textOf = (result: Awaited<ReturnType<typeof runMemoryZoom>>) =>
   result.output.map((part) => part.text).join("\n");
+
+const compactingModels = () => {
+  const models = createModels();
+
+  models.setProvider(
+    createProvider({
+      id: "memory-test",
+      name: "Memory test",
+      auth: { apiKey: { name: "Memory test", resolve: async () => undefined } },
+      models: [
+        {
+          provider: "memory-test",
+          id: "memory-test-model",
+          name: "Memory test model",
+          api: "anthropic-messages",
+          baseUrl: "http://127.0.0.1",
+          reasoning: false,
+          input: ["text"],
+          contextWindow: 200_000,
+          maxTokens: 8192,
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+        },
+      ],
+      api: {
+        stream: () => {
+          throw new Error("The compaction test never streams.");
+        },
+        streamSimple: () => {
+          throw new Error("The compaction test never streams.");
+        },
+      },
+    }),
+  );
+
+  return models;
+};
 
 const stepMessage = (step: number) =>
   ({
@@ -443,6 +479,143 @@ describe("session memory extension e2e (DO SQLite + PiHarness)", () => {
       }
 
       expect(paged.split("Replacement line").length - 1).toBe(80);
+
+      await harness.close(BACKGROUND_CONTEXT);
+    });
+  });
+
+  it("keeps edited entries hidden when a real compaction advances the head", async () => {
+    const stub = env.Session.getByName(`memory-compact-${crypto.randomUUID()}`);
+
+    await runInDurableObject(stub, async (_instance, state) => {
+      const store = openMemoryStore(state.storage.sql);
+
+      const storage = new MemoryStorage();
+
+      const registry = createRegistry();
+
+      const harness = await Harness.open(
+        storage,
+        { models: compactingModels(), registry },
+        BACKGROUND_CONTEXT,
+      );
+
+      const conversation = await harness.root(BACKGROUND_CONTEXT);
+
+      const ext = createMemoryExtension({ store, conversation: async () => conversation });
+
+      registry.install({
+        name: "memory-test",
+        sections: [{ key: "preamble", render: () => MEMORY_PREAMBLE, tag: false }],
+        tools: [...ext.tools],
+        hooks: ext.hooks,
+      });
+
+      const placed = await conversation.commit(async (tx) => {
+        const secret = await tx.appendEntry(conversation.id, {
+          kind: "pi.user",
+          model: [{ role: "user", content: "Original secret line", timestamp: 1000 }],
+        });
+
+        const replaced = await tx.appendEntry(conversation.id, {
+          kind: "pi.user",
+          model: [{ role: "user", content: "Original replaced line", timestamp: 2000 }],
+        });
+
+        const verbatim = await tx.appendEntry(conversation.id, {
+          kind: "pi.user",
+          model: [{ role: "user", content: "Verbatim old line", timestamp: 3000 }],
+        });
+
+        await tx.appendEntry(conversation.id, {
+          kind: "pi.user",
+          model: [{ role: "user", content: "Edit carrier", timestamp: 4000 }],
+          edits: [
+            { target: secret.id, action: "omit" },
+            {
+              target: replaced.id,
+              action: "replace",
+              messages: [{ role: "user", content: "Compacted replacement line", timestamp: 2000 }],
+            },
+          ],
+        });
+
+        const kept = await tx.appendEntry(conversation.id, {
+          kind: "pi.user",
+          model: [{ role: "user", content: "Kept turn after compaction", timestamp: 5000 }],
+        });
+
+        return { secret: secret.id, replaced: replaced.id, verbatim: verbatim.id, kept: kept.id };
+      }, BACKGROUND_CONTEXT);
+
+      for (;;) {
+        const stepped = await indexMemoryStep(store, conversation);
+
+        if (!stepped.hasMore) {
+          break;
+        }
+      }
+
+      await conversation.configure(
+        {
+          model: { provider: "memory-test", modelId: "memory-test-model" },
+          compaction: { keepRecentTokens: 1 },
+        },
+        BACKGROUND_CONTEXT,
+      );
+
+      await conversation.compact(undefined, BACKGROUND_CONTEXT);
+      await conversation.waitForIdle(BACKGROUND_CONTEXT);
+
+      const entries = await readEntries(conversation);
+
+      const compaction = entries.find(
+        (entry) => entry.kind === "pi.compaction" && Number(entry.head) === Number(placed.kept),
+      );
+
+      expect(compaction).toBeDefined();
+
+      const host = {
+        recall: (query: Parameters<typeof store.recall>[0]) => Promise.resolve(store.recall(query)),
+        readEntries: (entryId: number, radius: number) =>
+          readMemoryEntries({ store, conversation: async () => conversation }, entryId, radius),
+      };
+
+      const secretZoom = await runMemoryZoom(host, { entryId: Number(placed.secret), context: 1 });
+
+      expect(secretZoom.isError).toBe(true);
+      expect(textOf(secretZoom)).toContain("omitted");
+
+      const replacedZoom = await runMemoryZoom(host, { entryId: Number(placed.replaced) });
+
+      expect(replacedZoom.isError).toBe(false);
+      expect(textOf(replacedZoom)).toContain("Compacted replacement line");
+      expect(textOf(replacedZoom)).not.toContain("Original replaced line");
+
+      const verbatimZoom = await runMemoryZoom(host, { entryId: Number(placed.verbatim) });
+
+      expect(verbatimZoom.isError).toBe(false);
+      expect(textOf(verbatimZoom)).toContain("Verbatim old line");
+
+      await conversation.commit(async (tx) => {
+        await tx.appendEntry(conversation.id, {
+          kind: "pi.user",
+          model: [{ role: "user", content: "Late edit carrier", timestamp: 6000 }],
+          edits: [
+            {
+              target: placed.verbatim,
+              action: "replace",
+              messages: [{ role: "user", content: "Late replacement line", timestamp: 3000 }],
+            },
+          ],
+        });
+      }, BACKGROUND_CONTEXT);
+
+      const lateZoom = await runMemoryZoom(host, { entryId: Number(placed.verbatim) });
+
+      expect(lateZoom.isError).toBe(false);
+      expect(textOf(lateZoom)).toContain("Late replacement line");
+      expect(textOf(lateZoom)).not.toContain("Verbatim old line");
 
       await harness.close(BACKGROUND_CONTEXT);
     });

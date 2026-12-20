@@ -75,7 +75,32 @@ export type MemoryExtensionHost = {
 
 type Contribution = NonNullable<EntryRecord["model"]>;
 
-const readWindow = async (conversation: Conversation, entryId: number, radius: number) => {
+const replacementIn = async (conversation: Conversation, sourceId: number, targetId: number) => {
+  const page = await conversation.entries(
+    {
+      order: "ascending",
+      minEntryId: entryIdOf(sourceId),
+      maxEntryId: entryIdOf(sourceId),
+    },
+    1,
+    undefined,
+    BACKGROUND_CONTEXT,
+  );
+
+  const edit = page.items[0]?.edits?.find(
+    (candidate) => Number(candidate.target) === targetId && candidate.action === "replace",
+  );
+
+  return edit?.action === "replace" ? edit.messages : undefined;
+};
+
+const readWindow = async (
+  store: MemoryStore,
+  conversation: Conversation,
+  entryId: number,
+  radius: number,
+  scopeStartId: number,
+) => {
   const minId = Math.max(1, entryId - radius);
 
   const maxId = entryId + radius;
@@ -105,21 +130,39 @@ const readWindow = async (conversation: Conversation, entryId: number, radius: n
   const entries: Array<EntryRecord> = [];
 
   for (const entry of page.items) {
-    const contribution = effective.get(Number(entry.id));
+    const id = Number(entry.id);
 
-    if (contribution === undefined) {
-      entries.push(entry);
+    const contribution = effective.get(id);
+
+    if (contribution !== undefined) {
+      if (contribution.length === 0 && projectEntry(entry, 0).length > 0) {
+        omitted.add(id);
+
+        continue;
+      }
+
+      entries.push({ ...entry, model: contribution });
 
       continue;
     }
 
-    if (contribution.length === 0 && projectEntry(entry, 0).length > 0) {
-      omitted.add(Number(entry.id));
+    const edit = store.latestEditOf(id, scopeStartId);
+
+    if (edit?.action === "omit") {
+      omitted.add(id);
 
       continue;
     }
 
-    entries.push({ ...entry, model: contribution });
+    if (edit?.action === "replace") {
+      const messages = await replacementIn(conversation, edit.sourceId, id);
+
+      entries.push(messages === undefined ? entry : { ...entry, model: messages });
+
+      continue;
+    }
+
+    entries.push(entry);
   }
 
   return { entries, omitted };
@@ -196,7 +239,7 @@ export const readMemoryEntries = async (
 
   const scopeStartId = host.store.state().scopeStartId;
 
-  const loaded = await readWindow(conversation, entryId, radius);
+  const loaded = await readWindow(host.store, conversation, entryId, radius, scopeStartId);
 
   return { scopeStartId, entries: loaded.entries, omitted: loaded.omitted };
 };

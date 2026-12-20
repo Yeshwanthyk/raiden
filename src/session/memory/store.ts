@@ -54,6 +54,13 @@ const IdRow = Schema.Struct({
 
 const decodeId = Schema.decodeUnknownOption(IdRow);
 
+const EditRow = Schema.Struct({
+  source_id: Schema.Number,
+  action: Schema.Literals(["omit", "replace"]),
+});
+
+const decodeEdit = Schema.decodeUnknownOption(EditRow);
+
 const ITEM_COLUMNS =
   "entry_id, part, scope_start_id, origin, kind, tool_name, call_id, ts, text, truncated, attachments, revision";
 
@@ -129,6 +136,9 @@ export const openMemoryStore = (sql: SqlStorage) => {
   sql.exec(
     "CREATE TABLE IF NOT EXISTS memory_checkpoints (scope_start_id INTEGER NOT NULL, first_kept_id INTEGER NOT NULL, body TEXT NOT NULL, tokens INTEGER NOT NULL, created_at INTEGER NOT NULL, PRIMARY KEY (scope_start_id, first_kept_id))",
   );
+  sql.exec(
+    "CREATE TABLE IF NOT EXISTS memory_edits (target_id INTEGER PRIMARY KEY, source_id INTEGER NOT NULL, scope_start_id INTEGER NOT NULL, action TEXT NOT NULL)",
+  );
 
   const NONE_ERROR: string | null = null;
 
@@ -202,6 +212,16 @@ export const openMemoryStore = (sql: SqlStorage) => {
         }
       }
 
+      for (const edit of delta.edits) {
+        sql.exec(
+          "INSERT OR REPLACE INTO memory_edits (target_id, source_id, scope_start_id, action) VALUES (?, ?, ?, ?)",
+          edit.targetId,
+          edit.sourceEntryId,
+          edit.scopeStartId,
+          edit.action,
+        );
+      }
+
       if (delta.invalidateFromEntryId !== null) {
         sql.exec(
           "DELETE FROM memory_checkpoints WHERE first_kept_id > ?",
@@ -224,6 +244,7 @@ export const openMemoryStore = (sql: SqlStorage) => {
     resetForFork: () => {
       sql.exec("DELETE FROM memory_items");
       sql.exec("DELETE FROM memory_checkpoints");
+      sql.exec("DELETE FROM memory_edits");
       sql.exec(
         "UPDATE memory_state SET cursor_entry_id = 0, scope_start_id = 0, retries = 0, last_error = NULL WHERE slot = 0",
       );
@@ -317,6 +338,19 @@ export const openMemoryStore = (sql: SqlStorage) => {
 
       return [...merged.values()].toSorted(
         (left, right) => left.entryId - right.entryId || left.part - right.part,
+      );
+    },
+    latestEditOf: (targetId: number, scopeStartId: number) => {
+      const [raw] = sql
+        .exec(
+          "SELECT source_id, action FROM memory_edits WHERE target_id = ? AND scope_start_id >= ?",
+          targetId,
+          scopeStartId,
+        )
+        .toArray();
+
+      return Option.getOrUndefined(
+        Option.map(decodeEdit(raw), (row) => ({ sourceId: row.source_id, action: row.action })),
       );
     },
     latestCorrectionEntryId: (scopeStartId: number, firstKeptId: number) => {
