@@ -620,4 +620,102 @@ describe("session memory extension e2e (DO SQLite + PiHarness)", () => {
       await harness.close(BACKGROUND_CONTEXT);
     });
   });
+
+  it("keeps edited entries hidden after a self head marker advances past them", async () => {
+    const stub = env.Session.getByName(`memory-self-head-${crypto.randomUUID()}`);
+
+    await runInDurableObject(stub, async (_instance, state) => {
+      const store = openMemoryStore(state.storage.sql);
+
+      const storage = new MemoryStorage();
+
+      const registry = createRegistry();
+
+      const harness = await Harness.open(
+        storage,
+        { models: createModels(), registry },
+        BACKGROUND_CONTEXT,
+      );
+
+      const conversation = await harness.root(BACKGROUND_CONTEXT);
+
+      const placed = await conversation.commit(async (tx) => {
+        const secret = await tx.appendEntry(conversation.id, {
+          kind: "pi.user",
+          model: [{ role: "user", content: "Self head secret", timestamp: 1000 }],
+        });
+
+        await tx.appendEntry(conversation.id, {
+          kind: "pi.user",
+          model: [{ role: "user", content: "Omit carrier", timestamp: 2000 }],
+          edits: [{ target: secret.id, action: "omit" }],
+        });
+
+        const replaced = await tx.appendEntry(conversation.id, {
+          kind: "pi.user",
+          model: [{ role: "user", content: "Self head original", timestamp: 3000 }],
+        });
+
+        const verbatim = await tx.appendEntry(conversation.id, {
+          kind: "pi.user",
+          model: [{ role: "user", content: "Self head verbatim", timestamp: 4000 }],
+        });
+
+        await tx.appendEntry(conversation.id, {
+          kind: "pi.user",
+          model: [{ role: "user", content: "Replace carrier", timestamp: 5000 }],
+          edits: [
+            {
+              target: replaced.id,
+              action: "replace",
+              messages: [{ role: "user", content: "Self head replacement", timestamp: 3000 }],
+            },
+          ],
+        });
+
+        await tx.appendEntry(conversation.id, {
+          kind: "pi.compaction",
+          head: "self",
+          model: [{ role: "user", content: "Self head summary", timestamp: 6000 }],
+        });
+
+        return { secret: secret.id, replaced: replaced.id, verbatim: verbatim.id };
+      }, BACKGROUND_CONTEXT);
+
+      const host = {
+        recall: (query: Parameters<typeof store.recall>[0]) => Promise.resolve(store.recall(query)),
+        readEntries: (entryId: number, radius: number) =>
+          readMemoryEntries({ store, conversation: async () => conversation }, entryId, radius),
+      };
+
+      const secretZoom = await runMemoryZoom(host, { entryId: Number(placed.secret), context: 2 });
+
+      expect(secretZoom.isError).toBe(true);
+      expect(textOf(secretZoom)).toContain("omitted");
+
+      const replacedZoom = await runMemoryZoom(host, {
+        entryId: Number(placed.replaced),
+        context: 2,
+      });
+
+      expect(replacedZoom.isError).toBe(false);
+      expect(textOf(replacedZoom)).toContain("Self head replacement");
+      expect(textOf(replacedZoom)).not.toContain("Self head original");
+      expect(textOf(replacedZoom)).toContain("Self head verbatim");
+      expect(textOf(replacedZoom)).not.toContain("Self head secret");
+
+      const verbatimZoom = await runMemoryZoom(host, {
+        entryId: Number(placed.verbatim),
+        context: 2,
+      });
+
+      expect(verbatimZoom.isError).toBe(false);
+      expect(textOf(verbatimZoom)).toContain("Self head verbatim");
+      expect(textOf(verbatimZoom)).toContain("Self head replacement");
+      expect(textOf(verbatimZoom)).not.toContain("Self head original");
+      expect(textOf(verbatimZoom)).not.toContain("Self head secret");
+
+      await harness.close(BACKGROUND_CONTEXT);
+    });
+  });
 });
