@@ -153,6 +153,40 @@
   white-space: pre-wrap;
   font-size: 15px;
 }
+.check-trigger {
+  display: grid;
+  grid-template-columns: minmax(0, 7rem) minmax(0, 1fr);
+  gap: 8px 14px;
+  margin: 16px 0 20px;
+  padding: 14px;
+  background: var(--sunken);
+  border-radius: var(--radius);
+  font-size: 13px;
+}
+.check-review {
+  margin: 16px 0 20px;
+}
+.check-review h3 {
+  margin: 0 0 8px;
+  font-size: 15px;
+}
+.check-review .check-trigger {
+  margin: 0;
+}
+.check-trigger dt {
+  color: var(--muted);
+}
+.check-trigger dd,
+.check-trigger ul {
+  margin: 0;
+}
+.check-trigger ul {
+  padding-inline-start: 16px;
+}
+.check-trigger pre {
+  margin: 4px 0 0;
+  white-space: pre-wrap;
+}
 .check-history {
   margin-top: 38px;
 }

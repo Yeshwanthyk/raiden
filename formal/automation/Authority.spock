@@ -1,0 +1,336 @@
+// Feed review authority at the Home/review boundary (src/home/feed.ts).
+// One watch rule, two card slots, and at most one unresolved business intent
+// per rule (or per card when SHARED is flipped).
+const SHARED: Bool;
+const RESERVE: Bool;
+const GRANT: Bool;
+const LATEST: Bool;
+const VERSION: Bool;
+const DEST: Bool;
+const EVIDENCE: Bool;
+
+type Slot = 0..2;
+type Server = 0..2;
+type Status = | Absent | Open | Unknown | Applied | Stale;
+type Phase = | Idle | Reading | Reserved;
+
+struct Card {
+    status: Status,
+    rev: Int,
+    version: Int,
+    evidence: Int,
+    args: Int,
+    pin: Int,
+    audience: Int,
+}
+
+struct State {
+    cards: Map<Slot, Card>,
+    latest: Slot,
+    ruleRev: Int,
+    active: Bool,
+    tools: Int,
+    source: Int,
+    intents: Map<Slot, Bool>,
+    phase: Phase,
+    attemptSlot: Slot,
+    attemptVersion: Int,
+    attemptRev: Int,
+    attemptEvidence: Int,
+    attemptRead: Int,
+    attemptArgs: Int,
+    attemptPin: Int,
+    attemptAudience: Int,
+    attemptDest: Server,
+    unresolved: Bool,
+    duplicate: Bool,
+    badGrant: Bool,
+    badLatest: Bool,
+    badFrozen: Bool,
+    badDest: Bool,
+    badEvidence: Bool,
+}
+
+impl State {
+    action init() -> State {
+        State {
+            cards: { s -> Card { status: Absent, rev: 1, version: 0, evidence: 0, args: 0, pin: 0, audience: 0 } for s: Slot },
+            latest: 0, ruleRev: 1, active: true, tools: 0, source: 0,
+            intents: { s -> false for s: Slot },
+            phase: Idle, attemptSlot: 0, attemptVersion: 0, attemptRev: 0, attemptEvidence: 0,
+            attemptRead: 0, attemptArgs: 0, attemptPin: 0, attemptAudience: 0, attemptDest: 0,
+            unresolved: false, duplicate: false,
+            badGrant: false, badLatest: false, badFrozen: false, badDest: false, badEvidence: false,
+        }
+    }
+
+    fn available(self, c: Card) -> Bool {
+        self.active && c.rev == self.ruleRev && c.pin == self.tools
+    }
+
+    fn blocked(self, s: Slot) -> Bool {
+        (SHARED && exists x: Slot { self.intents[x] }) || self.intents[s]
+    }
+
+    action post(self, s: Slot) -> State {
+        require self.cards[s].status != Unknown;
+        require self.phase == Idle || s != self.attemptSlot;
+        require s != self.latest || self.cards[self.latest].status == Absent;
+        let old = self.cards[self.latest];
+        require old.status != Open || old.version < 5;
+        let retired = if old.status == Open { Card { ..old, status: Stale, version: old.version + 1 } } else { old };
+        let fresh = Card { status: Open, rev: self.ruleRev, version: 1, evidence: self.source,
+                           args: 0, pin: self.tools, audience: self.ruleRev - 1 };
+        Self { ..self, cards: self.cards.update(self.latest, retired).update(s, fresh), latest: s }
+    }
+
+    action edit(self, s: Slot) -> State {
+        require self.cards[s].status == Open && self.cards[s].version < 2;
+        Self { ..self, cards: self.cards.update(s,
+            Card { ..self.cards[s], version: self.cards[s].version + 1, args: 1 - self.cards[s].args }) }
+    }
+
+    action changeSource(self) -> State {
+        Self { ..self, source: 1 - self.source }
+    }
+
+    action changeTools(self) -> State {
+        require self.tools < 1;
+        Self { ..self, tools: self.tools + 1 }
+    }
+
+    action revoke(self) -> State {
+        require self.active;
+        let old = self.cards[self.latest];
+        require old.status != Open || old.version < 5;
+        let retired = if old.status == Open { Card { ..old, status: Stale, version: old.version + 1 } } else { old };
+        Self { ..self, active: false, cards: self.cards.update(self.latest, retired) }
+    }
+
+    action authorize(self) -> State {
+        require !self.active && self.ruleRev < 2;
+        Self { ..self, active: true, ruleRev: self.ruleRev + 1 }
+    }
+
+    action beginApply(self, s: Slot, destination: Server) -> State {
+        require self.phase == Idle && self.cards[s].status == Open;
+        require !DEST || destination == 1;
+        require !self.blocked(s);
+        require !GRANT || self.available(self.cards[s]);
+        let c = self.cards[s];
+        Self { ..self, phase: Reading, attemptSlot: s, attemptVersion: c.version,
+               attemptRev: c.rev, attemptEvidence: c.evidence, attemptArgs: c.args,
+               attemptPin: c.pin, attemptAudience: c.audience, attemptDest: destination }
+    }
+
+    action cancelRead(self) -> State {
+        require self.phase == Reading;
+        let c = self.cards[self.attemptSlot];
+        require c.version != self.attemptVersion || !self.available(c);
+        Self { ..self, phase: Idle }
+    }
+
+    action staleRead(self) -> State {
+        require self.phase == Reading && EVIDENCE;
+        let s = self.attemptSlot;
+        let c = self.cards[s];
+        require c.version == self.attemptVersion && self.available(c);
+        require self.source != self.attemptEvidence && c.version < 5;
+        Self { ..self, phase: Idle, cards: self.cards.update(s,
+            Card { ..c, status: Stale, version: c.version + 1 }) }
+    }
+
+    action reserve(self) -> State {
+        require self.phase == Reading && self.attemptVersion < 4;
+        let s = self.attemptSlot;
+        let c = self.cards[s];
+        require !VERSION || (c.version == self.attemptVersion && c.args == self.attemptArgs);
+        require !GRANT || self.available(c);
+        require !EVIDENCE || self.source == self.attemptEvidence;
+        let used = if RESERVE { self.intents.update(s, true) } else { self.intents };
+        Self { ..self, phase: Reserved, attemptRead: self.source, intents: used,
+               cards: self.cards.update(s,
+                   Card { ..c, status: Unknown, version: self.attemptVersion + 1 }) }
+    }
+
+    action abortVersion(self) -> State {
+        require self.phase == Reserved;
+        let s = self.attemptSlot;
+        require self.cards[s].version != self.attemptVersion + 1;
+        Self { ..self, phase: Idle, intents: self.intents.update(s, false) }
+    }
+
+    action abortStale(self) -> State {
+        require self.phase == Reserved;
+        let s = self.attemptSlot;
+        let c = self.cards[s];
+        require c.version == self.attemptVersion + 1 && c.version < 5;
+        require self.latest != s || !self.available(c);
+        Self { ..self, phase: Idle, intents: self.intents.update(s, false),
+               cards: self.cards.update(s, Card { ..c, status: Stale, version: c.version + 1 }) }
+    }
+
+    action dispatch(self, ok: Bool) -> State {
+        require self.phase == Reserved;
+        let s = self.attemptSlot;
+        let c = self.cards[s];
+        let expected = self.attemptVersion + 1;
+        let grantOk = self.active && c.rev == self.ruleRev && c.pin == self.tools
+                      && self.attemptRev == self.ruleRev;
+        let latestOk = self.latest == s;
+        let frozenOk = c.version == expected && c.args == self.attemptArgs
+                       && c.rev == self.attemptRev && c.pin == self.attemptPin
+                       && c.audience == self.attemptAudience;
+        let destOk = self.attemptDest == 1;
+        let evidenceOk = self.attemptRead == c.evidence;
+        require !GRANT || grantOk;
+        require !LATEST || latestOk;
+        require !VERSION || frozenOk;
+        require !DEST || destOk;
+        let settled = if c.version == expected {
+            Card { ..c, status: if ok { Applied } else { Unknown }, version: expected + 1 }
+        } else { c };
+        Self { ..self, phase: Idle, duplicate: self.duplicate || self.unresolved, unresolved: !ok,
+               cards: self.cards.update(s, settled),
+               intents: if ok { self.intents.update(s, false) } else { self.intents },
+               badGrant: self.badGrant || !grantOk, badLatest: self.badLatest || !latestOk,
+               badFrozen: self.badFrozen || !frozenOk, badDest: self.badDest || !destOk,
+               badEvidence: self.badEvidence || !evidenceOk }
+    }
+
+    action resolve(self, s: Slot, destination: Server, delivered: Bool) -> State {
+        let c = self.cards[s];
+        require c.status == Unknown && c.version < 5;
+        require !DEST || destination == 1;
+        Self { ..self, cards: self.cards.update(s,
+                   Card { ..c, status: if delivered { Applied } else { Stale }, version: c.version + 1 }),
+               intents: self.intents.update(s, false),
+               unresolved: false, badDest: self.badDest || destination != 1 }
+    }
+
+    action next(self) -> State {
+        any {
+            any s: Slot { self.post(s), self.edit(s) },
+            self.changeSource(), self.changeTools(), self.revoke(), self.authorize(),
+            any s: Slot { any d: Server { self.beginApply(s, d) } },
+            self.cancelRead(), self.staleRead(), self.reserve(),
+            self.abortVersion(), self.abortStale(),
+            self.dispatch(true), self.dispatch(false),
+            any s: Slot { any d: Server {
+                self.resolve(s, d, true), self.resolve(s, d, false)
+            } },
+        }
+    }
+
+    // Every dispatch used the watch revision, active source grant and destination pin.
+    fn granted(self) -> Bool { !self.badGrant }
+    // Every dispatch used the latest card for the watch, not a replaced one.
+    fn current(self) -> Bool { !self.badLatest }
+    // Every dispatch used the frozen card version, arguments and audience.
+    fn frozen(self) -> Bool { !self.badFrozen }
+    // Apply and reconciliation require the confirmed destination server.
+    fn destined(self) -> Bool { !self.badDest }
+    // Every dispatch was based on the re-read source fingerprint, not a stale read.
+    fn evidenced(self) -> Bool { !self.badEvidence }
+    // Block every dispatch until the owner reconciles an uncertain send.
+    fn once(self) -> Bool { !self.duplicate }
+
+    fn shape(self) -> Bool {
+        let phaseBound = self.phase == Idle || self.cards[self.attemptSlot].status != Absent;
+        let isolated = self.phase == Idle || !self.unresolved;
+        let reading = self.phase != Reading || (
+            self.cards[self.attemptSlot].status == Open
+            || (self.cards[self.attemptSlot].status == Stale
+                && self.cards[self.attemptSlot].version >= self.attemptVersion + 1));
+        let readingFields = self.phase != Reading || (
+            !self.blocked(self.attemptSlot)
+            && self.attemptVersion <= 2
+            && self.cards[self.attemptSlot].rev == self.attemptRev
+            && self.cards[self.attemptSlot].pin == self.attemptPin
+            && self.cards[self.attemptSlot].audience == self.attemptAudience
+            && self.cards[self.attemptSlot].evidence == self.attemptEvidence
+            && self.cards[self.attemptSlot].version >= self.attemptVersion
+            && (self.cards[self.attemptSlot].version != self.attemptVersion
+                || self.cards[self.attemptSlot].args == self.attemptArgs));
+        let reserved = self.phase != Reserved || (
+            self.cards[self.attemptSlot].status != Open
+            && self.cards[self.attemptSlot].status != Absent
+            && self.attemptVersion <= 2
+            && self.cards[self.attemptSlot].rev == self.attemptRev
+            && self.cards[self.attemptSlot].pin == self.attemptPin
+            && self.cards[self.attemptSlot].audience == self.attemptAudience
+            && self.cards[self.attemptSlot].evidence == self.attemptEvidence
+            && self.attemptRead == self.cards[self.attemptSlot].evidence
+            && self.cards[self.attemptSlot].version >= self.attemptVersion + 1
+            && (self.attemptVersion + 1 != self.cards[self.attemptSlot].version
+                || self.cards[self.attemptSlot].args == self.attemptArgs)
+            && (self.intents[self.attemptSlot]
+                || self.cards[self.attemptSlot].version != self.attemptVersion + 1));
+        let cardBounds = all s: Slot {
+            self.cards[s].version >= 0 && self.cards[s].version <= 5
+            && self.cards[s].rev >= 1 && self.cards[s].rev <= 2
+            && self.cards[s].evidence >= 0 && self.cards[s].evidence <= 1
+            && self.cards[s].args >= 0 && self.cards[s].args <= 1
+            && self.cards[s].pin >= 0 && self.cards[s].pin <= 1
+            && self.cards[s].audience >= 0 && self.cards[s].audience <= 1
+            && (self.cards[s].status != Absent || self.cards[s].version == 0)
+            && (self.cards[s].status != Open || (self.cards[s].version >= 1 && self.cards[s].version <= 2))
+            && (self.cards[s].status != Unknown || (self.cards[s].version >= 2 && self.cards[s].version <= 4))
+            && (self.cards[s].status != Stale || (self.cards[s].version >= 1 && self.cards[s].version <= 5))
+            && (self.cards[s].status != Applied || (self.cards[s].version >= 1 && self.cards[s].version <= 5))
+            && (!self.intents[s] || self.cards[s].status == Unknown) };
+        let intentShape = !(self.intents[0] && self.intents[1]);
+        let pending = !self.unresolved
+            || exists x: Slot { self.intents[x] };
+        let attemptBounds = self.ruleRev >= 1 && self.ruleRev <= 2
+            && self.tools >= 0 && self.tools <= 1 && self.source >= 0 && self.source <= 1
+            && self.attemptVersion >= 0 && self.attemptVersion <= 5
+            && self.attemptRev >= 0 && self.attemptRev <= 2
+            && self.attemptEvidence >= 0 && self.attemptEvidence <= 1
+            && self.attemptRead >= 0 && self.attemptRead <= 1
+            && self.attemptArgs >= 0 && self.attemptArgs <= 1
+            && self.attemptPin >= 0 && self.attemptPin <= 1
+            && self.attemptAudience >= 0 && self.attemptAudience <= 1
+            && self.attemptDest >= 0 && self.attemptDest <= 1;
+        phaseBound && isolated && reading && readingFields && reserved
+            && cardBounds && intentShape && pending && attemptBounds
+    }
+}
+
+model fixed {
+    const SHARED = true;
+    const RESERVE = true;
+    const GRANT = true;
+    const LATEST = true;
+    const VERSION = true;
+    const DEST = true;
+    const EVIDENCE = true;
+    init = State::init;
+    next = State::next;
+    invariants = [State::granted, State::current, State::frozen, State::destined,
+                  State::evidenced, State::once];
+    deadlock = false;
+}
+model card_only { ..fixed; const SHARED = false; invariants = [State::once]; expect = invariant(State::once); }
+model unreserved { ..fixed; const RESERVE = false; invariants = [State::once]; expect = invariant(State::once); }
+model revoked { ..fixed; const GRANT = false; invariants = [State::granted]; expect = invariant(State::granted); }
+model replaced { ..fixed; const LATEST = false; invariants = [State::current]; expect = invariant(State::current); }
+model unfenced { ..fixed; const VERSION = false; invariants = [State::frozen]; expect = invariant(State::frozen); }
+model wrong_dest { ..fixed; const DEST = false; invariants = [State::destined]; expect = invariant(State::destined); }
+model stale_read { ..fixed; const EVIDENCE = false; invariants = [State::evidenced]; expect = invariant(State::evidenced); }
+model safety {
+    const SHARED = true;
+    const RESERVE = true;
+    const GRANT = true;
+    const LATEST = true;
+    const VERSION = true;
+    const DEST = true;
+    const EVIDENCE = true;
+    init = State::init;
+    next = State::next;
+    invariants = [State::granted, State::current, State::frozen, State::destined,
+                  State::evidenced, State::once];
+    inductive = [State::shape, State::granted, State::current, State::frozen,
+                 State::destined, State::evidenced, State::once];
+    deadlock = false;
+}

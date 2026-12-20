@@ -1,7 +1,9 @@
 import { createHash } from "node:crypto";
 import type { FeedSource } from "../protocol/feed.ts";
 import { Option, Schema } from "effect";
-import { connect, callTool, safeUrl } from "../mcp/client.ts";
+import type { Client } from "@modelcontextprotocol/client";
+import { EventsClientExtension } from "@modelcontextprotocol/client/ext/events";
+import { connect, callTool, safeUrl, withClient, reflected } from "../mcp/client.ts";
 import type { McpTarget, McpCalled, SessionHandle } from "../mcp/client.ts";
 import { aliases } from "../mcp/operations.ts";
 import {
@@ -565,6 +567,55 @@ const targetFor = (
   return targetForRow(store, vault, server, row.url);
 };
 
+export const eventRequest = async <T>(
+  network: Fetch,
+  store: McpStore,
+  vault: McpVault,
+  name: string,
+  run: (client: Client, events: EventsClientExtension) => Promise<T>,
+) => {
+  const row = store.row(name);
+  const { revision, sse } = store.config(name);
+
+  if (
+    !row ||
+    sse ||
+    runnerUrl.test(row.url) ||
+    !usable(store, vault, name) ||
+    !(await renew(network, store, vault, name)) ||
+    !same(store, name, revision)
+  ) {
+    throw new Error("Events unavailable");
+  }
+
+  const target = targetForRow(store, vault, name, row.url);
+  const events = new EventsClientExtension();
+
+  const answer = await withClient(
+    network,
+    target,
+    undefined,
+    async (client) => {
+      if (!events.supported) {
+        throw new Error("Events unavailable");
+      }
+
+      return run(client, events);
+    },
+    { extensions: [events] },
+  );
+
+  if (
+    !answer.ok ||
+    !same(store, name, revision) ||
+    reflected(target, JSON.stringify(answer.value))
+  ) {
+    throw new Error("Event connection changed");
+  }
+
+  return answer.value;
+};
+
 const failed = (reason: string) => ({ ok: false, reason }) as const;
 
 export const executeMcp = async (
@@ -576,15 +627,25 @@ export const executeMcp = async (
   name: string,
   alias: string,
   args: Schema.Json,
+  expectedRevision?: string,
+  authorized: () => boolean = () => true,
 ) => {
   const { revision } = store.config(name);
   const key = JSON.stringify([name, revision, caller]);
   const row = store.row(name);
   const tool = row?.tools.find((entry) => entry.name === alias);
 
+  const pinned = () =>
+    !expectedRevision ||
+    feedTools(store, vault, { server: name, audience }).some(
+      (item) => item.name === alias && item.revision === expectedRevision,
+    );
+
   if (
     !row ||
     !tool ||
+    !authorized() ||
+    !pinned() ||
     !same(store, name, revision) ||
     !targetFor(store, vault, name, alias, audience)
   ) {
@@ -611,7 +672,7 @@ export const executeMcp = async (
 
   const target = targetFor(store, vault, name, alias, audience);
 
-  if (!target || !same(store, name, revision)) {
+  if (!target || !same(store, name, revision) || !pinned() || !authorized()) {
     return failed("MCP permissions changed.");
   }
 
@@ -642,7 +703,12 @@ export const executeMcp = async (
       tool,
       {
         connected: (handle) => {
-          if (!same(store, name, revision) || !targetFor(store, vault, name, alias, audience)) {
+          if (
+            !authorized() ||
+            !pinned() ||
+            !same(store, name, revision) ||
+            !targetFor(store, vault, name, alias, audience)
+          ) {
             throw new Error("MCP permissions changed.");
           }
 

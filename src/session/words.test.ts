@@ -1,6 +1,7 @@
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
-import { brief, spokenByOwner, WORDS_BYTES } from "./words.ts";
+import { brief, ownersOwn, spokenByOwner, WORDS_BYTES } from "./words.ts";
+import { FOLLOW_KEY } from "../protocol/automation.ts";
 import { OWNER_TAG } from "../protocol/conversation.ts";
 import type { Said } from "./words.ts";
 
@@ -110,6 +111,13 @@ describe("the owner's words in a brief", () => {
         expect(spokenByOwner(`send:review:${call}`)).toBe(false);
       }),
     );
+  });
+
+  it("does not quote or learn from automation follow-ups as owner speech", () => {
+    const key = `${FOLLOW_KEY}["rule",1,"operation"]`;
+
+    expect(spokenByOwner(key)).toBe(false);
+    expect(ownersOwn(key)).toBe(false);
   });
 
   it("knows the owner's submissions from a parent's and a child's", () => {

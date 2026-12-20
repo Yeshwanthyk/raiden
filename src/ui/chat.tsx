@@ -25,6 +25,7 @@ import {
 } from "../protocol/client.ts";
 import type { Line, Transcript } from "../protocol/conversation.ts";
 import { historyTranscript } from "../protocol/conversation.ts";
+import { deskItemId } from "../protocol/desk.ts";
 import type { HtmlRenderArgs } from "../protocol/html.ts";
 import type { Row } from "../protocol/home.ts";
 import { captainsOf, crewOf, crewSpend, displayName, threadsOf } from "../protocol/list.ts";
@@ -57,7 +58,15 @@ import { Rail } from "./rail.tsx";
 import type { Panel } from "./rail.tsx";
 import type { PatchSummary } from "./review.ts";
 import { SetupRow, useSandbox } from "./sandbox.tsx";
-import { markSeen, markSeenLine, seenLine, seenRev, useSessions } from "./sessions.tsx";
+import {
+  markSeen,
+  markSeenLine,
+  resurfacedFirst,
+  seenLine,
+  seenRev,
+  useDeskView,
+  useSessions,
+} from "./sessions.tsx";
 import { shareText } from "./share.ts";
 import { skillCompletion, skillPrefix } from "./skill-completion.ts";
 import { runs, StopButton } from "./stop.tsx";
@@ -1184,6 +1193,37 @@ const useSwipeBack = (host: RefObject<HTMLElement | null>) => {
   };
 };
 
+const ChatReminders = ({ session, call }: { session: string; call: string | undefined }) => {
+  const { view, snoozed } = useDeskView();
+
+  const reminders = resurfacedFirst(
+    view.briefs.filter(
+      (brief) =>
+        brief.session === session &&
+        brief.id.includes(":reminder:") &&
+        !brief.dismissed &&
+        !snoozed.has(brief.id),
+    ),
+    view.resurfaced,
+  );
+
+  return reminders.length === 0 ? null : (
+    <section className="chat-reminders" aria-label="Reminders">
+      {reminders.map((brief) => (
+        <details key={brief.id} open={call !== undefined && brief.id === deskItemId(session, call)}>
+          <summary>
+            <span>Reminder</span> {brief.title}
+          </summary>
+          <Markdown text={brief.body} streaming={false} />
+          <Link to="/desk" search={{ item: brief.id }}>
+            Open in Desk <Icon name="arrowRight" size={13} />
+          </Link>
+        </details>
+      ))}
+    </section>
+  );
+};
+
 export const Chat = ({
   session,
   sourceCall,
@@ -1193,6 +1233,9 @@ export const Chat = ({
   sourceCall?: string | undefined;
   sourcePanel?: Panel | undefined;
 }) => {
+  const reminderCall = sourceCall?.startsWith("reminder:") === true;
+  const transcriptCall = reminderCall ? undefined : sourceCall;
+
   const endpoint = useMemo(
     () => ({ base: window.location.origin, session, headers: {} }) satisfies Endpoint,
     [session],
@@ -1333,7 +1376,7 @@ export const Chat = ({
 
   const jump = usePresence(away);
 
-  const pinned = useRef(sourceCall !== undefined ? false : (reading?.pinned ?? true));
+  const pinned = useRef(transcriptCall !== undefined ? false : (reading?.pinned ?? true));
 
   const gliding = useRef(false);
 
@@ -1583,13 +1626,13 @@ export const Chat = ({
   useEffect(() => {
     if (
       unseen >= 0 &&
-      sourceCall === undefined &&
+      transcriptCall === undefined &&
       reading === undefined &&
       !readingActive.current
     ) {
       thread.current?.querySelector(".new-divider")?.scrollIntoView({ block: "nearest" });
     }
-  }, [unseen, reading, sourceCall]);
+  }, [unseen, reading, transcriptCall]);
 
   const onScroll = () => {
     const element = thread.current;
@@ -1774,7 +1817,7 @@ export const Chat = ({
                   parent={parentRow}
                   unseen={unseen}
                   hasEarlier={history?.items[0]?.kind === "earlier"}
-                  sourceCall={sourceCall}
+                  sourceCall={transcriptCall}
                   gaps={history?.items.filter((item) => item.kind === "gap") ?? []}
                   loadHistory={loadHistory}
                   initialReached={reached}
@@ -1791,6 +1834,7 @@ export const Chat = ({
               ),
             })}
           </div>
+          <ChatReminders session={session} call={reminderCall ? sourceCall : undefined} />
           <div className="composer-wrap">
             <div className="perch">
               <CrewBar

@@ -121,14 +121,15 @@ const sensitive = (target: McpTarget) =>
     value ? [value, encodeURIComponent(value), JSON.stringify(value).slice(1, -1)] : [],
   );
 
-const reflected = (target: McpTarget, text: string) =>
+export const reflected = (target: McpTarget, text: string) =>
   sensitive(target).some((value) => text.includes(value));
 
-const withClient = async <T>(
+export const withClient = async <T>(
   network: Fetch,
   target: McpTarget,
   interaction: Interaction | undefined,
   run: (client: Client) => Promise<T>,
+  extensions: ConstructorParameters<typeof Client>[1] = {},
 ) => {
   const url = new URL(target.url);
 
@@ -185,6 +186,7 @@ const withClient = async <T>(
   const client = new Client(
     { name: "raiden", version: "1" },
     {
+      ...extensions,
       versionNegotiation: { mode: target.sse ? "legacy" : "auto" },
       jsonSchemaValidator: new CfWorkerJsonSchemaValidator(),
       capabilities: interaction ? { elicitation: { form: {}, url: {} } } : {},

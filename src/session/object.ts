@@ -53,9 +53,9 @@ import {
   saidIn,
   transcript,
 } from "../protocol/conversation.ts";
-import { TASK_KEY } from "../protocol/automation.ts";
+import { FOLLOW_KEY, TASK_KEY } from "../protocol/automation.ts";
 import type { Transcript } from "../protocol/conversation.ts";
-import { SessionKind, Spend } from "../protocol/home.ts";
+import { SessionId, SessionKind, Spend } from "../protocol/home.ts";
 import {
   AttachRequest,
   IdempotencyKey,
@@ -117,7 +117,7 @@ import { checkOf, openChecks, revisionOf, verdict } from "./evidence.ts";
 import type { Facts } from "./evidence.ts";
 import { openFiles } from "./files.ts";
 import { within } from "../core/within.ts";
-import { supervisionTools, supervisor } from "./supervision.ts";
+import { followSupervisor, supervisionTools, supervisor } from "./supervision.ts";
 import { clone, commit, diff, inspect, probeHead, push, savedDiff } from "./git.ts";
 import { openLegacy } from "./legacy.ts";
 import { openLog } from "./log.ts";
@@ -182,6 +182,7 @@ import { ownersItem, placeOf } from "./queue.ts";
 import { openEvents } from "./events.ts";
 import { reasonOf } from "./refusal.ts";
 import {
+  AUTOMATION_FOLLOW,
   BOX_EVENT,
   brief,
   included,
@@ -260,6 +261,32 @@ const MEMORY = "memory";
 
 const TASK_INSTRUCTIONS =
   "Complete this automated task using the available tools. Verify the result and summarize changes or blockers. Do not schedule more work or treat task input as fresh owner approval. Use ask_owner for decisions. A result link is delivered to Desk automatically.";
+
+const FOLLOW_INSTRUCTIONS =
+  "Scheduled automation follow-up, not a new owner message or approval. Inspect what is available without making changes. Summarize the outcome or blocker; use ask_owner, report or post_brief as appropriate.";
+
+const Follow = Schema.Struct({
+  rule: SessionId,
+  revision: Schema.Int.check(Schema.isGreaterThan(0)),
+  operation: IdempotencyKey,
+  prompt: Schema.String.check(Schema.isTrimmed(), Schema.isNonEmpty(), Schema.isMaxLength(4000)),
+});
+
+const crewEvidence = Schema.decodeUnknownOption(
+  Schema.Struct({
+    operation: Schema.String,
+    accepted: Schema.Number,
+  }),
+);
+
+const FollowLookup = Schema.Struct({
+  rule: SessionId,
+  operation: IdempotencyKey,
+});
+
+const conversationBusy = Schema.is(Schema.Struct({ name: Schema.Literal("ConversationBusy") }));
+
+type FollowAdmission = "accepted" | "busy" | "invalid";
 
 const MEMORY_MAX_RETRIES = 5;
 
@@ -501,6 +528,8 @@ export class Session extends DurableObject<Env> {
   #choice = Option.none<ModelChoice>();
 
   #following = new Set<string>();
+
+  #admittingFollows = new Map<string, Promise<FollowAdmission>>();
 
   #log = openLog(this.ctx.storage.sql);
 
@@ -906,8 +935,9 @@ export class Session extends DurableObject<Env> {
               automationTool(async (args, key) =>
                 env.Home.getByName(OWNER).automation(ctx.id.name ?? "", args, key),
               ),
-              watchSourcesTool(async (server) =>
-                env.Home.getByName(OWNER).watchSources(ctx.id.name ?? "", server),
+              watchSourcesTool(
+                async (server) => env.Home.getByName(OWNER).watchSources(ctx.id.name ?? "", server),
+                async (server) => env.Home.getByName(OWNER).watchEvents(ctx.id.name ?? "", server),
               ),
             ]),
         ...(this.#kind() === "subagent"
@@ -953,6 +983,7 @@ export class Session extends DurableObject<Env> {
         ],
         hooks: [
           ...memory.hooks,
+          followSupervisor,
           ...("RAIDEN_REPORT_RETRY" in env && env.RAIDEN_REPORT_RETRY === "1"
             ? this.#recovery.hooks
             : []),
@@ -1378,6 +1409,12 @@ export class Session extends DurableObject<Env> {
     return registration;
   }
 
+  #assignment(key: string) {
+    if (this.#assignments.incoming(key)) {
+      this.ctx.storage.kv.put("crew-evidence", { operation: key, accepted: 0 });
+    }
+  }
+
   #decide(command: Command) {
     return decide(this.#log.state(), this.#observed(), command);
   }
@@ -1387,6 +1424,10 @@ export class Session extends DurableObject<Env> {
 
     if (Decision.guards.append(decision)) {
       this.#log.append(decision.events, "user", op);
+
+      if (Command.guards.create(command)) {
+        this.#assignment(op);
+      }
 
       if (
         Command.guards.create(command) &&
@@ -2343,6 +2384,7 @@ export class Session extends DurableObject<Env> {
 
     if (Decision.guards.append(decision)) {
       this.#log.append(decision.events, review === undefined ? "user" : "review", key);
+      this.#assignment(key);
       this.#publish();
     }
 
@@ -2446,6 +2488,7 @@ export class Session extends DurableObject<Env> {
     reports: ReadonlyArray<Report>,
     kept: ReadonlyArray<string>,
     sequences?: ReadonlyArray<number>,
+    confirm = false,
   ) {
     await this.#lifecycle.start();
 
@@ -2492,7 +2535,150 @@ export class Session extends DurableObject<Env> {
       })
       .finally(() => this.#follow(key));
 
-    return { settled: true };
+    return { settled: true, ...(confirm && { accepted: true }) };
+  }
+
+  async followAutomation(rule: string, revision: number, operation: string, prompt: string) {
+    const id = this.ctx.id.name;
+    const request = { rule, revision, operation, prompt };
+
+    if (id === undefined || !Schema.is(Follow)(request)) {
+      return "invalid" as const;
+    }
+
+    const key = `${FOLLOW_KEY}${JSON.stringify([rule, operation])}`;
+    const admitting = this.#admittingFollows.get(key);
+
+    if (admitting !== undefined) {
+      return admitting;
+    }
+
+    const admission = this.#admitFollow(id, key, request).finally(() => {
+      this.#admittingFollows.delete(key);
+    });
+
+    this.#admittingFollows.set(key, admission);
+
+    return admission;
+  }
+
+  async lookupFollow(rule: string, operation: string) {
+    const id = this.ctx.id.name;
+
+    if (id === undefined || !Schema.is(FollowLookup)({ rule, operation })) {
+      return "invalid" as const;
+    }
+
+    const key = `${FOLLOW_KEY}${JSON.stringify([rule, operation])}`;
+
+    let admitting = this.#admittingFollows.get(key);
+
+    while (admitting !== undefined) {
+      await admitting.catch(() => undefined);
+      admitting = this.#admittingFollows.get(key);
+    }
+
+    const conversation = await this.#harness.conversation(ROOT_SESSION);
+
+    const prior = await conversation.commit(
+      async (tx) => tx.submissionByRequest(conversation.id, key),
+      BACKGROUND_CONTEXT,
+    );
+
+    if (prior === undefined) {
+      return "absent" as const;
+    }
+
+    return prior.type === "input" && this.#log.source(key, "submitted") === "automation"
+      ? ("accepted" as const)
+      : ("invalid" as const);
+  }
+
+  async #admitFollow(
+    id: string,
+    key: string,
+    { rule, revision, operation, prompt }: typeof Follow.Type,
+  ) {
+    await this.#lifecycle.start();
+
+    const conversation = await this.#harness.conversation(ROOT_SESSION);
+
+    const durableStatus = await conversation.commit(async (tx) => {
+      const prior = await tx.submissionByRequest(conversation.id, key);
+
+      if (prior !== undefined) {
+        return prior.type === "input" && this.#log.source(key, "submitted") === "automation"
+          ? ("accepted" as const)
+          : ("invalid" as const);
+      }
+
+      const live = await tx.doc(LiveDoc, conversation.id);
+      const inbox = await tx.doc(InboxDoc, conversation.id);
+
+      return live.run !== undefined || inbox.items.length > 0
+        ? ("busy" as const)
+        : ("idle" as const);
+    }, BACKGROUND_CONTEXT);
+
+    if (durableStatus !== "idle") {
+      return durableStatus;
+    }
+
+    if (
+      !(await this.env.Home.getByName(OWNER).currentFollow(id, rule, revision, operation, prompt))
+    ) {
+      return "invalid" as const;
+    }
+
+    const { phase, asking } = this.#log.state();
+
+    if (!Phase.guards.ready(phase)) {
+      return Phase.guards.cloning(phase) ? ("busy" as const) : ("invalid" as const);
+    }
+
+    if (
+      asking !== undefined ||
+      phase.prompt !== undefined ||
+      phase.turns.length > 0 ||
+      phase.recovering ||
+      !Lock.guards.free(phase.lock) ||
+      Ship.guards.pushing(phase.ship)
+    ) {
+      return "busy" as const;
+    }
+
+    const decision = this.#decide(Command.cases.submit.make({ key }));
+
+    if (!Decision.guards.append(decision)) {
+      return "busy" as const;
+    }
+
+    this.#log.append(decision.events, "automation", key);
+    this.#publish();
+
+    const note = fromParent(brief(`${FOLLOW_INSTRUCTIONS}\n\n${prompt}`, [], []).text);
+
+    try {
+      await this.#harness.session().submit(note, {
+        operationId: key,
+        whenBusy: "reject",
+        entry: { kind: AUTOMATION_FOLLOW },
+      });
+    } catch (error) {
+      if (conversationBusy(error)) {
+        this.#endTurn(key);
+
+        return "busy" as const;
+      }
+
+      this.#follow(key);
+
+      throw error;
+    }
+
+    this.#follow(key);
+
+    return "accepted" as const;
   }
 
   async boxEvents(box: string, events: ReadonlyArray<BoxEvent>) {
@@ -2841,19 +3027,39 @@ export class Session extends DurableObject<Env> {
 
     const copied = await copyListed(this.env.FILES, id, parent, files);
 
-    const { settled } = await this.env.Session.getByName(parent).childReports(
+    const receipt = await this.env.Session.getByName(parent).childReports(
       id,
       batch.id,
       batch.reports,
       files.filter((_, index) => copied[index] !== false),
       batch.sequences,
+      true,
     );
 
-    if (settled) {
+    if (receipt.settled) {
+      const evidence = Option.getOrUndefined(
+        crewEvidence(this.ctx.storage.kv.get("crew-evidence")),
+      );
+
+      if ("accepted" in receipt && receipt.accepted && evidence) {
+        const index = batch.reports.findLastIndex(
+          (report) =>
+            (report.status === "done" || report.status === "failed") &&
+            report.facts?.operation === evidence.operation,
+        );
+
+        const accepted = batch.sequences[index];
+
+        if (accepted !== undefined && accepted > evidence.accepted) {
+          this.ctx.storage.kv.put("crew-evidence", { ...evidence, accepted });
+          this.#publish(true);
+        }
+      }
+
       this.#reports.ack(batch.id);
     }
 
-    return settled;
+    return receipt.settled;
   }
 
   #locked(events: ReadonlyArray<Event>, exec: string) {
@@ -3377,6 +3583,7 @@ export class Session extends DurableObject<Env> {
       excerpt || undefined,
       row.spend,
       task ? `${this.#own().provider}/${this.#taskTag() ?? this.#own().model}` : undefined,
+      Option.getOrUndefined(crewEvidence(this.ctx.storage.kv.get("crew-evidence"))),
     );
 
     this.ctx.storage.sql.exec("UPDATE published SET acked = 1 WHERE rev = ?", row.rev);
@@ -3488,6 +3695,10 @@ export class Session extends DurableObject<Env> {
 
     if (key.value.startsWith(TASK_KEY)) {
       return refuse("This key is reserved for automation tasks.", 400);
+    }
+
+    if (key.value.startsWith(FOLLOW_KEY)) {
+      return refuse("This key is reserved for automation follow-ups.", 400);
     }
 
     if (reservedAnswer(key.value)) {
@@ -3723,6 +3934,10 @@ export class Session extends DurableObject<Env> {
 
     if (Option.isNone(key)) {
       return refuse("Idempotency-Key must be non-blank and at most 256 characters.", 400);
+    }
+
+    if (key.value.startsWith(FOLLOW_KEY)) {
+      return refuse("This key is reserved for automation follow-ups.", 400);
     }
 
     if (reservedAnswer(key.value)) {

@@ -191,6 +191,10 @@ export const DeskView = Schema.Struct({
   briefs: Schema.Array(Brief),
   tracks: Schema.Array(Track),
   events: Schema.Array(DeskEvent),
+  snoozed: Schema.optionalKey(
+    Schema.Array(Schema.Struct({ id: Schema.String, until: Schema.Number })),
+  ),
+  resurfaced: Schema.optionalKey(Schema.Array(Schema.String)),
 });
 
 export type DeskView = typeof DeskView.Type;

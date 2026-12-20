@@ -1,7 +1,15 @@
 import { Option, Schema } from "effect";
 import { sha256 } from "../core/sha256.ts";
 import type { Automation, Run } from "../protocol/automation.ts";
-import { FeedCard, FeedRequest, objectArgs, payload, validSource } from "../protocol/feed.ts";
+import {
+  actionServer,
+  draftField,
+  FeedCard,
+  FeedRequest,
+  objectArgs,
+  payload,
+  validSource,
+} from "../protocol/feed.ts";
 import type { FeedSource, FeedTools, FeedView } from "../protocol/feed.ts";
 import type { McpCalled } from "../mcp/client.ts";
 
@@ -13,6 +21,8 @@ type Host = {
     name: string,
     args: Schema.Json,
     audience: "main" | "subagent",
+    expectedRevision?: string,
+    authorized?: () => boolean,
   ) => Promise<McpCalled>;
   active: (id: string, revision: number) => boolean;
   changed: () => void;
@@ -20,6 +30,23 @@ type Host = {
 
 const cardOf = Schema.decodeUnknownSync(Schema.fromJsonString(FeedCard));
 const requestOf = Schema.decodeUnknownOption(Schema.fromJsonString(FeedRequest));
+
+const canonical: (value: Schema.Json) => Schema.Json = (value) => {
+  if (Array.isArray(value)) {
+    return value.map(canonical);
+  }
+
+  if (value !== null && Schema.is(Schema.Record(Schema.String, Schema.Json))(value)) {
+    return Object.fromEntries(
+      Object.keys(value)
+        .toSorted()
+        .map((key) => [key, canonical(value[key] ?? null)]),
+    );
+  }
+
+  return value;
+};
+
 const maxAge = 7 * 86_400_000;
 const conflict = (error: string) => Response.json({ error }, { status: 409 });
 
@@ -35,6 +62,57 @@ export const openFeed = (storage: DurableObjectStorage, host: Host) => {
 
   sql.exec("CREATE INDEX IF NOT EXISTS feed_order ON feed_cards((state='open'))");
   sql.exec("CREATE INDEX IF NOT EXISTS feed_wake ON feed_cards(wake)");
+  sql.exec(
+    "CREATE TABLE IF NOT EXISTS feed_intents(rule TEXT PRIMARY KEY, card TEXT, digest TEXT, intent TEXT)",
+  );
+
+  if (
+    !sql
+      .exec("PRAGMA table_info(feed_intents)")
+      .toArray()
+      .some((column) => column.name === "intent")
+  ) {
+    sql.exec("ALTER TABLE feed_intents ADD COLUMN intent TEXT");
+  }
+
+  sql.exec(
+    "INSERT OR IGNORE INTO feed_intents(rule,card) SELECT rule,id FROM feed_cards WHERE state='unknown'",
+  );
+
+  const sending = new Set<string>();
+
+  const unresolvedIntent = (rule: string) =>
+    sql.exec("SELECT 1 FROM feed_intents WHERE rule=?", rule).toArray().length > 0;
+
+  const reserved = (rule: string, card: string, digest: string, intent: string) =>
+    sql
+      .exec(
+        "SELECT 1 FROM feed_intents WHERE rule=? AND card=? AND digest=? AND intent=?",
+        rule,
+        card,
+        digest,
+        intent,
+      )
+      .toArray().length > 0;
+
+  const otherIntent = (rule: string, card: string, digest: string, intent: string) =>
+    sql
+      .exec(
+        "SELECT 1 FROM feed_intents WHERE card<>? AND (rule=? OR digest=? OR intent=?) LIMIT 1",
+        card,
+        rule,
+        digest,
+        intent,
+      )
+      .toArray().length > 0;
+
+  const release = (rule: string, card: string) =>
+    sql.exec("DELETE FROM feed_intents WHERE rule=? AND card=?", rule, card);
+
+  const latest = (rule: string) =>
+    sql
+      .exec("SELECT id FROM feed_cards WHERE rule=? ORDER BY rowid DESC LIMIT 1", rule)
+      .toArray()[0]?.id;
 
   const get = (id: string) => {
     const [row] = sql.exec("SELECT data FROM feed_cards WHERE id=?", id).toArray();
@@ -59,7 +137,9 @@ export const openFeed = (storage: DurableObjectStorage, host: Host) => {
   const view = () =>
     ({
       cards: sql
-        .exec("SELECT data FROM feed_cards ORDER BY state='open' DESC, rowid DESC LIMIT 100")
+        .exec(
+          "SELECT data FROM feed_cards ORDER BY state='open' DESC,state='unknown' DESC, rowid DESC LIMIT 100",
+        )
         .toArray()
         .map((row) => cardOf(row.data)),
       suggestions: sql
@@ -92,12 +172,15 @@ export const openFeed = (storage: DurableObjectStorage, host: Host) => {
       (!action ||
         tools.some(
           (t) =>
-            t.server === source.server && t.name === action.tool && t.revision === action.revision,
+            t.server === actionServer(source) &&
+            t.name === action.tool &&
+            t.revision === action.revision &&
+            draftField(action.field, t.inputSchema),
         ))
     );
   };
 
-  const observe = async (id: string, source: FeedSource) => {
+  const observe = async (id: string, source: FeedSource, authorized?: () => boolean) => {
     const args = objectArgs(source.args);
 
     if (!valid(source) || Option.isNone(args)) {
@@ -110,6 +193,8 @@ export const openFeed = (storage: DurableObjectStorage, host: Host) => {
       source.read,
       args.value,
       source.audience ?? "main",
+      source.revision,
+      ...(authorized ? [authorized] : []),
     );
 
     if (!result.ok || result.isError || !result.text.trim() || result.text.length > 48_000) {
@@ -207,7 +292,7 @@ export const openFeed = (storage: DurableObjectStorage, host: Host) => {
       return conflict("Invalid review request.");
     }
 
-    const { action, version, id, draft, args, until } = parsed.value;
+    const { action, version, id, draft, args, until, destination } = parsed.value;
 
     if (action === "dismiss") {
       sql.exec("UPDATE feed_patterns SET hidden=1 WHERE id=?", id);
@@ -222,6 +307,31 @@ export const openFeed = (storage: DurableObjectStorage, host: Host) => {
     }
 
     const next = { ...card, version: version + 1 };
+
+    if (action === "resolve") {
+      if (
+        card.status !== "unknown" ||
+        sending.has(id) ||
+        parsed.value.delivered === undefined ||
+        destination !== actionServer(card.source)
+      ) {
+        return conflict("Verify the destination after the pending request finishes.");
+      }
+
+      storage.transactionSync(() => {
+        const delivered = parsed.value.delivered;
+        save({
+          ...next,
+          status: delivered ? "applied" : "stale",
+          result: delivered
+            ? "Owner verified delivery."
+            : "Owner verified no delivery. No retry was sent.",
+        });
+        release(card.rule, id);
+      });
+
+      return response();
+    }
 
     if (action === "restore" && (card.status === "done" || card.status === "open")) {
       save({ ...next, status: "open", until: 0 });
@@ -258,7 +368,21 @@ export const openFeed = (storage: DurableObjectStorage, host: Host) => {
       case "apply": {
         const { source } = card;
         const call = source.action;
+        const server = actionServer(source);
         const exact = payload(card);
+
+        if ((destination ?? source.server) !== server) {
+          return conflict("Confirm the destination service before applying this proposal.");
+        }
+
+        const unresolved = () =>
+          conflict(
+            "A previous delivery for this watch is unconfirmed. Check the destination before taking any further action.",
+          );
+
+        if (unresolvedIntent(card.rule)) {
+          return unresolved();
+        }
 
         const available = () =>
           host.active(card.rule, card.revision) && valid(source) && card.at + maxAge > Date.now();
@@ -267,7 +391,32 @@ export const openFeed = (storage: DurableObjectStorage, host: Host) => {
           return conflict("The watch expired, paused or changed. Refresh the source.");
         }
 
-        const read = await observe(card.rule, source).catch(() => undefined);
+        const fixed =
+          call.field &&
+          exact !== null &&
+          !Array.isArray(exact) &&
+          Schema.is(Schema.Record(Schema.String, Schema.Json))(exact)
+            ? Object.fromEntries(Object.entries(exact).filter(([key]) => key !== call.field))
+            : exact;
+
+        const [read, digest, intent] = await Promise.all([
+          observe(card.rule, source, () => available() && get(id)?.version === version).catch(
+            () => undefined,
+          ),
+          sha256(JSON.stringify([server, call.tool, canonical(exact)])),
+          sha256(
+            JSON.stringify([
+              server,
+              call.tool,
+              canonical(fixed),
+              [
+                source.server,
+                source.read,
+                canonical(Option.getOrUndefined(objectArgs(source.args)) ?? null),
+              ],
+            ]),
+          ),
+        ]);
 
         if (!read) {
           return conflict("Could not recheck the original. Nothing was sent.");
@@ -290,41 +439,109 @@ export const openFeed = (storage: DurableObjectStorage, host: Host) => {
         const attempted = {
           ...next,
           status: "unknown",
-          result: "Awaiting confirmation. Check the source before taking any further action.",
+          result: "Awaiting confirmation. Check the destination before taking any further action.",
         } as const;
+
+        const reservation = sql.exec(
+          "INSERT OR IGNORE INTO feed_intents(rule,card,digest,intent) SELECT ?,?,?,? WHERE NOT EXISTS (SELECT 1 FROM feed_intents WHERE digest=? OR intent=?)",
+          card.rule,
+          id,
+          digest,
+          intent,
+          digest,
+          intent,
+        );
+
+        if (!reservation.rowsWritten) {
+          const orphan = sql
+            .exec(
+              "SELECT card FROM feed_intents WHERE (digest=? OR intent=?) AND NOT EXISTS(SELECT 1 FROM feed_cards WHERE id=feed_intents.card)",
+              digest,
+              intent,
+            )
+            .toArray()[0];
+
+          if (orphan && !sending.has(String(orphan.card))) {
+            sql.exec(
+              "UPDATE feed_intents SET rule=?,card=? WHERE (digest=? OR intent=?) AND card=?",
+              card.rule,
+              id,
+              digest,
+              intent,
+              orphan.card,
+            );
+            save({
+              ...attempted,
+              result:
+                "A deleted watch attempted this request. Check delivery in History before proceeding.",
+            });
+            host.changed();
+          }
+
+          return unresolved();
+        }
 
         save(attempted);
         await storage.sync();
 
         if (get(id)?.version !== attempted.version) {
+          release(card.rule, id);
+
           return conflict("The watch changed before sending.");
         }
 
-        if (!available()) {
+        if (
+          latest(card.rule) !== id ||
+          !available() ||
+          !reserved(card.rule, id, digest, intent) ||
+          otherIntent(card.rule, id, digest, intent)
+        ) {
           save({
             ...attempted,
             version: attempted.version + 1,
             status: "stale",
-            result: "Access changed before the action. Nothing was sent.",
+            result: "The watch or access changed before the action. Nothing was sent.",
           });
+          release(card.rule, id);
 
           return response();
         }
 
+        sending.add(id);
+
         const result = await host
-          .invoke(card.rule, source.server, call.tool, exact, source.audience ?? "main")
-          .catch(() => undefined);
+          .invoke(
+            card.rule,
+            server,
+            call.tool,
+            exact,
+            source.audience ?? "main",
+            call.revision,
+            () =>
+              get(id)?.version === attempted.version &&
+              latest(card.rule) === id &&
+              available() &&
+              reserved(card.rule, id, digest, intent) &&
+              !otherIntent(card.rule, id, digest, intent),
+          )
+          .catch(() => undefined)
+          .finally(() => sending.delete(id));
+
+        const ok = result?.ok && !result.isError;
 
         if (get(id)?.version === attempted.version) {
-          const ok = result?.ok && !result.isError;
           save({
             ...attempted,
             version: attempted.version + 1,
             status: ok ? "applied" : "unknown",
             result: ok
-              ? "Confirmed by " + source.server + " · " + result.text.slice(0, 800)
-              : "Could not confirm delivery. Check the original. No automatic retry.",
+              ? "Confirmed by " + server + " · " + result.text.slice(0, 800)
+              : "Could not confirm delivery. Check the destination. No automatic retry.",
           });
+        }
+
+        if (ok) {
+          release(card.rule, id);
         }
 
         break;

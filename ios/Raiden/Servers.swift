@@ -12,7 +12,7 @@ struct Server: Identifiable, Hashable {
     else {
       return false
     }
-    return ["/desk", "/settings", "/new", "/b/new"].contains(url.path)
+    return ["/desk", "/automations", "/settings", "/new", "/b/new"].contains(url.path)
       || url.path.hasPrefix("/s/") || url.path.hasPrefix("/b/")
   }
 

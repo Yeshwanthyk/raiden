@@ -2,9 +2,9 @@ import { Link } from "@tanstack/react-router";
 import { Option, Predicate } from "effect";
 import { useEffect, useRef, useState } from "react";
 import { feedOriginal, feedView, reviewFeed } from "../protocol/client.ts";
-import { payload, objectArgs } from "../protocol/feed.ts";
+import { actionServer, payload, objectArgs } from "../protocol/feed.ts";
 import type { FeedCard, FeedRequest, FeedView } from "../protocol/feed.ts";
-import { PAGE, useSessions } from "./sessions.tsx";
+import { PAGE, SNOOZE_DURATIONS, useSessions } from "./sessions.tsx";
 import { Icon } from "./icon.tsx";
 import { AppMark, appName, labelOf } from "./watch-summary.tsx";
 import "./feed.css";
@@ -74,6 +74,7 @@ export const useFeed = () => {
             noise: "Feedback saved.",
             dismiss: "Suggestion dismissed.",
             apply: "Check History for the result.",
+            resolve: "Delivery status recorded.",
           }[req.action],
       );
     } catch (error_) {
@@ -122,8 +123,12 @@ const Review = ({ card, data, now }: { card: FeedCard; data: Data; now: number }
   const pending = data.busy === id;
   const dirty = draft !== card.draft || args !== card.args;
   const action = source.action;
+  const destination = actionServer(source);
   const disabled = !!data.busy;
-  const send = (op: FeedRequest["action"]) => void data.send({ action: op, id, version });
+
+  const send = (op: FeedRequest["action"]) =>
+    void data.send({ action: op, id, version, ...(op === "apply" && { destination }) });
+
   const open = status === "open" && card.until <= now;
   const saved = payload(card);
   const snooze = (until: number) => void data.send({ action: "later", id, version, until });
@@ -167,7 +172,9 @@ const Review = ({ card, data, now }: { card: FeedCard; data: Data; now: number }
         <div className="pulse-draft">
           {action ? (
             <>
-              <strong title={action.tool}>{labelOf(action.tool)}</strong>
+              <strong title={action.tool}>
+                {destination} · {labelOf(action.tool)}
+              </strong>
               {Option.isSome(parsed)
                 ? Object.entries(parsed.value).map(([key, value]) =>
                     Predicate.isString(value) && key !== action.field ? (
@@ -230,7 +237,7 @@ const Review = ({ card, data, now }: { card: FeedCard; data: Data; now: number }
           {confirm && action && !dirty ? (
             <div className="pulse-confirm">
               <strong>
-                Confirm {source.server} · {action.tool}
+                Confirm {destination} · {action.tool}
               </strong>
               <dl>
                 {Object.entries(saved ?? {}).map(([key, value]) => (
@@ -313,14 +320,14 @@ const Review = ({ card, data, now }: { card: FeedCard; data: Data; now: number }
           </footer>
           {later && !dirty && !confirm ? (
             <footer>
-              {([1, 4, 24, 72] as const).map((h) => (
+              {SNOOZE_DURATIONS.map(({ hours, label }) => (
                 <button
-                  key={h}
+                  key={hours}
                   type="button"
                   disabled={disabled}
-                  onClick={() => snooze(Date.now() + h * 3_600_000)}
+                  onClick={() => snooze(Date.now() + hours * 3_600_000)}
                 >
-                  {{ 1: "In an hour", 4: "In four hours", 24: "Tomorrow", 72: "In three days" }[h]}
+                  {label}
                 </button>
               ))}
             </footer>
@@ -344,6 +351,41 @@ const Review = ({ card, data, now }: { card: FeedCard; data: Data; now: number }
             <pre>{card.draft}</pre>
             {action ? <pre>{JSON.stringify(saved, null, 2)}</pre> : null}
           </details>
+          {status === "unknown" && action ? (
+            <details>
+              <summary>Record delivery status</summary>
+              <p>
+                Check {destination} · {action.tool} against the saved request. Recording the result
+                unlocks future approvals and sends nothing.
+              </p>
+              <footer>
+                <button
+                  type="button"
+                  disabled={disabled}
+                  onClick={() =>
+                    void data.send({ action: "resolve", id, version, destination, delivered: true })
+                  }
+                >
+                  I verified delivery
+                </button>
+                <button
+                  type="button"
+                  disabled={disabled}
+                  onClick={() =>
+                    void data.send({
+                      action: "resolve",
+                      id,
+                      version,
+                      destination,
+                      delivered: false,
+                    })
+                  }
+                >
+                  I verified it wasn’t sent
+                </button>
+              </footer>
+            </details>
+          ) : null}
           {status === "open" || status === "done" ? (
             <button disabled={disabled} type="button" onClick={() => send("restore")}>
               Restore
@@ -356,8 +398,7 @@ const Review = ({ card, data, now }: { card: FeedCard; data: Data; now: number }
 };
 
 export const ready = (v: FeedView | undefined, now: number) =>
-  (v?.cards.filter((c) => c.status === "open" && c.until <= now).length ?? 0) +
-  (v?.suggestions.length ?? 0);
+  v?.cards.filter((c) => c.status === "open" && c.until <= now).length ?? 0;
 
 export const ProactiveFeed = ({
   data,
@@ -377,7 +418,11 @@ export const ProactiveFeed = ({
   const cards = view?.cards ?? [];
   const later = cards.filter((c) => c.status === "open" && c.until > now);
   const past = cards.filter((c) => c.status !== "open");
-  const current = cards.filter((c) => c.status === "open" && c.until <= now);
+
+  const current = cards
+    .filter((c) => c.status === "open" && c.until <= now)
+    .toSorted((a, b) => b.until - a.until);
+
   const target = cards.find((c) => c.id === item);
   const targetId = target?.id;
   const history = section ? section === "history" : !!target && target.status !== "open";
@@ -433,7 +478,7 @@ export const ProactiveFeed = ({
     }
 
     return () => observer.disconnect();
-  }, [view, snoozed, history]);
+  }, [view, count, snoozed, history]);
   const hour = new Date(now).getHours();
 
   return (
@@ -443,7 +488,7 @@ export const ProactiveFeed = ({
         <p>
           {view
             ? count === 0
-              ? "You’re all caught up."
+              ? "No items are ready for review."
               : count === 1
                 ? "One item is ready for review."
                 : count + " items are ready for review."

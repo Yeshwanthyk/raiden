@@ -1,6 +1,9 @@
 import { Link, useNavigate } from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
+import type { ReactNode } from "react";
 import { automation, feedView } from "../protocol/client.ts";
+import { asksOf } from "../protocol/desk.ts";
+import { actionServer } from "../protocol/feed.ts";
 import type { FeedView } from "../protocol/feed.ts";
 import { nextCheck, TaskGate, taskSettings } from "../protocol/automation.ts";
 import type {
@@ -68,9 +71,12 @@ const outcomes = {
   unknown: "Interrupted",
 };
 
-const Outcome = ({ run }: { run: Run }) => (
+const preparedInDesk = (rule: Automation, run: Run) =>
+  run.mode === "feed" && run.status === "posted" && (!rule.when || rule.then === "draft");
+
+const Outcome = ({ rule, run }: { rule: Automation; run: Run }) => (
   <span className="check-status" data-status={run.status}>
-    {run.mode === "feed" && run.status === "posted" ? "Prepared for Desk" : outcomes[run.status]}
+    {preparedInDesk(rule, run) ? "Prepared for Desk" : outcomes[run.status]}
   </span>
 );
 
@@ -105,6 +111,42 @@ const promptHints = {
 const modeName = (mode: Automation["mode"]) => modeNames[mode ?? "check"];
 
 const modeLabel = (mode: Automation["mode"]) => modeLabels[mode ?? "check"];
+
+const awaitingApproval = (rule: Automation) =>
+  rule.next === null && rule.coverage === "Awaiting owner approval";
+
+const triggerStatus = (rule: Automation) =>
+  rule.ended
+    ? "Ended"
+    : awaitingApproval(rule)
+      ? "Awaiting owner approval"
+      : rule.next === null
+        ? "Paused"
+        : rule.feed || rule.when?.crew
+          ? "Active"
+          : "Scheduled";
+
+const triggerName = (rule: Automation) =>
+  rule.when?.call
+    ? "Question reminder"
+    : rule.feed
+      ? "MCP follow-up"
+      : rule.when?.crew
+        ? "Crew follow-up"
+        : rule.then === "resume"
+          ? "One-shot follow-up"
+          : "One-shot reminder";
+
+const exactTime = (at: number) =>
+  new Date(at).toLocaleString(undefined, {
+    year: "numeric",
+    month: "short",
+    day: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+    second: "2-digit",
+    timeZoneName: "short",
+  });
 
 type Commit = (args: AutomationArgs) => void;
 
@@ -539,7 +581,556 @@ const Editor = ({
   );
 };
 
-const History = ({
+const approvalNote =
+  "Approval enables this trigger only; it does not approve a future Feed action or external change.";
+
+const evidenceOf = (rule: Automation) => {
+  const trigger = rule.when;
+
+  if (!trigger) {
+    return "";
+  }
+
+  if (trigger.require) {
+    return {
+      latest:
+        "Latest read · current snapshot only. Cannot prove absence; changes between reads can be missed.",
+      each: "Each occurrence · complete occurrence history with stable IDs, verified on first read.",
+      absence:
+        "Absence at deadline · complete history through the deadline. Unknown coverage blocks delivery.",
+    }[trigger.require];
+  }
+
+  if (trigger.condition === "unchanged") {
+    return "Legacy unchanged · snapshot equality only. Intermediate changes can be missed; not verified as absence.";
+  }
+
+  if (trigger.crew) {
+    return trigger.reports
+      ? "Accepted assignment reports (opt-in)."
+      : "Published terminal states only. Terminal states do not prove the work succeeded.";
+  }
+
+  if (trigger.call) {
+    return "Exact unanswered question.";
+  }
+
+  if (trigger.at && !rule.feed) {
+    return "Scheduled time";
+  }
+
+  return trigger.condition === "matches"
+    ? "Current snapshot on change; a missing field is unverified, not a negative match."
+    : "Current snapshot only.";
+};
+
+const deliveryOf = (rule: Automation) => {
+  const trigger = rule.when;
+
+  if (!trigger) {
+    return "";
+  }
+
+  const parts = [
+    trigger.event?.delivery === "webhook" ? "Signed webhook" : trigger.event ? "Polled events" : "",
+    trigger.intervalMinutes ? "Snapshot every " + trigger.intervalMinutes + " minutes" : "",
+    trigger.crew ? "Crew publication" : "",
+    trigger.call
+      ? "Desk question resurface"
+      : trigger.at || trigger.afterMinutes
+        ? "Deadline notice"
+        : "",
+  ].filter(Boolean);
+
+  return parts.length ? parts.join(" + ") : "Scheduled";
+};
+
+const recoveryOf = (rule: Automation) => {
+  const trigger = rule.when;
+
+  if (!trigger) {
+    return "";
+  }
+
+  if (trigger.call) {
+    return "Answered, withdrawn or replaced questions end quietly. No new question or message is created.";
+  }
+
+  if (trigger.crew) {
+    return "Captured assignments are checked; if they no longer match, this ends instead of following replacements.";
+  }
+
+  if (trigger.event?.delivery === "webhook") {
+    return "Home renews the subscription and preserves pending work. After a gap, history rules require complete coverage. A snapshot alone can miss intermediate changes.";
+  }
+
+  if (trigger.event?.delivery === "poll") {
+    return "Home polls events in pages and saves the cursor with accepted work. Resume recovers the saved cursor and pending work.";
+  }
+
+  if (trigger.condition === "unchanged" || trigger.require === "absence") {
+    return "Incomplete evidence blocks delivery. After three failed checks the rule pauses for review.";
+  }
+
+  if (!rule.feed && rule.then === "notify") {
+    return "If the server is offline, the reminder arrives when it returns.";
+  }
+
+  return "Home checks for an existing admission before retrying. Check the receipt for an interrupted draft.";
+};
+
+const permissionOf = (rule: Automation) =>
+  rule.private
+    ? "Owner only · only you can manage this rule and view its history."
+    : "Shared with target · the target and its Captain can manage within MCP access; only you can approve actions or change the source.";
+
+const TriggerFact = ({ label, children }: { label: string; children: ReactNode }) => (
+  <>
+    <dt>{label}</dt>
+    <dd>{children}</dd>
+  </>
+);
+
+export const TriggerReview = ({ plan }: { plan: NonNullable<AutomationView["preview"]> }) =>
+  !plan.rule.feed && plan.rule.then === "notify" && plan.rule.when?.at ? (
+    <dl className="check-trigger">
+      <TriggerFact label="Delivery">
+        {plan.rule.when.call ? "Bring back this question in Desk" : "Desk and the linked chat"}
+      </TriggerFact>
+      <TriggerFact label="Cost">{plan.cost}</TriggerFact>
+      <TriggerFact label="Access">
+        {plan.rule.private ? "Only you can manage this reminder." : "Shared with the chat."}
+      </TriggerFact>
+      <TriggerFact label="Recovery">{recoveryOf(plan.rule)}</TriggerFact>
+    </dl>
+  ) : (
+    <section className="check-review" aria-label="Trigger review">
+      <h3>Trigger review</h3>
+      <dl className="check-trigger">
+        <TriggerFact label="Evidence">
+          {plan.evidence}
+          {plan.rule.when?.require === "latest" ? " Cannot prove absence." : null}
+        </TriggerFact>
+        <TriggerFact label="Coverage">
+          {plan.rule.coverage ?? (plan.approval ? "Awaiting owner approval" : "Scheduled")}
+        </TriggerFact>
+        <TriggerFact label="Delivery">{plan.delivery}</TriggerFact>
+        <TriggerFact label="Cost">{plan.cost}</TriggerFact>
+        <TriggerFact label="Permission">{permissionOf(plan.rule)}</TriggerFact>
+        <TriggerFact label="Recovery">{recoveryOf(plan.rule)}</TriggerFact>
+        <TriggerFact label="Approval">
+          {plan.approval ? "Paused until the owner approves and enables it. " : "Enabled on save. "}
+          {approvalNote}
+        </TriggerFact>
+      </dl>
+    </section>
+  );
+
+const MAX_REMINDER_DELAY = 525_600;
+
+const isFuture = (at: number) => at > Date.now();
+
+const Reminder = ({
+  preset,
+  commit,
+  cancel,
+  busy,
+}: {
+  preset: string | undefined;
+  commit: Commit;
+  cancel: () => void;
+  busy: boolean;
+}) => {
+  const { rows } = useSessions();
+  const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const [question, setQuestion] = useState(false);
+  const [relative, setRelative] = useState(true);
+  const [askId, setAskId] = useState("");
+  const [invalid, setInvalid] = useState<string>();
+  const [checking, setChecking] = useState(false);
+
+  const [review, setReview] = useState<{
+    args: AutomationArgs;
+    plan: NonNullable<AutomationView["preview"]>;
+  }>();
+
+  const targets = [...rows.values()].filter(
+    (row) => row.kind !== "subagent" && !Ui.guards.deleted(row.ui) && !row.settled,
+  );
+
+  const eligible = new Set(targets.map((row) => row.id));
+  const asks = asksOf(rows).filter((ask) => ask.call && eligible.has(ask.row.id));
+  const ask = asks.find((item) => item.id === askId);
+
+  const targetRow = review && rows.get(review.args.target ?? "");
+
+  return (
+    <>
+      {review ? (
+        <>
+          <h2>{review.plan.rule.name}</h2>
+          <p>
+            {targetRow ? displayName(targetRow) : review.args.target} ·{" "}
+            {review.args.when?.afterMinutes
+              ? review.args.when.afterMinutes +
+                (review.args.when.afterMinutes === 1 ? " minute" : " minutes") +
+                " after saving"
+              : exactTime(Date.parse(review.plan.rule.when?.at ?? ""))}
+          </p>
+          <p className="check-prompt">
+            {review.args.when?.call ? ask?.question : review.args.prompt}
+          </p>
+          <TriggerReview plan={review.plan} />
+          {invalid ? <p role="alert">{invalid}</p> : null}
+          <div className="check-actions">
+            <button
+              type="button"
+              className="check-button primary"
+              disabled={
+                busy || checking || !targetRow || !eligible.has(targetRow.id) || (question && !ask)
+              }
+              onClick={() => commit(review.args)}
+            >
+              Create reminder
+            </button>
+            <button
+              type="button"
+              className="check-button"
+              disabled={busy || checking}
+              onClick={() => {
+                setReview(undefined);
+                setInvalid(undefined);
+              }}
+            >
+              Back to edit
+            </button>
+          </div>
+        </>
+      ) : null}
+      <div hidden={!!review}>
+        <form
+          className="check-form"
+          onSubmit={(event) => {
+            event.preventDefault();
+            setInvalid(undefined);
+            const data = new FormData(event.currentTarget);
+            const name = String(data.get("name") ?? "").trim();
+            const prompt = question ? name : String(data.get("prompt") ?? "").trim();
+            const target = question ? ask?.row.id : String(data.get("target") ?? "");
+            const call = question ? ask?.call : undefined;
+            const delay = Number(data.get("delay"));
+            const due = new Date(String(data.get("due") ?? ""));
+
+            if (!name || !prompt || !target || !eligible.has(target) || (question && !call)) {
+              setInvalid(
+                "Enter a name and choose an available chat or question. Add a message for a notice.",
+              );
+
+              return;
+            }
+
+            if (
+              relative
+                ? !Number.isInteger(delay) || delay < 1 || delay > MAX_REMINDER_DELAY
+                : !isFuture(due.getTime())
+            ) {
+              setInvalid("Choose a future time or a delay between 1 and 525,600 minutes.");
+
+              return;
+            }
+
+            const deadline = relative ? { afterMinutes: delay } : { at: due.toISOString() };
+
+            const args = {
+              action: "create",
+              name,
+              prompt,
+              target,
+              when: call ? { ...deadline, call } : deadline,
+              then: "notify",
+              private: true,
+            } satisfies AutomationArgs;
+
+            const check = async () => {
+              setChecking(true);
+
+              try {
+                const result = await automation(PAGE, { ...args, action: "preview" });
+
+                if (result.preview) {
+                  setReview({ args, plan: result.preview });
+                } else {
+                  setInvalid("Could not review this reminder.");
+                }
+              } catch (error_) {
+                setInvalid(String(error_));
+              } finally {
+                setChecking(false);
+              }
+            };
+
+            void check();
+          }}
+        >
+          <h2>New reminder</h2>
+          <label>
+            Reminder type
+            <select
+              value={question ? "question" : "notice"}
+              onChange={(event) => setQuestion(event.target.value === "question")}
+            >
+              <option value="notice">Post a notice</option>
+              <option value="question">Bring back an unanswered question</option>
+            </select>
+          </label>
+          <label>
+            Name
+            <input name="name" maxLength={80} required />
+          </label>
+          {question ? (
+            <>
+              <label>
+                Current question
+                <select
+                  required
+                  value={ask ? askId : ""}
+                  onChange={(event) => setAskId(event.target.value)}
+                >
+                  <option value="" disabled>
+                    Choose a question
+                  </option>
+                  {asks.map((item) => (
+                    <option key={item.id} value={item.id}>
+                      {displayName(item.row)} · {item.question}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <p>
+                {askId && !ask
+                  ? "That question is no longer current. Choose a question again."
+                  : !asks.length
+                    ? "No Captain or Thread has a current question."
+                    : "If this exact question is still unanswered, it returns to Desk. No new question or message is created."}
+              </p>
+            </>
+          ) : (
+            <>
+              <label>
+                Captain or Thread
+                <select
+                  name="target"
+                  required
+                  defaultValue={preset && eligible.has(preset) ? preset : ""}
+                >
+                  <option value="" disabled>
+                    Choose a target
+                  </option>
+                  {targets.map((row) => (
+                    <option key={row.id} value={row.id}>
+                      {displayName(row)}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label>
+                Message for Desk
+                <textarea name="prompt" rows={3} maxLength={4000} required />
+              </label>
+            </>
+          )}
+          <div className="check-fields">
+            <label>
+              When
+              <select
+                value={relative ? "delay" : "date"}
+                onChange={(event) => setRelative(event.target.value === "delay")}
+              >
+                <option value="delay">After a delay</option>
+                <option value="date">At a date and time</option>
+              </select>
+            </label>
+            {relative ? (
+              <label>
+                Delay (minutes)
+                <input
+                  key="delay"
+                  name="delay"
+                  type="number"
+                  min={1}
+                  max={MAX_REMINDER_DELAY}
+                  defaultValue={60}
+                  required
+                />
+              </label>
+            ) : (
+              <label>
+                Local date and time ({tz})
+                <input key="due" name="due" type="datetime-local" required />
+              </label>
+            )}
+          </div>
+          <p>Runs once. No model is used.</p>
+          {invalid ? <p role="alert">{invalid}</p> : null}
+          <div className="check-actions">
+            <button
+              type="submit"
+              className="check-button primary"
+              disabled={busy || checking || (question ? !ask : !targets.length)}
+            >
+              {checking ? "Reviewing…" : "Review reminder"}
+            </button>
+            <button className="check-button" type="button" disabled={busy} onClick={cancel}>
+              Cancel
+            </button>
+          </div>
+        </form>
+      </div>
+    </>
+  );
+};
+
+export const TriggerDetails = ({ rule, running }: { rule: Automation; running: boolean }) => {
+  const { rows } = useSessions();
+  const trigger = rule.when;
+  const source = rule.feed;
+
+  if (!trigger) {
+    return null;
+  }
+
+  const status = running && !rule.ended ? "Running" : triggerStatus(rule);
+  const condition = trigger.condition ?? (source ? "changed" : undefined);
+
+  const action = {
+    resume: "Resume the linked chat",
+    draft: "Prepare a draft for review in Desk",
+    notify: trigger.call
+      ? "Bring this question back to Desk if still unanswered"
+      : "Post a notice to Desk",
+  }[rule.then ?? "notify"];
+
+  return (
+    <dl className="check-trigger">
+      <TriggerFact label="Status">{status}</TriggerFact>
+      <TriggerFact label="Coverage">{rule.coverage ?? "Not recorded yet"}</TriggerFact>
+      {trigger.at ? (
+        <TriggerFact label="Deadline">
+          <time dateTime={trigger.at}>{exactTime(Date.parse(trigger.at))}</time>
+          <br />
+          <code>{trigger.at}</code>
+        </TriggerFact>
+      ) : trigger.afterMinutes !== undefined ? (
+        <TriggerFact label="Delay">{trigger.afterMinutes} minutes</TriggerFact>
+      ) : null}
+      {!running &&
+      rule.next !== null &&
+      !rule.ended &&
+      rule.next !== Date.parse(trigger.at ?? "") ? (
+        <TriggerFact label={source || trigger.crew ? "Next check" : "Due"}>
+          {exactTime(rule.next)}
+        </TriggerFact>
+      ) : null}
+      {trigger.call ? (
+        <TriggerFact label="Question">
+          <Link
+            to="/s/$sessionId"
+            params={{ sessionId: rule.target }}
+            search={{ call: trigger.call }}
+          >
+            Open question
+          </Link>
+          <br />
+          <code>{trigger.call}</code>
+        </TriggerFact>
+      ) : null}
+      {trigger.crew ? (
+        <TriggerFact label="When crew finish">
+          <ul>
+            {trigger.crew.map((id) => {
+              const member = rows.get(id);
+
+              return (
+                <li key={id}>
+                  <Link to="/s/$sessionId" params={{ sessionId: id }}>
+                    {member ? `${displayName(member)} · ${id}` : id}
+                  </Link>
+                </li>
+              );
+            })}
+          </ul>
+        </TriggerFact>
+      ) : null}
+      {source ? (
+        <>
+          <TriggerFact label="MCP source">
+            <code>
+              {source.server} · {source.read}
+            </code>
+            <br />
+            Revision <code>{source.revision}</code>
+            <pre>{source.args}</pre>
+          </TriggerFact>
+          {source.action ? (
+            <TriggerFact label="Proposed action">
+              <code>
+                {actionServer(source)} · {source.action.tool}
+              </code>
+              <br />
+              Revision <code>{source.action.revision}</code>
+              <pre>{source.action.args}</pre>
+              {source.action.field ? (
+                <>
+                  Draft field · <code>{source.action.field}</code>
+                </>
+              ) : (
+                "Fixed arguments"
+              )}
+            </TriggerFact>
+          ) : null}
+        </>
+      ) : null}
+      {trigger.event ? (
+        <TriggerFact label="Event">
+          <code>{trigger.event.name}</code>
+          <pre>{trigger.event.args}</pre>
+        </TriggerFact>
+      ) : null}
+      <TriggerFact label="Delivery">{deliveryOf(rule)}</TriggerFact>
+      {condition ? (
+        <TriggerFact label="Condition">
+          {condition === "matches" ? (
+            <>
+              On change, <code>{trigger.field}</code> equals <code>{trigger.equals}</code>
+            </>
+          ) : (
+            {
+              changed: trigger.collection
+                ? "Separate notice for each new or changed item · up to 8 cursor pages"
+                : "Source value changed",
+              unchanged: "Source value still unchanged at the deadline",
+            }[condition]
+          )}
+        </TriggerFact>
+      ) : null}
+      <TriggerFact label="Evidence">{evidenceOf(rule)}</TriggerFact>
+      <TriggerFact label="Recovery">{recoveryOf(rule)}</TriggerFact>
+      <TriggerFact label="Permission">{permissionOf(rule)}</TriggerFact>
+      {awaitingApproval(rule) || rule.feed?.action || rule.then === "draft" ? (
+        <TriggerFact label="Approval">
+          {awaitingApproval(rule) ? "Paused until approved and enabled. " : ""}
+          {approvalNote}
+        </TriggerFact>
+      ) : null}
+      <TriggerFact label="Then">{action}</TriggerFact>
+      {rule.then === "draft" ? (
+        <TriggerFact label="Draft model">{modelName(rule.choice)}</TriggerFact>
+      ) : null}
+    </dl>
+  );
+};
+
+export const History = ({
   view,
   rule,
   busy,
@@ -560,14 +1151,20 @@ const History = ({
       </Link>
     ) : null}
     {!view.runs.length ? (
-      <p>{only ? "This run is unavailable." : "No runs yet. Choose Run now to get started."}</p>
+      <p>
+        {only
+          ? "This run is unavailable."
+          : rule.when
+            ? "No runs recorded."
+            : "No runs yet. Choose Run now to get started."}
+      </p>
     ) : null}
     {view.runs.map((item) => (
       <details key={item.id} open={item.id === only || undefined}>
         <summary>
-          <Outcome run={item} />
+          <Outcome rule={rule} run={item} />
           <span>
-            {when(item.started)} · {item.trigger}
+            {when(item.started)} · {rule.when ? "automatic" : item.trigger}
           </span>
           <span>
             {item.mode === "feed" && item.status === "quiet" && !item.spend
@@ -580,8 +1177,23 @@ const History = ({
         </summary>
         <div className="check-receipt">
           <strong>{item.detail}</strong>
+          {item.status === "unknown" ? (
+            <span>
+              Not retried automatically. Check the linked chat or source before replacing.
+            </span>
+          ) : null}
+          {item.admitted ? (
+            <span>
+              Admission authorized · the linked chat may still finish after a pause. Inspect the
+              chat for the outcome.
+            </span>
+          ) : null}
           {item.status === "needs_input" ? (
-            <span>Answer in the run Thread, then resume the schedule when ready.</span>
+            <span>
+              {rule.when
+                ? "Answer in the linked chat."
+                : "Answer in the run Thread, then resume the schedule when ready."}
+            </span>
           ) : null}
           {item.source ? (
             <Link to="/s/$sessionId" params={{ sessionId: item.source }}>
@@ -592,21 +1204,25 @@ const History = ({
             <span>Original instructions · {item.prompt}</span>
           ) : null}
           {item.gate ? <span>Run when · {gates[item.gate]}</span> : null}
-          <span>Saved model · {modelName(item.choice)}</span>
+          {!rule.when || rule.then === "draft" ? (
+            <span>Saved model · {modelName(item.choice)}</span>
+          ) : null}
           <span>
             {item.actual
-              ? "Ran on " + item.actual
-              : item.status === "running"
-                ? "In progress"
-                : item.mode === "task" && !item.source
-                  ? "No model called · 0 tokens"
-                  : item.mode === "feed" && item.status === "quiet" && !item.spend
-                    ? "Source unchanged · 0 tokens"
-                    : item.status === "unknown" ||
-                        item.status === "cancelled" ||
-                        item.status === "failed"
-                      ? "No usage returned"
-                      : "No model called"}
+              ? "Actual model · " + item.actual
+              : rule.when && rule.then !== "draft"
+                ? null
+                : item.status === "running"
+                  ? "In progress"
+                  : item.mode === "task" && !item.source
+                    ? "No model called · 0 tokens"
+                    : item.mode === "feed" && item.status === "quiet" && !item.spend
+                      ? "Source unchanged · 0 tokens"
+                      : item.status === "unknown" ||
+                          item.status === "cancelled" ||
+                          item.status === "failed"
+                        ? "No usage returned"
+                        : "No model called"}
             {item.spend ? " · " + item.spend.tokens.toLocaleString() + " tokens" : ""}
           </span>
           <span>
@@ -617,13 +1233,13 @@ const History = ({
           <span>
             Revision {item.revision} · Run {item.id}
           </span>
-          {item.mode === "feed" && item.status === "posted" ? (
+          {preparedInDesk(rule, item) ? (
             <Link to="/desk" search={{ item: item.id }}>
               Review prepared item in Desk
             </Link>
           ) : item.brief ? (
             <Link to="/desk" search={{ item: item.brief }}>
-              Open Desk brief
+              {rule.when?.call ? "Open Desk question" : "Open Desk brief"}
             </Link>
           ) : null}
         </div>
@@ -647,7 +1263,7 @@ const History = ({
   </section>
 );
 
-const Detail = ({
+export const Detail = ({
   running,
   rule,
   commit,
@@ -661,8 +1277,10 @@ const Detail = ({
   busy: boolean;
 }) => {
   const { rows } = useSessions();
-  const { status } = useModels(true);
+  const { status } = useModels(!rule.when || rule.then === "draft");
   const [confirm, setConfirm] = useState(false);
+  const approval = awaitingApproval(rule);
+  const scheduled = rule.next !== null;
   const row = rows.get(rule.target);
 
   const change = (action: AutomationArgs["action"]) =>
@@ -680,64 +1298,104 @@ const Detail = ({
       <Link to="/s/$sessionId" params={{ sessionId: rule.target }}>
         {row ? displayName(row) : rule.target}
       </Link>
-      {rule.feed ? null : <p>{modeLabel(rule.mode)}</p>}
-      {rule.mode === "task" ? <p>Run when · {gates[rule.gate ?? "always"]}</p> : null}
-      {rule.feed ? (
-        <WatchSummary
-          source={rule.feed}
-          access={rule.private ? "Owner only" : "Shared with target"}
-          creator={who(rule.creator)}
-          editor={who(rule.editor)}
-        />
+      {rule.when && row ? (
+        <>
+          {" "}
+          · <code>{rule.target}</code>
+        </>
       ) : null}
-      {rule.gateCode ? (
-        <details>
-          <summary>Gate code</summary>
-          <pre className="check-prompt">{rule.gateCode}</pre>
-        </details>
-      ) : null}
-      <p className="check-prompt">{rule.prompt}</p>
-      <p>
-        {cadence(rule)} at {rule.time} · {rule.zone}
-        <br />
-        {rule.next ? "Next run " + when(rule.next, rule.zone) : "Paused"} · {modelName(rule.choice)}
-      </p>
-      {status &&
+      {rule.when ? (
+        <>
+          <p>{triggerName(rule)}</p>
+          {rule.when.call && rule.prompt === rule.name ? null : (
+            <p className="check-prompt">{rule.prompt}</p>
+          )}
+          <TriggerDetails rule={rule} running={running !== null} />
+        </>
+      ) : (
+        <>
+          {rule.feed ? null : <p>{modeLabel(rule.mode)}</p>}
+          {rule.mode === "task" ? <p>Run when · {gates[rule.gate ?? "always"]}</p> : null}
+          {rule.feed ? (
+            <WatchSummary
+              source={rule.feed}
+              access={rule.private ? "Owner only" : "Shared with target"}
+              creator={who(rule.creator)}
+              editor={who(rule.editor)}
+            />
+          ) : null}
+          {rule.gateCode ? (
+            <details>
+              <summary>Gate code</summary>
+              <pre className="check-prompt">{rule.gateCode}</pre>
+            </details>
+          ) : null}
+          <p className="check-prompt">{rule.prompt}</p>
+          <p>
+            {cadence(rule)} at {rule.time} · {rule.zone}
+            <br />
+            {rule.next ? "Next run " + when(rule.next, rule.zone) : "Paused"} ·{" "}
+            {modelName(rule.choice)}
+          </p>
+        </>
+      )}
+      {(!rule.when || rule.then === "draft") &&
+      status &&
       (!unlocked(status, rule.choice.provider) ||
         (rule.choice.provider === "ollama" && rule.choice.tag !== status.ollamaModel)) ? (
         <Link to="/settings">Needs connection</Link>
       ) : null}
-      {rule.feed ? null : (
+      {!rule.when && rule.feed ? null : (
         <p>
-          Created by {who(rule.creator)} · Last edited by {who(rule.editor)} ·{" "}
-          {rule.private ? "Owner only" : "Shared with target"} · Results go to Desk
+          Created by {who(rule.creator)} · Last edited by {who(rule.editor)}
+          {rule.when ? null : (
+            <> · {rule.private ? "Owner only" : "Shared with target"} · Results go to Desk</>
+          )}
         </p>
       )}
+      {approval && !rule.ended ? (
+        <p>
+          This agent-created rule is paused. Review the saved trigger and action before enabling it.{" "}
+          {approvalNote}
+        </p>
+      ) : null}
+      {rule.ended ? (
+        <p>
+          Ended · this rule will not run again. Read the last receipt to see whether it delivered,
+          went quiet or was cancelled.
+        </p>
+      ) : null}
       <div className="check-actions">
-        <button
-          className="check-button primary"
-          type="button"
-          disabled={busy || !rule.next}
-          onClick={() =>
-            running
-              ? commit({ action: "cancel", id: rule.id, revision: rule.revision, run: running })
-              : change("run")
-          }
-        >
-          <Icon name={running ? "stop" : "play"} size={13} />
-          {running ? "Cancel run" : "Run now"}
-        </button>
-        <button
-          className="check-button"
-          type="button"
-          disabled={busy}
-          onClick={() => change(rule.next ? "pause" : "resume")}
-        >
-          {rule.next ? "Pause" : "Resume"}
-        </button>
-        <button className="check-button" type="button" disabled={busy} onClick={edit}>
-          Edit
-        </button>
+        {!rule.when && !rule.ended ? (
+          <button
+            className="check-button primary"
+            type="button"
+            disabled={busy || !rule.next}
+            onClick={() =>
+              running
+                ? commit({ action: "cancel", id: rule.id, revision: rule.revision, run: running })
+                : change("run")
+            }
+          >
+            <Icon name={running ? "stop" : "play"} size={13} />
+            {running ? "Cancel run" : "Run now"}
+          </button>
+        ) : null}
+        {!rule.ended ? (
+          <button
+            className={approval ? "check-button primary" : "check-button"}
+            type="button"
+            disabled={busy}
+            onClick={() => change(scheduled ? "pause" : "resume")}
+          >
+            {approval ? "Approve and enable" : scheduled ? "Pause" : "Resume"}
+          </button>
+        ) : null}
+        {!rule.when && !rule.ended ? (
+          <button className="check-button" type="button" disabled={busy} onClick={edit}>
+            Edit
+          </button>
+        ) : null}
         <button
           className="check-button danger"
           type="button"
@@ -768,7 +1426,7 @@ export const Automations = ({ id, target, run, suggestion }: Route) => {
   const { desk, rows, connection } = useSessions();
   const navigate = useNavigate();
   const [view, setView] = useState<AutomationView>();
-  const [editing, setEditing] = useState(false);
+  const [editing, setEditing] = useState<"automation" | "reminder">();
   const [dismissed, setDismissed] = useState(false);
   const [suggestions, setSuggestions] = useState<FeedView["suggestions"]>();
   const [suggestionError, setSuggestionError] = useState<string>();
@@ -831,7 +1489,7 @@ export const Automations = ({ id, target, run, suggestion }: Route) => {
         ? suggestionError
         : undefined;
 
-  const editorOpen = editing || watch || activeSuggestion !== undefined;
+  const editorOpen = editing !== undefined || watch || activeSuggestion !== undefined;
 
   const active = view?.entries.some((entry) => entry.running !== null);
   useEffect(() => {
@@ -878,7 +1536,7 @@ export const Automations = ({ id, target, run, suggestion }: Route) => {
     const send = async () => {
       try {
         const result = await automation(PAGE, args);
-        setEditing(false);
+        setEditing(undefined);
         older(undefined);
 
         if (result.selected !== id || run) {
@@ -923,19 +1581,29 @@ export const Automations = ({ id, target, run, suggestion }: Route) => {
             <>
               <div className="check-heading">
                 <h2>Automations</h2>
-                <button
-                  className="check-button primary"
-                  type="button"
-                  onClick={() => setEditing(true)}
-                >
-                  <Icon name="plus" size={14} />
-                  New automation
-                </button>
+                <div className="check-actions">
+                  <button
+                    className="check-button"
+                    type="button"
+                    onClick={() => setEditing("reminder")}
+                  >
+                    <Icon name="plus" size={14} />
+                    New reminder
+                  </button>
+                  <button
+                    className="check-button primary"
+                    type="button"
+                    onClick={() => setEditing("automation")}
+                  >
+                    <Icon name="plus" size={14} />
+                    New automation
+                  </button>
+                </div>
               </div>
               <p>
                 {target
                   ? "New automations will start with this chat selected."
-                  : "Run tasks, check activity or prepare MCP items on a schedule. Results go to Desk."}
+                  : "Set a reminder, schedule work, or ask a Captain or Thread to create a follow-up."}
               </p>
               {view?.entries.length === 0 ? (
                 <div className="check-empty">
@@ -957,16 +1625,21 @@ export const Automations = ({ id, target, run, suggestion }: Route) => {
                     <div>
                       <strong>{item.name}</strong>
                       <span>
-                        {modeName(item.mode)} · {row ? displayName(row) : item.target} ·{" "}
-                        {modelName(item.choice)}
+                        {item.when ? triggerName(item) : modeName(item.mode)} ·{" "}
+                        {row ? displayName(row) : item.target}
+                        {!item.when || item.then === "draft"
+                          ? " · " + modelName(item.choice)
+                          : null}
                       </span>
                     </div>
                     <div>
-                      {last ? <Outcome run={last} /> : <span>No runs yet</span>}
+                      {last ? <Outcome rule={item} run={last} /> : <span>No runs yet</span>}
                       <span>
-                        {item.next
-                          ? "Next " + when(item.next, item.zone) + " " + item.zone
-                          : "Paused"}
+                        {item.when
+                          ? triggerStatus(item)
+                          : item.next
+                            ? "Next " + when(item.next, item.zone) + " " + item.zone
+                            : "Paused"}
                       </span>
                     </div>
                     <Icon name="chevronRight" size={15} />
@@ -975,7 +1648,17 @@ export const Automations = ({ id, target, run, suggestion }: Route) => {
               })}
             </>
           ) : null}
-          {editorOpen ? (
+          {editing === "reminder" ? (
+            <Reminder
+              preset={target}
+              busy={busy}
+              commit={commit}
+              cancel={() => {
+                setEditing(undefined);
+                setError(undefined);
+              }}
+            />
+          ) : editorOpen ? (
             <Editor
               rule={rule}
               preset={target}
@@ -991,7 +1674,7 @@ export const Automations = ({ id, target, run, suggestion }: Route) => {
               watch={watch}
               busy={busy}
               cancel={() => {
-                setEditing(false);
+                setEditing(undefined);
 
                 if (suggestion) {
                   setDismissed(true);
@@ -1008,7 +1691,7 @@ export const Automations = ({ id, target, run, suggestion }: Route) => {
                 running={view.entries[0]?.running ?? null}
                 rule={rule}
                 busy={busy}
-                edit={() => setEditing(true)}
+                edit={() => setEditing("automation")}
                 commit={commit}
               />
               <History view={view} rule={rule} only={run} older={older} busy={busy} />
