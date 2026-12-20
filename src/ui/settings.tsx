@@ -1420,30 +1420,27 @@ export const SharedMemory = () => {
   const [editing, setEditing] = useState<Change>();
   const current = view?.scopes.find((item) => item.scope === scope);
 
-  const observe = useCallback((request: Promise<OptMemView>) => {
-    void request
-      .then(
-        (next) => {
-          setView(next);
-          setError(undefined);
-          setEditing(undefined);
-        },
-        () =>
-          setError(
-            "Could not update memory. Refresh and check that the note is one line within 280 UTF-8 bytes.",
-          ),
-      )
-      .finally(() => setPending(false));
+  const update = useCallback((change?: Change) => {
+    const request = async () => {
+      setPending(true);
+
+      try {
+        setView(await sharedMemory(PAGE, change));
+        setError(undefined);
+        setEditing(undefined);
+      } catch (error_) {
+        setError(Predicate.isError(error_) ? error_.message : "Could not load shared memory.");
+      } finally {
+        setPending(false);
+      }
+    };
+
+    void request();
   }, []);
 
   useEffect(() => {
-    observe(sharedMemory(PAGE));
-  }, [observe]);
-
-  const update = (change?: Change) => {
-    setPending(true);
-    observe(sharedMemory(PAGE, change));
-  };
+    update();
+  }, [update]);
 
   return (
     <section className="settings-section" aria-label="Shared memory" id="memory">
@@ -1460,6 +1457,7 @@ export const SharedMemory = () => {
           </button>
         </div>
       )}
+      {pending && <p role="status">{view ? "Updating memory…" : "Loading memory…"}</p>}
       <div className="settings-card">
         <Row
           title="Scope"
@@ -1507,6 +1505,7 @@ export const SharedMemory = () => {
             </button>
           </Row>
         )}
+        {current?.notes.length === 0 && <Row title="No saved notes yet." detail="" />}
         {current?.notes.map((note) => {
           const target = { scope, revision: current.revision, id: note.id };
 
@@ -1526,7 +1525,7 @@ export const SharedMemory = () => {
                 >
                   {editing.action === "correct" ? (
                     <input
-                      aria-label="Correct note"
+                      aria-label="Edit note"
                       value={editing.text}
                       onChange={(event) => setEditing({ ...editing, text: event.target.value })}
                       required
@@ -1565,7 +1564,7 @@ export const SharedMemory = () => {
                     disabled={pending}
                     onClick={() => setEditing({ ...target, action: "correct", text: note.text })}
                   >
-                    Correct
+                    Edit
                   </button>
                   <button
                     type="button"

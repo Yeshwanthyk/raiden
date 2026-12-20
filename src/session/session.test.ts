@@ -785,6 +785,14 @@ describe("OptMem", () => {
         200,
       );
       await record("Correct");
+      expect((await change("personal", 4, "correct", first.id, "stale")).status).toBe(409);
+      await evictDurableObject(home());
+      expect(
+        await home().optmem("captain", { ...wake, action: "recall", text: "water" }),
+      ).toContain("Synthetic water");
+      expect(await home().optmem("captain", { ...wake, action: "recall", text: "tea" })).toContain(
+        "No match",
+      );
       expect(await home().optmemSelection("captain", [first.id])).toBeNull();
       expect(await home().optmem("captain", nap)).toContain("changed");
       await record("Nap");
