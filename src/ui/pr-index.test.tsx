@@ -1,10 +1,13 @@
+import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import type { Row } from "../protocol/home.ts";
 import { PrEntry } from "../protocol/session.ts";
 import type { PrStatus } from "../protocol/session.ts";
 import { Ui } from "../session/state.ts";
+import { ComposerStatus } from "./chat.tsx";
 import { matchesPull, pullIndex } from "./pr-index.ts";
 import type { LoadedPrs } from "./pr-index.ts";
+import { PrPanel } from "./pr.tsx";
 
 const PR = {
   number: 7,
@@ -62,6 +65,47 @@ const thread = {
   settled: true,
   ui: Ui.cases.ready.make({}),
 } satisfies Row;
+
+const banner = (ui: Ui) =>
+  renderToStaticMarkup(<ComposerStatus row={{ ...thread, ui }} act={() => undefined} />);
+
+const panel = (state: LoadedPrs) =>
+  renderToStaticMarkup(
+    <PrPanel
+      endpoint={{ base: "https://raiden.test", session: thread.id, headers: {} }}
+      loaded={state}
+      media={[]}
+      now={0}
+      crew={[]}
+      selected={undefined}
+      onSelect={() => undefined}
+      onRefresh={() => undefined}
+      onSend={() => Promise.resolve()}
+    />,
+  );
+
+describe("linked pull requests", () => {
+  it("keeps open and merged PRs out of the composer while retaining recovery actions", () => {
+    expect(banner(Ui.cases.pr_open.make({ number: 84 }))).toBe("");
+    expect(banner(Ui.cases.pr_open.make({ number: 84, merged: true }))).toBe("");
+    expect(banner(Ui.cases.error.make({ cause: "clone", detail: "Offline" }))).toContain("Retry");
+  });
+
+  it("offers unlink directly on active rows for this session", () => {
+    const html = panel(loaded(pull(84, "open"), pull(83, "draft"), pull(72, "merged")));
+
+    expect(html).toContain('aria-label="Unlink #84"');
+    expect(html).toContain('aria-label="Unlink #83"');
+    expect(html).not.toContain('aria-label="Unlink #72"');
+  });
+
+  it("keeps a lone finished PR in history until selected", () => {
+    const html = panel(loaded(pull(72, "merged")));
+
+    expect(html).toContain("No open pull requests.");
+    expect(html).not.toContain('aria-label="Unlink #72"');
+  });
+});
 
 describe("Captain pull requests", () => {
   it("keeps open work from settled threads visible and puts finished PRs in history", () => {

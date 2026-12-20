@@ -149,7 +149,7 @@ export const useCrewChanges = (
   );
 };
 
-type SendFeedback = (session: string, message: string) => Promise<void>;
+export type SendFeedback = (session: string, message: string) => Promise<void>;
 
 const Patch = ({
   loaded,
@@ -159,7 +159,7 @@ const Patch = ({
 }: {
   loaded: LoadedChanges;
   id: string;
-  onSendFeedback?: ((message: string) => Promise<void>) | undefined;
+  onSendFeedback?: SendFeedback | undefined;
   empty?: string;
 }) => {
   if (loaded.state === "failed") {
@@ -225,11 +225,7 @@ const CrewGroup = ({
         )}
       </header>
       {open || loaded.state === "failed" ? (
-        <Patch
-          loaded={loaded}
-          id={row.id}
-          onSendFeedback={async (message) => onSendFeedback(row.id, message)}
-        />
+        <Patch loaded={loaded} id={row.id} onSendFeedback={onSendFeedback} />
       ) : null}
     </section>
   );
@@ -257,11 +253,7 @@ export const CaptainChanges = ({
 
   return (
     <section className="changes" aria-label="Changes" data-state={loaded.state} data-crew="true">
-      <Patch
-        loaded={loaded}
-        id={session}
-        onSendFeedback={async (message) => onSendFeedback(session, message)}
-      />
+      <Patch loaded={loaded} id={session} onSendFeedback={onSendFeedback} />
       {shown.length === 0 ? null : <h2 className="crew-heading">Threads</h2>}
       {shown.map((each) => (
         <CrewGroup key={each.row.id} {...each} now={now} onSendFeedback={onSendFeedback} />
@@ -279,7 +271,7 @@ export const Changes = ({
 }: {
   endpoint: Endpoint;
   loaded: LoadedChanges;
-  onSendFeedback?: ((message: string) => Promise<void>) | undefined;
+  onSendFeedback?: SendFeedback | undefined;
 }) => (
   <section className="changes" aria-label="Changes" data-state={loaded.state}>
     <Patch

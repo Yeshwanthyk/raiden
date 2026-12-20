@@ -1242,8 +1242,8 @@ export class Session extends DurableObject<Env> {
       name,
       description:
         name === "unlink_pr"
-          ? "Remove a pull request from this session by number without changing it on GitHub. Attachments target the newest remaining link."
-          : "Link a pull request of this session's repository by number, after you open or adopt it, so raiden shows its status to the owner. Previously linked PRs stay visible. Media attachments target the most recently added PR.",
+          ? "When asked to unlink, remove the numbered PR from this session only. It stays unchanged on GitHub. Attachments target the newest remaining link."
+          : "Link a PR from this session’s repository once when you open or adopt it, or when asked. Skip PRs you only read or mention. Respect manual unlinks. The PR panel tracks status, so after sharing the link, report only meaningful changes, blockers or questions. Media attachments target the newest link.",
       parameters: {
         type: "object",
         properties: { number: { type: "integer", minimum: 1, maximum: 2_147_483_647 } },

@@ -308,7 +308,7 @@ const FileCard = ({
             url={url}
             options={{
               diffStyle: style,
-              tokenizeMaxLength: url === undefined ? 100_000 : 2000,
+              tokenizeMaxLength: 2000,
               overflow: "wrap",
               disableFileHeader: true,
               themeType: theme,
@@ -372,11 +372,10 @@ export const Review = ({
     [files],
   );
 
-  const large =
-    url !== undefined && (files.length > 10 || total.additions + total.deletions > 1000);
+  const large = files.length > 10 || total.additions + total.deletions > 1000;
 
   const [query, setQuery] = useState("");
-  const filter = query.trim().toLowerCase();
+  const filter = large ? query.trim().toLowerCase() : "";
 
   const visible =
     filter === "" ? files : files.filter((file) => fileLabel(file).toLowerCase().includes(filter));
@@ -391,7 +390,9 @@ export const Review = ({
 
   const [showNav, setShowNav] = useState(() => files.length > 1);
 
-  const [toggled, setToggled] = useState<ReadonlySet<string>>(() => new Set());
+  const expandedFiles = useState<ReadonlySet<string>>(() => new Set());
+  const collapsedFiles = useState<ReadonlySet<string>>(() => new Set());
+  const [toggled, setToggled] = large ? expandedFiles : collapsedFiles;
 
   const [comments, setComments] = useState<ReadonlyArray<LineComment>>([]);
 
