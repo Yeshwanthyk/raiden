@@ -607,6 +607,7 @@ describe("OptMem", () => {
     await listed("orphan", "gone", "session");
     await listed("nested", "direct", "subagent");
     expect(await home().optmem("root", wake)).toContain("disabled");
+
     expect((await change("personal", 0, "enable")).status).toBe(200);
 
     for (const id of ["unknown", "direct", "orphan", "nested"]) {
@@ -623,6 +624,8 @@ describe("OptMem", () => {
     }
 
     expect((await change("personal", 0, "disable")).status).toBe(409);
+    expect(await home().optmem("root", { ...wake, part: 2 })).toContain("changed");
+    expect(await home().optmem("root", { ...wake, part: 2, revision: 0 })).toContain("changed");
     expect((await change("personal", 1, "disable")).status).toBe(200);
   });
 
@@ -791,7 +794,9 @@ describe("OptMem", () => {
       expect(rebuilt).toContain("Compress memories");
       const corrected = (await view()).scopes.find((s) => s.scope === "personal")?.notes[0];
 
-      if (!corrected) {throw new Error("Missing correction");}
+      if (!corrected) {
+        throw new Error("Missing correction");
+      }
       expect(await home().optmemSelection("captain", [corrected.id])).toMatchObject([
         {
           text: "Synthetic water",
