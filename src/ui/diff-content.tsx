@@ -67,7 +67,7 @@ const FileContent = ({ file, url, ...props }: Props) => {
           )}
         </div>
       ) : null}
-      {url !== undefined && parsed !== undefined && parsed.unifiedLineCount > 1000 ? (
+      {parsed !== undefined && parsed.unifiedLineCount > 1000 ? (
         <Virtualizer className="diff-window">{diff}</Virtualizer>
       ) : (
         diff

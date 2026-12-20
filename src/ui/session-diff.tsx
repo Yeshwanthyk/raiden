@@ -1,5 +1,6 @@
 import { parsePatchFiles } from "@pierre/diffs";
-import { useMemo } from "react";
+import { memo, useMemo } from "react";
+import type { SendFeedback } from "./changes.tsx";
 import { Review } from "./diff.tsx";
 import { countsOf } from "./review.ts";
 
@@ -10,7 +11,7 @@ const Diff = ({
 }: {
   patch: string;
   id: string;
-  onSendFeedback?: ((message: string) => Promise<void>) | undefined;
+  onSendFeedback?: SendFeedback | undefined;
 }) => {
   const files = useMemo(
     () =>
@@ -20,7 +21,12 @@ const Diff = ({
     [patch, id],
   );
 
-  return <Review files={files} onSendFeedback={onSendFeedback} />;
+  return (
+    <Review
+      files={files}
+      onSendFeedback={onSendFeedback ? (message) => onSendFeedback(id, message) : undefined}
+    />
+  );
 };
 
-export default Diff;
+export default memo(Diff);

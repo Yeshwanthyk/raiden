@@ -41,7 +41,7 @@ import { HtmlRender } from "./html-render.tsx";
 import { markOf, SidebarButton, StatusMark, useAnswer, useNow, useQuestionId } from "./layout.tsx";
 import { useLive } from "./live.ts";
 import type { HistoryGap } from "./live.ts";
-import { Reading } from "./reading.tsx";
+import { Reading, UserMessage } from "./reading.tsx";
 import { Markdown } from "./markdown.tsx";
 import { LostLogin, ModelPicker } from "./model-picker.tsx";
 import { glide, Reveal, still, usePresence } from "./motion.tsx";
@@ -301,11 +301,7 @@ export const Said = ({
   return line.role === "user" ? (
     <div className="user-turn" data-arrived={arrived || undefined}>
       {tiles}
-      {line.text === "" ? null : (
-        <div className="user-message" data-reading-line={line.id}>
-          {line.text}
-        </div>
-      )}
+      {line.text === "" ? null : <UserMessage id={line.id} text={line.text} />}
     </div>
   ) : (
     <div className="assistant-turn">
@@ -789,24 +785,7 @@ const Asked = ({
   );
 };
 
-const stated = (ui: Ui) =>
-  Ui.match(ui, {
-    new: () => false,
-    cloning: () => true,
-    ready: () => false,
-    running_turn: () => false,
-    running_command: () => false,
-    settled: () => false,
-    waiting: () => true,
-    shipping: () => true,
-    pr_open: () => true,
-    pulled: () => false,
-    resuming: () => true,
-    deleted: () => false,
-    error: (error) => error.cause === "ship" || error.cause === "clone",
-  });
-
-const State = ({ row, act }: { row: Row; act: Act }) =>
+const composerStatus = (row: Row, act: Act) =>
   Ui.match(row.ui, {
     waiting: (asked) => <Asked row={row} asked={asked} act={act} />,
     new: () => null,
@@ -826,21 +805,7 @@ const State = ({ row, act }: { row: Row; act: Act }) =>
         <span>Committing and pushing for the hand-off…</span>
       </div>
     ),
-    pr_open: (open) => (
-      <div className="session-state" data-state="pr_open" data-merged={open.merged}>
-        <Amber pose={open.merged === true ? "celebrate" : "done"} />
-        <span>
-          <a
-            href={`https://github.com/${row.repo}/pull/${open.number}`}
-            target="_blank"
-            rel="noreferrer"
-          >
-            Pull request #{open.number}
-          </a>{" "}
-          {open.merged === true ? "is merged into" : "is open on"} {row.repo}.
-        </span>
-      </div>
-    ),
+    pr_open: () => null,
     pulled: () => null,
     resuming: () => (
       <div className="session-state">
@@ -854,6 +819,12 @@ const State = ({ row, act }: { row: Row; act: Act }) =>
         <Failure row={row} cause={error.cause} detail={error.detail} act={act} />
       ) : null,
   });
+
+export const ComposerStatus = ({ row, act }: { row: Row | undefined; act: Act }) => {
+  const banner = row === undefined ? null : composerStatus(row, act);
+
+  return <Reveal open={banner !== null}>{banner}</Reveal>;
+};
 
 const useUnseen = (session: string, row: Row | undefined, model: Option.Option<Transcript>) => {
   const [before] = useState(() => ({ rev: seenRev(session), line: seenLine(session) }));
@@ -1395,14 +1366,17 @@ export const Chat = ({
     diffState.summary?.files ?? 0,
   );
 
-  const sendFeedbackTo = async (to: string, message: string) => {
-    try {
-      await submit({ ...endpoint, session: to }, message, crypto.randomUUID(), []);
-    } catch (error) {
-      setNote(String(error));
-      throw error;
-    }
-  };
+  const sendFeedbackTo = useCallback(
+    async (to: string, message: string) => {
+      try {
+        await submit({ ...endpoint, session: to }, message, crypto.randomUUID(), []);
+      } catch (error) {
+        setNote(String(error));
+        throw error;
+      }
+    },
+    [endpoint],
+  );
 
   const sendFeedback = async (message: string) => sendFeedbackTo(session, message);
 
@@ -1854,11 +1828,7 @@ export const Chat = ({
               }
               note={note}
               onNote={setNote}
-              status={
-                <Reveal open={status !== undefined && stated(status.ui)}>
-                  {status === undefined ? null : <State row={status} act={act} />}
-                </Reveal>
-              }
+              status={<ComposerStatus row={status} act={act} />}
               modelPicker={<ModelPicker endpoint={endpoint} view={view} onError={setNote} />}
               stopButton={
                 stopping || (row !== undefined && runs(row.ui, showsTurn)) ? (
@@ -1967,7 +1937,7 @@ export const Chat = ({
                 <Changes
                   endpoint={endpoint}
                   loaded={diffState.loaded}
-                  onSendFeedback={sendFeedback}
+                  onSendFeedback={sendFeedbackTo}
                 />
               ) : null}
               {panel === "pr" ? (

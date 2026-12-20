@@ -1,7 +1,7 @@
 import { Link } from "@tanstack/react-router";
 import { Predicate } from "effect";
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import type { MouseEvent } from "react";
+import type { MouseEvent, ReactNode } from "react";
 import type { Tile } from "../files/media.ts";
 import type { Endpoint } from "../protocol/client.ts";
 import { attachToPr, fileUrl, prAction, pullRequests } from "../protocol/client.ts";
@@ -361,7 +361,15 @@ const Source = ({ row }: { row: Row }) => (
   </Link>
 );
 
-const PullRow = ({ pull, choose }: { pull: Pull; choose: () => void }) => {
+const PullRow = ({
+  pull,
+  choose,
+  unlink,
+}: {
+  pull: Pull;
+  choose: () => void;
+  unlink: ReactNode;
+}) => {
   const { entry, local, sources } = pull;
   const pr = PrEntry.guards.available(entry) ? entry.pr : undefined;
   const finished = pr?.state === "merged" || pr?.state === "closed";
@@ -397,6 +405,7 @@ const PullRow = ({ pull, choose }: { pull: Pull; choose: () => void }) => {
         </a>
         {!finished && local ? <span>This session</span> : null}
         {finished ? null : sources.map((row) => <Source key={row.id} row={row} />)}
+        {local && !finished ? unlink : null}
       </div>
     </div>
   );
@@ -427,7 +436,11 @@ export const PrPanel = ({
 
   const results = useCrewPulls(endpoint, crew, tick);
   const index = useMemo(() => pullIndex(loaded, crew, results), [loaded, crew, results]);
-  const single = crew.length === 0 && index.count === 1;
+  const [removed, setRemoved] = useState<PrEntry>();
+
+  const single =
+    crew.length === 0 && index.count === 1 && index.history.length === 0 && removed === undefined;
+
   const session = selected?.session ?? endpoint.session;
   const local = session === endpoint.session;
   const source = local ? undefined : crew.find((row) => row.id === session);
@@ -444,7 +457,6 @@ export const PrPanel = ({
     setTick((value) => value + 1);
   };
 
-  const [removed, setRemoved] = useState<PrEntry>();
   const [busy, setBusy] = useState(false);
   const [detail, setError] = useState<string>();
   const keys = useRef(new Map<string, string>());
@@ -475,6 +487,19 @@ export const PrPanel = ({
     }
   };
 
+  const unlink = (entry: PrEntry) => (
+    <button
+      type="button"
+      className="pr-unlink pressable"
+      disabled={busy}
+      title="Remove this session’s link without changing the pull request on GitHub"
+      aria-label={`Unlink #${entry.number}`}
+      onClick={() => void change("unlink", entry)}
+    >
+      Unlink{active ? ` #${entry.number}` : ""}
+    </button>
+  );
+
   return (
     <section className="pr-panel" aria-label="Pull requests">
       {removed === undefined ? null : (
@@ -499,6 +524,7 @@ export const PrPanel = ({
         index={index}
         session={endpoint.session}
         onSelect={onSelect}
+        unlink={unlink}
         refresh={refresh}
         hidden={!!active}
       />
@@ -515,15 +541,7 @@ export const PrPanel = ({
             ) : (
               <>
                 <span className="quiet">This session</span>
-                <button
-                  type="button"
-                  className="pr-unlink"
-                  disabled={busy}
-                  title="Remove this session’s link without changing the pull request on GitHub"
-                  onClick={() => void change("unlink", active)}
-                >
-                  Unlink #{active.number}
-                </button>
+                {unlink(active)}
               </>
             )}
           </div>
@@ -560,12 +578,14 @@ const PullDirectory = ({
   index,
   session,
   onSelect,
+  unlink,
   refresh,
   hidden,
 }: {
   index: ReturnType<typeof pullIndex>;
   session: string;
   onSelect: (selection: PullSelection) => void;
+  unlink: (entry: PrEntry) => ReactNode;
   refresh: () => void;
   hidden: boolean;
 }) => {
@@ -582,6 +602,7 @@ const PullDirectory = ({
     <PullRow
       key={pull.entry.url}
       pull={pull}
+      unlink={unlink(pull.entry)}
       choose={() => onSelect({ session: pull.owner?.id ?? session, number: pull.entry.number })}
     />
   );

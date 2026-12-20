@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { RefObject } from "react";
 
 const KEY = "raiden:reading";
@@ -70,6 +70,149 @@ export const quoteReading = (quote: string, note: string) =>
     .map((line) => `> ${line}`)
     .join("\n")}\n\n${note.trim()}`;
 
+const readingParts = (text: string) => {
+  if (!text.includes("> ")) {
+    return [];
+  }
+
+  const paragraphs = text.split("\n\n");
+  const parts: Array<{ quote: string | undefined; text: string }> = [];
+  let quote: string | undefined;
+  let fence: string | undefined;
+  let start = 0;
+
+  for (const [index, paragraph] of paragraphs.entries()) {
+    if (
+      fence === undefined &&
+      paragraph.startsWith("> ") &&
+      paragraph.split("\n").every((line) => line.startsWith("> ")) &&
+      paragraphs[index + 1]?.trim() &&
+      (index === 0 || index > start)
+    ) {
+      if (index > 0) {
+        parts.push({ quote, text: paragraphs.slice(start, index).join("\n\n") });
+      }
+
+      quote = paragraph.replaceAll(/^> /gmu, "");
+      start = index + 1;
+      continue;
+    }
+
+    for (const [, mark, rest] of paragraph.matchAll(/^ {0,3}(`{3,}|~{3,})(.*)$/gmu)) {
+      if (fence === undefined) {
+        fence = mark;
+      } else if (mark?.startsWith(fence) && !rest?.trim()) {
+        fence = undefined;
+      }
+    }
+  }
+
+  if (quote !== undefined) {
+    parts.push({ quote, text: paragraphs.slice(start).join("\n\n") });
+  }
+
+  return parts;
+};
+
+export const UserMessage = ({ text, id }: { text: string; id: number }) => {
+  const parts = readingParts(text);
+  const annotated = parts.length > 0;
+
+  return (
+    <div
+      className="user-message"
+      data-reading-line={id}
+      data-reading-text={annotated ? text : undefined}
+    >
+      {annotated
+        ? parts.map((part, index) => (
+            <div key={index} className="reading-reply">
+              {part.quote === undefined ? null : (
+                <blockquote className="reading-quote">{part.quote}</blockquote>
+              )}
+              {part.text}
+            </div>
+          ))
+        : text}
+    </div>
+  );
+};
+
+const ReadingNote = ({
+  quote,
+  onAdd,
+  onClose,
+}: {
+  quote: string;
+  onAdd: (text: string) => void;
+  onClose: () => void;
+}) => {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const [note, setNote] = useState("");
+  const apple = /Mac|iPhone|iPad/u.test(navigator.userAgent);
+
+  useLayoutEffect(() => {
+    dialog.current?.showModal();
+    dialog.current?.querySelector("textarea")?.focus({ preventScroll: true });
+  }, []);
+
+  const close = () => {
+    dialog.current?.close();
+    onClose();
+  };
+
+  return (
+    <dialog ref={dialog} className="reading-note" aria-label="Annotate passage" onCancel={close}>
+      <form
+        onSubmit={(event) => {
+          event.preventDefault();
+
+          if (note.trim()) {
+            onAdd(quoteReading(quote, note));
+            close();
+          }
+        }}
+      >
+        <blockquote className="reading-quote" id="reading-passage" data-scroll="">
+          {quote}
+        </blockquote>
+        <textarea
+          aria-label="Annotation"
+          aria-describedby="reading-passage"
+          aria-keyshortcuts="Control+Enter Meta+Enter"
+          placeholder="Write a note…"
+          rows={2}
+          value={note}
+          onChange={(event) => setNote(event.target.value)}
+          onKeyDown={(event) => {
+            if (
+              !event.nativeEvent.isComposing &&
+              event.key === "Enter" &&
+              (event.ctrlKey || event.metaKey)
+            ) {
+              event.preventDefault();
+              event.currentTarget.form?.requestSubmit();
+            }
+          }}
+        />
+        <div className="reading-actions">
+          <button className="button pressable" type="button" onClick={close}>
+            Cancel <kbd aria-hidden="true">Esc</kbd>
+          </button>
+          <button
+            className="button pressable"
+            data-primary=""
+            type="submit"
+            disabled={!note.trim()}
+          >
+            Add to draft <kbd aria-hidden="true">{apple ? "⌘" : "Ctrl"} ↵</kbd>
+          </button>
+        </div>
+      </form>
+    </dialog>
+  );
+};
+
 export const settleNotice = (settled: boolean | undefined) =>
   settled === true ? "Unsettled" : "Settled";
 
@@ -110,7 +253,6 @@ export const Reading = ({
     order.current = captains;
   }, [captains]);
   const [quote, setQuote] = useState<string>();
-  const [note, setNote] = useState("");
   const [hint, setHint] = useState(0);
   const [notice, setNotice] = useState<string>();
 
@@ -370,8 +512,7 @@ export const Reading = ({
         composer.current?.focus();
       } else if (event.key === "c" && selected.current?.isConnected === true) {
         event.preventDefault();
-        setQuote(selected.current.innerText);
-        setNote("");
+        setQuote(selected.current.dataset.readingText ?? selected.current.innerText);
       } else if (event.key === "l" || event.key === "h") {
         event.preventDefault();
         const button = root.querySelector<HTMLButtonElement>('button[aria-label="Crew"]');
@@ -417,60 +558,14 @@ export const Reading = ({
         </div>
       )}
       {quote === undefined ? null : (
-        <form
-          className="reading-note"
-          role="dialog"
-          aria-label="Annotate passage"
-          onSubmit={(event) => {
-            event.preventDefault();
-
-            if (note.trim() === "") {
-              return;
-            }
-
-            onAdd(quoteReading(quote, note));
+        <ReadingNote
+          quote={quote}
+          onAdd={onAdd}
+          onClose={() => {
             setQuote(undefined);
-            setNote("");
             returnToStop();
           }}
-          onKeyDown={(event) => {
-            if (event.key === "Escape") {
-              event.preventDefault();
-              event.stopPropagation();
-              setQuote(undefined);
-              setNote("");
-              returnToStop();
-            }
-          }}
-        >
-          <blockquote>{quote}</blockquote>
-          <textarea
-            aria-label="Annotation"
-            placeholder="Write a note · Ctrl/⌘+Enter to add · Escape to cancel"
-            autoFocus
-            value={note}
-            onChange={(event) => setNote(event.target.value)}
-            onKeyDown={(event) => {
-              if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
-                event.preventDefault();
-                event.currentTarget.form?.requestSubmit();
-              }
-            }}
-          />
-          <button type="submit" disabled={note.trim() === ""}>
-            Add to draft
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setQuote(undefined);
-              setNote("");
-              returnToStop();
-            }}
-          >
-            Cancel
-          </button>
-        </form>
+        />
       )}
     </>
   ) : null;

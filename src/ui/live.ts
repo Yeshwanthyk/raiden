@@ -221,26 +221,28 @@ type ReadingPosition = { top: number; pinned: boolean };
 
 type WarmSnapshot = { view: View | undefined; history: TranscriptView | undefined };
 
+type ViewListener = (source: "live" | "history") => void;
+
 const createWarmView = (endpoint: Endpoint, account: (snapshot: WarmSnapshot) => void) => {
   const transcript = new ConversationTranscript(historyLoader(endpoint));
   let current: WarmSnapshot = { view: undefined, history: undefined };
   let scroll: ReadingPosition | undefined;
   let reached: number | undefined;
-  const listeners = new Set<() => void>();
+  const listeners = new Set<ViewListener>();
 
-  const publish = (next: WarmSnapshot) => {
+  const publish = (next: WarmSnapshot, source: "live" | "history") => {
     current = next;
     account(next);
 
     for (const listener of listeners) {
-      listener();
+      listener(source);
     }
   };
 
   return {
     snapshot: () => current,
     position: () => ({ scroll, reached }),
-    subscribe: (listener: () => void) => {
+    subscribe: (listener: ViewListener) => {
       listeners.add(listener);
 
       return () => {
@@ -258,14 +260,14 @@ const createWarmView = (endpoint: Endpoint, account: (snapshot: WarmSnapshot) =>
         Option.map(historyWindow(view), (window) => transcript.merge(window)),
       );
 
-      publish({ view, history });
+      publish({ view, history }, "live");
     },
     load: async (gap?: HistoryGap) => {
       const history = await (gap === undefined
         ? transcript.loadEarlier(BACKGROUND_CONTEXT)
         : transcript.fillGap(gap, BACKGROUND_CONTEXT));
 
-      publish({ view: current.view, history });
+      publish({ view: current.view, history }, "history");
     },
   };
 };
@@ -273,12 +275,26 @@ const createWarmView = (endpoint: Endpoint, account: (snapshot: WarmSnapshot) =>
 const warmViews = createWarmViews();
 
 export const subscribeOnPaint = (
-  subscribe: (notify: () => void) => () => void,
+  subscribe: (notify: ViewListener) => () => void,
   notify: () => void,
 ) => {
   let paint: number | undefined;
 
-  const unsubscribe = subscribe(() => {
+  const cancelPaint = () => {
+    if (paint !== undefined) {
+      cancelAnimationFrame(paint);
+      paint = undefined;
+    }
+  };
+
+  const unsubscribe = subscribe((source) => {
+    if (source === "history") {
+      cancelPaint();
+      notify();
+
+      return;
+    }
+
     paint ??= requestAnimationFrame(() => {
       paint = undefined;
       notify();
@@ -287,10 +303,7 @@ export const subscribeOnPaint = (
 
   return () => {
     unsubscribe();
-
-    if (paint !== undefined) {
-      cancelAnimationFrame(paint);
-    }
+    cancelPaint();
   };
 };
 
