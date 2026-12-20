@@ -77,6 +77,36 @@ describe("session memory checkpoint", () => {
     ).toBe(0);
   });
 
+  it("keeps the newest owner corrections under token pressure and restores their order", () => {
+    const items = Array.from({ length: 12 }, (_, index) =>
+      itemOf(index + 1, `correction ${index + 1} `.padEnd(220, "x")),
+    );
+
+    const tight = buildDeterministicCheckpoint({
+      items,
+      scopeStartId: 1,
+      firstKeptId: 13,
+      maxTokens: 220,
+    });
+
+    expect(tight).toBeDefined();
+
+    const tightRefs = extractRefs(tight?.body ?? "");
+
+    expect(tightRefs).toContain(12);
+    expect(tightRefs).not.toContain(1);
+    expect(tightRefs.length).toBeLessThan(12);
+
+    const roomy = buildDeterministicCheckpoint({
+      items,
+      scopeStartId: 1,
+      firstKeptId: 13,
+      maxTokens: 4096,
+    });
+
+    expect(extractRefs(roomy?.body ?? "")).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
+  });
+
   it("always produces valid in-range checkpoints within budget (property)", () => {
     fc.assert(
       fc.property(

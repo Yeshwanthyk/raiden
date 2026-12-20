@@ -111,6 +111,7 @@ const appendWithinBudget = (
   candidates: ReadonlyArray<string>,
   heading: string,
   maxTokens: number,
+  keepNewest = false,
 ) => {
   if (candidates.length === 0) {
     return;
@@ -118,23 +119,33 @@ const appendWithinBudget = (
 
   const next = [...lines, `## ${heading}`];
 
-  let added = 0;
+  const kept: Array<string> = [];
 
   for (const candidate of candidates) {
     const trial = [...next, candidate].join("\n");
 
     if (estimateTokens(trial) > maxTokens) {
-      break;
+      if (!keepNewest) {
+        break;
+      }
+
+      continue;
     }
 
     next.push(candidate);
-    added += 1;
+    kept.push(candidate);
   }
 
-  if (added > 0) {
-    lines.length = 0;
-    lines.push(...next);
+  if (kept.length === 0) {
+    return;
   }
+
+  const ordered = keepNewest
+    ? [...next.slice(0, next.length - kept.length), ...kept.toReversed()]
+    : next;
+
+  lines.length = 0;
+  lines.push(...ordered);
 };
 
 export type BuildCheckpointInput = {
@@ -153,11 +164,10 @@ export const buildDeterministicCheckpoint = (input: BuildCheckpointInput) => {
     return undefined;
   }
 
-  const ownerLines = scoped.flatMap((item) =>
-    item.origin === "owner" || item.origin === "parent"
-      ? [`- [#${item.entryId}] (${item.origin}) ${clipLine(item.text, LINE_CHARS)}`]
-      : [],
-  );
+  const ownerLines = scoped
+    .filter((item) => item.origin === "owner" || item.origin === "parent")
+    .toSorted((left, right) => right.entryId - left.entryId || left.part - right.part)
+    .map((item) => `- [#${item.entryId}] (${item.origin}) ${clipLine(item.text, LINE_CHARS)}`);
 
   const failedLines = scoped.flatMap((item) =>
     item.kind === "tool_result" &&
@@ -188,7 +198,7 @@ export const buildDeterministicCheckpoint = (input: BuildCheckpointInput) => {
 
   const lines = [...header];
 
-  appendWithinBudget(lines, ownerLines, "Owner goal and constraints", input.maxTokens);
+  appendWithinBudget(lines, ownerLines, "Owner goal and constraints", input.maxTokens, true);
   appendWithinBudget(lines, failedLines, "Failed attempts", input.maxTokens);
   appendWithinBudget(lines, reportLines, "Verified outcomes", input.maxTokens);
   appendWithinBudget(lines, assistantLines, "Open work", input.maxTokens);

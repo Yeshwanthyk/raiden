@@ -54,6 +54,11 @@ const IdRow = Schema.Struct({
 
 const decodeId = Schema.decodeUnknownOption(IdRow);
 
+const ITEM_COLUMNS =
+  "entry_id, part, scope_start_id, origin, kind, tool_name, call_id, ts, text, truncated, attachments, revision";
+
+const CORRECTION_ROWS = 64;
+
 const toMemoryItem = (row: typeof ItemRow.Type) =>
   ({
     entryId: row.entry_id,
@@ -281,17 +286,51 @@ export const openMemoryStore = (sql: SqlStorage) => {
         }),
       );
     },
-    itemsInRange: (scopeStartId: number, firstKeptId: number, maxRows = 400) =>
-      sql
+    itemsInRange: (scopeStartId: number, firstKeptId: number, maxRows = 400) => {
+      const newest = sql
         .exec(
-          "SELECT entry_id, part, scope_start_id, origin, kind, tool_name, call_id, ts, text, truncated, attachments, revision FROM memory_items WHERE scope_start_id >= ? AND entry_id >= ? AND entry_id < ? ORDER BY entry_id ASC, part ASC LIMIT ?",
+          `SELECT ${ITEM_COLUMNS} FROM memory_items WHERE scope_start_id >= ? AND entry_id >= ? AND entry_id < ? ORDER BY entry_id DESC, part DESC LIMIT ?`,
           scopeStartId,
           scopeStartId,
           firstKeptId,
           maxRows,
         )
         .toArray()
-        .flatMap((raw) => Option.toArray(Option.map(decodeItem(raw), toMemoryItem))),
+        .flatMap((raw) => Option.toArray(Option.map(decodeItem(raw), toMemoryItem)));
+
+      const corrections = sql
+        .exec(
+          `SELECT ${ITEM_COLUMNS} FROM memory_items WHERE scope_start_id >= ? AND entry_id >= ? AND entry_id < ? AND origin IN ('owner', 'parent') ORDER BY entry_id DESC, part DESC LIMIT ?`,
+          scopeStartId,
+          scopeStartId,
+          firstKeptId,
+          CORRECTION_ROWS,
+        )
+        .toArray()
+        .flatMap((raw) => Option.toArray(Option.map(decodeItem(raw), toMemoryItem)));
+
+      const merged = new Map<string, MemoryItem>();
+
+      for (const item of [...newest, ...corrections]) {
+        merged.set(`${item.entryId}.${item.part}`, item);
+      }
+
+      return [...merged.values()].toSorted(
+        (left, right) => left.entryId - right.entryId || left.part - right.part,
+      );
+    },
+    latestCorrectionEntryId: (scopeStartId: number, firstKeptId: number) => {
+      const [raw] = sql
+        .exec(
+          "SELECT entry_id FROM memory_items WHERE scope_start_id >= ? AND entry_id >= ? AND entry_id < ? AND origin IN ('owner', 'parent') ORDER BY entry_id DESC LIMIT 1",
+          scopeStartId,
+          scopeStartId,
+          firstKeptId,
+        )
+        .toArray();
+
+      return Option.getOrUndefined(Option.map(decodeId(raw), (row) => row.entry_id));
+    },
     visibleIdsInRange: (scopeStartId: number, firstKeptId: number) =>
       new Set(
         sql
