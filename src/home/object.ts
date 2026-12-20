@@ -68,6 +68,9 @@ import { DismissBody, FeedbackBody } from "../protocol/desk.ts";
 import type { AnsweredBy, DeskView, Posted, Tracked, TrackPosted } from "../protocol/desk.ts";
 import { listRepos } from "../github/repos.ts";
 import { Instructions, SkillSource } from "../protocol/skills.ts";
+import { openOptMem } from "./optmem.ts";
+import { MEMO_BOX } from "./memo.ts";
+import type { OptMemArgs } from "../protocol/optmem.ts";
 import { openSkills, syncSkills } from "./skills.ts";
 import { openRunners } from "./runners.ts";
 import type { Down, ExecFrame } from "../runner/contract.ts";
@@ -269,6 +272,18 @@ export class Home extends DurableObject<Env> {
   #edge = openEdge(Layer.empty);
 
   #renewing: Promise<string | null> | undefined;
+
+  #optmem = openOptMem(this.ctx.storage.sql, async (job) =>
+    this.env.Box.getByName(MEMO_BOX).memo(job),
+  );
+
+  async optmem(session: string, args: OptMemArgs) {
+    try {
+      return await this.#optmem.call(this.#row(session), args);
+    } catch {
+      return "OptMem unavailable. Continue without shared memory.";
+    }
+  }
 
   #skills = openSkills(this.ctx.storage);
 
@@ -2292,6 +2307,8 @@ export class Home extends DurableObject<Env> {
     models: () => Response.json(this.models()),
     beginChatgpt: () => this.#begin(),
     forgetChatgpt: () => this.#forget(),
+    optmem: () => this.#optmem.view(),
+    editOptmem: (request) => this.#optmem.edit(request),
     skills: () => Response.json(this.#skills.status(this.#syncing)),
     syncSkills: (request) => this.#sync(request),
     instructions: () => Response.json({ text: this.#skills.instructions() }),
