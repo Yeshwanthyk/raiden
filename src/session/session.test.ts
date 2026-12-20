@@ -749,6 +749,7 @@ describe("OptMem", () => {
       expect(await home().optmem("captain", { ...wake, action: "nap" })).toContain(
         "Compress memories",
       );
+      const before = (await view()).scopes.flatMap((each) => each.notes);
       await record("Prepare");
 
       const nap = {
@@ -760,6 +761,7 @@ describe("OptMem", () => {
       } as const;
 
       expect(await home().optmem("captain", nap)).toContain("0-1 saved");
+      expect((await view()).scopes.flatMap((each) => each.notes)).toEqual(before);
       await record("Nap");
       await evictDurableObject(home());
       await record("Restart");
@@ -788,7 +790,17 @@ describe("OptMem", () => {
       expect(rebuilt).not.toContain("tea");
       expect(rebuilt).toContain("Compress memories");
       const corrected = (await view()).scopes.find((s) => s.scope === "personal")?.notes[0];
-      expect((await change("personal", 5, "forget", corrected?.id)).status).toBe(200);
+
+      if (!corrected) {throw new Error("Missing correction");}
+      expect(await home().optmemSelection("captain", [corrected.id])).toMatchObject([
+        {
+          text: "Synthetic water",
+          corrected: true,
+          entryId: first.entryId,
+          session: first.session,
+        },
+      ]);
+      expect((await change("personal", 5, "forget", corrected.id)).status).toBe(200);
       await record("Forget");
       await evictDurableObject(home());
       await record("Restart");
@@ -804,6 +816,8 @@ describe("OptMem", () => {
       for (const args of [wake, { ...wake, action: "zoom", block: "0-1" } as const]) {
         const output = await home().optmem("writer", args);
         expect(output).toContain("coffee");
+        expect(output).toContain(before[1]?.id);
+        expect(output).toContain('"index":0');
         expect(output).not.toMatch(/Synthetic|tea|water|beverages/u);
       }
 

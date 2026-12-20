@@ -2,7 +2,6 @@ import { Option, Schema } from "effect";
 import { OptMemArgs, OptMemEdit, OptMemScope } from "../protocol/optmem.ts";
 import type { Row } from "../protocol/home.ts";
 import { serial } from "../session/exec.ts";
-
 import { Tree } from "./memo.ts";
 import type { MemoRequest, MemoResult } from "./memo.ts";
 
@@ -38,6 +37,35 @@ const argvOf = ({ action, text, block, part }: OptMemArgs) => {
     case "zoom":
       return block === undefined ? undefined : [action, block];
   }
+};
+
+export const sourcesOf = (output: string, notes: Stored["notes"]) => {
+  const positions = new Map<number, string>();
+
+  for (const line of output.split("\n")) {
+    const match = /^(?:  )?#(\d+)(?:-(\d+) | \d{4}-\d{2}-\d{2} )/u.exec(line);
+
+    if (!match) {
+      continue;
+    }
+
+    const first = Number(match[1]);
+    const last = Number(match[2] ?? match[1]);
+
+    if (last >= notes.length) {
+      continue;
+    }
+
+    for (let index = first; index <= last; index += 1) {
+      positions.set(index, match[2] === undefined ? "leaf" : `derived #${first}-${last}`);
+    }
+  }
+
+  return notes.flatMap(({ id, session, entryId, corrected }, index) =>
+    positions.has(index)
+      ? [{ id, index, session, entryId, corrected, via: positions.get(index) }]
+      : [],
+  );
 };
 
 const refused = (error: string, status = 400) => Response.json({ error }, { status });
@@ -211,9 +239,7 @@ export const openOptMem = (
         save({ ...state, notes, revision, log: result.log, tree: result.tree });
       }
 
-      const sources = notes.flatMap(({ id, session, entryId, corrected }, index) =>
-        result.output.includes(`#${index} `) ? [{ id, index, session, entryId, corrected }] : [],
-      );
+      const sources = sourcesOf(result.output, notes);
 
       return JSON.stringify({ revision, output: result.output, sources });
     });

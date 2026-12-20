@@ -1406,6 +1406,7 @@ const APPEARANCES: ReadonlyArray<{ readonly id: Appearance; readonly label: stri
 const sections = [
   ["agent-defaults", "Agent defaults"],
   ["connections", "Connections"],
+  ["memory", "Memory"],
   ["customization", "Customization"],
 ] as const;
 
@@ -1427,7 +1428,10 @@ export const SharedMemory = () => {
           setError(undefined);
           setEditing(undefined);
         },
-        (error_: Parameters<typeof Predicate.isError>[0]) => setError(String(error_)),
+        () =>
+          setError(
+            "Could not update memory. Refresh and check that the note is one line within 280 UTF-8 bytes.",
+          ),
       )
       .finally(() => setPending(false));
   }, []);
@@ -1510,7 +1514,7 @@ export const SharedMemory = () => {
             <Row
               key={note.id}
               title={note.text}
-              detail={`${note.date} · Entry #${note.entryId}${note.corrected ? " · Corrected by you" : ""}`}
+              detail={`${note.date} · Entry #${note.entryId}${note.corrected ? " · Owner correction in Settings; original source may differ" : ""}`}
             >
               {editing?.id === note.id ? (
                 <form
@@ -1713,8 +1717,8 @@ export const Settings = () => {
           <Runners />
           <Mcp />
         </div>
+        <SharedMemory />
         <div id="customization">
-          <SharedMemory />
           <section className="settings-section" aria-label="Reading">
             <h2 className="settings-heading">Reading</h2>
             <div className="settings-card">

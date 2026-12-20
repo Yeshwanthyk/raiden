@@ -24,11 +24,5 @@ python3 -I "$memo" forget 0-1
 python3 -I "$memo" recall pnpm | grep -F 'Use pnpm.'
 python3 -I "$memo" nap | grep -F 'Compress memories #0-1'
 if [[ ${1:-} == --sessions ]]; then
-  server=$(node --input-type=module -e 'import {MEMO_SERVER} from "./src/home/memo.ts"; process.stdout.write(MEMO_SERVER.replace("0.0.0.0", "127.0.0.1"))')
-  python3 -I -c "$server" &
-  pid=$!
-  trap 'kill "$pid" || true; rm -rf "$root"' EXIT
-  curl --retry 5 --retry-connrefused -fsS http://127.0.0.1:8789/health
-  kill -0 "$pid"
-  RAIDEN_OPTMEM_TEST="$memo" node_modules/.bin/vitest run --project contract src/session/session.test.ts -t OptMem
+  RAIDEN_OPTMEM_TEST="$memo" node scripts/optmem-runner.mjs
 fi

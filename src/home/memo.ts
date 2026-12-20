@@ -87,12 +87,31 @@ class Handler(BaseHTTPRequestHandler):
 HTTPServer(('0.0.0.0', ${PORT}), Handler).serve_forever()
 `;
 
-export const memoBody = async (job: MemoRequest, source: string) => {
+let verified: string | undefined;
+
+const sourceOf = async () => {
+  if (verified !== undefined) {
+    return verified;
+  }
+
+  const response = await fetch(MEMO_URL, {
+    redirect: "manual",
+    signal: AbortSignal.timeout(10_000),
+  });
+
+  if (!response.ok) {
+    throw new Error("Pinned OptMem source unavailable.");
+  }
+
+  const source = await response.text();
+
   if ((await sha256(source)) !== DIGEST) {
     throw new Error("OptMem source verification failed.");
   }
 
-  return JSON.stringify({ ...job, source });
+  verified = source;
+
+  return source;
 };
 
 export const runMemo = async (container: ServiceContainer, job: MemoRequest) => {
@@ -121,15 +140,9 @@ export const runMemo = async (container: ServiceContainer, job: MemoRequest) => 
 };
 
 export const invokeMemo = async (port: Pick<Fetcher, "fetch">, job: MemoRequest) => {
-  const source = await fetch(MEMO_URL, { redirect: "manual", signal: AbortSignal.timeout(10_000) });
-
-  if (!source.ok) {
-    throw new Error("Pinned OptMem source unavailable.");
-  }
-
   const response = await port.fetch("http://memo/run", {
     method: "POST",
-    body: await memoBody(job, await source.text()),
+    body: JSON.stringify({ ...job, source: await sourceOf() }),
     signal: AbortSignal.timeout(20_000),
   });
 
