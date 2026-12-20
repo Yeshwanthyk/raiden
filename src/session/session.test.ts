@@ -691,9 +691,38 @@ describe("OptMem", () => {
       expect(await home().optmem("beta", project)).not.toContain("private to one");
     });
     it("fences retries, restarts and rebuilds after owner edits", async () => {
+      const trace: Array<string> = [];
+
+      const record = async (action?: string) => {
+        const snapshot = await runInDurableObject(
+          home(),
+          (_, state) =>
+            state.storage.sql
+              .exec<{ revision: number; enabled: number; notes: number; tree: number }>(
+                "SELECT json_extract(data,'$.revision') revision,json_extract(data,'$.enabled') enabled,json_array_length(data,'$.notes') notes,json_extract(data,'$.tree') != '{}' tree FROM optmem WHERE scope='personal'",
+              )
+              .toArray()[0],
+        );
+
+        trace.push(
+          JSON.stringify({
+            action,
+            state: {
+              revision: snapshot?.revision ?? 0,
+              enabled: snapshot?.enabled === 1,
+              notes: snapshot?.notes ?? 0,
+              tree: snapshot?.tree === 1,
+            },
+          }),
+        );
+      };
+
+      await record();
       await listed("writer", null, "session");
       await listed("captain", null, "captain");
       expect((await change("personal", 0, "enable")).status).toBe(200);
+
+      await record("Toggle");
 
       const note = {
         scope: "personal",
@@ -704,6 +733,7 @@ describe("OptMem", () => {
       } as const;
 
       expect(await home().optmem("writer", note)).toContain("Saved as #0");
+      await record("Note");
       const other = { ...note, entryId: 2, text: "coffee", revision: 2 };
 
       const race = await Promise.all([
@@ -712,6 +742,14 @@ describe("OptMem", () => {
       ]);
 
       expect(race.filter((value) => value.includes("Saved as #1"))).toHaveLength(1);
+
+      await record("Note");
+      expect(await home().optmem("writer", other)).toContain("changed");
+      await record("Retry");
+      expect(await home().optmem("captain", { ...wake, action: "nap" })).toContain(
+        "Compress memories",
+      );
+      await record("Prepare");
 
       const nap = {
         ...wake,
@@ -722,7 +760,9 @@ describe("OptMem", () => {
       } as const;
 
       expect(await home().optmem("captain", nap)).toContain("0-1 saved");
+      await record("Nap");
       await evictDurableObject(home());
+      await record("Restart");
       expect(await home().optmem("captain", { ...wake, action: "nap" })).toContain("Nothing left");
       expect(await home().optmem("captain", { ...wake, action: "zoom", block: "0-1" })).toContain(
         "coffee",
@@ -739,15 +779,21 @@ describe("OptMem", () => {
       expect((await change("personal", 4, "correct", first.id, "Synthetic water")).status).toBe(
         200,
       );
+      await record("Correct");
       expect(await home().optmemSelection("captain", [first.id])).toBeNull();
       expect(await home().optmem("captain", nap)).toContain("changed");
+      await record("Nap");
       const rebuilt = await home().optmem("captain", wake);
       expect(rebuilt).toContain("Synthetic water");
       expect(rebuilt).not.toContain("tea");
       expect(rebuilt).toContain("Compress memories");
       const corrected = (await view()).scopes.find((s) => s.scope === "personal")?.notes[0];
       expect((await change("personal", 5, "forget", corrected?.id)).status).toBe(200);
+      await record("Forget");
       await evictDurableObject(home());
+      await record("Restart");
+      expect(await home().optmem("captain", nap)).toContain("changed");
+      await record("Nap");
 
       for (const text of ["water", "tea", ".*"]) {
         expect(await home().optmem("captain", { ...wake, action: "recall", text })).toContain(
@@ -755,7 +801,20 @@ describe("OptMem", () => {
         );
       }
 
-      expect(await home().optmem("writer", wake)).toContain("coffee");
+      for (const args of [wake, { ...wake, action: "zoom", block: "0-1" } as const]) {
+        const output = await home().optmem("writer", args);
+        expect(output).toContain("coffee");
+        expect(output).not.toMatch(/Synthetic|tea|water|beverages/u);
+      }
+
+      await runInDurableObject(home(), async () => {
+        const response = await fetch("http://memo/trace", {
+          method: "POST",
+          body: trace.join("\n") + "\n",
+        });
+
+        expect(response.ok).toBe(true);
+      });
     });
   }
 });

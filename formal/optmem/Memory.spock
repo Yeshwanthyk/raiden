@@ -1,0 +1,130 @@
+const FENCE: Bool;
+const CLEAR: Bool;
+const GATE: Bool;
+const ONCE: Bool;
+
+type Request =
+    | Append
+    | Merge
+    | Correct
+    | Forget
+
+struct Memory {
+    revision: Int,
+    count: Int,
+    tree: Bool,
+    invalid: Bool,
+    stale: Bool,
+    duplicate: Bool,
+    delegated: Bool,
+}
+
+impl Memory {
+    action init() -> Memory {
+        Memory {
+            revision: 0,
+            count: 0,
+            tree: false,
+            invalid: false,
+            stale: false,
+            duplicate: false,
+            delegated: false,
+        }
+    }
+
+    action commit(self, request: Request, seen: 0..=5, crew: Bool) -> Memory {
+        require self.revision < 6 && seen <= self.revision;
+        require !crew || !GATE;
+        require seen == self.revision
+        || (request == Merge && !FENCE)
+        || (request == Append && !ONCE);
+        require request != Append || self.count < 2;
+        require request != Merge || (self.count == 2 && !self.tree);
+        let edit = request == Correct || request == Forget;
+        require !edit || self.count > 0;
+        let nextTree = request == Merge || (self.tree && !(edit && CLEAR));
+        Self {
+            ..self,
+            revision: self.revision + 1,
+            count:
+                if request == Append {
+                    self.count + 1
+                } else if request == Forget {
+                    self.count - 1
+                } else {
+                    self.count
+                },
+            tree: nextTree,
+            invalid: edit && nextTree,
+            stale: request == Merge && seen != self.revision,
+            duplicate: request == Append && seen != self.revision,
+            delegated: crew,
+        }
+    }
+
+    action next(self) -> Memory {
+        any r: Request {
+            any v: 0..=5 {
+                any c: Bool {
+                    self.commit(r, v, c)
+                }
+            }
+        }
+    }
+
+    fn fresh(self) -> Bool {
+        !self.stale
+    }
+
+    fn noDerived(self) -> Bool {
+        !self.invalid
+    }
+
+    fn atMostOnce(self) -> Bool {
+        !self.duplicate
+    }
+
+    fn independent(self) -> Bool {
+        !self.delegated
+    }
+}
+
+model fixed {
+    const FENCE = true;
+    const CLEAR = true;
+    const GATE = true;
+    const ONCE = true;
+    init = Memory::init;
+    next = Memory::next;
+    invariants = [
+        Memory::fresh,
+        Memory::noDerived,
+        Memory::atMostOnce,
+        Memory::independent,
+    ];
+    deadlock = false;
+}
+
+model stale {
+    ..fixed;
+    const FENCE = false;
+    expect = invariant(Memory::fresh);
+}
+
+model summary {
+    ..fixed;
+    const CLEAR = false;
+    expect = invariant(Memory::noDerived);
+}
+
+model retry {
+    ..fixed;
+    const ONCE = false;
+    expect = invariant(Memory::atMostOnce);
+}
+
+model crew {
+    ..fixed;
+    const GATE = false;
+    expect = invariant(Memory::independent);
+}

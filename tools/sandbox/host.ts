@@ -1,7 +1,7 @@
 import { MEMO_URL } from "../../src/home/memo.ts";
 import { spawn } from "node:child_process";
 import type { ChildProcess } from "node:child_process";
-import { mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { writeFileSync, mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { Schema } from "effect";
 import { DIR, GIT_ENV, serveOrigin } from "./origin.ts";
@@ -130,6 +130,13 @@ export const sandboxes = (hooks: Origin) => async (url: URL, body: ArrayBuffer) 
 
   if (memo && url.href === MEMO_URL) {
     return new Response(readFileSync(memo, "utf8"));
+  }
+
+  if (memo && url.href === "http://memo/trace") {
+    mkdirSync("work/optmem", { recursive: true });
+    writeFileSync("work/optmem/home.jsonl", new Uint8Array(body));
+
+    return new Response("");
   }
 
   if (memo && url.href === "http://memo/run") {
