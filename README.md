@@ -77,6 +77,15 @@ Return to **Home** and tap **Servers** to return to the picker and choose anothe
 Tap **…** beside a saved address and confirm **Forget** to clear its sign-in and local website
 data on this device. This leaves the server and its conversations intact.
 
+Raiden also keeps a small read-only copy of the chats and Boxes you opened, so a launch without a
+network still shows what you were reading. The app stores at most 2 MiB per server in a protected
+file, with the saved times, pins and reading position, and the page decides when each copy expires
+(never more than 30 days). A copy appears only when the network cannot reach the server. A sign-in
+prompt, a refusal or any server error still needs the live page, and reaching the server again
+reloads current conversations. Nothing saved offline can be sent. **Forget** deletes the copy, as
+does **… → Clear offline copy** or **… → Stop saving offline copies** in the picker; the same menu
+clears the reading position with it.
+
 Simulator debug builds also accept the loopback address printed by `pnpm local`, such as
 `http://127.0.0.1:5173`. Run the Raiden scheme’s tests with **⌘U**. The optional workspace
 test reads `RAIDEN_TEST_SERVER` from the test process. For command-line runs, prefix

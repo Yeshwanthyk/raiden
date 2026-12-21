@@ -77,7 +77,7 @@ struct ServerPicker: View {
         }
       } message: { _ in
         Text(
-          "This removes the address, sign-in and local website data from this device. Conversations on the server stay intact."
+          "This removes the address, sign-in, local website data and any saved offline copy from this device. Conversations on the server stay intact."
         )
       }
     }
@@ -103,6 +103,16 @@ struct ServerPicker: View {
         Button("Copy address", systemImage: "doc.on.doc") {
           UIPasteboard.general.string = server.origin.absoluteString
         }
+        if servers.hasOfflineCopy(for: server) {
+          Button("Clear offline copy", systemImage: "trash") {
+            servers.clearOffline(for: server)
+          }
+        }
+        Button(
+          servers.offlineEnabled(for: server)
+            ? "Stop saving offline copies" : "Save copies for offline reading",
+          systemImage: "arrow.down.circle"
+        ) { servers.setOffline(!servers.offlineEnabled(for: server), for: server) }
         Button("Forget server", systemImage: "trash", role: .destructive) { removal = server }
       }
       Divider().frame(height: 22)

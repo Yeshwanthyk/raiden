@@ -1,3 +1,4 @@
+import Network
 import SwiftUI
 import WebKit
 
@@ -11,7 +12,13 @@ struct Workspace: View {
   var body: some View {
     WebContent(browser: browser)
       .overlay {
-        if let failure = browser.failure {
+        if let failure = browser.failure, browser.showsOffline, let snapshot = browser.offline {
+          OfflineLibrary(
+            server: browser.server, snapshot: snapshot, failure: failure,
+            retry: { browser.retry() }, clear: { browser.clearOffline() },
+            position: { browser.rememberPosition($0, position: $1) }
+          )
+        } else if let failure = browser.failure {
           ContentUnavailableView {
             Label("Couldn’t open \(browser.server.name)", systemImage: "network.slash")
           } description: {
@@ -43,6 +50,11 @@ struct Workspace: View {
             Button("Go back", systemImage: "arrow.backward") { browser.view?.goBack() }
               .disabled(!browser.canGoBack)
             Button("Open \(browser.server.name)", systemImage: "house") { browser.start() }
+            if browser.offline != nil {
+              Button("Clear saved copy", systemImage: "trash", role: .destructive) {
+                browser.clearOffline()
+              }
+            }
           }
         }
       }
@@ -52,6 +64,8 @@ struct Workspace: View {
 private struct WebContent: UIViewRepresentable {
   let browser: Browser
 
+  func makeCoordinator() -> Browser { browser }
+
   func makeUIView(context: Context) -> WKWebView {
     let view = browser.makeView()
     browser.start()
@@ -59,14 +73,19 @@ private struct WebContent: UIViewRepresentable {
   }
 
   func updateUIView(_ view: WKWebView, context: Context) {}
-  static func dismantleUIView(_ view: WKWebView, coordinator: ()) {
+  static func dismantleUIView(_ view: WKWebView, coordinator: Browser) {
     view.navigationDelegate = nil
+    view.configuration.userContentController.removeScriptMessageHandler(
+      forName: Browser.offlineHandler)
     view.stopLoading()
+    coordinator.stop()
   }
 }
 
 @MainActor
-final class Browser: NSObject, ObservableObject, WKNavigationDelegate {
+final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKScriptMessageHandler {
+  static let offlineHandler = "raidenOffline"
+
   // SwiftUI can cache the navigation destination after its page is dismissed.
   // Only the mounted view should keep this server's WebKit profile in use.
   private(set) weak var view: WKWebView?
@@ -80,18 +99,37 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate {
   @Published private(set) var address: String
   @Published private(set) var loading = false
   @Published private(set) var failure: String?
+  /// Set only when the network could not reach the server, never for an HTTP or
+  /// access error, so a refusal can't reveal a saved copy.
+  @Published private(set) var unreachable = false
+  @Published private(set) var offline: OfflineSnapshot?
+  var showsOffline: Bool { unreachable && offline != nil }
+  private let store: OfflineStore
+  private let defaults: UserDefaults
+  private let network = NWPathMonitor()
+  private var lastRetry = Date.distantPast
   private var retryURL: URL?
 
-  init(_ server: Server) {
+  init(_ server: Server, store: OfflineStore = .shared, defaults: UserDefaults = .standard) {
     self.server = server
     self.address = server.name
+    self.store = store
+    self.defaults = defaults
     super.init()
+    offline = store.load(for: server.id)
+    network.pathUpdateHandler = { [weak self] path in
+      // Hand the actor a Bool: NWPath is not Sendable across the hop.
+      let satisfied = path.status == .satisfied
+      Task { @MainActor in self?.networkChanged(satisfied) }
+    }
+    network.start(queue: .main)
   }
 
   func makeView() -> WKWebView {
     let config = WKWebViewConfiguration()
     config.websiteDataStore = WKWebsiteDataStore(forIdentifier: server.id)
     config.allowsInlineMediaPlayback = true
+    config.userContentController.add(self, name: Self.offlineHandler)
     let page = WKWebView(frame: .zero, configuration: config)
     page.navigationDelegate = self
     page.allowsBackForwardNavigationGestures = true
@@ -127,7 +165,29 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate {
   }
 
   func retry() {
+    lastRetry = Date()
     view?.load(URLRequest(url: retryURL ?? server.origin))
+  }
+
+  func stop() {
+    network.cancel()
+  }
+
+  /// Keep the reading position on this device. This never reaches the server.
+  func rememberPosition(_ id: String, position: Double) {
+    guard var snapshot = offline, let index = snapshot.items.firstIndex(where: { $0.id == id })
+    else { return }
+    let clamped = position.isFinite ? min(max(position, 0), 1) : 0
+    guard abs(snapshot.items[index].position - clamped) > 0.001 else { return }
+    snapshot.items[index].position = clamped
+    offline = snapshot
+    try? store.save(snapshot, for: server.id)
+  }
+
+  /// Forget the copy after a refusal, a sign-out, a setting change or a clear message.
+  func clearOffline() {
+    store.remove(for: server.id)
+    offline = nil
   }
 
   func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction) async
@@ -155,9 +215,14 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate {
   func webView(_ webView: WKWebView, decidePolicyFor navigation: WKNavigationResponse) async
     -> WKNavigationResponsePolicy
   {
-    guard navigation.isForMainFrame, let response = navigation.response as? HTTPURLResponse,
-      let url = response.url, let message = server.pageError(url, status: response.statusCode)
+    guard navigation.isMainFrame, let response = navigation.response as? HTTPURLResponse,
+      let url = response.url
     else { return .allow }
+    // A refusal or a new sign-in must not leave readable private copies behind.
+    if server.isOrigin(url), OfflineAccess.denies(status: response.statusCode) {
+      clearOffline()
+    }
+    guard let message = server.pageError(url, status: response.statusCode) else { return .allow }
     retryURL = url
     fail(message)
     return .cancel
@@ -165,6 +230,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate {
 
   func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
     failure = nil
+    unreachable = false
     retryURL = nil
     loading = true
   }
@@ -172,6 +238,11 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate {
   func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
     if let url = webView.url, let host = url.host(percentEncoded: true) {
       address = host + (url.port.map { ":\($0)" } ?? "")
+    }
+    // Leaving the server means a sign-out, an identity redirect or an account
+    // change, so the saved copy is no longer private to this sign-in.
+    if webView.url != nil, !server.isOrigin(webView.url) {
+      clearOffline()
     }
   }
 
@@ -194,18 +265,58 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate {
     fail("The page stopped responding.")
   }
 
+  /// Only this server's own main frame may write the copy, and only while it is
+  /// still the page on screen. Subframes, other origins and late messages are ignored.
+  func userContentController(
+    _ controller: WKUserContentController, didReceive message: WKScriptMessage
+  ) {
+    guard message.name == Self.offlineHandler, let view, message.webView === view else { return }
+    let frame = message.frameInfo
+    guard
+      OfflineTrust.accepts(
+        origin: server.origin, isMainFrame: frame.isMainFrame, request: frame.request.url,
+        securityProtocol: frame.securityOrigin.protocol,
+        securityHost: frame.securityOrigin.host, securityPort: frame.securityOrigin.port),
+      server.isOrigin(view.url), !server.isAccess(view.url)
+    else { return }
+    guard OfflineSettings(defaults: defaults).enabled(for: server.id) else { return }
+    switch OfflineMessage.parse(message.body) {
+    case .snapshot(let snapshot):
+      // The page reports nothing saved, so there is nothing to fall back to.
+      guard !snapshot.items.isEmpty else { return clearOffline() }
+      do {
+        try store.save(snapshot, for: server.id)
+        offline = snapshot
+      } catch {
+        return
+      }
+    case .clear, .disabled:
+      clearOffline()
+    case .ignored:
+      return
+    }
+  }
+
+  private func networkChanged(_ satisfied: Bool) {
+    guard satisfied, unreachable, failure != nil, view != nil,
+      Date().timeIntervalSince(lastRetry) > 3
+    else { return }
+    retry()
+  }
+
   private func navigationFailed(_ error: Error) {
     // Cancelling an HTTP error response may also deliver a WebKit policy error.
     guard retryURL == nil else { return }
     if (error as? URLError)?.code == .cancelled {
       loading = view?.isLoading ?? false
     } else {
-      fail(error.localizedDescription)
+      fail(error.localizedDescription, unreachable: OfflineReach.isConnectivity(error))
     }
   }
 
-  private func fail(_ message: String) {
+  private func fail(_ message: String, unreachable: Bool = false) {
     loading = false
     failure = message
+    self.unreachable = unreachable
   }
 }
