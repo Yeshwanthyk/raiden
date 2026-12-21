@@ -7,6 +7,7 @@ import type { SessionList } from "../protocol/list.ts";
 import { keepOpen } from "./live.ts";
 import type { Connection } from "./live.ts";
 import {
+  noteNetworkTrouble,
   readSidebarCache,
   saveSidebarCache,
   sidebarBoxes,
@@ -52,7 +53,13 @@ const openList = (update: (change: (sessions: Sessions) => Sessions) => void) =>
         () => window.dispatchEvent(new Event("raiden-mcp")),
       ).catch(() => socket.close(4000, "The session list failed to load."));
     },
-    (connection) => update((sessions) => ({ ...sessions, connection })),
+    (connection) => {
+      update((sessions) => ({ ...sessions, connection }));
+
+      if (connection === "reconnecting") {
+        noteNetworkTrouble(PAGE);
+      }
+    },
   );
 
 export const SessionsContext = createContext(EMPTY);

@@ -39,18 +39,23 @@ to the iOS bridge. A 5xx keeps the copies and only changes the notice.
 
 ## Service worker
 
-`public/sw.js` caches the app shell and same-origin assets in `raiden-offline-<version>` with a
-network-first strategy and a cache fallback, so a reload with no network boots the app. It:
+`public/sw.js` keeps the app shell and its same-origin assets in `raiden-offline-<hash>`, where the
+hash is of the shell HTML. A pointer cache (`raiden-shell-pointer`) names the build that is complete
+and current.
 
-- skips `/api/`, `/mcp`, `/hooks/` and `/cdn-cgi/`;
-- serves the cached shell for a navigation that answers 5xx, so a server error still shows saved
-  copies instead of a blank page;
-- never serves cached content for a refused response;
-- deletes the saved database and messages open clients (`raiden:offline-cleared`) when a
-  navigation is refused, which covers the case where Access answers the page request and the app
-  itself never boots.
-
-Versioning is the cache name; bumping `VERSION` drops every older cache on activate.
+- Install fetches the shell and every asset it references. If any of them fails, install fails and
+  the previous build keeps running; a partial build is never promoted.
+- A navigation that answers with different HTML promotes that build only after all of its assets
+  are cached, then points at it and drops the older cache. An interrupted deploy therefore leaves
+  the previous offline build intact.
+- Navigations are never runtime-cached, so a served page cannot become the offline shell.
+- `/api/`, `/mcp`, `/hooks/`, `/cdn-cgi/` and the pointer are skipped; API auth stays network-only.
+- A 5xx navigation falls back to the cached shell, so an outage still shows saved copies.
+- A refused response (401, 403, opaque redirect or an Access login page) is returned as-is, never
+  served from cache, and clears the saved database: the service worker messages open clients
+  (`raiden:offline-cleared`) first so they close their connection, then deletes the database with
+  bounded retries. This covers the case where Access answers the page request and the app itself
+  never boots, and it works with another tab open.
 
 ## Races
 
@@ -62,16 +67,22 @@ Versioning is the cache name; bumping `VERSION` drops every older cache on activ
 - Older data never replaces newer data: a save with `fresh` older than the stored `fresh` is
   ignored, so a stale pre-reconnect snapshot cannot overwrite a fresh one.
 - `storage` events keep other tabs in step with clears, disables and identity changes.
+- Every read-modify-write (pin, position, save) runs inside one IndexedDB transaction, and the
+  in-memory fallback applies the same change atomically, so a concurrent pin and save keep both.
+- A Box capture carries `capturedAt` (epoch ms taken before any throttle). A queued event captured
+  before a clear is dropped, and a missing `capturedAt` is explicit: it is treated as "now" and the
+  schema keeps the field optional so callers and tests see the difference.
 - Reconnect always asks for a fresh authoritative snapshot; the per-socket `rev` is never used as a
   durable cursor.
 
 ## Identity and privacy
 
-Saved copies belong to one server origin and one signed-in account. `/api/health` reports the
-account (`email` from the dev var locally, `Cf-Access-Authenticated-User-Email` in production) and
-the reader rebinds on every successful probe; a different server or account wipes what the previous
-one left. Settings → Offline has a per-device switch (off clears everything) and Clear (removes
-every copy, including pinned ones).
+Saved copies belong to one server origin and one signed-in principal. `/api/health` reports a
+principal the Worker derives from the account Access validated (the dev email locally), never from
+a client-supplied header, and the reader rebinds on every successful probe; a different principal
+wipes what the previous one left. Without a principal in the answer no new copy is saved, and a
+device that has never bound one reads nothing. Settings → Offline has a per-device switch (off
+clears everything) and Clear (removes every copy, including pinned ones).
 
 ## Box contract
 

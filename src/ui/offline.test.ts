@@ -16,9 +16,11 @@ import {
   MAX_BYTES,
   MAX_ITEMS,
   MAX_TEXT,
+  mayReadSaved,
   reachNotice,
   readingOrder,
   snapshotOf,
+  wasTruncated,
 } from "./offline.ts";
 
 const NOW = 1_700_000_000_000;
@@ -31,6 +33,7 @@ const item = (id: string, over: Partial<SavedItem> = {}) =>
     kind: "chat",
     title: `Title ${id}`,
     text: "hello",
+    truncated: false,
     savedAt: NOW,
     fresh: NOW,
     pinned: false,
@@ -185,19 +188,55 @@ describe("the iOS bridge payload", () => {
 });
 
 describe("reach", () => {
-  it("reads the signed-in account from health", async () => {
+  it("reads the validated principal from health", async () => {
     const reach = await reachOf(
       ORIGIN,
-      answers(Response.json({ name: "raiden", email: "owner@raiden.test" })),
+      answers(Response.json({ name: "raiden", principal: "a1b2c3d4e5f60718" })),
     );
 
-    expect(reach).toStrictEqual({ kind: "online", email: "owner@raiden.test" });
+    expect(reach).toStrictEqual({ kind: "online", principal: "a1b2c3d4e5f60718" });
   });
 
-  it("answers online without an account when health omits it", async () => {
+  it("stays online without a principal, so saves stay closed", async () => {
     const reach = await reachOf(ORIGIN, answers(Response.json({ name: "raiden" })));
 
-    expect(reach).toStrictEqual({ kind: "online", email: undefined });
+    expect(reach).toStrictEqual({ kind: "online", principal: undefined });
+  });
+
+  it("keeps copies when the server answers without confirming identity", async () => {
+    for (const status of [404, 408, 425, 429]) {
+      const reach = await reachOf(ORIGIN, answers(Response.json({ error: "slow" }, { status })));
+
+      expect(reach, String(status)).toStrictEqual({ kind: "uncertain", status });
+      expect(mayReadSaved(reach)).toBe(false);
+    }
+
+    const malformed = await reachOf(ORIGIN, answers(new Response("not json", { status: 200 })));
+
+    expect(malformed).toStrictEqual({ kind: "uncertain", status: 200 });
+  });
+
+  it("only a positive refusal or a login redirect counts as denied", async () => {
+    for (const status of [401, 403]) {
+      expect(await reachOf(ORIGIN, answers(Response.json({}, { status })))).toStrictEqual({
+        kind: "denied",
+        status,
+      });
+    }
+  });
+
+  it("keeps reading saved copies while offline, unreachable or failing", () => {
+    expect(mayReadSaved({ kind: "offline" })).toBe(true);
+    expect(mayReadSaved({ kind: "unreachable" })).toBe(true);
+    expect(mayReadSaved({ kind: "failing", status: 503 })).toBe(true);
+    expect(mayReadSaved({ kind: "denied", status: 401 })).toBe(false);
+    expect(mayReadSaved({ kind: "online", principal: "p" })).toBe(false);
+  });
+
+  it("marks text that had to be cut", () => {
+    expect(wasTruncated("short")).toBe(false);
+    expect(wasTruncated("x".repeat(MAX_TEXT))).toBe(false);
+    expect(wasTruncated("x".repeat(MAX_TEXT + 1))).toBe(true);
   });
 
   it("treats 401 and 403 as a refusal, not as offline", async () => {
@@ -232,8 +271,9 @@ describe("reach", () => {
       [{ kind: "offline" }, "This device is offline"],
       [{ kind: "unreachable" }, "server isn't answering"],
       [{ kind: "failing", status: 503 }, "answered 503"],
+      [{ kind: "uncertain", status: 429 }, "without confirming your sign-in"],
       [{ kind: "denied", status: 401 }, "Sign in to raiden"],
-      [{ kind: "online", email: undefined }, ""],
+      [{ kind: "online", principal: undefined }, ""],
     ];
 
     for (const [reach, expected] of notices) {

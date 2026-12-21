@@ -58,6 +58,7 @@ export const SavedItem = Schema.Struct({
   kind: Kind,
   title: Schema.String,
   text: Schema.String,
+  truncated: Schema.Boolean,
   savedAt: Schema.Number,
   fresh: Schema.Number,
   pinned: Schema.Boolean,
@@ -71,6 +72,7 @@ const HeldItem = Schema.Struct({
   kind: Kind,
   title: Schema.String,
   text: Schema.String,
+  truncated: Schema.optionalKey(Schema.Boolean),
   savedAt: Schema.Number,
   fresh: Schema.optionalKey(Schema.Number),
   pinned: Schema.Boolean,
@@ -78,9 +80,7 @@ const HeldItem = Schema.Struct({
 });
 
 const identityOf = Schema.decodeUnknownOption(
-  Schema.fromJsonString(
-    Schema.Struct({ server: Schema.String, email: Schema.optionalKey(Schema.String) }),
-  ),
+  Schema.fromJsonString(Schema.Struct({ server: Schema.String, principal: Schema.String })),
 );
 
 const SidebarCache = Schema.Struct({
@@ -110,6 +110,7 @@ const Snapshot = Schema.Struct({
   text: Schema.String.check(
     Schema.makeFilter((text: string) => text.trim() !== "", { expected: "non-blank text" }),
   ),
+  capturedAt: Schema.optionalKey(Schema.Number),
 });
 
 export type Snapshot = typeof Snapshot.Type;
@@ -141,6 +142,8 @@ export const bytesOf = (text: string) => encoder.encode(text).byteLength;
 const present = (text: string) => text.replaceAll("\u0000", "");
 
 export const cleanText = (text: string) => present(text).slice(0, MAX_TEXT);
+
+export const wasTruncated = (text: string) => present(text).length > MAX_TEXT;
 
 export const cleanTitle = (title: string) => {
   const flat = present(title).replaceAll(/\s+/gu, " ").trim().slice(0, MAX_TITLE);
@@ -231,7 +234,14 @@ const openDatabase = () => {
         }
       };
 
-      request.onsuccess = () => resolve(request.result);
+      request.onsuccess = () => {
+        request.result.onversionchange = () => {
+          request.result.close();
+          database = undefined;
+        };
+
+        resolve(request.result);
+      };
 
       request.onerror = () => resolve(undefined);
 
@@ -242,6 +252,13 @@ const openDatabase = () => {
   });
 
   return database;
+};
+
+export const closeDatabase = async () => {
+  const db = await database?.catch(() => undefined);
+
+  db?.close();
+  database = undefined;
 };
 
 const fallback = new Map<string, SavedItem>();
@@ -299,7 +316,11 @@ const read = async <A>(
 };
 
 const itemsOf = (rows: ReadonlyArray<typeof HeldItem.Type>) =>
-  rows.map((row) => ({ ...row, fresh: row.fresh ?? row.savedAt }));
+  rows.map((row) => ({
+    ...row,
+    truncated: row.truncated === true,
+    fresh: row.fresh ?? row.savedAt,
+  }));
 
 const readItems = async () => {
   const rows = await read(ITEMS, (each) => each.getAll(), Schema.Array(HeldItem));
@@ -307,12 +328,56 @@ const readItems = async () => {
   return rows === undefined ? [...fallback.values()] : itemsOf(rows);
 };
 
-const writeItem = async (item: SavedItem) => {
-  fallback.set(item.id, item);
-  await write(ITEMS, "readwrite", (each) => each.put(item));
+const heldItemOf = Schema.decodeUnknownOption(HeldItem);
+
+const keysOf = Schema.decodeUnknownOption(Schema.Array(Schema.String));
+
+type Outcome = { readonly kind: "keep" } | { readonly kind: "write"; readonly item: SavedItem };
+
+const keep: Outcome = { kind: "keep" };
+
+const stored = (item: SavedItem) => ({ kind: "write", item }) satisfies Outcome;
+
+const heldOf = (decoded: Option.Option<typeof HeldItem.Type>) =>
+  Option.match(decoded, { onNone: () => undefined, onSome: (row) => itemsOf([row])[0] });
+
+const mutate = async (id: string, change: (held: SavedItem | undefined) => Outcome) => {
+  const db = await openDatabase();
+
+  if (db === undefined) {
+    const outcome = change(fallback.get(id));
+
+    if (outcome.kind === "write") {
+      fallback.set(id, outcome.item);
+    }
+
+    return;
+  }
+
+  await new Promise<void>((resolve) => {
+    try {
+      const tx = db.transaction(ITEMS, "readwrite");
+      const store = tx.objectStore(ITEMS);
+      const request = store.get(id);
+
+      request.onsuccess = () => {
+        const outcome = change(heldOf(heldItemOf(request.result)));
+
+        if (outcome.kind === "write") {
+          store.put(outcome.item);
+        }
+      };
+
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+      tx.onabort = () => resolve();
+    } catch {
+      resolve();
+    }
+  });
 };
 
-const deleteItem = async (id: string) => {
+const remove = async (id: string) => {
   fallback.delete(id);
   await write(ITEMS, "readwrite", (each) => each.delete(id));
 };
@@ -502,11 +567,39 @@ const scheduleBridge = () => {
 const retain = async (kept: ReadonlyArray<SavedItem>) => {
   const ids = new Set(kept.map((item) => item.id));
 
-  for (const item of await readItems()) {
+  for (const item of fallback.values()) {
     if (!ids.has(item.id)) {
-      await deleteItem(item.id);
+      fallback.delete(item.id);
     }
   }
+
+  const db = await openDatabase();
+
+  if (db === undefined) {
+    return;
+  }
+
+  await new Promise<void>((resolve) => {
+    try {
+      const tx = db.transaction(ITEMS, "readwrite");
+      const store = tx.objectStore(ITEMS);
+      const keys = store.getAllKeys();
+
+      keys.onsuccess = () => {
+        for (const key of Option.getOrElse(keysOf(keys.result), () => [])) {
+          if (!ids.has(key)) {
+            store.delete(key);
+          }
+        }
+      };
+
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+      tx.onabort = () => resolve();
+    } catch {
+      resolve();
+    }
+  });
 };
 
 export const pruneSaved = async (now = Date.now()) => {
@@ -528,7 +621,7 @@ export const saveSnapshot = async (input: {
   readonly text: string;
   readonly fresh?: number | undefined;
 }) => {
-  if (!enabled || !ID.test(input.id)) {
+  if (!enabled || boundPrincipal === undefined || !ID.test(input.id)) {
     return;
   }
 
@@ -540,30 +633,33 @@ export const saveSnapshot = async (input: {
 
   const started = epoch;
   const fresh = input.fresh ?? Date.now();
-  const previous = (await readItems()).find((item) => item.id === input.id);
 
-  if (
-    started !== epoch ||
-    !enabled ||
-    fresh <= clearedAt ||
-    (previous !== undefined && fresh < previous.fresh)
-  ) {
-    return;
-  }
+  await mutate(input.id, (held) => {
+    if (
+      started !== epoch ||
+      !enabled ||
+      boundPrincipal === undefined ||
+      fresh <= clearedAt ||
+      (held !== undefined && fresh < held.fresh)
+    ) {
+      return keep;
+    }
 
-  await writeItem({
-    id: input.id,
-    kind: input.kind,
-    title: cleanTitle(input.title),
-    text,
-    savedAt: Date.now(),
-    fresh,
-    pinned: previous?.pinned === true,
-    position: previous?.position ?? 0,
+    return stored({
+      id: input.id,
+      kind: input.kind,
+      title: cleanTitle(input.title),
+      text,
+      truncated: wasTruncated(input.text),
+      savedAt: Date.now(),
+      fresh,
+      pinned: held?.pinned === true,
+      position: held?.position ?? 0,
+    });
   });
 
   if (started !== epoch) {
-    await deleteItem(input.id);
+    await remove(input.id);
 
     return;
   }
@@ -573,9 +669,9 @@ export const saveSnapshot = async (input: {
   emit();
 };
 
-export const saveBoxSnapshot = async ({ id, title, text }: Snapshot) => {
+export const saveBoxSnapshot = async ({ id, title, text, capturedAt }: Snapshot) => {
   try {
-    await saveSnapshot({ id, kind: "box", title, text });
+    await saveSnapshot({ id, kind: "box", title, text, fresh: capturedAt });
   } catch {
     return;
   }
@@ -595,23 +691,21 @@ export const saveChatSnapshot = async ({
 };
 
 export const setPinned = async (id: string, pinned: boolean) => {
-  const item = (await readItems()).find((each) => each.id === id);
+  await mutate(id, (held) =>
+    held === undefined || held.pinned === pinned ? keep : stored({ ...held, pinned }),
+  );
 
-  if (item === undefined || item.pinned === pinned) {
-    return;
-  }
-
-  await writeItem({ ...item, pinned });
   await syncBridge();
   emit();
 };
 
 export const togglePin = async (id: string) => {
-  const item = (await readItems()).find((each) => each.id === id);
+  await mutate(id, (held) =>
+    held === undefined ? keep : stored({ ...held, pinned: held.pinned !== true }),
+  );
 
-  if (item !== undefined) {
-    await setPinned(id, item.pinned !== true);
-  }
+  await syncBridge();
+  emit();
 };
 
 export const savePosition = async (id: string, position: number) => {
@@ -619,19 +713,19 @@ export const savePosition = async (id: string, position: number) => {
     return;
   }
 
-  const item = (await readItems()).find((each) => each.id === id);
   const next = clampPosition(position);
 
-  if (item === undefined || Math.abs(item.position - next) < 0.01) {
-    return;
-  }
+  await mutate(id, (held) =>
+    held === undefined || Math.abs(held.position - next) < 0.01
+      ? keep
+      : stored({ ...held, position: next }),
+  );
 
-  await writeItem({ ...item, position: next });
   scheduleBridge();
 };
 
 export const forgetSaved = async (id: string) => {
-  await deleteItem(id);
+  await remove(id);
   await syncBridge();
   emit();
 };
@@ -695,19 +789,29 @@ export const readSidebarCache = async (now = Date.now()) => {
   return held === undefined || now - held.savedAt > EXPIRY_MS ? undefined : held;
 };
 
-export const bindIdentity = async (server: string, email: string | undefined) => {
+export const bindPrincipal = async (server: string, principal: string | undefined) => {
+  boundPrincipal = principal;
+
+  if (principal === undefined) {
+    return;
+  }
+
   const held = Option.getOrUndefined(identityOf(readIdentityText() ?? ""));
 
-  if (held !== undefined && (held.server !== server || held.email !== email)) {
+  if (held !== undefined && (held.server !== server || held.principal !== principal)) {
     await clearSaved();
   }
 
   try {
-    localStorage.setItem(IDENTITY_KEY, JSON.stringify({ server, email }));
+    localStorage.setItem(IDENTITY_KEY, JSON.stringify({ server, principal }));
   } catch {
     return;
   }
 };
+
+export const savedOwner = () => Option.isSome(identityOf(readIdentityText() ?? ""));
+
+let boundPrincipal: string | undefined;
 
 const readIdentityText = () => {
   try {
@@ -717,7 +821,7 @@ const readIdentityText = () => {
   }
 };
 
-const ONLINE: Reach = { kind: "online", email: undefined };
+const ONLINE: Reach = { kind: "online", principal: undefined };
 
 const deviceOffline = () => typeof navigator !== "undefined" && navigator.onLine === false;
 
@@ -750,7 +854,8 @@ export const useReach = () =>
     () => ONLINE,
   );
 
-export const mayReadSaved = (value: Reach) => value.kind !== "denied";
+export const mayReadSaved = (value: Reach) =>
+  value.kind === "offline" || value.kind === "unreachable" || value.kind === "failing";
 
 export const reachNotice = (value: Reach) =>
   Match.value(value).pipe(
@@ -761,19 +866,37 @@ export const reachNotice = (value: Reach) =>
       { kind: "failing" },
       ({ status }) => `The server answered ${status}. Showing saved copies.`,
     ),
+    Match.when(
+      { kind: "uncertain" },
+      ({ status }) =>
+        `Raiden answered ${status} without confirming your sign-in. Saved copies stay.`,
+    ),
     Match.when({ kind: "denied" }, () => "Sign in to raiden through Cloudflare Access."),
     Match.exhaustive,
   );
 
 const apply = async (next: Reach, origin: Origin) => {
   if (next.kind === "online") {
-    await bindIdentity(origin.base, next.email);
+    await bindPrincipal(origin.base, next.principal);
     await pruneSaved();
   } else if (next.kind === "denied") {
     await clearSaved();
   }
 
   setReach(next.kind === "unreachable" && deviceOffline() ? { kind: "offline" } : next);
+};
+
+let lastTrouble = 0;
+
+export const noteNetworkTrouble = (origin: Origin) => {
+  const now = Date.now();
+
+  if (now - lastTrouble < 3000) {
+    return;
+  }
+
+  lastTrouble = now;
+  void refreshReach(origin);
 };
 
 let probing: Promise<Reach> | undefined;
@@ -821,7 +944,7 @@ const followShell = (event: MessageEvent) => {
   const message = shellMessageOf(event.data);
 
   if (Option.exists(message, (each) => each.type === "raiden:offline-cleared")) {
-    void refuseAccess();
+    void closeDatabase().then(() => refuseAccess());
   }
 };
 
@@ -873,11 +996,7 @@ export const startOffline = (origin: Origin) => {
   window.addEventListener("storage", followStorage);
   document.addEventListener("visibilitychange", visible);
 
-  const timer = setInterval(() => {
-    if (reach.kind !== "online") {
-      refresh();
-    }
-  }, 15_000);
+  const timer = setInterval(refresh, 30_000);
 
   refresh();
 

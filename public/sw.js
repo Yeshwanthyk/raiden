@@ -1,61 +1,123 @@
-const VERSION = "1";
+const PREFIX = "raiden-offline-";
 
-const CACHE = `raiden-offline-${VERSION}`;
+const POINTER = "raiden-shell-pointer";
+
+const POINTER_URL = "/__raiden_shell__";
 
 const SHELL = "/";
 
 const SAVED_DB = "raiden-offline";
 
-const cachesOf = () => (typeof caches === "undefined" ? undefined : caches);
+let current;
 
 const cacheable = (url) =>
   url.origin === self.location.origin &&
   !url.pathname.startsWith("/api/") &&
   !url.pathname.startsWith("/mcp") &&
   !url.pathname.startsWith("/hooks/") &&
-  !url.pathname.startsWith("/cdn-cgi/");
+  !url.pathname.startsWith("/cdn-cgi/") &&
+  !url.pathname.startsWith("/__raiden");
 
 const shellAssets = (html) =>
   [...html.matchAll(/(?:src|href)="(\/[^"]*)"/gu)].flatMap((match) =>
     cacheable(new URL(match[1], self.location.origin)) ? [match[1]] : [],
   );
 
-const precache = async () => {
-  const store = await cachesOf()?.open(CACHE);
+const versionOf = async (text) => {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
 
-  if (store === undefined) {
-    return;
+  return [...new Uint8Array(digest)]
+    .slice(0, 6)
+    .map((byte) => byte.toString(16).padStart(2, "0"))
+    .join("");
+};
+
+const pointTo = async (name) => {
+  const store = await caches.open(POINTER);
+
+  await store.put(POINTER_URL, new Response(name));
+};
+
+const shellCache = async () => {
+  if (current !== undefined) {
+    return current;
   }
 
-  const response = await fetch(SHELL, { cache: "reload", credentials: "same-origin" });
+  const store = await caches.open(POINTER);
+  const held = await store.match(POINTER_URL);
 
-  if (!response.ok) {
-    return;
+  current = held === undefined ? undefined : (await held.text()).trim();
+
+  return current;
+};
+
+const dropOthers = async (name) => {
+  for (const key of await caches.keys()) {
+    if (key.startsWith(PREFIX) && key !== name) {
+      await caches.delete(key);
+    }
+  }
+};
+
+const promote = async (html) => {
+  const name = PREFIX + (await versionOf(html));
+
+  if (name === (await shellCache())) {
+    return name;
   }
 
-  await store.put(SHELL, response.clone());
-  await Promise.all(
-    shellAssets(await response.text()).map((path) => store.add(path).catch(() => undefined)),
+  const paths = shellAssets(html);
+
+  const answers = await Promise.all(
+    paths.map((path) => fetch(path, { cache: "reload", credentials: "same-origin" })),
   );
+
+  if (answers.some((answer) => !answer.ok)) {
+    return undefined;
+  }
+
+  const store = await caches.open(name);
+
+  await store.put(SHELL, new Response(html, { headers: { "content-type": "text/html" } }));
+  await Promise.all(answers.map((answer, index) => store.put(paths[index], answer)));
+  current = name;
+
+  await pointTo(name);
+  await dropOthers(name);
+
+  return name;
+};
+
+const refreshFrom = async (response) => {
+  const html = await response.text();
+
+  await promote(html);
+};
+
+const precache = async () => {
+  const shell = await fetch(SHELL, { cache: "reload", credentials: "same-origin" });
+
+  if (!shell.ok) {
+    throw new Error("shell answered " + shell.status);
+  }
+
+  if ((await promote(await shell.text())) === undefined) {
+    throw new Error("an asset is missing, so this build is not complete");
+  }
 };
 
 self.addEventListener("install", (event) => {
-  event.waitUntil(precache().catch(() => undefined));
-  self.skipWaiting();
+  event.waitUntil(precache().then(() => self.skipWaiting()));
 });
 
 self.addEventListener("activate", (event) => {
   event.waitUntil(
     (async () => {
-      const store = await cachesOf()?.open(CACHE);
+      const name = await shellCache();
 
-      if (store === undefined) {
-        return;
-      }
-
-      for (const name of await caches.keys()) {
-        if (name.startsWith("raiden-offline-") && name !== CACHE) {
-          await caches.delete(name);
+      for (const key of await caches.keys()) {
+        if (key.startsWith(PREFIX) && key !== name) {
+          await caches.delete(key);
         }
       }
 
@@ -78,19 +140,6 @@ const refused = (response) =>
   response.status === 403 ||
   loginPage(response);
 
-const forgetSaved = () =>
-  new Promise((resolve) => {
-    try {
-      const request = indexedDB.deleteDatabase(SAVED_DB);
-
-      request.onsuccess = () => resolve();
-      request.onerror = () => resolve();
-      request.onblocked = () => resolve();
-    } catch {
-      resolve();
-    }
-  });
-
 const tellClients = async () => {
   const clients = await self.clients.matchAll({ includeUncontrolled: true, type: "window" });
 
@@ -99,9 +148,31 @@ const tellClients = async () => {
   }
 };
 
-const dropRefused = async () => {
-  await forgetSaved();
+const erase = () =>
+  new Promise((resolve) => {
+    try {
+      const request = indexedDB.deleteDatabase(SAVED_DB);
+
+      request.onsuccess = () => resolve(true);
+      request.onerror = () => resolve(true);
+      request.onblocked = () => resolve(false);
+    } catch {
+      resolve(true);
+    }
+  });
+
+const forgetSaved = async () => {
   await tellClients();
+
+  for (let attempt = 0; attempt < 6; attempt += 1) {
+    if (await erase()) {
+      return;
+    }
+
+    await new Promise((resolve) => {
+      setTimeout(resolve, 300);
+    });
+  }
 };
 
 const fallback = async (store, request) => {
@@ -115,7 +186,8 @@ const fallback = async (store, request) => {
 };
 
 const respond = async (event) => {
-  const store = await cachesOf()?.open(CACHE);
+  const name = await shellCache();
+  const store = name === undefined ? undefined : await caches.open(name);
 
   if (store === undefined) {
     return fetch(event.request);
@@ -125,12 +197,14 @@ const respond = async (event) => {
     const response = await fetch(event.request);
 
     if (refused(response)) {
-      await dropRefused();
+      await forgetSaved();
 
       return response;
     }
 
-    if (response.ok && response.type === "basic") {
+    if (event.request.mode === "navigate" && response.ok) {
+      event.waitUntil(refreshFrom(response.clone()).catch(() => undefined));
+    } else if (response.ok && response.type === "basic") {
       await store.put(event.request, response.clone()).catch(() => undefined);
     }
 

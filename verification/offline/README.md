@@ -16,13 +16,21 @@ The run starts three servers on the same port so the browser keeps one origin an
 Checks, per engine: service worker ready, sidebar list cached, Box snapshot event saved, iOS bridge
 snapshot shape, offline cold restart served by the service worker with a new document, saved chat
 reader (no composer, saved time), restored reading position, pin while offline, saved Box reader,
-saved list on `/`, reconnect to fresh state, no page errors while connected, refusal clears the
-saved database, and a 5xx keeps it.
+saved list on `/`, reconnect to fresh state, no page errors while connected, a warm tab leaving
+`online` without a reload when the server stops, a 5xx keeping saved copies, a refusal clearing the
+saved database here and in another open tab.
+
+`node verification/offline/lifecycle.mjs` serves a synthetic shell with the real `public/sw.js` and
+checks the cache lifecycle in both engines: the first build is cached, an interrupted upgrade (an
+asset missing) keeps the old offline build, a complete upgrade is promoted and drops the old cache,
+and the offline reload boots the promoted build.
 
 `node verification/offline/races.mjs` starts the dev server and drives the storage rules directly
-through `src/ui/offline.ts`: saves through the contract, a clear blocking a stale save, a second tab
-clearing, disable clearing pins, pins surviving eviction, an account switch wiping, clamped reading
-position, the iOS bridge snapshot plus clear, and expiry.
+through `src/ui/offline.ts`: saves through the contract, a clear blocking a stale save, a pin and a
+save running together without losing either (also in the in-memory fallback), a pre-clear capture
+being dropped, two tabs pinning and saving the same copy, a second tab clearing, disable clearing
+pins, pins surviving eviction, an account switch wiping, clamped reading position, the iOS bridge
+snapshot plus clear, and expiry.
 
 Playwright browsers are needed once: `npx playwright-core install chromium webkit` and
 `npx playwright-core install-deps chromium webkit`.

@@ -193,11 +193,102 @@ const main = async () => {
       staleAfterClear,
     );
 
+    const lostUpdate = await page.evaluate(async () => {
+      const module = await import("/src/ui/offline.ts");
+
+      await module.saveBoxSnapshot({ id: "box_b", title: "B", text: "one" });
+      await Promise.all([
+        module.setPinned("box_b", true),
+        module.saveBoxSnapshot({ id: "box_b", title: "B", text: "two" }),
+      ]);
+
+      const held = (await module.savedItems()).find((item) => item.id === "box_b");
+
+      return { pinned: held?.pinned, text: held?.text };
+    });
+
+    record(
+      "pin-and-save-do-not-lose-each-other",
+      lostUpdate.pinned === true && lostUpdate.text === "two",
+      lostUpdate,
+    );
+
+    const capturedAt = await page.evaluate(async () => {
+      const module = await import("/src/ui/offline.ts");
+      const before = Date.now();
+
+      await module.clearSaved();
+      await module.saveBoxSnapshot({
+        id: "box_stale",
+        title: "Stale",
+        text: "Captured before the clear.",
+        capturedAt: before,
+      });
+
+      const stale = (await module.savedItems()).length;
+
+      await module.saveBoxSnapshot({
+        id: "box_stale",
+        title: "Stale",
+        text: "Captured after the clear.",
+        capturedAt: Date.now(),
+      });
+
+      const fresh = (await module.savedItems()).length;
+      const missing = module.snapshotOf({ id: "box_b", title: "B", text: "two" });
+
+      return {
+        stale,
+        fresh,
+        capturedAt: module.snapshotOf({ id: "box_b", title: "B", text: "two", capturedAt: 7 }).value
+          ?.capturedAt,
+        missing: missing.value?.capturedAt,
+      };
+    });
+
+    record(
+      "pre-clear-capture-rejected",
+      capturedAt.stale === 0 &&
+        capturedAt.fresh === 1 &&
+        capturedAt.capturedAt === 7 &&
+        capturedAt.missing === undefined,
+      capturedAt,
+    );
+
     const other = await context.newPage();
 
     await other.goto(`${base}/`, { waitUntil: "load" });
     await other.waitForFunction(
       () => (document.querySelector("#root")?.childElementCount ?? 0) > 0,
+    );
+
+    const twoTabs = await page.evaluate(async () => {
+      const module = await import("/src/ui/offline.ts");
+
+      await module.saveBoxSnapshot({ id: "box_c", title: "C", text: "one" });
+
+      return (await module.savedItems()).length;
+    });
+
+    await Promise.all([
+      page.evaluate(async () => {
+        const module = await import("/src/ui/offline.ts");
+
+        await module.setPinned("box_c", true);
+      }),
+      other.evaluate(async () => {
+        const module = await import("/src/ui/offline.ts");
+
+        await module.saveBoxSnapshot({ id: "box_c", title: "C", text: "two" });
+      }),
+    ]);
+
+    const heldC = (await saved(page)).find((item) => item.id === "box_c");
+
+    record(
+      "two-tab-pin-and-save",
+      twoTabs >= 1 && heldC?.pinned === true && heldC?.text === "two",
+      { twoTabs, heldC },
     );
 
     const crossTab = await page.evaluate(async () => {
@@ -304,7 +395,7 @@ const main = async () => {
       const now = Date.now();
 
       await module.saveChatSnapshot({ id: "mine", title: "Mine", text: "Mine.", fresh: now });
-      await module.bindIdentity(location.origin, "someone@else.test");
+      await module.bindPrincipal(location.origin, "someone-else-principal");
 
       const after = await module.savedItems();
 
@@ -390,6 +481,38 @@ const main = async () => {
     record("expiry-drops-old-copies", expiry.count === 0 && expiry.expiresAt > Date.now(), expiry);
 
     await page.screenshot({ path: join(EVIDENCE, "shots", "races.png") });
+
+    const fallbackContext = await browser.newContext();
+
+    await fallbackContext.addInitScript(() => {
+      Object.defineProperty(window, "indexedDB", { value: undefined });
+    });
+
+    const fallbackPage = await fallbackContext.newPage();
+
+    await fallbackPage.goto(`${base}/`, { waitUntil: "load" });
+
+    const fallbackRace = await fallbackPage.evaluate(async () => {
+      const module = await import("/src/ui/offline.ts");
+
+      await module.saveBoxSnapshot({ id: "box_f", title: "F", text: "one" });
+      await Promise.all([
+        module.setPinned("box_f", true),
+        module.saveBoxSnapshot({ id: "box_f", title: "F", text: "two" }),
+      ]);
+
+      const held = (await module.savedItems()).find((item) => item.id === "box_f");
+
+      return { pinned: held?.pinned, text: held?.text, stored: module.offlineEnabled() };
+    });
+
+    record(
+      "fallback-store-keeps-both",
+      fallbackRace.pinned === true && fallbackRace.text === "two",
+      fallbackRace,
+    );
+
+    await fallbackContext.close();
 
     await other.close();
     await context.close();

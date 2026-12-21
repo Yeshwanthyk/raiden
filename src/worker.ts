@@ -64,11 +64,18 @@ const devWithAccess = (env: Env) =>
     onSome: (vars) => vars.RAIDEN_DEV === "1" && Boolean(vars.ACCESS_AUD),
   });
 
-const identityOf = (request: Request, env: Env) =>
-  Option.flatMap(accessVarsOf(env), (vars) =>
-    vars.RAIDEN_DEV === "1" ? Option.fromNullishOr(vars.RAIDEN_DEV_EMAIL) : Option.none(),
-  ).pipe(Option.getOrElse(() => request.headers.get("Cf-Access-Authenticated-User-Email"))) ??
-  undefined;
+const principalOf = async (email: string | undefined) => {
+  if (email === undefined) {
+    return undefined;
+  }
+
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(email));
+
+  return [...new Uint8Array(digest)]
+    .slice(0, 8)
+    .map((byte) => byte.toString(16).padStart(2, "0"))
+    .join("");
+};
 
 const CROSS = new Set(["same-site", "cross-site"]);
 
@@ -102,14 +109,6 @@ type Route = (
 ) => Promise<Response>;
 
 const route: Route = async (request, env, url, codemodeInterruptBudget) => {
-  if (url.pathname === "/api/health") {
-    return Response.json({
-      name: "raiden",
-      version: env.CF_VERSION_METADATA,
-      email: identityOf(request, env),
-    });
-  }
-
   if (url.pathname === MCP_PATH) {
     return mcp(
       request,
@@ -202,6 +201,14 @@ export const worker = (access: Access, codemodeInterruptBudget?: number) =>
 
         if (foreign(request, url)) {
           return new Response("Forbidden.", { status: 403 });
+        }
+
+        if (url.pathname === "/api/health") {
+          return Response.json({
+            name: "raiden",
+            version: env.CF_VERSION_METADATA,
+            principal: await principalOf(await access.principal(request, env)),
+          });
         }
 
         return await route(request, env, url, codemodeInterruptBudget);

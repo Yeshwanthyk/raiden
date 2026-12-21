@@ -95,12 +95,21 @@ export const useSavedItems = () => {
 };
 
 const OfflineNotice = ({ reach }: { reach: Reach }) =>
-  mayReadSaved(reach) && reach.kind === "online" ? null : (
+  reach.kind === "online" ? null : (
     <div className="notice offline-notice" data-tone="warning" role="status">
       <Icon name="globe" size={14} />
       <span>{reachNotice(reach)}</span>
     </div>
   );
+
+const Locked = ({ reach }: { reach: Reach }) => (
+  <div className="offline-empty">
+    <Icon name="alert" size={18} />
+    <h2>Couldn’t confirm your sign-in</h2>
+    <p>{reachNotice(reach)}</p>
+    <p className="quiet">Nothing was removed. Raiden checks again when the connection returns.</p>
+  </div>
+);
 
 const SignedOut = () => (
   <div className="offline-empty">
@@ -233,6 +242,7 @@ const Reading = ({ kind, id }: { kind: OfflineKind; id: string }) => {
                   <span>
                     {item.pinned ? "Pinned" : "Expires"} ·{" "}
                     {Math.round((item.text.length / 1000) * 10) / 10}k characters
+                    {item.truncated ? " · truncated" : ""}
                   </span>
                 </p>
                 <div className="offline-text" role="document" aria-label="Saved copy">
@@ -246,6 +256,8 @@ const Reading = ({ kind, id }: { kind: OfflineKind; id: string }) => {
                 </p>
               </>
             )
+          ) : reach.kind === "uncertain" ? (
+            <Locked reach={reach} />
           ) : (
             <SignedOut />
           )}

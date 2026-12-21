@@ -519,7 +519,12 @@ const engineRun = async (engine, base, shots, servers) => {
 
     record("offline-box-reader", boxText.includes("inert text"), { boxText: boxText.slice(0, 80) });
 
-    await page.goto(`${base}/`, { waitUntil: "load" });
+    const home = await page.goto(`${base}/`, { waitUntil: "load" }).catch(() => undefined);
+
+    if (home === null) {
+      await reloadQuietly(page);
+    }
+
     await booted(page);
 
     const homeRows = await page.locator(".offline-row").count();
@@ -532,6 +537,11 @@ const engineRun = async (engine, base, shots, servers) => {
     record("offline-home-lists-saved", homeRows >= 2 && Number(cachedFold) >= 1, {
       homeRows,
       cachedFold,
+      navigated: home !== null,
+      saved: (await readSaved(page)).length,
+      empty: await page.locator("text=Nothing saved yet").count(),
+      off: await page.locator("text=Offline reading is off").count(),
+      body: await page.evaluate(() => document.body.innerText.slice(0, 200)),
     });
 
     await context.setOffline(false);
@@ -549,6 +559,21 @@ const engineRun = async (engine, base, shots, servers) => {
 
     record("offline-rejections", true, { count: errors.length, errors });
 
+    const warm = await page.locator(".offline-page").count();
+
+    await servers.stop();
+
+    const turned = await page
+      .waitForSelector(".offline-page, .offline-notice", { timeout: 15_000 })
+      .then(
+        () => true,
+        () => false,
+      );
+
+    record("warm-tab-rechecks-without-reload", warm === 0 && turned, { warm, turned });
+
+    await servers.start("allowed");
+
     const refusal = await open(browser);
 
     await refusal.page.goto(`${base}/`, { waitUntil: "load" });
@@ -556,6 +581,12 @@ const engineRun = async (engine, base, shots, servers) => {
     await refusal.page.evaluate(() => navigator.serviceWorker.ready);
 
     const savedForRefusal = await savedBox(refusal.page);
+
+    const second = await refusal.context.newPage();
+
+    await second.goto(`${base}/`, { waitUntil: "load" });
+    await booted(second);
+    await pause(600);
 
     record(
       "refusal-setup-saved",
@@ -581,24 +612,6 @@ const engineRun = async (engine, base, shots, servers) => {
       },
     );
 
-    say(`server denied answered ${await servers.switchTo("denied", false)}`);
-
-    const refusedStatus = await reloadQuietly(refusal.page);
-
-    await pause(1500);
-
-    const clearedItems = await readSaved(refusal.page);
-    const refusalBody = await refusal.page.evaluate(() => document.body.innerText.slice(0, 120));
-
-    await refusal.page.screenshot({ path: join(shots, `${engine.name()}-denied.png`) });
-
-    record("denial-clears-cache", clearedItems.length === 0 && /sign in/iu.test(refusalBody), {
-      savedForRefusal: savedForRefusal.length,
-      clearedItems: clearedItems.length,
-      refusalBody,
-      refusedStatus,
-    });
-
     say(`server failing answered ${await servers.switchTo("failing", false)}`);
 
     await reloadQuietly(outage.page);
@@ -612,6 +625,30 @@ const engineRun = async (engine, base, shots, servers) => {
     record("outage-keeps-cache", keptOnOutage.length > 0 && outageNotice > 0, {
       keptOnOutage: keptOnOutage.length,
       outageNotice,
+    });
+
+    say(`server denied answered ${await servers.switchTo("denied", false)}`);
+
+    const refusedStatus = await reloadQuietly(refusal.page);
+
+    await pause(1500);
+
+    const clearedItems = await readSaved(refusal.page);
+    const refusalBody = await refusal.page.evaluate(() => document.body.innerText.slice(0, 120));
+
+    const secondTab = await readSaved(second);
+
+    record("denial-clears-another-open-tab", secondTab.length === 0, {
+      secondTab: secondTab.length,
+    });
+
+    await refusal.page.screenshot({ path: join(shots, `${engine.name()}-denied.png`) });
+
+    record("denial-clears-cache", clearedItems.length === 0 && /sign in/iu.test(refusalBody), {
+      savedForRefusal: savedForRefusal.length,
+      clearedItems: clearedItems.length,
+      refusalBody,
+      refusedStatus,
     });
 
     say(`server allowed answered ${await servers.switchTo("allowed", true)}`);
@@ -638,6 +675,19 @@ const main = async () => {
   const port = await freePort();
   const base = `http://127.0.0.1:${port}`;
   let launched = await startServer(port, "allowed");
+  let stopped = false;
+
+  const stop = async () => {
+    await stopServer(launched);
+    stopped = true;
+  };
+
+  const start = async (profile) => {
+    launched = await startServer(port, profile);
+    stopped = false;
+
+    return waitForServer(base, launched, true);
+  };
 
   const switchTo = async (profile, expectOk) => {
     await stopServer(launched);
@@ -657,7 +707,7 @@ const main = async () => {
     const results = {};
 
     for (const engine of [chromium, webkit]) {
-      results[engine.name()] = await engineRun(engine, base, shots, { switchTo });
+      results[engine.name()] = await engineRun(engine, base, shots, { switchTo, stop, start });
     }
 
     writeFileSync(join(EVIDENCE, "results.json"), `${JSON.stringify(results, null, 2)}\n`);
@@ -670,7 +720,9 @@ const main = async () => {
 
     process.exitCode = failed.length === 0 ? 0 : 1;
   } finally {
-    await stopServer(launched);
+    if (!stopped) {
+      await stopServer(launched);
+    }
   }
 };
 
