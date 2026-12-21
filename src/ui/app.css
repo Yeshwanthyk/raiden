@@ -8619,9 +8619,10 @@ button.diff-line:active:not(:disabled) {
   height: fit-content;
   border-radius: var(--radius-xl);
   width: min(28rem, calc(100vw - 24px));
-  max-height: min(76dvh, 36rem);
+  max-height: min(calc(var(--available) - 24px), 76dvh, 36rem);
 }
 .boxes-picker > input {
+  flex: none;
   margin: 12px 12px 0;
   padding: 9px 10px;
   border: 1px solid var(--line-strong);
@@ -8629,6 +8630,11 @@ button.diff-line:active:not(:disabled) {
   color: var(--ink);
   border-radius: 8px;
   font-size: max(16px, 1rem);
+}
+.boxes-picker .visual-viewer-body {
+  overflow-x: hidden;
+  overflow-y: auto;
+  touch-action: pan-y;
 }
 .boxes-picker .box-row {
   min-height: 38px;
@@ -9253,7 +9259,7 @@ button.diff-line:active:not(:disabled) {
   height: fit-content;
   border-radius: var(--radius-xl);
   width: min(42rem, calc(100vw - 24px));
-  max-height: min(80dvh, 48rem);
+  max-height: min(calc(var(--available) - 24px), 80dvh, 48rem);
 }
 
 .snooze-picker.desk-panel {
@@ -10440,10 +10446,12 @@ button.diff-line:active:not(:disabled) {
 }
 
 .visual-viewer {
+  --available: min(100dvh, var(--visible-height, 100dvh));
   width: min(1100px, calc(100vw - 32px));
   max-width: none;
   height: fit-content;
-  max-height: calc(100dvh - 48px);
+  max-height: calc(var(--available) - 48px);
+  inset-block: 0 calc(100dvh - var(--available));
   margin: auto;
   padding: 0;
   border: 0;
@@ -10468,6 +10476,7 @@ button.diff-line:active:not(:disabled) {
 }
 
 .visual-viewer-head {
+  flex: none;
   display: flex;
   align-items: center;
   gap: 8px;
@@ -10486,11 +10495,12 @@ button.diff-line:active:not(:disabled) {
 }
 
 .visual-viewer-body {
-  flex: 1;
+  flex: 1 1 auto;
   min-height: 0;
   padding: 12px;
   overflow: auto;
   overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
 }
 
 .visual-viewer-frame {
@@ -10498,6 +10508,7 @@ button.diff-line:active:not(:disabled) {
 }
 
 .visual-viewer-actions {
+  flex: none;
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
@@ -10516,7 +10527,7 @@ button.diff-line:active:not(:disabled) {
 
   .visual-viewer {
     width: 100vw;
-    height: 100dvh;
+    height: var(--available);
     max-height: none;
     border-radius: 0;
   }

@@ -3014,8 +3014,8 @@ packages:
   jose@6.3.1:
     resolution: {integrity: sha512-mk93iX+xGxYGLrE4ClUZQ7ejfBIr6BO8ZZJ0/sFHlMAA1lJJRkVTN1eOOf+OWHvX6d0yEAixxyPOE7P6oZhOEg==}
 
-  js-base64@3.9.10:
-    resolution: {integrity: sha512-XDQbwx7/EfGJwLTer+lFIA0OD38pZ/VtRcII4KgeflAP4IwQyB7raVMF6I0f3ai+w28D9do97ggR6ARG0627Mw==}
+  js-base64@3.9.11:
+    resolution: {integrity: sha512-5reCJYPiIOJl+K3uUO/++s/Rylw+aoMSHur11GZ2vN85gJ0/gYyNxUU6Zi6oKABmrmvJTwpme3Z8pCGLcOVu9A==}
 
   js-tokens@10.0.2:
     resolution: {integrity: sha512-DXL98F5NsFBwDz7kcb4UUlrg9ePDgBCPjK4inUYi5gahxsTrKNW8Oh6F3WAuh7hntbP41EL/DkUYccRsDfLQLQ==}
@@ -6695,7 +6695,7 @@ snapshots:
 
   jose@6.3.1: {}
 
-  js-base64@3.9.10: {}
+  js-base64@3.9.11: {}
 
   js-tokens@10.0.2: {}
 
@@ -6880,7 +6880,7 @@ snapshots:
     dependencies:
       '@babel/runtime': 7.29.20
       '@babel/runtime-corejs3': 7.29.20
-      js-base64: 3.9.10
+      js-base64: 3.9.11
       mime-types: 2.1.35
 
   mimic-response@3.1.0:
