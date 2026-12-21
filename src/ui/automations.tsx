@@ -71,12 +71,12 @@ const outcomes = {
   unknown: "Interrupted",
 };
 
-const preparedInDesk = (rule: Automation, run: Run) =>
+const preparedInFeed = (rule: Automation, run: Run) =>
   run.mode === "feed" && run.status === "posted" && (!rule.when || rule.then === "draft");
 
 const Outcome = ({ rule, run }: { rule: Automation; run: Run }) => (
   <span className="check-status" data-status={run.status}>
-    {preparedInDesk(rule, run) ? "Prepared for Desk" : outcomes[run.status]}
+    {preparedInFeed(rule, run) ? "Prepared for Feed" : outcomes[run.status]}
   </span>
 );
 
@@ -87,7 +87,7 @@ const modeNames = { task: "Task", check: "Check", feed: "MCP feed" } as const;
 const modeLabels = {
   task: "Run a task · Fresh Thread",
   check: "Check activity · Read only",
-  feed: "Prepare for Desk · MCP watch",
+  feed: "Prepare for Feed · MCP watch",
 } as const;
 
 const nameHints = {
@@ -186,7 +186,11 @@ const Editor = ({
   const [revision] = useState(rule?.revision);
   const [target, setTarget] = useState(rule?.target ?? suggestion?.target ?? preset ?? "");
 
-  const [mode, setMode] = useState<Mode>(rule ? (rule.mode ?? "check") : watch ? "feed" : "task");
+  const [mode, setMode] = useState<Mode>(
+    rule ? (rule.mode ?? (rule.feed ? "feed" : "check")) : watch ? "feed" : "task",
+  );
+
+  const watching = mode === "feed";
 
   const [gate, setGate] = useState<TaskGate>(rule?.gate ?? "always");
   const feed = useFeed(rule, mode === "feed");
@@ -287,7 +291,15 @@ const Editor = ({
         commit({ ...shared, mode });
       }}
     >
-      <h2>{rule ? "Edit automation" : "New automation"}</h2>
+      <h2>
+        {watching
+          ? rule
+            ? "Edit watch"
+            : "New watch"
+          : rule
+            ? "Edit automation"
+            : "New automation"}
+      </h2>
       <label>
         Name
         <input
@@ -340,7 +352,7 @@ const Editor = ({
         >
           <option value="task">Run a task</option>
           <option value="check">Check activity · read only</option>
-          <option value="feed">Prepare for Desk · MCP watch</option>
+          <option value="feed">Prepare for Feed · MCP watch</option>
         </select>
       </label>
       <div className="check-instructions">
@@ -444,8 +456,8 @@ const Editor = ({
         <>
           <p>
             Reads one MCP source on schedule. Unchanged source content uses zero tokens. Changed
-            content goes to the selected model with the instructions above. Prepared items appear on
-            Desk with an editable draft. Review before any action runs.
+            content goes to the selected model with the instructions above. Prepared items appear in
+            Feed with an editable draft. Review before any action runs.
           </p>
           <FeedFields feed={feed} />
         </>
@@ -547,7 +559,7 @@ const Editor = ({
       {mode === "feed" ? (
         <p>
           When shared, the target and its Captain can manage this watch within their MCP access.
-          Only you can approve actions in Desk.
+          Only you can approve actions in Feed.
         </p>
       ) : null}
       {suggestion && suggestion.duplicate === true ? (
@@ -571,7 +583,13 @@ const Editor = ({
             (suggestion !== undefined && suggestion.duplicate !== false)
           }
         >
-          {rule ? "Save changes" : "Create automation"}
+          {watching
+            ? rule
+              ? "Save watch"
+              : "Create watch"
+            : rule
+              ? "Save changes"
+              : "Create automation"}
         </button>
         <button className="check-button" type="button" disabled={busy} onClick={cancel}>
           Cancel
@@ -1233,9 +1251,9 @@ export const History = ({
           <span>
             Revision {item.revision} · Run {item.id}
           </span>
-          {preparedInDesk(rule, item) ? (
+          {preparedInFeed(rule, item) ? (
             <Link to="/desk" search={{ item: item.id }}>
-              Review prepared item in Desk
+              Review prepared item in Feed
             </Link>
           ) : item.brief ? (
             <Link to="/desk" search={{ item: item.brief }}>
@@ -1426,7 +1444,7 @@ export const Automations = ({ id, target, run, suggestion }: Route) => {
   const { desk, rows, connection } = useSessions();
   const navigate = useNavigate();
   const [view, setView] = useState<AutomationView>();
-  const [editing, setEditing] = useState<"automation" | "reminder">();
+  const [editing, setEditing] = useState<"automation" | "watch" | "reminder">();
   const [dismissed, setDismissed] = useState(false);
   const [suggestions, setSuggestions] = useState<FeedView["suggestions"]>();
   const [suggestionError, setSuggestionError] = useState<string>();
@@ -1573,9 +1591,15 @@ export const Automations = ({ id, target, run, suggestion }: Route) => {
       <main className="check-scroll" data-scroll>
         <div className="check-page">
           {!list && !editing ? (
-            <Link className="check-link" to="/automations">
-              <Icon name="chevronLeft" size={14} /> All automations
-            </Link>
+            suggestion === "watch" ? (
+              <Link className="check-link" to="/desk">
+                <Icon name="chevronLeft" size={14} /> Back to Feed
+              </Link>
+            ) : (
+              <Link className="check-link" to="/automations">
+                <Icon name="chevronLeft" size={14} /> All automations
+              </Link>
+            )
           ) : null}
           {list ? (
             <>
@@ -1591,6 +1615,14 @@ export const Automations = ({ id, target, run, suggestion }: Route) => {
                     New reminder
                   </button>
                   <button
+                    className="check-button"
+                    type="button"
+                    onClick={() => setEditing("watch")}
+                  >
+                    <Icon name="plus" size={14} />
+                    New watch
+                  </button>
+                  <button
                     className="check-button primary"
                     type="button"
                     onClick={() => setEditing("automation")}
@@ -1602,14 +1634,16 @@ export const Automations = ({ id, target, run, suggestion }: Route) => {
               </div>
               <p>
                 {target
-                  ? "New automations will start with this chat selected."
-                  : "Set a reminder, schedule work, or ask a Captain or Thread to create a follow-up."}
+                  ? "New reminders, watches and automations will start with this chat selected."
+                  : "Set a reminder, create a watch for Feed, or schedule work. You can also ask a Captain or Thread to create a follow-up."}
               </p>
               {view?.entries.length === 0 ? (
                 <div className="check-empty">
                   <Icon name="bolt" size={24} />
-                  <h3>No automations yet</h3>
-                  <p>Schedule a task here or ask a Captain to set one up.</p>
+                  <h3>No watches or automations yet</h3>
+                  <p>
+                    Create a watch to review MCP updates in Feed, or schedule a task or reminder.
+                  </p>
                 </div>
               ) : null}
               {view?.entries.map(({ rule: item, last }) => {
@@ -1671,7 +1705,7 @@ export const Automations = ({ id, target, run, suggestion }: Route) => {
                     }
                   : undefined
               }
-              watch={watch}
+              watch={watch || editing === "watch"}
               busy={busy}
               cancel={() => {
                 setEditing(undefined);

@@ -2,10 +2,12 @@ import { Link } from "@tanstack/react-router";
 import { Option, Predicate } from "effect";
 import { useEffect, useRef, useState } from "react";
 import { feedOriginal, feedView, reviewFeed } from "../protocol/client.ts";
-import { actionServer, payload, objectArgs } from "../protocol/feed.ts";
-import type { FeedCard, FeedRequest, FeedView } from "../protocol/feed.ts";
-import { PAGE, SNOOZE_DURATIONS, useSessions } from "./sessions.tsx";
+import { actionServer, objectArgs, payload } from "../protocol/feed.ts";
+import type { FeedCard, FeedKind, FeedRequest, FeedView } from "../protocol/feed.ts";
+import { FeedBlocks } from "./feed-blocks.tsx";
 import { Icon } from "./icon.tsx";
+import { usePopover } from "./popover.ts";
+import { PAGE, SNOOZE_DURATIONS, useSessions } from "./sessions.tsx";
 import { AppMark, appName, labelOf } from "./watch-summary.tsx";
 import "./feed.css";
 
@@ -91,24 +93,74 @@ export const useFeed = () => {
 
 type Data = ReturnType<typeof useFeed>;
 
+type Suggestion = FeedView["suggestions"][number];
+
+const KIND_ORDER: ReadonlyArray<FeedKind> = ["watch", "task", "check", "reminder"];
+
+const KIND_LABEL: Record<FeedKind, string> = {
+  watch: "Watches",
+  task: "Tasks",
+  check: "Checks",
+  reminder: "Reminders",
+};
+
 const date = (at: number) =>
   new Date(at).toLocaleString(undefined, { weekday: "short", hour: "numeric", minute: "2-digit" });
 
+const stamp = (at: number, now: number) => {
+  const minutes = Math.max(0, Math.floor((now - at) / 60_000));
+
+  if (minutes < 1) {
+    return "Just now";
+  }
+
+  if (minutes < 60) {
+    return minutes + "m ago";
+  }
+
+  const hours = Math.floor(minutes / 60);
+
+  if (hours < 24) {
+    return hours + "h ago";
+  }
+
+  const days = Math.floor(hours / 24);
+
+  if (days < 7) {
+    return days + "d ago";
+  }
+
+  return new Date(at).toLocaleDateString(undefined, { month: "short", day: "numeric" });
+};
+
+const stateLabel = (card: FeedCard) => {
+  if (card.status === "open") {
+    return "Snoozed until " + date(card.until);
+  }
+
+  return {
+    stale: "Out of date",
+    unknown: "Delivery unconfirmed",
+    done: "Reviewed",
+    applied: "Applied",
+  }[card.status];
+};
+
 const Original = ({ id }: { id: string }) => {
-  const [text, set] = useState<string>();
+  const [text, setText] = useState<string>();
 
   return (
     <details
-      className="pulse-source"
-      onToggle={(e) => {
-        if (e.currentTarget.open && !text) {
-          void feedOriginal(PAGE, id).then(set, () =>
-            set("Couldn’t load the original. Refresh to try again."),
+      className="feed-original"
+      onToggle={(event) => {
+        if (event.currentTarget.open && text === undefined) {
+          void feedOriginal(PAGE, id).then(setText, () =>
+            setText("Couldn’t load the original. Refresh to try again."),
           );
         }
       }}
     >
-      <summary>Original</summary>
+      <summary>Original payload</summary>
       <pre>{text ?? "Loading…"}</pre>
     </details>
   );
@@ -116,39 +168,370 @@ const Original = ({ id }: { id: string }) => {
 
 const Review = ({ card, data, now }: { card: FeedCard; data: Data; now: number }) => {
   const { id, version, source, status } = card;
-  const [draft, change] = useState(card.draft);
-  const [args, edit] = useState(card.args);
+  const [draft, changeDraft] = useState(card.draft);
+  const [args, editArgs] = useState(card.args);
   const [confirm, preview] = useState(false);
-  const [later, showLater] = useState(false);
+
+  const {
+    open: snoozeOpen,
+    setOpen: setSnooze,
+    rootRef: snoozeRef,
+    mounted: snoozeMounted,
+    menu: snoozeMenu,
+  } = usePopover();
+
   const pending = data.busy === id;
   const dirty = draft !== card.draft || args !== card.args;
-  const action = source.action;
-  const destination = actionServer(source);
+  const action = source?.action;
+  const destination = source === undefined ? card.app : actionServer(source);
   const disabled = !!data.busy;
-
-  const send = (op: FeedRequest["action"]) =>
-    void data.send({ action: op, id, version, ...(op === "apply" && { destination }) });
-
   const open = status === "open" && card.until <= now;
-  const saved = payload(card);
-  const snooze = (until: number) => void data.send({ action: "later", id, version, until });
+  const expired = card.at + 7 * 86_400_000 <= now;
   const parsed = objectArgs(args);
   const invalid = Option.isNone(parsed) || !draft.trim() || args.length > 16_000;
-  const expired = card.at + 7 * 86_400_000 <= now;
+  const saved = payload(card);
+  const watch = card.kind === "watch";
+  const thread = card.session ?? (card.kind === "task" ? card.target : undefined);
+
+  const send = (op: FeedRequest["action"]) => {
+    if (op === "apply") {
+      void data.send({ id, version, action: op, destination });
+    } else {
+      void data.send({ id, version, action: op });
+    }
+  };
+
+  const snooze = (until: number) => {
+    setSnooze(false);
+    void data.send({ action: "later", id, version, until });
+  };
 
   return (
-    <article className="pulse-card" id={"feed-" + id} data-state={status}>
-      <header>
-        <AppMark server={source.server} />
-        <strong>{card.title}</strong>
-        {open ? (
-          <div className="pulse-rate">
+    <article
+      className="feed-card"
+      id={"feed-" + id}
+      data-state={status}
+      data-kind={card.kind}
+      data-app={card.app}
+    >
+      <header className="feed-card-head">
+        <AppMark server={card.app} />
+        <h3 className="feed-card-title">{card.title}</h3>
+        <div className="feed-card-meta">
+          <time
+            className="feed-time"
+            dateTime={new Date(card.at).toISOString()}
+            title={date(card.at)}
+          >
+            {stamp(card.at, now)}
+          </time>
+          <Link
+            className="feed-run"
+            to="/automations"
+            search={{ id: card.rule, run: card.run }}
+            title="Open run history"
+          >
+            Run ↗
+          </Link>
+        </div>
+      </header>
+      <div className="feed-card-body">
+        <FeedBlocks
+          blocks={card.blocks}
+          draft={
+            watch
+              ? {
+                  value: draft,
+                  editable: open,
+                  field: action?.field,
+                  onChange: (text) => {
+                    changeDraft(text);
+                    preview(false);
+                  },
+                }
+              : undefined
+          }
+        />
+        {open && watch && expired ? (
+          <p className="feed-alert" role="alert">
+            Approval expired. Open the run above and choose Run now to refresh this card.
+          </p>
+        ) : null}
+        {open && watch && invalid && !confirm ? (
+          <p className="feed-alert" role="alert">
+            Provide a nonempty draft and valid JSON object.
+          </p>
+        ) : null}
+        {open && confirm && action && !dirty && !expired && saved !== undefined ? (
+          <section className="feed-confirm" aria-label="Confirm changes">
+            <strong>
+              Confirm {destination} · {action.tool}
+            </strong>
+            <dl>
+              {Object.entries(saved).map(([key, value]) => (
+                <div key={key}>
+                  <dt>{labelOf(key)}</dt>
+                  <dd>
+                    {Predicate.isString(value) && value.trim() ? value : JSON.stringify(value)}
+                  </dd>
+                </div>
+              ))}
+            </dl>
+            <details>
+              <summary>Exact request</summary>
+              <pre>{JSON.stringify(saved, null, 2)}</pre>
+            </details>
+            <p>
+              This sends the values above to the connected app. Raiden will check the original again
+              first.
+            </p>
+            <div className="feed-confirm-actions">
+              <button
+                type="button"
+                className="feed-button feed-primary"
+                disabled={disabled || expired}
+                onClick={() => send("apply")}
+              >
+                {pending ? "Checking and applying…" : "Confirm and apply"}
+              </button>
+              <button
+                type="button"
+                className="feed-button"
+                disabled={disabled}
+                onClick={() => preview(false)}
+              >
+                Back
+              </button>
+            </div>
+          </section>
+        ) : null}
+        {!open ? (
+          <section className="feed-state" data-state={status}>
+            <div className="feed-state-head">
+              <span className="feed-state-pill" data-state={status}>
+                {stateLabel(card)}
+              </span>
+              {status === "open" || status === "done" ? (
+                <button
+                  type="button"
+                  className="feed-button"
+                  disabled={disabled}
+                  onClick={() => send("restore")}
+                >
+                  Restore
+                </button>
+              ) : null}
+            </div>
+            {card.result.trim() === "" ? null : <p className="feed-state-result">{card.result}</p>}
+            {status === "unknown" && action !== undefined && source !== undefined ? (
+              <div className="feed-reconcile">
+                <p>
+                  Check {destination} · {action.tool} against the saved request. Recording the
+                  result unlocks future approvals and sends nothing.
+                </p>
+                <div className="feed-confirm-actions">
+                  <button
+                    type="button"
+                    className="feed-button feed-primary"
+                    disabled={disabled}
+                    onClick={() =>
+                      void data.send({
+                        action: "resolve",
+                        id,
+                        version,
+                        destination,
+                        delivered: true,
+                      })
+                    }
+                  >
+                    I verified delivery
+                  </button>
+                  <button
+                    type="button"
+                    className="feed-button"
+                    disabled={disabled}
+                    onClick={() =>
+                      void data.send({
+                        action: "resolve",
+                        id,
+                        version,
+                        destination,
+                        delivered: false,
+                      })
+                    }
+                  >
+                    I verified it wasn’t sent
+                  </button>
+                </div>
+              </div>
+            ) : null}
+          </section>
+        ) : null}
+      </div>
+      {watch ? (
+        <details className="feed-details">
+          <summary>Details</summary>
+          <div className="feed-details-body">
+            {source === undefined ? null : (
+              <p className="feed-details-read">
+                <AppMark server={source.server} />
+                <span>
+                  {appName(source.server)} · {labelOf(source.read)}
+                </span>
+                {action === undefined ? null : (
+                  <>
+                    <Icon name="arrowRight" size={12} />
+                    <span>
+                      {destination} · {labelOf(action.tool)}
+                    </span>
+                  </>
+                )}
+              </p>
+            )}
+            <Original id={id} />
+            {action === undefined ? null : (
+              <label className="feed-args">
+                <span>Action arguments</span>
+                {open ? (
+                  <textarea
+                    aria-label="Action arguments"
+                    rows={Math.min(7, Math.max(2, args.split("\n").length))}
+                    spellCheck={false}
+                    value={args}
+                    maxLength={16_000}
+                    onChange={(event) => {
+                      editArgs(event.target.value);
+                      preview(false);
+                    }}
+                  />
+                ) : (
+                  <pre>{args}</pre>
+                )}
+              </label>
+            )}
+          </div>
+        </details>
+      ) : null}
+      {open && !confirm ? (
+        <footer className="feed-card-foot">
+          <div className="feed-primary-wrap">
+            {watch && dirty ? (
+              <>
+                <button
+                  type="button"
+                  className="feed-button feed-primary"
+                  disabled={disabled || invalid}
+                  onClick={() => void data.send({ id, version, action: "save", draft, args })}
+                >
+                  {pending ? "Saving…" : "Save draft"}
+                </button>
+                <button
+                  type="button"
+                  className="feed-button feed-ghost"
+                  disabled={disabled}
+                  onClick={() => {
+                    changeDraft(card.draft);
+                    editArgs(card.args);
+                    preview(false);
+                  }}
+                >
+                  Discard
+                </button>
+              </>
+            ) : watch && action !== undefined ? (
+              <button
+                type="button"
+                className="feed-button feed-primary"
+                disabled={disabled || expired || invalid || saved === undefined}
+                onClick={() => preview(true)}
+              >
+                {card.cta ?? "Apply changes"}
+              </button>
+            ) : card.kind === "task" && thread !== undefined ? (
+              <Link
+                className="feed-button feed-primary"
+                to="/s/$sessionId"
+                params={{ sessionId: thread }}
+              >
+                {card.cta ?? "Open Thread"}
+              </Link>
+            ) : (
+              <button
+                type="button"
+                className="feed-button feed-primary"
+                disabled={disabled}
+                onClick={() => send("done")}
+              >
+                {card.cta ?? "Mark done"}
+              </button>
+            )}
+          </div>
+          <div className="feed-actions">
+            <Link
+              className="feed-icon-button pressable"
+              to="/automations"
+              search={{ id: card.rule, run: card.run }}
+              aria-label="Open run"
+              title="Open run"
+            >
+              <Icon name="bolt" size={14} />
+            </Link>
+            <Link
+              className="feed-icon-button pressable"
+              to="/s/$sessionId"
+              params={{ sessionId: card.target }}
+              aria-label="Open source chat"
+              title="Open source chat"
+            >
+              <Icon name="chat" size={14} />
+            </Link>
+            <div className="feed-menu-wrap" ref={snoozeRef}>
+              <button
+                type="button"
+                className="feed-icon-button pressable"
+                aria-label="Snooze"
+                title="Snooze"
+                aria-haspopup="menu"
+                aria-expanded={snoozeOpen}
+                disabled={disabled}
+                onClick={() => setSnooze(!snoozeOpen)}
+              >
+                <Icon name="defer" size={14} />
+              </button>
+              {snoozeMounted ? (
+                <div className="feed-menu" role="menu" {...snoozeMenu}>
+                  {SNOOZE_DURATIONS.map(({ hours, label }) => (
+                    <button
+                      key={hours}
+                      type="button"
+                      role="menuitem"
+                      disabled={disabled}
+                      onClick={() => snooze(Date.now() + hours * 3_600_000)}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              ) : null}
+            </div>
+            <button
+              type="button"
+              className="feed-icon-button pressable"
+              aria-label="Mark done"
+              title="Mark done"
+              disabled={disabled}
+              onClick={() => send("done")}
+            >
+              <Icon name="check" size={14} />
+            </button>
+            <span className="feed-actions-sep" aria-hidden="true" />
             {(["useful", "noise"] as const).map((v) => (
               <button
                 key={v}
                 type="button"
+                className="feed-icon-button pressable"
                 aria-label={v === "useful" ? "Useful" : "Noise"}
-                title={v}
+                title={v === "useful" ? "Useful" : "Noise"}
                 aria-pressed={card.rating === v}
                 disabled={disabled || dirty}
                 onClick={() => send(v)}
@@ -157,245 +540,44 @@ const Review = ({ card, data, now }: { card: FeedCard; data: Data; now: number }
               </button>
             ))}
           </div>
-        ) : null}
-      </header>
-      <div className="pulse-meta">
-        <span title={source.server + " · " + source.read}>
-          {appName(source.server)} · {labelOf(source.read)}
-        </span>
-        <Link to="/automations" search={{ id: card.rule, run: card.run }}>
-          Run {date(card.at)} ↗
-        </Link>
-      </div>
-      <Original id={id} />
-      {open ? (
-        <div className="pulse-draft">
-          {action ? (
-            <>
-              <strong title={action.tool}>
-                {destination} · {labelOf(action.tool)}
-              </strong>
-              {Option.isSome(parsed)
-                ? Object.entries(parsed.value).map(([key, value]) =>
-                    Predicate.isString(value) && key !== action.field ? (
-                      <label key={key} className="pulse-field">
-                        {key}
-                        <input
-                          value={value}
-                          onChange={(event) => {
-                            edit(JSON.stringify({ ...parsed.value, [key]: event.target.value }));
-                            preview(false);
-                          }}
-                        />
-                      </label>
-                    ) : null,
-                  )
-                : null}
-              {expired ? (
-                <p role="alert">
-                  Approval expired. Open the run above and choose Run now to refresh this card.
-                </p>
-              ) : null}
-            </>
-          ) : null}
-          <label>
-            {action?.field ? "Draft" : "Review notes"}
-            <textarea
-              rows={Math.min(
-                15,
-                Math.max(5, Math.ceil(draft.length / 62) + draft.split("\n").length),
-              )}
-              aria-label={action?.field ? "Draft · " + action.field : "Review notes"}
-              value={draft}
-              maxLength={8000}
-              onChange={(e) => {
-                change(e.target.value);
-                preview(false);
-              }}
-            />
-          </label>
-          {action ? (
-            <details>
-              <summary>MCP details</summary>
-              <label>
-                {action.field ? "Other arguments" : "Arguments to apply"}
-                <textarea
-                  aria-label="Action arguments"
-                  rows={Math.min(7, Math.max(2, args.split("\n").length))}
-                  spellCheck={false}
-                  value={args}
-                  maxLength={16_000}
-                  onChange={(e) => {
-                    edit(e.target.value);
-                    preview(false);
-                  }}
-                />
-              </label>
-            </details>
-          ) : null}
-          {invalid ? <p role="alert">Provide a nonempty draft and valid JSON object.</p> : null}
-          {confirm && action && !dirty ? (
-            <div className="pulse-confirm">
-              <strong>
-                Confirm {destination} · {action.tool}
-              </strong>
-              <dl>
-                {Object.entries(saved ?? {}).map(([key, value]) => (
-                  <div key={key}>
-                    <dt>{key}</dt>
-                    <dd>
-                      {Predicate.isString(value) && value.trim() ? value : JSON.stringify(value)}
-                    </dd>
-                  </div>
-                ))}
-              </dl>
-              <details>
-                <summary>Exact request</summary>
-                <pre>{JSON.stringify(saved, null, 2)}</pre>
-              </details>
-              <p>
-                This sends the values above to the connected app. Raiden will check the original
-                again first.
-              </p>
-              <button type="button" disabled={disabled} onClick={() => send("apply")}>
-                {pending ? "Checking and applying…" : "Confirm and apply"}
-              </button>
-              <button type="button" disabled={disabled} onClick={() => preview(false)}>
-                Back
-              </button>
-            </div>
-          ) : null}
-          <footer>
-            {dirty ? (
-              <>
-                <button
-                  type="button"
-                  disabled={disabled || invalid}
-                  onClick={() => void data.send({ id, version, action: "save", draft, args })}
-                >
-                  {pending ? "Saving…" : "Save draft"}
-                </button>
-                <button
-                  type="button"
-                  disabled={disabled}
-                  onClick={() => {
-                    change(card.draft);
-                    edit(card.args);
-                  }}
-                >
-                  Discard edits
-                </button>
-              </>
-            ) : (
-              <>
-                {action && !confirm && !expired ? (
-                  <button type="button" disabled={disabled} onClick={() => preview(true)}>
-                    Review changes
-                  </button>
-                ) : null}
-                {!confirm ? (
-                  <>
-                    <Link
-                      to="/s/$sessionId"
-                      params={{ sessionId: card.target }}
-                      title="Open source chat"
-                    >
-                      <Icon name="chat" size={14} /> Chat
-                    </Link>
-                    <button
-                      type="button"
-                      disabled={disabled}
-                      onClick={() => showLater(!later)}
-                      aria-expanded={later}
-                    >
-                      Later
-                    </button>
-                    <button type="button" disabled={disabled} onClick={() => send("done")}>
-                      <Icon name="check" size={14} /> Done
-                    </button>
-                  </>
-                ) : null}
-              </>
-            )}
-          </footer>
-          {later && !dirty && !confirm ? (
-            <footer>
-              {SNOOZE_DURATIONS.map(({ hours, label }) => (
-                <button
-                  key={hours}
-                  type="button"
-                  disabled={disabled}
-                  onClick={() => snooze(Date.now() + hours * 3_600_000)}
-                >
-                  {label}
-                </button>
-              ))}
-            </footer>
-          ) : null}
-        </div>
-      ) : (
-        <div className="pulse-draft">
-          <strong>
-            {status === "open"
-              ? "Snoozed until " + date(card.until)
-              : {
-                  stale: "Out of date",
-                  unknown: "Delivery unconfirmed",
-                  done: "Reviewed",
-                  applied: "Applied",
-                }[status]}
-          </strong>
-          <p>{card.result}</p>
-          <details>
-            <summary>Saved draft</summary>
-            <pre>{card.draft}</pre>
-            {action ? <pre>{JSON.stringify(saved, null, 2)}</pre> : null}
-          </details>
-          {status === "unknown" && action ? (
-            <details>
-              <summary>Record delivery status</summary>
-              <p>
-                Check {destination} · {action.tool} against the saved request. Recording the result
-                unlocks future approvals and sends nothing.
-              </p>
-              <footer>
-                <button
-                  type="button"
-                  disabled={disabled}
-                  onClick={() =>
-                    void data.send({ action: "resolve", id, version, destination, delivered: true })
-                  }
-                >
-                  I verified delivery
-                </button>
-                <button
-                  type="button"
-                  disabled={disabled}
-                  onClick={() =>
-                    void data.send({
-                      action: "resolve",
-                      id,
-                      version,
-                      destination,
-                      delivered: false,
-                    })
-                  }
-                >
-                  I verified it wasn’t sent
-                </button>
-              </footer>
-            </details>
-          ) : null}
-          {status === "open" || status === "done" ? (
-            <button disabled={disabled} type="button" onClick={() => send("restore")}>
-              Restore
-            </button>
-          ) : null}
-        </div>
-      )}
+        </footer>
+      ) : null}
     </article>
   );
 };
+
+const SuggestionCard = ({ suggestion, data }: { suggestion: Suggestion; data: Data }) => (
+  <article className="feed-card" id={"feed-" + suggestion.id} data-app="raiden" data-kind="watch">
+    <header className="feed-card-head">
+      <AppMark server="raiden" />
+      <h3 className="feed-card-title">You’ve asked for the same work {suggestion.times} times</h3>
+      <span className="feed-time">Suggestion</span>
+    </header>
+    <div className="feed-card-body">
+      <p className="feed-suggestion-text">{suggestion.prompt}</p>
+      <p className="feed-suggestion-note">Review the schedule, model and gate before saving.</p>
+    </div>
+    <footer className="feed-card-foot">
+      <div className="feed-primary-wrap">
+        <Link
+          className="feed-button feed-primary"
+          to="/automations"
+          search={{ suggestion: suggestion.id, target: suggestion.target }}
+        >
+          Create automation
+        </Link>
+        <button
+          type="button"
+          className="feed-button feed-ghost"
+          disabled={!!data.busy}
+          onClick={() => void data.send({ id: suggestion.id, version: 0, action: "dismiss" })}
+        >
+          Dismiss
+        </button>
+      </div>
+    </footer>
+  </article>
+);
 
 export const ready = (v: FeedView | undefined, now: number) =>
   v?.cards.filter((c) => c.status === "open" && c.until <= now).length ?? 0;
@@ -412,7 +594,8 @@ export const ProactiveFeed = ({
   const { view } = data;
   const [selected, select] = useState(item);
   const [all, expand] = useState(false);
-  const [section, setSection] = useState<"history" | "later" | "open">();
+  const [section, setSection] = useState<"history" | "later" | "open" | undefined>();
+  const [kind, setKind] = useState<FeedKind | "all">("all");
   const root = useRef<HTMLDivElement>(null);
   const count = ready(view, now);
   const cards = view?.cards ?? [];
@@ -427,15 +610,18 @@ export const ProactiveFeed = ({
   const targetId = target?.id;
   const history = section ? section === "history" : !!target && target.status !== "open";
   const snoozed = section ? section === "later" : target?.status === "open" && target.until > now;
-  const list = history ? past : snoozed ? later : current;
-  const suggestions = history || snoozed ? [] : (view?.suggestions ?? []);
+  const base = history ? past : snoozed ? later : current;
+  const available = KIND_ORDER.filter((k) => base.some((c) => c.kind === k));
+  const activeKind = kind !== "all" && available.includes(kind) ? kind : "all";
+  const filtered = activeKind === "all" ? base : base.filter((c) => c.kind === activeKind);
+  const suggestions = history || snoozed || activeKind !== "all" ? [] : (view?.suggestions ?? []);
 
   const links = [
-    ...list.map((c) => ({ id: c.id, title: c.title, app: c.source.server })),
+    ...filtered.map((c) => ({ id: c.id, title: c.title, app: c.app })),
     ...suggestions.map((s) => ({
       id: s.id,
       title: "You’ve asked for the same work " + s.times + " times",
-      app: "Raiden",
+      app: "raiden",
     })),
   ];
 
@@ -444,6 +630,11 @@ export const ProactiveFeed = ({
   const go = (id: string) => {
     select(id);
     document.getElementById("feed-" + id)?.scrollIntoView({ block: "start", behavior: "instant" });
+  };
+
+  const chooseSection = (next: "later" | "history" | "open") => {
+    setSection(next);
+    setKind("all");
   };
 
   useEffect(() => {
@@ -455,6 +646,7 @@ export const ProactiveFeed = ({
 
     return () => cancelAnimationFrame(frame);
   }, [targetId]);
+
   useEffect(() => {
     const container = root.current;
 
@@ -478,114 +670,123 @@ export const ProactiveFeed = ({
     }
 
     return () => observer.disconnect();
-  }, [view, count, snoozed, history]);
+  }, [view, count, snoozed, history, activeKind]);
+
   const hour = new Date(now).getHours();
+  const greeting = hour < 12 ? "Good morning" : hour < 18 ? "Good afternoon" : "Good evening";
+
+  const subtitle =
+    view === undefined
+      ? "Loading your feed…"
+      : count === 0
+        ? "All caught up."
+        : count + (count === 1 ? " item" : " items") + " ready for your review.";
+
+  const empty = view !== undefined && links.length === 0;
 
   return (
-    <div className="pulse" ref={root}>
-      <aside>
-        <h2>Good {hour < 12 ? "morning" : hour < 18 ? "afternoon" : "evening"}</h2>
-        <p>
-          {view
-            ? count === 0
-              ? "No items are ready for review."
-              : count === 1
-                ? "One item is ready for review."
-                : count + " items are ready for review."
-            : "Loading your feed…"}
-        </p>
-        <nav aria-label="Feed items" data-expanded={all}>
+    <div className="feed" ref={root}>
+      <aside className="feed-rail">
+        <h2>{greeting}</h2>
+        <p className="feed-subtitle">{subtitle}</p>
+        {available.length > 1 ? (
+          <div className="feed-filters" role="group" aria-label="Filter by kind">
+            <button
+              type="button"
+              aria-pressed={activeKind === "all"}
+              onClick={() => setKind("all")}
+            >
+              All
+            </button>
+            {available.map((k) => (
+              <button
+                key={k}
+                type="button"
+                aria-pressed={activeKind === k}
+                onClick={() => setKind(k)}
+              >
+                {KIND_LABEL[k]}
+              </button>
+            ))}
+          </div>
+        ) : null}
+        <nav className="feed-nav" aria-label="Feed items" data-expanded={all}>
           {links.slice(0, all ? links.length : 6).map((row) => (
             <button
               key={row.id}
               type="button"
+              className="feed-nav-row pressable"
               aria-current={first === row.id}
               onClick={() => go(row.id)}
             >
               <AppMark server={row.app} />
-              {row.title}
+              <span>{row.title}</span>
             </button>
           ))}
         </nav>
-        <footer>
+        <footer className="feed-rail-foot">
           {links.length > 2 ? (
             <button
               type="button"
-              className={links.length <= 6 ? "pulse-more-mobile" : undefined}
+              className={links.length <= 6 ? "feed-more feed-more-mobile" : "feed-more"}
               onClick={() => expand(!all)}
             >
               {all ? "Show less" : "Show all " + links.length}
             </button>
           ) : null}
-          {later.length || snoozed ? (
+          {later.length > 0 || snoozed ? (
             <button
               type="button"
-              onClick={() => {
-                setSection(snoozed ? "open" : "later");
-              }}
+              aria-pressed={snoozed}
+              onClick={() => chooseSection(snoozed ? "open" : "later")}
             >
-              {snoozed ? "Back to feed" : later.length + " later"}
+              Later
+              <span className="feed-count">{later.length}</span>
             </button>
           ) : null}
-          {past.length || history ? (
+          {past.length > 0 || history ? (
             <button
               type="button"
-              onClick={() => {
-                setSection(history ? "open" : "history");
-              }}
+              aria-pressed={history}
+              onClick={() => chooseSection(history ? "open" : "history")}
             >
-              {history ? "Back to feed" : "History"}
+              History
+              <span className="feed-count">{past.length}</span>
             </button>
           ) : null}
-          <Link to="/automations" search={{ suggestion: "watch" }}>
-            <Icon name="plus" size={13} /> New watch
-          </Link>
+          {empty ? null : (
+            <Link className="feed-new-watch" to="/automations" search={{ suggestion: "watch" }}>
+              <Icon name="plus" size={13} />
+              New watch
+            </Link>
+          )}
         </footer>
-        {item && view && !target ? (
-          <p role="alert">
+        {item !== undefined && view !== undefined && target === undefined ? (
+          <p role="alert" className="feed-rail-alert">
             This item is no longer in the recent feed. Check its automation history.
           </p>
         ) : null}
-        <p role="status">{data.notice}</p>
+        <p role="status" className="feed-status-note">
+          {data.notice}
+        </p>
         {data.error ? (
-          <p role="alert">
+          <p role="alert" className="feed-rail-alert">
             {data.error}{" "}
-            <button type="button" onClick={data.retry}>
+            <button type="button" className="feed-retry" onClick={data.retry}>
               Retry
             </button>
           </p>
         ) : null}
       </aside>
-      <div className="pulse-stream">
-        {list.map((c) => (
+      <div className="feed-stream">
+        {filtered.map((c) => (
           <Review key={c.id + "-" + c.version} card={c} data={data} now={now} />
         ))}
         {suggestions.map((s) => (
-          <article className="pulse-card" key={s.id} id={"feed-" + s.id}>
-            <header>
-              <AppMark server="Raiden" />
-              <strong>You’ve asked for the same work {s.times} times</strong>
-            </header>
-            <div className="pulse-draft">
-              <p>{s.prompt}</p>
-              <p>Review the schedule, model and gate before saving.</p>
-              <footer>
-                <Link to="/automations" search={{ suggestion: s.id, target: s.target }}>
-                  Create automation
-                </Link>
-                <button
-                  type="button"
-                  disabled={!!data.busy}
-                  onClick={() => void data.send({ id: s.id, version: 0, action: "dismiss" })}
-                >
-                  Dismiss
-                </button>
-              </footer>
-            </div>
-          </article>
+          <SuggestionCard key={s.id} suggestion={s} data={data} />
         ))}
-        {!links.length && view ? (
-          <div className="pulse-empty">
+        {empty ? (
+          <div className="feed-empty">
             <Icon name="inbox" size={24} />
             <h3>
               {history
@@ -598,7 +799,7 @@ export const ProactiveFeed = ({
               Watch a connected app to prepare drafts when the source changes. You decide what to
               send.
             </p>
-            <Link to="/automations" search={{ suggestion: "watch" }}>
+            <Link className="feed-empty-link" to="/automations" search={{ suggestion: "watch" }}>
               Set up a watch →
             </Link>
           </div>

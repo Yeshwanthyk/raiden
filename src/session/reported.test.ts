@@ -267,7 +267,7 @@ describe("each run's answer reaches the parent once", () => {
         (_, state) =>
           state.storage.sql
             .exec(
-              "SELECT count(*) AS n FROM desk_briefs WHERE session=? AND id LIKE '%:reminder:%'",
+              "SELECT count(*) AS n FROM feed_cards WHERE json_extract(data,'$.target')=? AND json_extract(data,'$.kind')='reminder'",
               parent,
             )
             .one().n,

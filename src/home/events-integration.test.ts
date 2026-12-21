@@ -5,8 +5,8 @@ import { env } from "cloudflare:workers";
 import { Schema } from "effect";
 import { expect, it, vi } from "vitest";
 import type { AutomationArgs, AutomationView, Run } from "../protocol/automation.ts";
-import type { DeskView } from "../protocol/desk.ts";
-import type { FeedTools } from "../protocol/feed.ts";
+import type { FeedTools, FeedView } from "../protocol/feed.ts";
+import type { FeedCard } from "../protocol/feed.ts";
 import type { AddMcpServer, McpAccess } from "../protocol/mcp.ts";
 import { Ui } from "../session/state.ts";
 import { OWNER } from "./object.ts";
@@ -72,12 +72,16 @@ const tick = async (id: string) => {
   expect(await runDurableObjectAlarm(home())).toBe(true);
 };
 
-const briefs = async () => {
-  const response = await SELF.fetch(ORIGIN + "/api/desk");
+const cards = async (rule: string) => {
+  const response = await SELF.fetch(ORIGIN + "/api/desk/feed");
   expect(response.status).toBe(200);
 
-  return (await response.json<DeskView>()).briefs.filter((brief) => brief.session === TARGET);
+  return (await response.json<FeedView>()).cards.filter(
+    (card) => card.rule === rule && card.session === TARGET,
+  );
 };
+
+const summary = (card: FeedCard) => (card.blocks[0]?.kind === "summary" ? card.blocks[0].text : "");
 
 const catalogOf = Schema.decodeUnknownSync(
   Schema.fromJsonString(
@@ -140,15 +144,23 @@ it("keeps poll receipts across Home reload, labels snapshot fallback and stops r
   expect(await runDurableObjectAlarm(home())).toBe(true);
   const baseline = await finished(id, 1, "quiet");
   expect(baseline.entries[0]?.rule.coverage).toBe("Events · poll");
-  expect(await briefs()).toEqual([]);
+  expect(await cards(id)).toEqual([]);
   expect(await calls(suite)).toMatchObject({ polls: [null], reads: [0] });
 
   await tick(id);
   const changed = await finished(id, 2, "posted");
-  const first = changed.runs[0]?.brief;
+  const first = changed.runs[0]?.id;
   expect.assert(first);
-  expect(await briefs()).toEqual([
-    expect.objectContaining({ id: first, title: NAME, body: PROMPT }),
+  expect(await cards(id)).toMatchObject([
+    {
+      id: first,
+      kind: "reminder",
+      app: "raiden",
+      title: NAME,
+      blocks: [{ kind: "summary", text: PROMPT }],
+      session: TARGET,
+      cta: "Mark done",
+    },
   ]);
 
   await expect(
@@ -159,7 +171,7 @@ it("keeps poll receipts across Home reload, labels snapshot fallback and stops r
   ).rejects.toThrow("event scheduler restarted");
   await tick(id);
   await finished(id, 3, "quiet");
-  expect((await briefs()).map((brief) => brief.id)).toEqual([first]);
+  expect((await cards(id)).map((card) => card.id)).toEqual([first]);
 
   const receipts = await runInDurableObject(home(), (_, { storage: { sql } }) =>
     sql
@@ -172,12 +184,12 @@ it("keeps poll receipts across Home reload, labels snapshot fallback and stops r
   await tick(id);
   const gap = await finished(id, 4, "posted");
   expect(gap.entries[0]?.rule.coverage).toMatch(/delivery gap.*current state/iu);
-  expect(await briefs()).toHaveLength(2);
+  expect(await cards(id)).toHaveLength(2);
 
   await tick(id);
   const fallback = await finished(id, 5, "posted");
   expect(fallback.entries[0]?.rule.coverage).toMatch(/delivery gap.*current state/iu);
-  expect(await briefs()).toHaveLength(3);
+  expect(await cards(id)).toHaveLength(3);
 
   const observed = await calls(suite);
   expect(observed).toMatchObject({
@@ -197,13 +209,12 @@ it("keeps poll receipts across Home reload, labels snapshot fallback and stops r
   await finished(id, 6, "failed");
 
   expect(await calls(suite)).toEqual(observed);
-  expect(await briefs()).toHaveLength(3);
+  expect(await cards(id)).toHaveLength(3);
   await command({ action: "delete", id, revision: 1 });
 });
 
 it("waits for a signed event after renewal, delivers once and fences revoked callbacks", async () => {
   const { read, suite } = await setup("hook-integration");
-  const before = await briefs();
 
   const created = await command({
     action: "create",
@@ -265,8 +276,14 @@ it("waits for a signed event after renewal, delivers once and fences revoked cal
   await finished(id, 3, "posted");
   expect((await deliver("subscription-2")).status).toBe(200);
   expect(await calls(suite)).toMatchObject({ reads: [1, 2] });
-  expect((await briefs()).slice(before.length)).toEqual([
-    expect.objectContaining({ title: NAME, body: PROMPT }),
+  expect(await cards(id)).toMatchObject([
+    {
+      kind: "reminder",
+      app: "raiden",
+      title: NAME,
+      blocks: [{ kind: "summary", text: PROMPT }],
+      session: TARGET,
+    },
   ]);
   await command({ action: "pause", id, revision: 1 });
   expect((await deliver("subscription-2")).status).toBe(404);
@@ -298,35 +315,38 @@ it("reads every collection page and preserves Later on only the changed subject"
   await finished(id, 2, "posted");
 
   const items = async () =>
-    (await briefs()).filter((brief) => brief.id.includes("reminder:item:" + id + ":"));
+    (await cards(id)).filter((card) => card.id.startsWith("reminder:item:" + id + ":"));
 
-  const [a, b] = await items();
+  const initial = await items();
+  const a = initial.find((card) => summary(card).includes("First"));
+  const b = initial.find((card) => summary(card).includes("Second"));
   expect.assert(a && b);
-  expect(a.body).toContain("First");
-  expect(b.body).toContain("Second");
+  expect(summary(a)).toBe("First\n\n" + PROMPT);
+  expect(summary(b)).toBe("Second\n\n" + PROMPT);
   const until = Date.now() + 3_600_000;
 
-  const response = await SELF.fetch(ORIGIN + "/api/desk/snooze", {
+  const response = await SELF.fetch(ORIGIN + "/api/desk/feed", {
     method: "POST",
-    body: JSON.stringify({ id: a.id, until }),
+    body: JSON.stringify({ id: a.id, version: a.version, action: "later", until }),
   });
 
   expect(response.status, await response.text()).toBe(200);
   await tick(id);
   await finished(id, 3, "posted");
   expect(await calls(suite)).toMatchObject({ reads: [1, 2, 2, 3, 3] });
-  expect(await items()).toMatchObject([
-    { id: a.id, body: "Updated\n\n" + PROMPT },
-    { id: b.id, body: b.body },
-  ]);
-  const view = await (await SELF.fetch(ORIGIN + "/api/desk")).json<DeskView>();
-  expect(view.snoozed).toEqual([{ id: a.id, until }]);
+  const updated = await items();
+  const nextA = updated.find((card) => card.id === a.id);
+  const nextB = updated.find((card) => card.id === b.id);
+  expect.assert(nextA && nextB);
+  expect(summary(nextA)).toBe("Updated\n\n" + PROMPT);
+  expect(nextA.until).toBe(until);
+  expect(summary(nextB)).toBe(summary(b));
+  expect(nextB.until).toBe(0);
   await command({ action: "delete", id, revision: 1 });
 });
 
 it("repairs an empty truncated poll without an interval and skips ordinary empty polls", async () => {
   const { read, suite } = await setup("gap-integration");
-  const before = await briefs();
 
   const created = await command({
     action: "create",
@@ -357,8 +377,15 @@ it("repairs an empty truncated poll without an interval and skips ordinary empty
   const repair = await finished(id, 2, "posted");
   expect(repair.runs[0]?.detail).toBe("Reminder delivered.");
   expect(repair.entries[0]?.rule.coverage).toMatch(/delivery gap/iu);
-  expect((await briefs()).slice(before.length)).toEqual([
-    expect.objectContaining({ session: TARGET, title: NAME, body: PROMPT }),
+  expect(await cards(id)).toMatchObject([
+    {
+      id: repair.runs[0]?.id,
+      kind: "reminder",
+      title: NAME,
+      blocks: [{ kind: "summary", text: PROMPT }],
+      session: TARGET,
+      cta: "Mark done",
+    },
   ]);
   expect(await calls(suite)).toMatchObject({ polls: [null, "gap/one"], reads: [0, 1] });
 
@@ -369,7 +396,7 @@ it("repairs an empty truncated poll without an interval and skips ordinary empty
     polls: [null, "gap/one", "gap/two"],
     reads: [0, 1],
   });
-  expect((await briefs()).slice(before.length)).toHaveLength(1);
+  expect(await cards(id)).toHaveLength(1);
   await command({ action: "delete", id, revision: 1 });
 });
 
@@ -459,19 +486,16 @@ it("delivers each new normalized history occurrence once and fails on incomplete
   expect(await calls(suite)).toMatchObject({ reads: [0] });
 
   const items = async () =>
-    (await briefs()).filter((brief) => brief.id.includes("reminder:item:" + id + ":"));
+    (await cards(id)).filter((card) => card.id.startsWith("reminder:item:" + id + ":"));
 
   await tick(id);
   const delivered = await finished(id, 2, "posted");
   expect(delivered.runs[0]?.detail).toBe("2 new or changed items.");
   expect(await calls(suite)).toMatchObject({ reads: [0, 1] });
-  expect((await items()).map((brief) => brief.body).toSorted()).toEqual(
+  expect((await items()).map(summary).toSorted()).toEqual(
     ["First occurrence\n\n" + PROMPT, "Second occurrence\n\n" + PROMPT].toSorted(),
   );
-  expect((await items()).map((brief) => brief.title)).toEqual([
-    "History changes",
-    "History changes",
-  ]);
+  expect((await items()).map((card) => card.title)).toEqual(["History changes", "History changes"]);
 
   await tick(id);
   const quiet = await finished(id, 3, "quiet");

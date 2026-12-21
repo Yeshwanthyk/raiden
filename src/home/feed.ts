@@ -4,13 +4,14 @@ import type { Automation, Run } from "../protocol/automation.ts";
 import {
   actionServer,
   draftField,
+  fallbackBlocks,
   FeedCard,
   FeedRequest,
   objectArgs,
   payload,
   validSource,
 } from "../protocol/feed.ts";
-import type { FeedSource, FeedTools, FeedView } from "../protocol/feed.ts";
+import type { FeedBlock, FeedKind, FeedSource, FeedTools, FeedView } from "../protocol/feed.ts";
 import type { McpCalled } from "../mcp/client.ts";
 
 type Host = {
@@ -49,6 +50,30 @@ const canonical: (value: Schema.Json) => Schema.Json = (value) => {
 
 const maxAge = 7 * 86_400_000;
 const conflict = (error: string) => Response.json({ error }, { status: 409 });
+
+export type WatchPost = {
+  readonly kind: "watch";
+  readonly source: FeedSource;
+  readonly original: string;
+  readonly fingerprint: string;
+  readonly title: string;
+  readonly detail: string;
+  readonly blocks?: ReadonlyArray<FeedBlock> | undefined;
+  readonly cta?: string | undefined;
+};
+
+export type CardPost = {
+  readonly kind: Exclude<FeedKind, "watch">;
+  readonly id?: string | undefined;
+  readonly fingerprint: string;
+  readonly title: string;
+  readonly detail: string;
+  readonly blocks?: ReadonlyArray<FeedBlock> | undefined;
+  readonly session?: string | undefined;
+  readonly cta?: string | undefined;
+};
+
+export type FeedPost = WatchPost | CardPost;
 
 export const openFeed = (storage: DurableObjectStorage, host: Host) => {
   const { sql } = storage;
@@ -213,6 +238,8 @@ export const openFeed = (storage: DurableObjectStorage, host: Host) => {
       return;
     }
 
+    sql.exec("UPDATE feed_cards SET wake=NULL WHERE rule=?", id);
+
     for (const row of sql
       .exec("SELECT data FROM feed_cards WHERE rule=? AND state IN ('open','done')", id)
       .toArray()) {
@@ -226,15 +253,7 @@ export const openFeed = (storage: DurableObjectStorage, host: Host) => {
     }
   };
 
-  const post = (
-    rule: Automation,
-    run: Run,
-    source: FeedSource,
-    original: string,
-    fingerprint: string,
-    title: string,
-    body: string,
-  ) => {
+  const post = (rule: Automation, run: Run, entry: FeedPost) => {
     const [prior] = sql
       .exec(
         "SELECT data FROM feed_cards WHERE rule=? AND state='open' ORDER BY rowid DESC LIMIT 1",
@@ -243,29 +262,83 @@ export const openFeed = (storage: DurableObjectStorage, host: Host) => {
       .toArray();
 
     const previous = prior ? cardOf(prior.data) : undefined;
-    retire(rule.id, false);
-    save(
-      {
+
+    if (entry.kind === "watch") {
+      retire(rule.id, false);
+    }
+
+    const blocks = entry.blocks?.length
+      ? entry.blocks
+      : fallbackBlocks(
+          entry.kind,
+          entry.detail,
+          entry.kind === "watch" ? entry.source.action?.field : undefined,
+        );
+
+    const cta =
+      entry.kind === "watch"
+        ? (entry.cta ??
+          (entry.source.action
+            ? entry.source.action.tool.toLowerCase().includes("send")
+              ? "Send"
+              : "Apply changes"
+            : undefined))
+        : entry.cta;
+
+    if (entry.kind === "watch") {
+      const base = {
         id: run.id,
+        kind: "watch",
         rule: rule.id,
         revision: rule.revision,
         version: 1,
         target: rule.target,
         run: run.id,
-        source,
-        fingerprint,
-        title,
-        body,
-        draft: body,
-        args: source.action?.args ?? "{}",
+        source: entry.source,
+        fingerprint: entry.fingerprint,
+        title: entry.title,
+        app: entry.source.server,
+        blocks,
+        draft: entry.detail,
+        args: entry.source.action?.args ?? "",
         at: Date.now(),
         until: previous?.until ?? 0,
         status: "open",
         rating: null,
         result: "",
-      },
-      original,
-    );
+      } satisfies Omit<FeedCard, "cta">;
+
+      save(cta === undefined ? base : { ...base, cta }, entry.original);
+    } else {
+      const id = entry.id ?? run.id;
+      const existing = get(id);
+
+      const base = {
+        id,
+        kind: entry.kind,
+        rule: rule.id,
+        revision: rule.revision,
+        version: existing ? existing.version + 1 : 1,
+        target: rule.target,
+        run: run.id,
+        fingerprint: entry.fingerprint,
+        title: entry.title,
+        app: "raiden",
+        blocks,
+        draft: "",
+        args: "",
+        at: Date.now(),
+        until: existing?.status === "open" ? existing.until : 0,
+        status: "open",
+        rating: null,
+        result: "",
+      } satisfies Omit<FeedCard, "session" | "cta">;
+
+      const withSession = entry.session === undefined ? base : { ...base, session: entry.session };
+
+      save(cta === undefined ? withSession : { ...withSession, cta });
+    }
+
     sql.exec(
       "DELETE FROM feed_cards WHERE rule=? AND id NOT IN(SELECT id FROM feed_cards WHERE rule=? ORDER BY rowid DESC LIMIT 20) AND state IN ('done','stale','applied')",
       rule.id,
@@ -306,6 +379,13 @@ export const openFeed = (storage: DurableObjectStorage, host: Host) => {
       return conflict("This card changed. Refresh before acting.");
     }
 
+    if (
+      (action === "apply" || action === "resolve" || action === "save") &&
+      (card.kind !== "watch" || !card.source)
+    ) {
+      return conflict("Only watch cards support this action.");
+    }
+
     const next = { ...card, version: version + 1 };
 
     if (action === "resolve") {
@@ -313,6 +393,8 @@ export const openFeed = (storage: DurableObjectStorage, host: Host) => {
         card.status !== "unknown" ||
         sending.has(id) ||
         parsed.value.delivered === undefined ||
+        card.kind !== "watch" ||
+        !card.source ||
         destination !== actionServer(card.source)
       ) {
         return conflict("Verify the destination after the pending request finishes.");
@@ -358,15 +440,38 @@ export const openFeed = (storage: DurableObjectStorage, host: Host) => {
 
         save({ ...next, until });
         break;
-      case "save":
+      case "save": {
+        if (card.kind !== "watch" || !card.source) {
+          return conflict("Only watch cards support this action.");
+        }
+
         if (!draft || !args || Option.isNone(objectArgs(args))) {
           return conflict("Provide a draft and a JSON object.");
         }
 
-        save({ ...next, args, draft });
+        let updated = false;
+
+        const blocks: ReadonlyArray<FeedBlock> = next.blocks.map((block) => {
+          if (!updated && block.kind === "draft") {
+            updated = true;
+
+            return { ...block, text: draft };
+          }
+
+          return block;
+        });
+
+        save({ ...next, args, draft, blocks });
         break;
+      }
+
       case "apply": {
         const { source } = card;
+
+        if (card.kind !== "watch" || !source) {
+          return conflict("Only watch cards support this action.");
+        }
+
         const call = source.action;
         const server = actionServer(source);
         const exact = payload(card);
