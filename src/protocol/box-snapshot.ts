@@ -44,17 +44,25 @@ const SnapshotMessage = Schema.Struct({
   type: Schema.Literal("snapshot"),
   title: Schema.String,
   text: Schema.String,
+  capturedAt: Schema.Finite,
 });
 
 export type SnapshotMessage = typeof SnapshotMessage.Type;
 
 export const decodeSnapshotMessage = Schema.decodeUnknownOption(SnapshotMessage);
 
-export type BoxSnapshotDetail = {
-  readonly id: string;
-  readonly title: string;
-  readonly text: string;
-};
+const BoxSnapshotDetailSchema = Schema.Struct({
+  id: Schema.String,
+  title: Schema.String,
+  text: Schema.String,
+  capturedAt: Schema.Finite,
+});
+
+export type BoxSnapshotDetail = typeof BoxSnapshotDetailSchema.Type;
+
+export const decodeBoxSnapshotDetail = Schema.decodeUnknownOption(BoxSnapshotDetailSchema);
+
+const CAPTURE_SKEW_MS = 60_000;
 
 export const boxSnapshotOf = (
   event: { readonly origin: string; readonly source: unknown; readonly data: unknown },
@@ -70,16 +78,21 @@ export const boxSnapshotOf = (
 
   const decoded = decodeSnapshotMessage(event.data);
 
-  return Option.isNone(decoded)
-    ? undefined
-    : {
-        id: bound.id,
-        title: snapshotTitle(decoded.value.title),
-        text: snapshotText(decoded.value.text),
-      };
+  if (Option.isNone(decoded) || decoded.value.capturedAt <= 0) {
+    return undefined;
+  }
+
+  const now = Date.now();
+
+  return {
+    id: bound.id,
+    title: snapshotTitle(decoded.value.title),
+    text: snapshotText(decoded.value.text),
+    capturedAt: Math.min(decoded.value.capturedAt, now + CAPTURE_SKEW_MS),
+  };
 };
 
-const BRIDGE_SOURCE = String.raw`(() => {
+const bridgeSource = (parent: string) => String.raw`(() => {
   if (window.__raidenBoxSnapshot) return;
   window.__raidenBoxSnapshot = true;
   if (!window.parent || window.parent === window) return;
@@ -91,7 +104,7 @@ const BRIDGE_SOURCE = String.raw`(() => {
   const TOKEN = new RegExp(${JSON.stringify(TOKEN_PARAM)}, "gi");
   const CONTROL = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f\u202a-\u202e\u2066-\u2069]/g;
 
-  let parentOrigin = "";
+  const PARENT = ${JSON.stringify(parent)};
 
   let sent = "";
   let timer = 0;
@@ -121,9 +134,8 @@ const BRIDGE_SOURCE = String.raw`(() => {
   };
 
   const post = (payload) => {
-    if (!parentOrigin) return;
     try {
-      window.parent.postMessage(payload, parentOrigin);
+      window.parent.postMessage(payload, PARENT);
     } catch {}
   };
 
@@ -141,7 +153,13 @@ const BRIDGE_SOURCE = String.raw`(() => {
     const key = title + "\u0000" + text;
     if (!force && key === sent) return;
     sent = key;
-    post({ source: BRIDGE, type: "snapshot", title: title, text: text });
+    post({
+      source: BRIDGE,
+      type: "snapshot",
+      title: title,
+      text: text,
+      capturedAt: Date.now(),
+    });
   };
 
   const schedule = () => {
@@ -153,11 +171,10 @@ const BRIDGE_SOURCE = String.raw`(() => {
   };
 
   window.addEventListener("message", (event) => {
+    if (event.origin !== PARENT) return;
     if (!event.source || event.source !== window.parent) return;
-    if (typeof event.origin !== "string" || event.origin === "" || event.origin === "null") return;
     const data = event.data;
     if (!data || typeof data !== "object" || data.source !== HOST) return;
-    parentOrigin = event.origin;
     if (data.type === "snapshot") {
       sent = "";
       emit(true);
@@ -187,4 +204,24 @@ const BRIDGE_SOURCE = String.raw`(() => {
   }
 })();`;
 
-export const BOX_SNAPSHOT_TAG = `<script data-raiden-box-snapshot="1">${BRIDGE_SOURCE}</script>`;
+export const parentOrigin = (value: string | undefined) => {
+  const raw = value?.trim() ?? "";
+
+  if (raw === "") {
+    return undefined;
+  }
+
+  try {
+    const url = new URL(raw);
+
+    const local =
+      url.protocol === "http:" && (url.hostname === "localhost" || url.hostname === "127.0.0.1");
+
+    return url.origin === raw && (url.protocol === "https:" || local) ? url.origin : undefined;
+  } catch {
+    return undefined;
+  }
+};
+
+export const boxSnapshotTag = (parent: string) =>
+  `<script data-raiden-box-snapshot="1" data-raiden-parent="${parent}">${bridgeSource(parent)}</script>`;

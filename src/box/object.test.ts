@@ -137,6 +137,7 @@ const BRIDGE = /data-raiden-box-snapshot/gu;
 const appPage = (body: string) => {
   expect(body.startsWith(PAGE)).toBe(true);
   expect(body.match(BRIDGE)).toHaveLength(1);
+  expect(body).toContain('data-raiden-parent="https://raiden.test"');
 };
 
 const SECRET = "outside-the-app";
@@ -327,6 +328,14 @@ describe("Box app", () => {
     );
     expect((await visit(`${at.origin}/`, at.cookie, { method: "HEAD" })).body).toBe("");
     expect((await visit(`${at.origin}/sub/`, at.cookie)).body).not.toContain("raiden-box-snapshot");
+
+    const sub = await visit(`${at.origin}/sub/`, at.cookie, {
+      headers: { "Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "iframe" },
+    });
+
+    expect(sub.body.startsWith("<p>sub</p>")).toBe(true);
+    expect(sub.body.match(BRIDGE)).toHaveLength(1);
+    expect(sub.body).toContain('data-raiden-parent="https://raiden.test"');
 
     const served: Record<string, string> = {};
 

@@ -62,7 +62,7 @@ import { CALL_DEADLINE, listCalls, readApi, runCall } from "./calls.ts";
 import { openFollowers } from "./followers.ts";
 import { arm, comeBack, IDLE_MS, losesFiles, navigates, shared } from "./idle.ts";
 import { bootLinuxVm } from "./linux.ts";
-import { appRootDocument, withBoxSnapshotBridge } from "./snapshot.ts";
+import { appDocument, shellOrigin, withBoxSnapshotBridge } from "./snapshot.ts";
 
 export { IDLE_MS };
 
@@ -1366,8 +1366,10 @@ export class Box extends withWorkspaceContainer(class extends DurableObject<Env>
         return refuse(DELETED, DELETED_STATUS);
       }
 
-      return appRootDocument(request.method, url.pathname)
-        ? withBoxSnapshotBridge(response)
+      const parent = shellOrigin(this.env);
+
+      return parent !== undefined && appDocument(request, url.pathname)
+        ? withBoxSnapshotBridge(response, parent)
         : response;
     }
 

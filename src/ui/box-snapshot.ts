@@ -16,6 +16,75 @@ const originOf = (url: string | undefined) => {
   }
 };
 
+export const snapshotQueue = (
+  publish: (detail: BoxSnapshotDetail) => void,
+  schedule: (run: () => void, wait: number) => number,
+  cancel: (handle: number) => void,
+  now: () => number = Date.now,
+  interval = 1500,
+) => {
+  let queued: BoxSnapshotDetail | null = null;
+
+  let handle: number | null = null;
+
+  let publishedAt: number | null = null;
+
+  const flush = () => {
+    if (handle !== null) {
+      cancel(handle);
+      handle = null;
+    }
+
+    const detail = queued;
+
+    queued = null;
+
+    if (detail !== null) {
+      publishedAt = now();
+      publish(detail);
+    }
+  };
+
+  const push = (detail: BoxSnapshotDetail) => {
+    const wait = publishedAt === null ? 0 : interval - (now() - publishedAt);
+
+    if (wait <= 0) {
+      if (handle !== null) {
+        cancel(handle);
+        handle = null;
+      }
+
+      publishedAt = now();
+      publish(detail);
+
+      return;
+    }
+
+    queued = detail;
+
+    if (handle === null) {
+      handle = schedule(flush, wait);
+    }
+  };
+
+  const close = () => {
+    if (handle !== null) {
+      cancel(handle);
+      handle = null;
+    }
+
+    queued = null;
+  };
+
+  return { push, flush, close } satisfies SnapshotQueue;
+};
+
+export type SnapshotQueue = {
+  push: (detail: BoxSnapshotDetail) => void;
+  flush: () => void;
+  close: () => void;
+};
+
 export const useBoxSnapshots = (
   boxId: string,
   app: BoxApp,
@@ -25,33 +94,18 @@ export const useBoxSnapshots = (
 
   const sent = useRef({ key: "", at: 0 });
 
-  const queued = useRef<BoxSnapshotDetail | null>(null);
-
-  const timer = useRef<number | null>(null);
-
-  const published = useRef(0);
-
   useEffect(() => {
     if (origin === undefined) {
       return;
     }
 
-    const publish = (detail: BoxSnapshotDetail) => {
-      window.dispatchEvent(new CustomEvent<BoxSnapshotDetail>(SNAPSHOT_EVENT, { detail }));
-    };
-
-    const flush = () => {
-      timer.current = null;
-
-      const detail = queued.current;
-
-      queued.current = null;
-
-      if (detail !== null) {
-        published.current = Date.now();
-        publish(detail);
-      }
-    };
+    const queue = snapshotQueue(
+      (detail) => {
+        window.dispatchEvent(new CustomEvent<BoxSnapshotDetail>(SNAPSHOT_EVENT, { detail }));
+      },
+      (run, wait) => window.setTimeout(run, wait),
+      (handle) => window.clearTimeout(handle),
+    );
 
     const onMessage = (event: MessageEvent) => {
       const detail = boxSnapshotOf(event, {
@@ -71,33 +125,15 @@ export const useBoxSnapshots = (
       }
 
       sent.current = { key, at: Date.now() };
-
-      const wait = 1500 - (Date.now() - published.current);
-
-      if (wait <= 0) {
-        publish(detail);
-        published.current = Date.now();
-
-        return;
-      }
-
-      queued.current = detail;
-
-      if (timer.current === null) {
-        timer.current = window.setTimeout(flush, wait);
-      }
+      queue.push(detail);
     };
 
     window.addEventListener("message", onMessage);
 
     return () => {
       window.removeEventListener("message", onMessage);
-
-      if (timer.current !== null) {
-        window.clearTimeout(timer.current);
-        timer.current = null;
-        queued.current = null;
-      }
+      queue.flush();
+      queue.close();
     };
   }, [boxId, origin, frameRef]);
 

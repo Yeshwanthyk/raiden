@@ -1,27 +1,35 @@
 import { Option } from "effect";
 import { describe, expect, it } from "vitest";
 import {
-  BOX_SNAPSHOT_TAG,
   boxSnapshotOf,
+  boxSnapshotTag,
   decodeSnapshotMessage,
   SNAPSHOT_BRIDGE,
   SNAPSHOT_TEXT_CHARS,
   SNAPSHOT_TITLE_CHARS,
+  parentOrigin,
   snapshotText,
   snapshotTitle,
 } from "./box-snapshot.ts";
 
 const APP_ORIGIN = "https://box_one-app.preview.raiden.test";
 
+const SHELL = "https://raiden.test";
+
+const TAG = boxSnapshotTag(SHELL);
+
 const FRAME = { name: "current frame" };
 
 const STALE_FRAME = { name: "stale frame" };
+
+const AT = 1_700_000_000_000;
 
 const message = (text: string) => ({
   source: SNAPSHOT_BRIDGE,
   type: "snapshot",
   title: "Notes",
   text,
+  capturedAt: AT,
 });
 
 describe("box snapshot text", () => {
@@ -64,7 +72,12 @@ describe("box snapshot messages", () => {
       { id: "box_one", origin: APP_ORIGIN, source: FRAME },
     );
 
-    expect(detail).toStrictEqual({ id: "box_one", title: "Notes", text: "Hello\nWorld" });
+    expect(detail).toStrictEqual({
+      id: "box_one",
+      title: "Notes",
+      text: "Hello\nWorld",
+      capturedAt: AT,
+    });
   });
 
   it("ignores another origin, a stale frame and a foreign payload", () => {
@@ -112,6 +125,7 @@ describe("box snapshot messages", () => {
           type: "snapshot",
           title: "Notes",
           text: "x".repeat(SNAPSHOT_TEXT_CHARS * 2),
+          capturedAt: AT,
           extra: "ignored",
         }),
       ),
@@ -126,6 +140,7 @@ describe("box snapshot messages", () => {
           type: "snapshot",
           title: "Notes",
           text: `<b>bold</b> ?raiden_preview=SECRET ${"x".repeat(SNAPSHOT_TEXT_CHARS * 2)}`,
+          capturedAt: AT,
         },
       },
       { id: "box_one", origin: APP_ORIGIN, source: FRAME },
@@ -134,6 +149,7 @@ describe("box snapshot messages", () => {
     expect(detail?.text.startsWith("<b>bold</b> ?raiden_preview=…")).toBe(true);
     expect(detail?.text).not.toContain("SECRET");
     expect(detail?.text.length).toBe(SNAPSHOT_TEXT_CHARS);
+    expect(detail?.capturedAt).toBe(AT);
   });
 });
 
@@ -154,15 +170,81 @@ describe("box snapshot bridge source", () => {
       "eval(",
       "setAttribute",
     ]) {
-      expect(BOX_SNAPSHOT_TAG).not.toContain(forbidden);
+      expect(TAG).not.toContain(forbidden);
     }
 
-    expect(BOX_SNAPSHOT_TAG).toContain("innerText");
-    expect(BOX_SNAPSHOT_TAG).toContain("window.parent === window");
-    expect(BOX_SNAPSHOT_TAG).toContain("event.source !== window.parent");
-    expect(BOX_SNAPSHOT_TAG).toContain("MutationObserver");
-    expect(BOX_SNAPSHOT_TAG).toContain("visibilityState");
-    expect(BOX_SNAPSHOT_TAG).toContain("getClientRects");
-    expect(BOX_SNAPSHOT_TAG).not.toContain("referrer");
+    expect(TAG).toContain("innerText");
+    expect(TAG).toContain("window.parent === window");
+    expect(TAG).toContain("event.source !== window.parent");
+    expect(TAG).toContain("MutationObserver");
+    expect(TAG).toContain("visibilityState");
+    expect(TAG).toContain("getClientRects");
+    expect(TAG).not.toContain("referrer");
+    expect(TAG).not.toContain("parentOrigin");
+    expect(TAG).toContain("capturedAt");
+    expect(TAG).not.toContain('"*"');
+  });
+});
+
+describe("box snapshot bridge trust", () => {
+  it("names only the configured shell as the parent it will talk to", () => {
+    const tag = boxSnapshotTag(SHELL);
+
+    expect(tag).toContain(`const PARENT = "${SHELL}"`);
+    expect(tag).toContain("event.origin !== PARENT");
+    expect(tag).not.toContain("https://elsewhere.test");
+    expect(boxSnapshotTag("https://elsewhere.test")).not.toContain(SHELL);
+  });
+
+  it("accepts only a configured https origin, or http on loopback", () => {
+    expect(parentOrigin("https://raiden-dev.yeshyendamuri.dev")).toBe(
+      "https://raiden-dev.yeshyendamuri.dev",
+    );
+    expect(parentOrigin("http://localhost:5173")).toBe("http://localhost:5173");
+    expect(parentOrigin("http://127.0.0.1:5173")).toBe("http://127.0.0.1:5173");
+    expect(parentOrigin("https://raiden.test/")).toBeUndefined();
+    expect(parentOrigin("http://raiden.test")).toBeUndefined();
+    expect(parentOrigin("javascript:alert(1)")).toBeUndefined();
+    expect(parentOrigin("")).toBeUndefined();
+    expect(parentOrigin(undefined)).toBeUndefined();
+  });
+});
+
+describe("box snapshot capture time", () => {
+  it("requires a capture time and ignores one from the future", () => {
+    const bound = { id: "box_one", origin: APP_ORIGIN, source: FRAME };
+
+    expect(
+      boxSnapshotOf(
+        {
+          origin: APP_ORIGIN,
+          source: FRAME,
+          data: { source: SNAPSHOT_BRIDGE, type: "snapshot", title: "Notes", text: "x" },
+        },
+        bound,
+      ),
+    ).toBeUndefined();
+
+    expect(
+      boxSnapshotOf(
+        {
+          origin: APP_ORIGIN,
+          source: FRAME,
+          data: { ...message("x"), capturedAt: 0 },
+        },
+        bound,
+      ),
+    ).toBeUndefined();
+
+    const future = boxSnapshotOf(
+      {
+        origin: APP_ORIGIN,
+        source: FRAME,
+        data: { ...message("x"), capturedAt: Date.now() + 86_400_000 },
+      },
+      bound,
+    );
+
+    expect(future?.capturedAt).toBeLessThanOrEqual(Date.now() + 60_000);
   });
 });

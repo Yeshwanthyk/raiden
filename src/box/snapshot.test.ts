@@ -1,6 +1,13 @@
 import { describe, expect, it } from "vitest";
-import { BOX_SNAPSHOT_TAG } from "../protocol/box-snapshot.ts";
-import { appRootDocument, withBoxSnapshotBridge } from "./snapshot.ts";
+import { boxSnapshotTag } from "../protocol/box-snapshot.ts";
+import { appDocument, shellOrigin, withBoxSnapshotBridge } from "./snapshot.ts";
+
+const SHELL = "https://raiden.test";
+
+const TAG = boxSnapshotTag(SHELL);
+
+const request = (path: string, headers: Record<string, string> = {}, method = "GET") =>
+  new Request(`https://box.test${path}`, { method, headers });
 
 const PAGE = "<!doctype html><html><body><h1>Notes</h1></body></html>";
 
@@ -9,10 +16,10 @@ const html = (body: string, status = 200) =>
 
 describe("box snapshot bridge injection", () => {
   it("appends the bridge to the app's html page and keeps its bytes", async () => {
-    const body = await withBoxSnapshotBridge(html(PAGE)).text();
+    const body = await withBoxSnapshotBridge(html(PAGE), SHELL).text();
 
     expect(body.startsWith(PAGE)).toBe(true);
-    expect(body).toContain(BOX_SNAPSHOT_TAG);
+    expect(body).toContain(TAG);
     expect(body.match(/data-raiden-box-snapshot/gu)).toHaveLength(1);
   });
 
@@ -35,18 +42,41 @@ describe("box snapshot bridge injection", () => {
     });
 
     for (const response of [script, notFound, compressed, head]) {
-      expect(await withBoxSnapshotBridge(response).text()).not.toContain(
+      expect(await withBoxSnapshotBridge(response, SHELL).text()).not.toContain(
         "data-raiden-box-snapshot",
       );
     }
   });
 
-  it("injects into the app's root document only", () => {
-    expect(appRootDocument("GET", "/")).toBe(true);
-    expect(appRootDocument("GET", "/index.html")).toBe(true);
-    expect(appRootDocument("GET", "/sub/")).toBe(false);
-    expect(appRootDocument("GET", "/app.js")).toBe(false);
-    expect(appRootDocument("HEAD", "/")).toBe(false);
-    expect(appRootDocument("POST", "/")).toBe(false);
+  it("injects into the app's root document and real app navigations only", () => {
+    expect(appDocument(request("/"), "/")).toBe(true);
+    expect(appDocument(request("/index.html"), "/index.html")).toBe(true);
+    expect(
+      appDocument(
+        request("/sub/", { "Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "iframe" }),
+        "/sub/",
+      ),
+    ).toBe(true);
+    expect(appDocument(request("/about.html", { Accept: "text/html,*/*" }), "/about.html")).toBe(
+      true,
+    );
+    expect(appDocument(request("/sub/", { Accept: "*/*" }), "/sub/")).toBe(false);
+    expect(appDocument(request("/app.js", { "Sec-Fetch-Mode": "no-cors" }), "/app.js")).toBe(false);
+    expect(appDocument(request("/_box/sql", { "Sec-Fetch-Mode": "navigate" }), "/_box/sql")).toBe(
+      false,
+    );
+    expect(appDocument(request("/", {}, "HEAD"), "/")).toBe(false);
+    expect(appDocument(request("/", {}, "POST"), "/")).toBe(false);
+  });
+});
+
+describe("box snapshot shell origin", () => {
+  it("takes the parent from server configuration and fails closed without it", () => {
+    expect(shellOrigin({ APP_ORIGIN: "https://raiden-dev.yeshyendamuri.dev" })).toBe(
+      "https://raiden-dev.yeshyendamuri.dev",
+    );
+    expect(shellOrigin({})).toBeUndefined();
+    expect(shellOrigin({ APP_ORIGIN: "https://raiden-dev.yeshyendamuri.dev/" })).toBeUndefined();
+    expect(shellOrigin({ APP_ORIGIN: "http://elsewhere.test" })).toBeUndefined();
   });
 });
