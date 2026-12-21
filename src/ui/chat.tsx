@@ -43,6 +43,7 @@ import { markOf, SidebarButton, StatusMark, useAnswer, useNow, useQuestionId } f
 import { useLive } from "./live.ts";
 import type { HistoryGap } from "./live.ts";
 import { Reading, UserMessage } from "./reading.tsx";
+import { chatTextOf, saveChatSnapshot, savePosition } from "./offline.ts";
 import { Markdown } from "./markdown.tsx";
 import { LostLogin, ModelPicker } from "./model-picker.tsx";
 import { glide, Reveal, still, usePresence } from "./motion.tsx";
@@ -1505,9 +1506,20 @@ export const Chat = ({
 
   const thread = useRef<HTMLDivElement>(null);
 
+  const savedAt = useRef(0);
+
   const model = useMemo(
     () => (history === undefined ? Option.none() : historyTranscript(history)),
     [history],
+  );
+
+  const savedText = useMemo(
+    () =>
+      Option.match(model, {
+        onNone: () => ({ text: "", fresh: 0 }),
+        onSome: (value) => ({ text: chatTextOf(value.lines), fresh: Date.now() }),
+      }),
+    [model],
   );
 
   const hasTranscript = Option.isSome(model);
@@ -1652,6 +1664,15 @@ export const Chat = ({
     pinned.current = !readingActive.current && below < 120;
     rememberReading({ top: element.scrollTop, pinned: pinned.current });
     setAway(below > 160);
+
+    const now = Date.now();
+
+    if (now - savedAt.current > 1500) {
+      savedAt.current = now;
+      const range = element.scrollHeight - element.clientHeight;
+
+      void savePosition(session, range <= 0 ? 0 : element.scrollTop / range);
+    }
   };
 
   const stopGliding = () => {
@@ -1676,6 +1697,25 @@ export const Chat = ({
   };
 
   const title = row === undefined ? session : displayName(row);
+
+  useEffect(() => {
+    if (savedText.text === "") {
+      return;
+    }
+
+    const timer = setTimeout(
+      () =>
+        void saveChatSnapshot({
+          id: session,
+          title,
+          text: savedText.text,
+          fresh: savedText.fresh,
+        }),
+      1200,
+    );
+
+    return () => clearTimeout(timer);
+  }, [session, title, savedText]);
 
   const openPanel = (next: Panel | undefined) => {
     const update = () => {

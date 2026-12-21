@@ -24,6 +24,7 @@ const unitSources = [
   "src/skills/collect.test.ts",
   "src/skills/frontmatter.test.ts",
   "src/ui/share.test.ts",
+  "src/ui/offline.test.ts",
 ];
 
 export default defineConfig({

@@ -64,6 +64,12 @@ const devWithAccess = (env: Env) =>
     onSome: (vars) => vars.RAIDEN_DEV === "1" && Boolean(vars.ACCESS_AUD),
   });
 
+const identityOf = (request: Request, env: Env) =>
+  Option.flatMap(accessVarsOf(env), (vars) =>
+    vars.RAIDEN_DEV === "1" ? Option.fromNullishOr(vars.RAIDEN_DEV_EMAIL) : Option.none(),
+  ).pipe(Option.getOrElse(() => request.headers.get("Cf-Access-Authenticated-User-Email"))) ??
+  undefined;
+
 const CROSS = new Set(["same-site", "cross-site"]);
 
 const foreign = (request: Request, url: URL) => {
@@ -97,7 +103,11 @@ type Route = (
 
 const route: Route = async (request, env, url, codemodeInterruptBudget) => {
   if (url.pathname === "/api/health") {
-    return Response.json({ name: "raiden", version: env.CF_VERSION_METADATA });
+    return Response.json({
+      name: "raiden",
+      version: env.CF_VERSION_METADATA,
+      email: identityOf(request, env),
+    });
   }
 
   if (url.pathname === MCP_PATH) {

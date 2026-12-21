@@ -108,7 +108,17 @@ describe("Access", () => {
     expect(await response.json()).toStrictEqual({
       name: "raiden",
       version: { id: version.id, tag: version.tag, timestamp: version.timestamp },
+      email: OWNER,
     });
+  });
+
+  it("names the signed-in account on health so saved copies bind to it", async () => {
+    const dev = await fetchWith(
+      { RAIDEN_DEV: "1", RAIDEN_DEV_EMAIL: OWNER, ACCESS_EMAILS: OWNER },
+      "/api/health",
+    );
+
+    expect(dev.body).toContain(`"email":"${OWNER}"`);
   });
 
   it("refuses any API request a page on another origin or site sends", async () => {

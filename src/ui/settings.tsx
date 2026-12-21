@@ -47,6 +47,15 @@ import { ModelMenu, useModels } from "./model-picker.tsx";
 import { useReading } from "./reading.tsx";
 import { useTheme } from "./theme.ts";
 import type { Appearance } from "./theme.ts";
+import { useSavedItems } from "./offline-reader.tsx";
+import {
+  clearSaved,
+  EXPIRY_MS,
+  reachNotice,
+  setOfflineEnabled,
+  useOfflineEnabled,
+  useReach,
+} from "./offline.ts";
 
 const WAIT = 2000;
 
@@ -1408,6 +1417,7 @@ const sections = [
   ["connections", "Connections"],
   ["memory", "Memory"],
   ["customization", "Customization"],
+  ["offline", "Offline"],
 ] as const;
 
 type Change = typeof OptMemEdit.Type;
@@ -1617,6 +1627,73 @@ const SectionMenu = () => {
   );
 };
 
+const OfflineSettings = () => {
+  const enabled = useOfflineEnabled();
+  const items = useSavedItems();
+  const reach = useReach();
+  const [clearing, setClearing] = useState(false);
+  const days = Math.round(EXPIRY_MS / 86_400_000);
+
+  const clear = async () => {
+    setClearing(true);
+
+    try {
+      await clearSaved();
+    } finally {
+      setClearing(false);
+    }
+  };
+
+  return (
+    <section className="settings-section" aria-label="Offline reading">
+      <h2 className="settings-heading">Offline reading</h2>
+      <div className="settings-card">
+        <Row
+          title="Save for offline reading"
+          detail="Keeps recent chat text, Box text, the sidebar list and your reading position in this browser so a cold start works with no network. Saved text is read-only: nothing is sent, replayed or turned into actions. This device only."
+        >
+          <div className="segmented" role="group" aria-label="Save for offline reading">
+            {[true, false].map((value) => (
+              <button
+                key={String(value)}
+                type="button"
+                className="segmented-option pressable"
+                aria-pressed={enabled === value}
+                onClick={() => setOfflineEnabled(value)}
+              >
+                {value ? "On" : "Off"}
+              </button>
+            ))}
+          </div>
+        </Row>
+        <Row
+          title="Saved copies"
+          detail={
+            enabled
+              ? `${items.length} saved ${items.length === 1 ? "copy" : "copies"}. Unpinned copies expire after ${days} days. Turning this off or clearing removes every copy, including pinned ones.`
+              : "Nothing is kept on this device."
+          }
+        >
+          <button
+            className="button pressable"
+            type="button"
+            disabled={clearing || items.length === 0}
+            onClick={() => void clear()}
+          >
+            {clearing ? "Clearing…" : "Clear"}
+          </button>
+        </Row>
+      </div>
+      {reach.kind === "online" ? null : <p className="settings-intro">{reachNotice(reach)}</p>}
+      <p className="settings-intro">
+        Saved copies belong to this server and this signed-in account. A refusal from Access, a
+        different account or clearing removes them here and in the iOS app. No tokens or API
+        responses are kept.
+      </p>
+    </section>
+  );
+};
+
 export const Settings = () => {
   const { status, error, run } = useModels(true);
 
@@ -1776,6 +1853,9 @@ export const Settings = () => {
           {skills.instructions === undefined ? null : (
             <Instructions saved={skills.instructions} save={skills.save} />
           )}
+        </div>
+        <div id="offline">
+          <OfflineSettings />
         </div>
       </main>
     </div>

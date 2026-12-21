@@ -10,6 +10,7 @@ import { Option, Schema } from "effect";
 import { foldList, initialList } from "./list.ts";
 import type { SessionList } from "./list.ts";
 import type { EntryLoader } from "@earendil-works/pi-durable";
+import type { Fetch } from "../providers/chatgpt.ts";
 import { HistoryPage, historyEntryOf } from "./conversation.ts";
 import { ModelChoice, ModelsStatus } from "../providers/contract.ts";
 import type { Vendor } from "../providers/contract.ts";
@@ -437,6 +438,45 @@ export const forkSession = (origin: Origin, request: ForkSession, key: string) =
 
 export const listSessions = (origin: Origin) =>
   read(origin, homeApi.sessions[0], json(Listing), "List");
+
+export type Reach =
+  | { readonly kind: "online"; readonly email: string | undefined }
+  | { readonly kind: "denied"; readonly status: number }
+  | { readonly kind: "failing"; readonly status: number }
+  | { readonly kind: "unreachable" };
+
+const Health = Schema.Struct({ name: Schema.String, email: Schema.optionalKey(Schema.String) });
+
+const healthOf = json(Health);
+
+const refusedStatus = (status: number) =>
+  status === 0 || status === 401 || status === 403 || (status >= 300 && status < 400);
+
+export const reachOf = async (origin: Origin, send: Fetch = fetch) => {
+  try {
+    const response = await send(new URL("/api/health", origin.base).toString(), {
+      redirect: "manual",
+      headers: { ...origin.headers, accept: "application/json" },
+      ...requestOptions,
+    });
+
+    if (response.type === "opaqueredirect" || refusedStatus(response.status)) {
+      return { kind: "denied", status: response.status } satisfies Reach;
+    }
+
+    if (response.status >= 500) {
+      return { kind: "failing", status: response.status } satisfies Reach;
+    }
+
+    const health = healthOf(await response.text());
+
+    return response.ok && Option.isSome(health)
+      ? ({ kind: "online", email: health.value.email } satisfies Reach)
+      : ({ kind: "denied", status: response.status } satisfies Reach);
+  } catch {
+    return { kind: "unreachable" } satisfies Reach;
+  }
+};
 
 export const followList = async (
   origin: Origin,

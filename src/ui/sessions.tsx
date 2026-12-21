@@ -6,6 +6,13 @@ import type { DeskView } from "../protocol/desk.ts";
 import type { SessionList } from "../protocol/list.ts";
 import { keepOpen } from "./live.ts";
 import type { Connection } from "./live.ts";
+import {
+  readSidebarCache,
+  saveSidebarCache,
+  sidebarBoxes,
+  sidebarRows,
+  useReach,
+} from "./offline.ts";
 
 export const PAGE = {
   base: typeof window === "undefined" ? "" : window.location.origin,
@@ -53,7 +60,62 @@ export const SessionsContext = createContext(EMPTY);
 export const SessionsProvider = ({ children }: { children: ReactNode }) => {
   const [sessions, setSessions] = useState(EMPTY);
 
+  const reach = useReach();
+
   useEffect(() => openList(setSessions), []);
+
+  useEffect(() => {
+    if (!sessions.loaded) {
+      return;
+    }
+
+    const timer = setTimeout(() => {
+      void saveSidebarCache({
+        rows: [...sessions.rows.values()],
+        boxes: [...sessions.boxes.values()],
+        projects: sessions.projects,
+      });
+    }, 500);
+
+    return () => clearTimeout(timer);
+  }, [sessions.loaded, sessions.rows, sessions.boxes, sessions.projects]);
+
+  useEffect(() => {
+    if (sessions.loaded || reach.kind === "online" || reach.kind === "denied") {
+      return;
+    }
+
+    let live = true;
+
+    void readSidebarCache().then((cache) => {
+      if (!live || cache === undefined) {
+        return;
+      }
+
+      const rows = sidebarRows(cache);
+      const boxes = sidebarBoxes(cache);
+
+      if (rows.length === 0 && boxes.length === 0) {
+        return;
+      }
+
+      setSessions((current) =>
+        current.loaded
+          ? current
+          : {
+              ...current,
+              rows: new Map(rows.map((row) => [row.id, row])),
+              boxes: new Map(boxes.map((box) => [box.id, box])),
+              projects: cache.projects,
+              loaded: true,
+            },
+      );
+    });
+
+    return () => {
+      live = false;
+    };
+  }, [reach.kind, sessions.loaded]);
 
   return <SessionsContext value={sessions}>{children}</SessionsContext>;
 };
