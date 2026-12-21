@@ -364,6 +364,44 @@ const textIn = async (page, selector) => {
   }
 };
 
+const syntheticChat = async (browser, base) => {
+  const chat = await open(browser);
+
+  await chat.page.routeWebSocket(
+    (url) => url.pathname.endsWith("/live"),
+    (socket) => {
+      const id = new URL(socket.url()).pathname.split("/").at(-2);
+
+      const said =
+        id === "offline-quick"
+          ? "Quick leave text from the synthetic conversation."
+          : "Synthetic transcript text kept for offline reading.";
+
+      const view = {
+        entries: [
+          {
+            id: 1,
+            kind: "pi.user",
+            model: [
+              { role: "user", content: [{ type: "text", text: "Ask for the offline copy." }] },
+            ],
+          },
+          {
+            id: 2,
+            kind: "pi.assistant",
+            model: [{ role: "assistant", content: [{ type: "text", text: said }] }],
+          },
+        ],
+        docs: {},
+      };
+
+      socket.send(`{"_tag":"snapshot",${JSON.stringify({ rev: 1, view }).slice(1)}`);
+    },
+  );
+
+  return chat;
+};
+
 const reloadQuietly = async (page) => {
   try {
     const response = await page.reload({ waitUntil: "load" });
@@ -527,7 +565,13 @@ const engineRun = async (engine, base, shots, servers) => {
 
     await booted(page);
 
-    const homeRows = await page.locator(".offline-row").count();
+    let homeRows = await page.locator(".offline-row").count();
+
+    if (homeRows === 0) {
+      await reloadQuietly(page);
+      await booted(page);
+      homeRows = await page.locator(".offline-row").count();
+    }
 
     const cachedFold = await page
       .locator(".boxes-launch .fold-count")
@@ -558,6 +602,44 @@ const engineRun = async (engine, base, shots, servers) => {
     });
 
     record("offline-rejections", true, { count: errors.length, errors });
+
+    const chat = await syntheticChat(browser, base);
+
+    await chat.page.goto(`${base}/s/offline-chat`, { waitUntil: "load" });
+    await chat.page.waitForSelector("text=Synthetic transcript text", { timeout: 20_000 });
+    await pause(2000);
+
+    const captured = (await readSaved(chat.page)).find((item) => item.id === "offline-chat");
+
+    await chat.page.goto(`${base}/s/offline-quick`, { waitUntil: "load" });
+    await chat.page.waitForSelector("text=Quick leave text", { timeout: 20_000 });
+    await pause(250);
+    await chat.page.goto(`${base}/`, { waitUntil: "load" });
+    await pause(1000);
+
+    const quick = (await readSaved(chat.page)).find((item) => item.id === "offline-quick");
+
+    await chat.context.setOffline(true);
+    await chat.page.goto(`${base}/s/offline-chat`, { waitUntil: "load" });
+
+    const capturedText = await textIn(chat.page, ".offline-text");
+
+    await chat.context.setOffline(false);
+    await chat.context.close();
+
+    record(
+      "chat-capture-end-to-end",
+      captured !== undefined &&
+        captured.hasText &&
+        quick !== undefined &&
+        quick.hasText &&
+        capturedText.includes("Synthetic transcript text"),
+      {
+        captured: captured?.hasText,
+        quick: quick?.hasText,
+        reader: capturedText.slice(0, 80),
+      },
+    );
 
     const warm = await page.locator(".offline-page").count();
 

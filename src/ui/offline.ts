@@ -621,7 +621,15 @@ export const saveSnapshot = async (input: {
   readonly text: string;
   readonly fresh?: number | undefined;
 }) => {
-  if (!enabled || boundPrincipal === undefined || !ID.test(input.id)) {
+  if (!enabled || !ID.test(input.id)) {
+    return;
+  }
+
+  if (boundPrincipal === undefined) {
+    if (deferred.length < 5) {
+      deferred.push(input);
+    }
+
     return;
   }
 
@@ -813,6 +821,8 @@ export const savedOwner = () => Option.isSome(identityOf(readIdentityText() ?? "
 
 let boundPrincipal: string | undefined;
 
+const deferred: Array<Parameters<typeof saveSnapshot>[0]> = [];
+
 const readIdentityText = () => {
   try {
     return localStorage.getItem(IDENTITY_KEY);
@@ -878,6 +888,11 @@ export const reachNotice = (value: Reach) =>
 const apply = async (next: Reach, origin: Origin) => {
   if (next.kind === "online") {
     await bindPrincipal(origin.base, next.principal);
+
+    for (const held of deferred.splice(0)) {
+      await saveSnapshot(held);
+    }
+
     await pruneSaved();
   } else if (next.kind === "denied") {
     await clearSaved();

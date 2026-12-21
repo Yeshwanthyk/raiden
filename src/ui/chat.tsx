@@ -1508,6 +1508,12 @@ export const Chat = ({
 
   const savedAt = useRef(0);
 
+  const pending = useRef<{ readonly text: string; readonly fresh: number } | undefined>(undefined);
+
+  const savedFor = useRef<string>(undefined);
+
+  const flushTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+
   const model = useMemo(
     () => (history === undefined ? Option.none() : historyTranscript(history)),
     [history],
@@ -1698,24 +1704,46 @@ export const Chat = ({
 
   const title = row === undefined ? session : displayName(row);
 
-  useEffect(() => {
+  const flush = useCallback(() => {
+    flushTimer.current = undefined;
+
+    const next = pending.current;
+
+    pending.current = undefined;
+
+    if (next === undefined) {
+      return;
+    }
+
+    savedFor.current = session;
+    void saveChatSnapshot({ id: session, title, text: next.text, fresh: next.fresh });
+  }, [session, title]);
+
+  useLayoutEffect(() => {
     if (savedText.text === "") {
       return;
     }
 
-    const timer = setTimeout(
-      () =>
-        void saveChatSnapshot({
-          id: session,
-          title,
-          text: savedText.text,
-          fresh: savedText.fresh,
-        }),
-      1200,
-    );
+    pending.current = savedText;
 
-    return () => clearTimeout(timer);
-  }, [session, title, savedText]);
+    if (savedFor.current !== session) {
+      flush();
+
+      return;
+    }
+
+    flushTimer.current ??= setTimeout(flush, 1200);
+  }, [session, savedText, flush]);
+
+  useEffect(() => {
+    return () => {
+      if (flushTimer.current !== undefined) {
+        clearTimeout(flushTimer.current);
+      }
+
+      flush();
+    };
+  }, [flush]);
 
   const openPanel = (next: Panel | undefined) => {
     const update = () => {
