@@ -32,6 +32,8 @@ const MAX_OUTPUT = 64_000;
 
 export const SYNC_TIMEOUT = 5000;
 
+const DOWNLOAD_TIMEOUT = 30_000;
+
 export const DEFAULT_EXEC_TIMEOUT = 600_000;
 
 export const CANCEL_GRACE = 1000;
@@ -284,7 +286,7 @@ export const loadAlpine = async (files: R2Bucket) => {
     return bytes;
   }
 
-  const response = await fetch(ALPINE_URL);
+  const response = await fetch(ALPINE_URL, { signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT) });
 
   if (!response.ok) {
     throw new Error(`Failed to fetch Alpine rootfs (${response.status}).`);

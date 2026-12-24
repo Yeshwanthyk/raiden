@@ -6,7 +6,7 @@ import type {
   MermaidPlugin,
   PluginConfig,
 } from "@pierre/words/react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { fenceDiffs } from "../protocol/markdown.ts";
 
 const GITHUB_LINK =
@@ -126,24 +126,17 @@ const pluginsFor = (
 
 const useLazyPlugin = <T,>(loader: ReturnType<typeof createPluginLoader<T>>, needed: boolean) => {
   const [plugin, setPlugin] = useState(loader.current);
-  const failed = useRef(false);
   const resolved = plugin ?? (needed ? loader.current() : undefined);
 
   useEffect(() => {
-    if (!needed || resolved !== undefined || failed.current) {
+    if (!needed || resolved !== undefined) {
       return;
     }
 
     let active = true;
 
     void loader.load().then((loaded) => {
-      if (!active) {
-        return;
-      }
-
-      if (loaded === undefined) {
-        failed.current = true;
-      } else {
+      if (active && loaded !== undefined) {
         setPlugin(loaded);
       }
     });

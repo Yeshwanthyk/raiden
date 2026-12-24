@@ -38,16 +38,27 @@ if needs_build; then
 fi
 
 PRIV="$(mktemp -d "${TMPDIR:-/tmp}/raiden-local.XXXXXXXX")" || { echo "raiden local: could not create a private directory." >&2; exit 1; }
+WORKERD_PID=""
+WATCH_PID=""
+cleanup() {
+  trap '' INT TERM HUP
+  [ -z "$WORKERD_PID" ] || kill "$WORKERD_PID" 2>/dev/null
+  [ -z "$WATCH_PID" ] || kill -KILL "$WATCH_PID" 2>/dev/null
+  rm -rf "$PRIV"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
 chmod 700 "$PRIV"
 
 INFO="$(TMPDIR="$PRIV" node --experimental-strip-types --no-warnings "$ROOT/scripts/local.ts" prepare "$STATE" "$PORT" "$PRIV")"
 PREP_STATUS=$?
-if [ "$PREP_STATUS" -ne 0 ]; then rm -rf "$PRIV"; exit "$PREP_STATUS"; fi
+if [ "$PREP_STATUS" -ne 0 ]; then exit "$PREP_STATUS"; fi
 
 IFS=$'\t' read -r WORKERD CONFIG <<<"$INFO"
 if [ -z "${WORKERD:-}" ] || [ -z "${CONFIG:-}" ]; then
   echo "raiden local: Miniflare did not capture a workerd config. Run pnpm local:dev to use Vite development instead." >&2
-  rm -rf "$PRIV"
   exit 1
 fi
 
@@ -56,7 +67,7 @@ LISTENED="$PRIV/listening"
 WORKERD_PID=$!
 
 (
-  trap '' INT TERM
+  trap '' INT TERM HUP
   while kill -0 "$WORKERD_PID" 2>/dev/null; do
     if nc -z -w 1 127.0.0.1 "$PORT" >/dev/null 2>&1; then
       : > "$LISTENED"
@@ -72,10 +83,10 @@ WATCH_PID=$!
 STATUS=1
 KILLER=""
 stop_workerd() {
-  trap '' INT TERM
+  trap '' INT TERM HUP
   kill -"$1" "$WORKERD_PID" 2>/dev/null
   (
-    trap '' INT TERM
+    trap '' INT TERM HUP
     sleep 2
     kill -KILL "$WORKERD_PID" 2>/dev/null
   ) &
@@ -83,12 +94,14 @@ stop_workerd() {
 }
 trap 'stop_workerd INT' INT
 trap 'stop_workerd TERM' TERM
+trap 'stop_workerd TERM' HUP
 
 while :; do
   wait "$WORKERD_PID"
   STATUS=$?
   kill -0 "$WORKERD_PID" 2>/dev/null || break
 done
+WORKERD_PID=""
 
 if [ -n "$KILLER" ]; then
   kill "$KILLER" 2>/dev/null
@@ -101,5 +114,4 @@ if [ "$STATUS" -ne 0 ] && [ ! -f "$LISTENED" ]; then
   echo "raiden local: workerd exited before serving (status $STATUS). Run pnpm local:dev to use Vite development instead." >&2
 fi
 
-rm -rf "$PRIV"
 exit "$STATUS"
