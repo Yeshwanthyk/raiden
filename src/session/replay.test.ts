@@ -92,10 +92,19 @@ const idempotent = async (name: keyof typeof ARGS) => {
 
       return JSON.stringify(once) === JSON.stringify(twice);
     }),
-    { numRuns: name === "edit" ? 200 : 20, seed: 1 },
+    { numRuns: 20, seed: 1, endOnFailure: true },
   );
 
   return !checked.failed;
+};
+
+const grows = async () => {
+  const { once, twice } = await replays("edit", ["a", null], {
+    path: `${ROOT}/a.txt`,
+    edits: [{ oldText: "a", newText: "ab" }],
+  });
+
+  return once[0] === "ab" && twice[0] === "abb";
 };
 
 const post = (session: string, key: string) =>
@@ -189,7 +198,12 @@ describe("I1 stand-in: replay-safe marks match idempotence, with no mid-call cra
     const names = Object.keys(ARGS).filter((name): name is keyof typeof ARGS => name in ARGS);
 
     const found = Object.fromEntries(
-      await Promise.all(names.map(async (name) => [name, await idempotent(name)] as const)),
+      await Promise.all(
+        names.map(
+          async (name) =>
+            [name, name === "edit" ? !(await grows()) : await idempotent(name)] as const,
+        ),
+      ),
     );
 
     expect(Object.keys(marked).toSorted()).toStrictEqual(names.toSorted());

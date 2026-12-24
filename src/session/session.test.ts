@@ -86,15 +86,20 @@ type Seeded = {
   readonly pr?: boolean;
   readonly parent?: string;
   readonly kind?: SessionKind;
+  readonly head?: string;
 };
 
 const seed = async (
   session: string,
-  { pr = false, parent, kind = "session", repo = repoOf(session) }: Seeded = {},
+  {
+    pr = false,
+    parent,
+    kind = "session",
+    repo = repoOf(session),
+    head = "0".repeat(40),
+  }: Seeded = {},
 ) => {
   const stub = env.Session.getByName(session);
-
-  const head = await seedCheckout(session);
 
   const opened = pr
     ? [
@@ -304,7 +309,7 @@ describe("a new session", () => {
 
 describe("a command that ends", () => {
   it("leaves no alarm to wake its Session later", async () => {
-    await seed("quiet");
+    await seed("quiet", { head: await seedCheckout("quiet") });
 
     const [ran] = await asked("quiet", call("container", { command: "echo done" }));
 
@@ -317,9 +322,9 @@ describe("a command that ends", () => {
 
 describe("a command whose sandbox dies", () => {
   it("fails and says so, and the next command has the last save", async () => {
-    await seed("killed");
-    await asked("killed", call("container", { command: "echo kept > kept.txt" }));
-    await say("killed", "owner-2", call("container", { command: "echo > lost.txt; sleep 60" }));
+    await seed("killed", { head: await seedCheckout("killed") });
+    await inCheckout("killed", async ({ write }) => write(`${ROOT}/kept.txt`, "kept\n"));
+    await say("killed", "owner-1", call("container", { command: "echo > lost.txt; sleep 60" }));
     await vi.waitFor(async () => {
       expect(await inCheckout("killed", async ({ run }) => run(`ls ${ROOT}`))).toContain(
         "lost.txt",
@@ -327,13 +332,13 @@ describe("a command whose sandbox dies", () => {
     }, WAIT);
     await inCheckout("killed", async ({ checkout }) => checkout.destroy());
 
-    const [, killed] = await settled("killed", 2);
+    const [killed] = await settled("killed", 1);
 
     expect(killed).toMatchObject({ failed: true });
     expect(killed?.output).toContain("the sandbox restarted from the last save");
-    await say("killed", "owner-3", call("container", { command: "ls" }));
+    await say("killed", "owner-2", call("container", { command: "ls" }));
 
-    const [, , after] = await settled("killed", 3);
+    const [, after] = await settled("killed", 2);
 
     expect(after).toMatchObject({ failed: false });
     expect(after?.output).toContain("[changes made since that save are gone too]");
@@ -348,7 +353,7 @@ describe("a paired session going to sleep", () => {
     async (finish) => {
       const id = `paired-rest-${finish}`;
 
-      await seed(id);
+      await seed(id, { head: await seedCheckout(id) });
       const session = env.Session.getByName(id);
 
       await inCheckout(id, async ({ checkout, run, write }, state) => {

@@ -339,7 +339,7 @@ describe("Session", () => {
   it("refuses a submit without a usable Idempotency-Key or text", async () => {
     const body = JSON.stringify({ text: "hello" });
 
-    await ready("epsilon", "edited");
+    await ready("epsilon");
 
     expect((await post("epsilon", { "content-type": "application/json" }, body)).status).toBe(400);
     expect((await post("epsilon", { "idempotency-key": "  " }, body)).status).toBe(400);

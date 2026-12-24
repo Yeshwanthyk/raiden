@@ -1,4 +1,9 @@
-import { evictDurableObject, runInDurableObject, SELF } from "cloudflare:test";
+import {
+  evictDurableObject,
+  runDurableObjectAlarm,
+  runInDurableObject,
+  SELF,
+} from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { Option, Schema } from "effect";
 import fc from "fast-check";
@@ -562,17 +567,22 @@ describe("Home", () => {
       timeout: 4000,
     });
 
-    const [first = 0] = await due();
+    const retry = async () => {
+      await runInDurableObject(session, (_, state) => {
+        state.storage.sql.exec("UPDATE cf_agents_jobs SET time = 0 WHERE id = 'publish'");
+      });
+      expect(await runDurableObjectAlarm(session)).toBe(true);
+    };
 
-    await vi.waitFor(async () => expect((await due())[0]).toBeGreaterThan(first), {
-      timeout: 4000,
-    });
+    await retry();
+    expect((await due())[0]).toBeGreaterThan(0);
 
     const list = await listen();
 
     await runInDurableObject(home(), (_, state) => {
       state.storage.sql.exec("ALTER TABLE sessions_held RENAME TO sessions");
     });
+    await retry();
 
     const published = await runInDurableObject(session, (_, state) =>
       state.storage.sql.exec("SELECT rev, ui FROM published").one(),
