@@ -16,7 +16,7 @@
     "dev:setup": "node --experimental-strip-types --no-warnings scripts/dev-setup.ts",
     "dev:reset": "node --experimental-strip-types --no-warnings scripts/dev-reset.ts",
     "build": "vite build",
-    "raiden": "node --experimental-strip-types --no-warnings cli/main.ts",
+    "raiden": "node --experimental-strip-types --no-warnings cli/launch.ts",
     "logs": "pnpm -s raiden logs",
     "debug": "pnpm -s raiden debug",
     "deploy:dev": "pnpm -s raiden init --env dev --name raiden-dev",
