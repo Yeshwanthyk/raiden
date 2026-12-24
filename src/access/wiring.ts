@@ -29,4 +29,23 @@ export class Access {
       await edge.dispose();
     }
   }
+
+  async principal(request: Request, env: Env) {
+    const edge = openEdge(this.#layer);
+
+    try {
+      return await edge.runPromise(
+        varsOf(env).pipe(
+          Effect.mapError(() => new NotSetUp()),
+          Effect.flatMap((vars) => signedIn(request, vars)),
+          Effect.match({
+            onSuccess: ({ email }) => email,
+            onFailure: () => undefined,
+          }),
+        ),
+      );
+    } finally {
+      await edge.dispose();
+    }
+  }
 }
