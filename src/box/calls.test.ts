@@ -186,10 +186,16 @@ describe("a Box call", () => {
       }`,
     );
 
-    for (const input of [undefined, {}, { id: "1" }, { id: 1.5 }, { id: 1, tag: "c" }]) {
-      const answer = await stub.call({ call: "go", input }, CAPTAIN);
+    for (const args of [
+      {},
+      { input: {} },
+      { input: { id: "1" } },
+      { input: { id: 1.5 } },
+      { input: { id: 1, tag: "c" } },
+    ]) {
+      const answer = await stub.call({ call: "go", ...args }, CAPTAIN);
 
-      expect(answer.ok ? "" : answer.error, JSON.stringify(input)).toContain(
+      expect(answer.ok ? "" : answer.error, JSON.stringify(args)).toContain(
         'Input of go: {"type":"object"',
       );
     }
@@ -321,7 +327,7 @@ describe("a Box call", () => {
           description: "Write after the deadline.",
           run: async (_, { sql }) => {
             await sql("CREATE TABLE notes (body TEXT)");
-            await scheduler.wait(1000);
+            await scheduler.wait(300);
             late = await sql("INSERT INTO notes VALUES ('late')").then(() => "wrote", (error) => error.message);
           },
         },
@@ -329,7 +335,7 @@ describe("a Box call", () => {
       };
     `);
 
-    expect(await stub.call({ call: "slow" }, CAPTAIN, 500)).toStrictEqual({
+    expect(await stub.call({ call: "slow" }, CAPTAIN, 100)).toStrictEqual({
       ok: false,
       error: "The call took too long.",
     });

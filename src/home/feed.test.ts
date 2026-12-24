@@ -1,0 +1,392 @@
+import { evictDurableObject, runInDurableObject } from "cloudflare:test";
+import { env } from "cloudflare:workers";
+import { expect, it } from "vitest";
+import { sha256 } from "../core/sha256.ts";
+import { FIRST_MODEL } from "../providers/contract.ts";
+import type { Automation, Run } from "../protocol/automation.ts";
+import { payload } from "../protocol/feed.ts";
+import type { FeedRequest, FeedSource, FeedTools } from "../protocol/feed.ts";
+import type { McpCalled } from "../mcp/client.ts";
+import { openFeed } from "./feed.ts";
+
+const source = {
+  audience: "subagent",
+  server: "github",
+  read: "checks",
+  revision: "read-pin",
+  args: '{"pull":17}',
+  action: {
+    server: "linear",
+    tool: "update",
+    revision: "action-pin",
+    args: '{"issueId":"R-12"}',
+    field: "description",
+  },
+} satisfies FeedSource;
+
+const catalog = [
+  {
+    server: "github",
+    name: "checks",
+    revision: "read-pin",
+    description: "",
+    inputSchema: {},
+    readable: true,
+  },
+  {
+    server: "linear",
+    name: "update",
+    revision: "action-pin",
+    description: "",
+    inputSchema: { properties: { description: { type: "string" }, issueId: { type: "string" } } },
+    readable: false,
+  },
+] as const satisfies FeedTools;
+
+const rule: Automation = {
+  id: "watch",
+  revision: 1,
+  target: "release",
+  name: "Watch PR checks",
+  prompt: "Draft a status update",
+  mode: "feed",
+  feed: source,
+  days: "daily",
+  weekday: 1,
+  time: "12:00",
+  zone: "UTC",
+  choice: FIRST_MODEL,
+  creator: null,
+  editor: null,
+  private: true,
+  next: Date.now(),
+  failures: 0,
+};
+
+const original = "Every required check passed";
+const ok = { ok: true, text: original, isError: false } as const;
+const fixture = (name: string) => env.Home.getByName("feed-intent-" + name);
+
+type Feed = ReturnType<typeof openFeed>;
+
+type Host = Parameters<typeof openFeed>[1];
+
+const post = async (
+  feed: Feed,
+  id: string,
+  saved = rule,
+  from: FeedSource = source,
+  detail = "All checks passed",
+) => {
+  const run: Run = {
+    id,
+    automation: saved.id,
+    revision: saved.revision,
+    choice: saved.choice,
+    trigger: "scheduled",
+    due: Date.now(),
+    started: Date.now(),
+    finished: Date.now(),
+    status: "posted",
+    detail,
+    actual: null,
+    spend: null,
+    brief: null,
+  };
+
+  feed.post(saved, run, from, original, await sha256(original), "Checks passed", run.detail);
+};
+
+const apply = (feed: Feed, id: string, destination?: string) => {
+  const body = { id, version: 1, action: "apply" } satisfies FeedRequest;
+
+  return feed.review(
+    new Request("https://raiden.test/api/desk/feed", {
+      method: "POST",
+      body: JSON.stringify(destination ? { ...body, destination } : body),
+    }),
+  );
+};
+
+const boundary = (
+  respond: Host["invoke"] = async () => ok,
+  tools: Host["tools"] = () => catalog,
+) => {
+  const calls: Array<Parameters<Host["invoke"]>> = [];
+
+  const host: Host = {
+    tools,
+    invoke: (...call) => {
+      calls.push(call);
+
+      return respond(...call);
+    },
+    active: () => true,
+    changed: () => {},
+  };
+
+  return { host, calls };
+};
+
+it("checks both pins and sends only the explicitly confirmed cross-service request", async () => {
+  await runInDurableObject(fixture("destination"), async (_, { storage }) => {
+    const { host, calls } = boundary();
+    const feed = openFeed(storage, host);
+    await post(feed, "first");
+
+    expect((await apply(feed, "first")).status).toBe(409);
+    expect((await apply(feed, "first", "github")).status).toBe(409);
+    expect(calls).toHaveLength(0);
+    expect((await apply(feed, "first", "linear")).status).toBe(200);
+    expect(calls).toEqual([
+      ["watch", "github", "checks", { pull: 17 }, "subagent", "read-pin", expect.any(Function)],
+      [
+        "watch",
+        "linear",
+        "update",
+        { issueId: "R-12", description: "All checks passed" },
+        "subagent",
+        "action-pin",
+        expect.any(Function),
+      ],
+    ]);
+    expect(feed.view().cards.find(({ id }) => id === "first")).toMatchObject({ status: "applied" });
+    await post(feed, "fresh");
+    expect((await apply(feed, "fresh", "linear")).status).toBe(200);
+  });
+});
+
+it.each(["read-pin", "action-pin"])("rejects a %s change during the source reread", async (pin) => {
+  await runInDurableObject(fixture(pin), async (_, { storage }) => {
+    let tools: FeedTools = catalog;
+
+    const { host, calls } = boundary(
+      async () => {
+        tools = catalog.map((entry) =>
+          entry.revision === pin ? { ...entry, revision: "changed" } : entry,
+        );
+
+        return ok;
+      },
+      () => tools,
+    );
+
+    const feed = openFeed(storage, host);
+
+    await post(feed, "first");
+
+    expect((await apply(feed, "first", "linear")).status).toBe(409);
+    expect(calls).toEqual([
+      ["watch", "github", "checks", { pull: 17 }, "subagent", "read-pin", expect.any(Function)],
+    ]);
+    expect(feed.view().cards[0]?.status).toBe("open");
+  });
+});
+
+it("does not map generated text to destination fields or non-string schema properties", async () => {
+  await runInDurableObject(fixture("content"), async (_, { storage }) => {
+    const { host, calls } = boundary();
+    const feed = openFeed(storage, host);
+    const redirected = { ...source, action: { ...source.action, field: "issueId" } };
+    expect(feed.valid(redirected)).toBe(false);
+    await post(feed, "legacy", rule, redirected);
+    const card = feed.view().cards[0];
+    expect.assert(card);
+    expect(payload(card)).toBeUndefined();
+    expect((await apply(feed, "legacy", "linear")).status).toBe(409);
+    expect(calls).toHaveLength(0);
+
+    const differentSchema = boundary(undefined, () => [
+      catalog[0],
+      {
+        ...catalog[1],
+        inputSchema: { properties: { description: { type: "array" } } },
+      },
+    ]);
+
+    expect(openFeed(storage, differentSchema.host).valid(source)).toBe(false);
+  });
+});
+
+it("keeps a lost send locked across replacement, card deletion and Home eviction", async () => {
+  const stub = fixture("lost-reply");
+  const entered = Promise.withResolvers<void>();
+  const result = Promise.withResolvers<McpCalled>();
+
+  const { host, calls } = boundary(async (_id, _server, name) => {
+    if (name === source.read) {
+      return ok;
+    }
+
+    entered.resolve();
+
+    return result.promise;
+  });
+
+  await runInDurableObject(stub, async (_, { storage }) => {
+    const feed = openFeed(storage, host);
+    await post(feed, "first");
+    const request = apply(feed, "first", "linear");
+    await entered.promise;
+    await post(feed, "replacement", { ...rule, revision: 2 });
+    const replacement = await apply(feed, "replacement", "linear");
+    result.resolve({ ok: false, reason: "unavailable" });
+    expect(replacement.status).toBe(409);
+    expect((await request).status).toBe(200);
+    expect(feed.view().cards.find(({ id }) => id === "first")).toMatchObject({ status: "unknown" });
+    feed.retire(rule.id, true);
+    await storage.sync();
+  });
+  await evictDurableObject(stub);
+  await runInDurableObject(stub, async (_, { storage }) => {
+    const feed = openFeed(storage, host);
+    expect(feed.view().cards).toHaveLength(0);
+    await post(feed, "after-restart", { ...rule, revision: 2 });
+    const blocked = await apply(feed, "after-restart", "linear");
+    expect(blocked.status).toBe(409);
+    expect(await blocked.text()).toContain("previous delivery for this watch is unconfirmed");
+    expect(calls).toHaveLength(2);
+    await post(feed, "copy", { ...rule, id: "other-watch" });
+    expect((await apply(feed, "copy", "linear")).status).toBe(409);
+    expect(calls).toHaveLength(3);
+    const card = feed.view().cards.find((item) => item.id === "copy");
+    expect.assert(card?.status === "unknown");
+
+    const verify = (destination: string) =>
+      feed.review(
+        new Request("https://raiden.test/api/desk/feed", {
+          method: "POST",
+          body: JSON.stringify({
+            action: "resolve",
+            id: card.id,
+            version: card.version,
+            destination,
+            delivered: true,
+          }),
+        }),
+      );
+
+    expect((await verify("github")).status).toBe(409);
+    expect((await verify("linear")).status).toBe(200);
+    expect((await verify("linear")).status).toBe(409);
+    expect(calls).toHaveLength(3);
+  });
+});
+
+it("carries forward uncertain cards saved before the intent table existed", async () => {
+  await runInDurableObject(fixture("legacy-unknown"), async (_, { storage }) => {
+    storage.sql.exec("DROP TABLE feed_intents");
+    storage.sql.exec("CREATE TABLE feed_intents(rule TEXT PRIMARY KEY, card TEXT, digest TEXT)");
+    storage.sql.exec("INSERT INTO feed_intents VALUES('old-rule','deleted','old-digest')");
+
+    const { host, calls } = boundary();
+    const feed = openFeed(storage, host);
+    await post(feed, "old", { ...rule, id: "old-rule" });
+    expect((await apply(feed, "old", "linear")).status).toBe(409);
+    expect(calls).toHaveLength(0);
+
+    await post(feed, "legacy");
+    storage.sql.exec(
+      "UPDATE feed_cards SET state='unknown', data=json_set(data,'$.status','unknown') WHERE id='legacy'",
+    );
+
+    const reopened = openFeed(storage, host);
+    reopened.retire(rule.id, true);
+    await post(reopened, "new-card");
+
+    expect((await apply(reopened, "new-card", "linear")).status).toBe(409);
+    expect(calls).toHaveLength(0);
+  });
+});
+
+it("keeps a replacement rule locked after the draft text changes", async () => {
+  await runInDurableObject(fixture("edited-draft"), async (_, { storage }) => {
+    const { host, calls } = boundary(async (_id, _server, name) =>
+      name === source.read ? ok : ({ ok: false, reason: "unavailable" } as const),
+    );
+
+    const feed = openFeed(storage, host);
+    await post(feed, "first");
+    expect((await apply(feed, "first", "linear")).status).toBe(200);
+    expect(feed.view().cards.find(({ id }) => id === "first")).toMatchObject({
+      status: "unknown",
+    });
+
+    await post(feed, "replacement", { ...rule, id: "replacement" }, source, "Edited draft text");
+    const blocked = await apply(feed, "replacement", "linear");
+    expect(blocked.status).toBe(409);
+    expect(await blocked.text()).toContain("previous delivery for this watch is unconfirmed");
+    expect(
+      calls.filter(([, server, name]) => server === "linear" && name === "update"),
+    ).toHaveLength(1);
+    expect(feed.view().cards.find(({ id }) => id === "replacement")).toMatchObject({
+      status: "open",
+    });
+  });
+});
+
+it("treats a different source subject as a different unresolved intent", async () => {
+  await runInDurableObject(fixture("distinct-subjects"), async (_, { storage }) => {
+    const { host, calls } = boundary(async (_id, _server, name) =>
+      name === source.read ? ok : ({ ok: false, reason: "unavailable" } as const),
+    );
+
+    const feed = openFeed(storage, host);
+    await post(feed, "first");
+    expect((await apply(feed, "first", "linear")).status).toBe(200);
+
+    const other = { ...source, args: '{"pull":18}' };
+    await post(feed, "other", { ...rule, id: "other-watch" }, other, "Another subject draft");
+    expect((await apply(feed, "other", "linear")).status).toBe(200);
+    expect(
+      calls.filter(([, server, name]) => server === "linear" && name === "update"),
+    ).toHaveLength(2);
+    expect(feed.view().cards.find(({ id }) => id === "other")).toMatchObject({
+      status: "unknown",
+    });
+  });
+});
+
+it.each(["pause", "replacement"])(
+  "checks %s again at the action connection boundary",
+  async (cause) => {
+    await runInDurableObject(fixture("connection-" + cause), async (_, { storage }) => {
+      const connecting = Promise.withResolvers<void>();
+      const connected = Promise.withResolvers<void>();
+      let active = true;
+      let sends = 0;
+
+      const { host } = boundary(async (_id, _server, name, _args, _audience, _pin, authorized) => {
+        if (name === source.read) {
+          return ok;
+        }
+
+        connecting.resolve();
+        await connected.promise;
+
+        if (!authorized?.()) {
+          return { ok: false, reason: "unavailable" } as const;
+        }
+
+        sends++;
+
+        return ok;
+      });
+
+      const feed = openFeed(storage, { ...host, active: () => active });
+      await post(feed, "first");
+      const request = apply(feed, "first", "linear");
+      await connecting.promise;
+
+      if (cause === "pause") {
+        active = false;
+      } else {
+        await post(feed, "new");
+      }
+
+      connected.resolve();
+      await request;
+      expect(sends).toBe(0);
+    });
+  },
+);

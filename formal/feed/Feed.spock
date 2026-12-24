@@ -1,0 +1,380 @@
+const SKIP: Bool;
+const RECHECK: Bool;
+const FENCE: Bool;
+const TERMINAL: Bool;
+const PERSIST: Bool;
+const EXPIRE: Bool;
+const CLEAR: Bool;
+
+type Ui = | Watching | Open | Snoozed | Done | Stale | Checking | Sending | Applied | Unknown | Gone
+type Status = | NoCard | OpenCard | DoneCard | StaleCard | UnknownCard | AppliedCard
+type Phase = | Idle | Reading | ManualReading | Thinking | Expired
+type Pending = | NoPending | Rechecking | Syncing | Invoking
+
+struct State {
+    ui: Ui,
+    status: Status,
+    source: Int,
+    observed: Int,
+    checkpoint: Int,
+    run: Phase,
+    failures: Int,
+    paused: Bool,
+    version: Int,
+    cardSource: Int,
+    draft: Int,
+    snooze: Bool,
+    wake: Bool,
+    expired: Bool,
+    pending: Pending,
+    pendingVersion: Int,
+    persisted: Bool,
+    sends: Int,
+    recheckSource: Int,
+    badInfer: Bool,
+    badRecheck: Bool,
+    badFresh: Bool,
+    badTerminal: Bool,
+    lateEffect: Bool,
+}
+
+impl State {
+    action init() -> State {
+        State { ui: Watching, status: NoCard, source: 1, observed: 1, checkpoint: 0,
+                run: Idle, failures: 0, paused: false, version: 0, cardSource: 0,
+                draft: 0, snooze: false, wake: false, expired: false, pending: NoPending,
+                pendingVersion: 0, persisted: false, sends: 0, recheckSource: 0,
+                badInfer: false, badRecheck: false, badFresh: false, badTerminal: false,
+                lateEffect: false }
+    }
+
+    fn openUi(self) -> Bool {
+        self.ui == Open || self.ui == Snoozed || self.ui == Checking
+    }
+
+    fn refreshable(self) -> Bool {
+        self.status == StaleCard || (self.status == OpenCard && self.expired)
+    }
+
+    action sourceChange(self) -> State {
+        require self.ui != Gone;
+        Self { ..self, source: 3 - self.source }
+    }
+
+    action age(self) -> State {
+        require self.status != NoCard && !self.expired;
+        Self { ..self, expired: true }
+    }
+
+    action startScheduled(self) -> State {
+        require self.run == Idle && !self.paused && self.pending == NoPending;
+        require self.ui == Watching || self.ui == Open || self.ui == Snoozed || self.ui == Done || self.ui == Stale;
+        Self { ..self, run: Reading }
+    }
+
+    action startManual(self) -> State {
+        require self.run == Idle && !self.paused && self.pending == NoPending;
+        require self.ui == Watching || self.ui == Open || self.ui == Snoozed || self.ui == Done || self.ui == Stale;
+        Self { ..self, run: ManualReading }
+    }
+
+    action quiet(self) -> State {
+        require (self.run == Reading || self.run == ManualReading) && SKIP
+            && self.checkpoint == self.source && (self.run == Reading || !self.refreshable());
+        Self { ..self, observed: self.source, run: Idle, failures: 0 }
+    }
+
+    action infer(self) -> State {
+        require (self.run == Reading || self.run == ManualReading)
+            && (self.checkpoint != self.source
+                || (self.run == ManualReading && self.refreshable()) || !SKIP);
+        Self { ..self, observed: self.source, run: Thinking,
+               badInfer: self.badInfer
+                   || (self.run == Reading && self.checkpoint == self.source)
+                   || (self.run == ManualReading && self.checkpoint == self.source && !self.refreshable()) }
+    }
+
+    action post(self) -> State {
+        require self.run == Thinking;
+        let kept = self.status == OpenCard && self.snooze;
+        Self { ..self, checkpoint: self.observed, cardSource: self.observed, status: OpenCard,
+               snooze: kept, ui: if kept { Snoozed } else { Open },
+               wake: if CLEAR { kept } else { self.wake || kept },
+               version: 1, draft: 0, sends: 0, expired: false, run: Idle, failures: 0,
+               pending: NoPending, pendingVersion: 0, persisted: false }
+    }
+
+    action retire(self) -> State {
+        let open = self.status == OpenCard || self.status == DoneCard;
+        require self.run == Thinking && (!open || self.version < 6);
+        Self { ..self, checkpoint: self.observed,
+               status: if open { StaleCard } else { self.status },
+               ui: if open { Stale } else { self.ui },
+               version: if open { self.version + 1 } else { self.version },
+               wake: if open { if CLEAR { false } else { self.wake } } else { self.wake },
+               run: Idle, failures: 0 }
+    }
+
+    action fail(self) -> State {
+        let active = self.run == Reading || self.run == ManualReading || self.run == Thinking;
+        let third = self.failures + 1 >= 3;
+        let retired = third && (self.status == OpenCard || self.status == DoneCard);
+        require active && self.failures < 3 && (!retired || self.version < 6);
+        Self { ..self, run: Idle, failures: self.failures + 1, paused: third,
+               checkpoint: if third { 0 } else { self.checkpoint },
+               status: if retired { StaleCard } else { self.status },
+               ui: if retired { Stale } else { self.ui },
+               version: if retired { self.version + 1 } else { self.version },
+               wake: if retired { if CLEAR { false } else { self.wake } } else { self.wake } }
+    }
+
+    action timeout(self) -> State {
+        let active = self.run == Reading || self.run == ManualReading || self.run == Thinking;
+        let third = self.failures + 1 >= 3;
+        let retired = third && (self.status == OpenCard || self.status == DoneCard);
+        require active && self.failures < 3 && (!retired || self.version < 6);
+        Self { ..self, run: Expired, failures: self.failures + 1, paused: third,
+               checkpoint: if third { 0 } else { self.checkpoint },
+               status: if retired { StaleCard } else { self.status },
+               ui: if retired { Stale } else { self.ui },
+               version: if retired { self.version + 1 } else { self.version },
+               wake: if retired { if CLEAR { false } else { self.wake } } else { self.wake } }
+    }
+
+    action late(self) -> State {
+        require self.run == Expired;
+        Self { ..self, run: Idle, lateEffect: self.lateEffect || !EXPIRE }
+    }
+
+    action staleEdit(self) -> State {
+        require !FENCE && (self.ui == Open || self.ui == Snoozed)
+            && self.pending == NoPending && self.version > 0 && self.version < 6;
+        Self { ..self, version: self.version + 1, draft: 1 - self.draft, badFresh: true }
+    }
+
+    action saveEdit(self) -> State {
+        require self.openUi() && self.version > 0 && self.version < 6;
+        Self { ..self, version: self.version + 1, draft: 1 - self.draft,
+               ui: if self.snooze { Snoozed } else { Open } }
+    }
+
+    action snooze(self) -> State {
+        require self.openUi() && self.version > 0 && self.version < 6;
+        Self { ..self, version: self.version + 1, snooze: true, wake: true, ui: Snoozed }
+    }
+
+    action alarm(self) -> State {
+        require self.snooze && self.ui == Snoozed;
+        Self { ..self, snooze: false, wake: false, ui: Open }
+    }
+
+    action doneCard(self) -> State {
+        require self.openUi() && self.version > 0 && self.version < 6;
+        Self { ..self, version: self.version + 1, status: DoneCard, ui: Done,
+               wake: if CLEAR { false } else { self.wake } }
+    }
+
+    action restore(self) -> State {
+        require (self.openUi() || self.ui == Done) && self.version > 0 && self.version < 6;
+        Self { ..self, version: self.version + 1, status: OpenCard, ui: Open,
+               snooze: false, wake: if CLEAR { false } else { self.wake } }
+    }
+
+    action restoreTerminal(self) -> State {
+        require !TERMINAL && (self.ui == Applied || self.ui == Unknown) && self.version < 6;
+        Self { ..self, badTerminal: true, version: self.version + 1, status: OpenCard,
+               ui: Open, snooze: false, wake: false, pending: NoPending,
+               pendingVersion: 0, persisted: false }
+    }
+
+    action applyStart(self) -> State {
+        require self.ui == Open && self.pending == NoPending && self.run == Idle
+            && !self.paused && !self.snooze && !self.expired && self.version > 0 && self.version < 6;
+        Self { ..self, ui: Checking, pending: Rechecking, pendingVersion: self.version }
+    }
+
+    action rejectRecheck(self) -> State {
+        require self.pending == Rechecking;
+        Self { ..self, pending: NoPending, pendingVersion: 0,
+               ui: if self.ui == Checking { if self.snooze { Snoozed } else { Open } } else { self.ui } }
+    }
+
+    action staleApply(self) -> State {
+        require self.pending == Rechecking && self.ui == Checking && self.status == OpenCard
+            && self.version == self.pendingVersion && self.version < 6 && RECHECK && !self.paused
+            && self.source != self.cardSource;
+        Self { ..self, pending: NoPending, pendingVersion: 0, ui: Stale, status: StaleCard,
+               version: self.version + 1, wake: if CLEAR { false } else { self.wake } }
+    }
+
+    action attempt(self) -> State {
+        require self.pending == Rechecking && self.ui == Checking && self.status == OpenCard
+            && self.version == self.pendingVersion && self.version < 6 && !self.expired && !self.paused
+            && (!RECHECK || self.source == self.cardSource);
+        Self { ..self, recheckSource: self.source, persisted: PERSIST, pending: Syncing,
+               ui: Sending, status: if PERSIST { UnknownCard } else { OpenCard },
+               version: if PERSIST { self.version + 1 } else { self.version },
+               wake: if PERSIST { if CLEAR { false } else { self.wake } } else { self.wake } }
+    }
+
+    action applyAbort(self) -> State {
+        require self.pending == Rechecking
+            && (self.status != OpenCard || self.version != self.pendingVersion || self.expired || self.paused);
+        Self { ..self, pending: NoPending, pendingVersion: 0,
+               ui: if self.ui == Checking { if self.snooze { Snoozed } else { Open } } else { self.ui } }
+    }
+
+    action abortStale(self) -> State {
+        require self.pending == Syncing && (self.expired || self.paused) && self.version < 6;
+        Self { ..self, pending: NoPending, pendingVersion: 0, persisted: false,
+               status: StaleCard, ui: Stale, version: self.version + 1,
+               wake: if CLEAR { false } else { self.wake } }
+    }
+
+    action dispatch(self) -> State {
+        let attempted = if self.persisted { self.pendingVersion + 1 } else { self.pendingVersion };
+        require self.pending == Syncing && !self.expired && !self.paused && self.version == attempted && self.sends < 2;
+        Self { ..self, sends: self.sends + 1, pending: Invoking,
+               badRecheck: self.badRecheck || (self.recheckSource != self.cardSource) }
+    }
+
+    action restartCheck(self) -> State {
+        require self.ui == Checking && self.pending == Rechecking;
+        Self { ..self, ui: if self.snooze { Snoozed } else { Open },
+               pending: NoPending, pendingVersion: 0 }
+    }
+
+    action restartSend(self) -> State {
+        require self.ui == Sending && (self.pending == Syncing || self.pending == Invoking);
+        Self { ..self, ui: if self.persisted { Unknown } else { if self.snooze { Snoozed } else { Open } },
+               status: if self.persisted { UnknownCard } else { OpenCard },
+               pending: NoPending, pendingVersion: 0, persisted: false }
+    }
+
+    action applied(self) -> State {
+        let attempted = if self.persisted { self.pendingVersion + 1 } else { self.pendingVersion };
+        require self.pending == Invoking && self.version == attempted && self.version < 6;
+        Self { ..self, pending: NoPending, pendingVersion: 0, persisted: false,
+               status: AppliedCard, ui: Applied, version: self.version + 1,
+               wake: if CLEAR { false } else { self.wake } }
+    }
+
+    action unconfirmed(self) -> State {
+        let attempted = if self.persisted { self.pendingVersion + 1 } else { self.pendingVersion };
+        require self.pending == Invoking && self.version == attempted && self.version < 6;
+        Self { ..self, pending: NoPending, pendingVersion: 0, persisted: false,
+               status: UnknownCard, ui: Unknown, version: self.version + 1,
+               wake: if CLEAR { false } else { self.wake } }
+    }
+
+    action pause(self) -> State {
+        let retiring = self.status == OpenCard || self.status == DoneCard;
+        require self.ui != Gone && self.run == Idle && !self.paused && (!retiring || self.version < 6);
+        Self { ..self, paused: true, checkpoint: 0,
+               status: if retiring { StaleCard } else { self.status },
+               ui: if retiring && self.ui != Gone { Stale } else { self.ui },
+               version: if retiring { self.version + 1 } else { self.version },
+               wake: if retiring { if CLEAR { false } else { self.wake } } else { self.wake } }
+    }
+
+    action delete(self) -> State {
+        require self.ui != Gone && self.pending == NoPending && self.run == Idle;
+        Self { ..self, ui: Gone, status: NoCard, checkpoint: 0, failures: 0, paused: false,
+               version: 0, cardSource: 0, draft: 0, snooze: false, wake: false, expired: false,
+               sends: 0, recheckSource: 0 }
+    }
+
+    action next(self) -> State {
+        any { self.sourceChange(), self.age(), self.startScheduled(), self.startManual(),
+              self.quiet(), self.infer(), self.post(), self.retire(), self.fail(),
+              self.timeout(), self.late(), self.staleEdit(), self.saveEdit(), self.snooze(),
+              self.alarm(), self.doneCard(), self.restore(), self.restoreTerminal(),
+              self.applyStart(), self.rejectRecheck(), self.staleApply(), self.attempt(),
+              self.applyAbort(), self.abortStale(), self.dispatch(), self.restartCheck(),
+              self.restartSend(), self.applied(), self.unconfirmed(), self.pause(),
+              self.delete() }
+    }
+
+    fn terminal(self) -> Bool { self.ui == Gone }
+    fn noInference(self) -> Bool { !self.badInfer }
+    fn rechecked(self) -> Bool { !self.badRecheck }
+    fn fresh(self) -> Bool { !self.badFresh }
+    fn oneDispatch(self) -> Bool { self.sends <= 1 }
+    fn terminalReceipt(self) -> Bool {
+        !self.badTerminal
+            && (!(self.ui == Applied) || self.sends == 1)
+            && (!(self.ui == Applied || self.ui == Unknown) || self.pending == NoPending)
+    }
+    fn noLateEffect(self) -> Bool { !self.lateEffect }
+    fn wakeArmed(self) -> Bool {
+        (self.wake && self.status == OpenCard && self.snooze)
+            || (!self.wake && !(self.status == OpenCard && self.snooze))
+    }
+    fn shape(self) -> Bool {
+        let mapped =
+            ((self.ui == Watching || self.ui == Gone) && self.status == NoCard)
+            || ((self.ui == Open || self.ui == Snoozed || self.ui == Checking) && self.status == OpenCard)
+            || (self.ui == Done && self.status == DoneCard)
+            || (self.ui == Stale && self.status == StaleCard)
+            || (self.ui == Sending && self.status == UnknownCard)
+            || (self.ui == Applied && self.status == AppliedCard)
+            || (self.ui == Unknown && self.status == UnknownCard);
+        let idle = self.pending == NoPending || self.run == Idle;
+        let rechecking = self.pending != Rechecking
+            || (self.sends == 0 && !self.persisted
+                && (self.status == OpenCard || self.status == DoneCard || self.status == StaleCard)
+                && (self.ui == Checking || self.ui == Open || self.ui == Snoozed || self.ui == Done || self.ui == Stale));
+        let syncing = self.pending != Syncing
+            || (self.sends == 0 && self.persisted && self.status == UnknownCard && self.ui == Sending
+                && self.version == self.pendingVersion + 1 && self.recheckSource == self.cardSource);
+        let invoking = self.pending != Invoking
+            || (self.sends == 1 && self.persisted && self.status == UnknownCard && self.ui == Sending
+                && self.version == self.pendingVersion + 1 && self.recheckSource == self.cardSource);
+        let cleared = self.pending != NoPending || self.pendingVersion == 0;
+        let sending = self.ui != Sending || self.pending == Syncing || self.pending == Invoking;
+        let unsent =
+            (self.ui == Applied && self.sends == 1)
+            || ((self.ui == Unknown || self.ui == Sending) && self.sends <= 1)
+            || (self.ui != Applied && self.ui != Unknown && self.ui != Sending && self.sends == 0);
+        let durable = self.ui == Sending || !self.persisted;
+        mapped && idle && rechecking && syncing && invoking && cleared && sending && unsent && durable
+    }
+}
+
+model fixed {
+    const SKIP = true;
+    const RECHECK = true;
+    const FENCE = true;
+    const TERMINAL = true;
+    const PERSIST = true;
+    const EXPIRE = true;
+    const CLEAR = true;
+    init = State::init;
+    next = State::next;
+    invariants = [State::noInference, State::rechecked, State::fresh, State::oneDispatch,
+                  State::terminalReceipt, State::noLateEffect, State::wakeArmed];
+    terminal = State::terminal;
+}
+model skip { ..fixed; const SKIP = false; }
+model recheck { ..fixed; const RECHECK = false; }
+model fence { ..fixed; const FENCE = false; }
+model persist { ..fixed; const PERSIST = false; }
+model terminal { ..fixed; const TERMINAL = false; }
+model expire { ..fixed; const EXPIRE = false; }
+model clear { ..fixed; const CLEAR = false; }
+model safety {
+    const SKIP = true;
+    const RECHECK = true;
+    const FENCE = true;
+    const TERMINAL = true;
+    const PERSIST = true;
+    const EXPIRE = true;
+    const CLEAR = true;
+    init = State::init;
+    next = State::next;
+    invariants = [State::noInference, State::rechecked, State::fresh, State::oneDispatch,
+                  State::terminalReceipt, State::noLateEffect, State::wakeArmed];
+    inductive = [State::noInference, State::rechecked, State::fresh, State::oneDispatch,
+                 State::terminalReceipt, State::noLateEffect, State::wakeArmed, State::shape];
+    deadlock = false;
+}

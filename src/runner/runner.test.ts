@@ -4,7 +4,7 @@ import { Option, Schema } from "effect";
 import { Base64 } from "effect/encoding";
 import { describe, expect, it, vi } from "vitest";
 import { OWNER } from "../home/object.ts";
-import { sha256 } from "../home/runners.ts";
+import { sha256 } from "../core/sha256.ts";
 import { runnerBox } from "../session/runner.ts";
 import { ROOT } from "../session/root.ts";
 import { SessionDebug } from "../protocol/session.ts";
@@ -269,7 +269,9 @@ describe("runner exec", () => {
     runner.listeners.add((frame) => {
       Down.match(frame, {
         exec: (each) => {
-          runner.send(Up.cases.need.make({ id: each.id, paths: ["kept.txt", ".git/config"] }));
+          runner.send(
+            Up.cases.need.make({ id: each.id, paths: ["kept.txt", ".git/config", "empty.txt"] }),
+          );
         },
         files: (each) => {
           if (!each.last) {
@@ -305,6 +307,7 @@ describe("runner exec", () => {
       async ({ checkout, files, read, run: shell, write }) => {
         await write(`${ROOT}/kept.txt`, "keep me\n");
         await write(`${ROOT}/gone.txt`, "delete me\n");
+        await write(`${ROOT}/empty.txt`, "");
 
         const box = runnerBox(files, "runner-roundtrip", "roundtrip", {
           exec: async (frame) => home().runnerExec("roundtrip", frame),
@@ -319,7 +322,10 @@ describe("runner exec", () => {
           events.push(event);
         }
 
+        const original = await run.manifest();
+        expect(await box.manifest()).toBe(original);
         const landed = await box.pull(new AbortController().signal, run.id);
+        expect(await box.manifest()).not.toBe(original);
 
         await checkout.destroy();
         await expect(box.pull(new AbortController().signal, run.id)).rejects.toThrow(
@@ -342,7 +348,7 @@ describe("runner exec", () => {
       { name: "stdout", value: "built\n" },
       { name: "exit", code: 0 },
     ]);
-    expect(result.names).toEqual([".git", "README.md", "kept.txt", "made.txt"]);
+    expect(result.names).toEqual([".git", "README.md", "empty.txt", "kept.txt", "made.txt"]);
     expect(result.head).toBe("ref: refs/heads/raiden/runner-roundtrip");
     expect(result.made).toBe("new");
     expect(result.mode).toBe(0o755);
@@ -354,13 +360,17 @@ describe("runner exec", () => {
     expect(execs[0]).toMatchObject({ command: "make", cwd: "", session: "runner-roundtrip" });
     expect(execs[0]?.manifest.map((entry) => entry.path).toSorted()).toEqual([
       "README.md",
+      "empty.txt",
       "gone.txt",
       "kept.txt",
     ]);
 
     const sent = runner.frames.flatMap((frame) => (Down.guards.files(frame) ? frame.files : []));
 
-    expect(sent.map((part) => part.path)).toEqual(["kept.txt"]);
+    expect(sent).toMatchObject([
+      { path: "kept.txt", data: text("keep me\n"), done: true },
+      { path: "empty.txt", data: "", done: true },
+    ]);
 
     for (const raw of runner.raw) {
       expect(raw).not.toContain(githubToken);
@@ -424,6 +434,8 @@ describe("runner exec", () => {
 
     const runner = await dial(name, await paired(name));
 
+    const dispatched = Promise.withResolvers<string>();
+
     runner.listeners.add((frame) => {
       if (Down.guards.exec(frame)) {
         runner.send(
@@ -432,6 +444,7 @@ describe("runner exec", () => {
             files: [{ path: "partial.txt", mode: 0o644, data: text("partial"), done: true }],
           }),
         );
+        dispatched.resolve(frame.id);
       }
     });
 
@@ -458,20 +471,7 @@ describe("runner exec", () => {
       return debugOf(await response.text());
     };
 
-    const exec = await vi.waitFor(
-      async () => {
-        const command = runner.frames.find(Down.guards.exec);
-
-        if (command === undefined) {
-          throw new Error(
-            `The Session has not dispatched the command: ${JSON.stringify((await debug()).ui)}`,
-          );
-        }
-
-        return command.id;
-      },
-      { timeout: 3000 },
-    );
+    const exec = await dispatched.promise;
 
     const session = env.Session.getByName(name);
 

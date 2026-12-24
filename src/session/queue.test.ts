@@ -1,3 +1,4 @@
+import fc from "fast-check";
 import { evictDurableObject, runInDurableObject, SELF } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { Option, Schema } from "effect";
@@ -415,3 +416,40 @@ describe("stopping a turn", () => {
     expect(await asked("told")).toStrictEqual(["hold told"]);
   });
 });
+
+const stopCases = fc.sample(
+  fc.array(fc.constantFrom("steer", "followUp", "remove"), { minLength: 2, maxLength: 5 }),
+  { numRuns: 6, seed: 68 },
+);
+
+it.each(stopCases.map((ops, index) => ({ ops, index })))(
+  "returns only surviving queued inputs once across stop and restart $index",
+  async ({ ops, index }) => {
+    const session = `order-${index}`;
+    const inputs = ops.map((_, i) => `message-${i}`);
+    await held(session, `hold ${session}`, ...inputs);
+
+    for (const [i, text] of inputs.entries()) {
+      const id = await idOf(session, text);
+
+      if (ops[i] === "remove") {
+        expect(await change(session, { action: "remove", id })).toEqual(OK);
+      }
+
+      if (ops[i] === "steer") {
+        expect(await change(session, { action: "mode", id, mode: "steer" })).toEqual(OK);
+      }
+    }
+
+    const expected = ["steer", "followUp"].flatMap((mode) =>
+      inputs.filter((_, i) => ops[i] === mode),
+    );
+
+    expect(await stop(session)).toStrictEqual(backOf(...expected));
+    await release(session);
+    await evictDurableObject(env.Session.getByName(session));
+    expect(await stop(session)).toStrictEqual(backOf());
+    expect(await texts(session)).toEqual([]);
+    expect(await asked(session)).toEqual([`hold ${session}`]);
+  },
+);

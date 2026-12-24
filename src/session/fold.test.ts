@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import fc from "fast-check";
 import { describe, expect, it } from "@effect/vitest";
 import { Arbitrary, Schema } from "effect";
 import { decide, fold, invariants, keep, owed, publish, reconcile, spendOf, view } from "./fold.ts";
@@ -108,14 +109,7 @@ const remove = (key: string) => Command.cases.delete.make({ key });
 const ended = (id: string, outcome: "pulled" | "lost") =>
   Event.cases.exec_ended.make({ exec: id, outcome });
 
-const legacyShip = (key: string) => Event.cases.ship_started.make({ key });
-const asked = (key: string, was: string) => Event.cases.ship_asked.make({ key, was });
-const words = { title: "Fix login", body: "It logs in." };
-const worded = (key: string) => Event.cases.ship_worded.make({ key, ...words });
-const described = (key: string) => Event.cases.ship_described.make({ key });
 const committed = (key: string) => Event.cases.ship_committed.make({ key, head: "h2" });
-const pr = { number: 12, url: "https://github.com/acme/app/pull/12", head: "h2" };
-const opened = (key: string) => Event.cases.ship_opened.make({ key, pr });
 
 const linkedPr = (number: number) => ({
   number,
@@ -161,6 +155,60 @@ const pullDown = (key: string, observed: Observed = idle) => [
   on(committed(key)),
   on(pulledAt(key)),
 ];
+
+it("replays project-free starts once and never acquires a repository lock", () => {
+  fc.assert(
+    fc.property(
+      fc.string({ minLength: 1 }),
+      fc.uuid(),
+      fc.array(
+        fc.constantFrom(
+          exec("e"),
+          serve,
+          preview,
+          restart,
+          link("pr"),
+          Command.cases.unlink_pr.make({ key: "u", number: 34 }),
+          prAction,
+          pull("p"),
+        ),
+        { minLength: 1 },
+      ),
+      (text, key, attempts) => {
+        const start = Command.cases.create.make({
+          repo: null,
+          branch: null,
+          key,
+          prompt: { text, operationId: key },
+        });
+
+        const result = decide(initial, idle, start);
+        assert(Decision.guards.append(result));
+        const state = result.events.reduce(fold, initial);
+        expect(owed(state)).toEqual(["drain"]);
+        expect(result.events.reduce(fold, state)).toEqual(state);
+        expect(label(decide(state, idle, start))).toBe("duplicate");
+        const active = fold(state, drained(key));
+        expect(label(decide(active, idle, write))).toBe("go");
+
+        for (const operation of attempts) {
+          expect(label(decide(active, idle, operation))).toBe("refuse:no_project");
+        }
+
+        for (const stale of [
+          Event.cases.exec_started.make({ exec: key, command: text }),
+          Event.cases.ship_started.make({ key, machine: "laptop" }),
+          linked(key),
+        ]) {
+          expect(fold(active, stale)).toBe(active);
+        }
+
+        expect(invariants(active)).toEqual([]);
+        expect(owed(active)).toEqual([]);
+      },
+    ),
+  );
+});
 
 const ready = fold(apply(initial, cmd(create, "append")).state, cloned);
 
@@ -471,10 +519,9 @@ const rows: ReadonlyArray<Row> = [
       cmd(write, "wait", changed),
       on(pulledAt("p1"), changed),
       on(committed("p1"), changed),
-      on(opened("p1")),
       on(pulledAt("p1")),
     ],
-    path: ["shipping", "shipping", "shipping", "shipping", "shipping", "pulled"],
+    path: ["shipping", "shipping", "shipping", "shipping", "pulled"],
   },
   {
     name: "pull twice",
@@ -542,20 +589,6 @@ const rows: ReadonlyArray<Row> = [
       "ready",
       "ready",
     ],
-  },
-  {
-    name: "a ship logged before ship was removed",
-    protects: "old ship events replay without locking, and an opened PR still links",
-    steps: [
-      on(legacyShip("s1"), answered),
-      on(asked("s1", "a"), answered),
-      on(worded("s1"), answered),
-      on(described("s1"), answered),
-      on(committed("s1"), answered),
-      cmd(write, "go", answered),
-      on(opened("s1"), answered),
-    ],
-    path: ["settled", "settled", "settled", "settled", "settled", "settled", "pr_open"],
   },
   {
     name: "exec while a pull commits",
@@ -967,14 +1000,7 @@ describe("out-of-phase events change nothing", () => {
       pullPushing,
       Event.cases.submitted.make({ operationId: "m1" }),
     ],
-    ["ship_opened for a pull", pullPushing, opened("p1")],
-    ["ship_started without a machine", ready, legacyShip("s1")],
-    ["ship_started without a machine while pulling", pulling, legacyShip("s1")],
-    ["ship_asked", ready, asked("s1", "a")],
-    ["ship_worded", ready, worded("s1")],
-    ["ship_described", ready, described("s1")],
     ["ship_committed for another pull", pulling, committed("p2")],
-    ["ship_opened while pulling", pulling, opened("p1")],
     [
       "ship_failed for another pull",
       pulling,
@@ -1078,12 +1104,6 @@ const host: ReadonlyArray<Step> = [
   cmd(restart, ""),
   on(ended("x", "pulled")),
   on(ended("y", "lost")),
-  on(legacyShip("s1")),
-  on(asked("s1", "a")),
-  on(worded("s1")),
-  on(described("s1")),
-  on(opened("s1")),
-  on(opened("p1")),
   cmd(link("l1"), ""),
   on(linked("l7", 36)),
   on(mergedPr("l8")),
@@ -1440,4 +1460,62 @@ describe("answered field preservation", () => {
     expect(cleared.phase).toEqual(asked.phase);
     expect(Object.entries(cleared)).toContainEqual(["preserved", "yes"]);
   });
+});
+
+it("keeps a screened question off Desk, survives unrelated turns and closes only the matching call", () => {
+  const noise = fc.array(fc.constantFrom("steer", "report", "old", "model", "retry"), {
+    maxLength: 16,
+  });
+
+  fc.assert(
+    fc.property(noise, noise, fc.boolean(), (first, second, escalate) => {
+      const screen = Event.cases.asked.make({ call: "q2", asked: colour, screening: true });
+      const events: Array<Event> = [posed("q1"), answeredBy("q1"), screen];
+      let current = events.reduce(fold, ready);
+
+      const check = (visible: boolean) => {
+        expect(view(current, answered)).toEqual(
+          visible ? { ...waiting, call: "q2" } : Ui.cases.ready.make({ screening: "q2" }),
+        );
+        expect(events.reduce(fold, ready)).toEqual(current);
+      };
+
+      const take = (event: Event) => {
+        current = fold(current, event);
+        events.push(event);
+      };
+
+      for (const [index, sequence] of [first, second].entries()) {
+        const visible = index === 1 && escalate;
+
+        if (visible) {
+          take(posed("q2"));
+        }
+
+        check(visible);
+
+        for (const [i, op] of sequence.entries()) {
+          if (op === "old") {
+            take(answeredBy("q1"));
+          } else if (op === "retry") {
+            expect(label(decide(current, idle, ask("q2")))).toBe("duplicate");
+          } else if (op === "model") {
+            expect(label(decide(current, idle, setModel))).toBe("go");
+          } else {
+            const key = `${op === "report" ? "subagent-report" : "send"}:${index}:${i}`;
+            take(Event.cases.submitted.make({ operationId: key }));
+            expect(view(current, busy)._tag).toBe("running_turn");
+            take(turnEnded(key));
+          }
+
+          check(visible);
+        }
+      }
+
+      take(answeredBy("q2"));
+      expect(current.asking).toBeUndefined();
+      expect(fold(current, answeredBy("q2"))).toBe(current);
+    }),
+    { numRuns: 150, seed: 310 },
+  );
 });

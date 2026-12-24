@@ -40,7 +40,7 @@ export const navigates = (request: Request) =>
 export const shared = async <K, A>(
   running: Map<K, Promise<A>>,
   key: K,
-  start: () => Promise<A>,
+  start: (current: () => boolean) => Promise<A>,
 ) => {
   const held = running.get(key);
 
@@ -48,9 +48,19 @@ export const shared = async <K, A>(
     return held;
   }
 
-  const started = start().finally(() => running.delete(key));
+  const { promise, resolve, reject } = Promise.withResolvers<A>();
+  const current = () => running.get(key) === promise;
+  running.set(key, promise);
 
-  running.set(key, started);
+  try {
+    resolve(await start(current));
+  } catch (error) {
+    reject(error);
+  } finally {
+    if (current()) {
+      running.delete(key);
+    }
+  }
 
-  return started;
+  return promise;
 };

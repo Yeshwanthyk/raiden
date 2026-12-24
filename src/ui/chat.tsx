@@ -1,4 +1,4 @@
-import { Link, useNavigate } from "@tanstack/react-router";
+import { Link, useCanGoBack, useNavigate, useRouter } from "@tanstack/react-router";
 import { Option, Predicate } from "effect";
 import {
   Fragment,
@@ -10,10 +10,9 @@ import {
   useRef,
   useState,
 } from "react";
-import type { ClipboardEvent, KeyboardEvent, ReactNode, RefObject } from "react";
+import type { KeyboardEvent, ReactNode, RefObject, TouchEvent } from "react";
 import type { Endpoint } from "../protocol/client.ts";
 import {
-  answerAsk,
   deleteSession,
   fileUrl,
   forkSession,
@@ -26,26 +25,29 @@ import {
 } from "../protocol/client.ts";
 import type { Line, Transcript } from "../protocol/conversation.ts";
 import { historyTranscript } from "../protocol/conversation.ts";
+import { deskItemId } from "../protocol/desk.ts";
 import type { HtmlRenderArgs } from "../protocol/html.ts";
 import type { Row } from "../protocol/home.ts";
 import { captainsOf, crewOf, crewSpend, displayName, threadsOf } from "../protocol/list.ts";
 import type { Rows } from "../protocol/list.ts";
 import { SETUP } from "../protocol/session.ts";
 import type { HandedBack } from "../protocol/session.ts";
-import { REPO_SETUP } from "../protocol/skills.ts";
+import { AUTOMATIONS, REPO_SETUP } from "../protocol/skills.ts";
 import { Ui } from "../session/state.ts";
 import { CaptainAvatar, CaptainIdentityMenu, TierBadge } from "./captain.tsx";
 import { CaptainChanges, Changes, useChanges, useCrewChanges } from "./changes.tsx";
-import { BoxEvents, CrewBar, CrewMenu, CrewEvent, childReports, reportOf } from "./crew.tsx";
+import { BoxEvents, CrewBar, CrewMenu, CrewEvent, childReports } from "./crew.tsx";
 import { Amber, DotGrid, Icon } from "./icon.tsx";
 import { HtmlRender } from "./html-render.tsx";
-import { markOf, SidebarButton, StatusMark, useNow } from "./layout.tsx";
+import { markOf, SidebarButton, StatusMark, useAnswer, useNow, useQuestionId } from "./layout.tsx";
 import { useLive } from "./live.ts";
 import type { HistoryGap } from "./live.ts";
-import { Reading } from "./reading.tsx";
+import { Reading, UserMessage } from "./reading.tsx";
+import { chatTextOf, saveChatSnapshot, savePosition } from "./offline.ts";
 import { Markdown } from "./markdown.tsx";
 import { LostLogin, ModelPicker } from "./model-picker.tsx";
 import { glide, Reveal, still, usePresence } from "./motion.tsx";
+import type { PullSelection } from "./pr-index.ts";
 import { PrPanel, PrPill, usePr } from "./pr.tsx";
 import { ChecksDot } from "./pr-parts.tsx";
 import type { PreviewAnnotation } from "./annotate.ts";
@@ -57,13 +59,29 @@ import { Rail } from "./rail.tsx";
 import type { Panel } from "./rail.tsx";
 import type { PatchSummary } from "./review.ts";
 import { SetupRow, useSandbox } from "./sandbox.tsx";
-import { markSeen, markSeenLine, seenLine, seenRev, useSessions } from "./sessions.tsx";
+import {
+  markSeen,
+  markSeenLine,
+  resurfacedFirst,
+  seenLine,
+  seenRev,
+  useDeskView,
+  useSessions,
+} from "./sessions.tsx";
 import { shareText } from "./share.ts";
 import { skillCompletion, skillPrefix } from "./skill-completion.ts";
 import { runs, StopButton } from "./stop.tsx";
-import type { Picked } from "./tiles.tsx";
-import { composerFor, Lightbox, Strip, Tiles, useAttachments } from "./tiles.tsx";
-import { briefOf, WorkRows } from "./tools.tsx";
+import {
+  attachmentInput,
+  composerFor,
+  Lightbox,
+  Strip,
+  Tiles,
+  useAttachments,
+  useComposerSize,
+} from "./tiles.tsx";
+import { briefOf } from "../protocol/activity.ts";
+import { WorkRows } from "./tools.tsx";
 import { firstUnseen, workedLabel, workedOf } from "./turns.ts";
 
 const OPEN_TURNS = 3;
@@ -101,12 +119,7 @@ const blocksOf = (lines: ReadonlyArray<Line>, split: ReadonlySet<number>) => {
 
 export const asksOf = (lines: ReadonlyArray<Line>) =>
   lines.flatMap((line, index) =>
-    line.role === "user" &&
-    line.origin !== "child" &&
-    line.origin !== "box" &&
-    reportOf(line.text) === undefined
-      ? [index]
-      : [],
+    line.role === "user" && line.origin !== "child" && line.origin !== "box" ? [index] : [],
   );
 
 const earlierOf = (lines: ReadonlyArray<Line>, unseen: number, reached: number | undefined) => {
@@ -295,20 +308,10 @@ export const Said = ({
     return <BoxEvents text={line.text} arrived={arrived} />;
   }
 
-  const report = line.role === "user" ? reportOf(line.text) : undefined;
-
-  if (report !== undefined) {
-    return <CrewEvent report={report} rows={rows} arrived={arrived} />;
-  }
-
   return line.role === "user" ? (
     <div className="user-turn" data-arrived={arrived || undefined}>
       {tiles}
-      {line.text === "" ? null : (
-        <div className="user-message" data-reading-line={line.id}>
-          {line.text}
-        </div>
-      )}
+      {line.text === "" ? null : <UserMessage id={line.id} text={line.text} />}
     </div>
   ) : (
     <div className="assistant-turn">
@@ -757,6 +760,7 @@ const Asked = ({
   act: Act;
 }) => {
   const { call } = asked;
+  const { answer, busy } = useAnswer(row.id, call);
 
   return (
     <div className="session-state" data-state="waiting" role="status">
@@ -766,11 +770,11 @@ const Asked = ({
           key={label}
           type="button"
           className="state-button asked-option pressable"
-          disabled={call === undefined}
+          disabled={call === undefined || busy}
           onClick={() => {
             if (call !== undefined) {
               act(`answer ${call} ${label}`, async (key) => {
-                const result = await answerAsk(
+                const result = await answer(
                   { base: window.location.origin, session: row.id, headers: {} },
                   { call, text: label, by: "chat" },
                   key,
@@ -791,24 +795,7 @@ const Asked = ({
   );
 };
 
-const stated = (ui: Ui) =>
-  Ui.match(ui, {
-    new: () => false,
-    cloning: () => true,
-    ready: () => false,
-    running_turn: () => false,
-    running_command: () => false,
-    settled: () => false,
-    waiting: () => true,
-    shipping: () => true,
-    pr_open: () => true,
-    pulled: () => false,
-    resuming: () => true,
-    deleted: () => false,
-    error: (error) => error.cause === "ship" || error.cause === "clone",
-  });
-
-const State = ({ row, act }: { row: Row; act: Act }) =>
+const composerStatus = (row: Row, act: Act) =>
   Ui.match(row.ui, {
     waiting: (asked) => <Asked row={row} asked={asked} act={act} />,
     new: () => null,
@@ -828,21 +815,7 @@ const State = ({ row, act }: { row: Row; act: Act }) =>
         <span>Committing and pushing for the hand-off…</span>
       </div>
     ),
-    pr_open: (open) => (
-      <div className="session-state" data-state="pr_open" data-merged={open.merged}>
-        <Amber pose={open.merged === true ? "celebrate" : "done"} />
-        <span>
-          <a
-            href={`https://github.com/${row.repo}/pull/${open.number}`}
-            target="_blank"
-            rel="noreferrer"
-          >
-            Pull request #{open.number}
-          </a>{" "}
-          {open.merged === true ? "is merged into" : "is open on"} {row.repo}.
-        </span>
-      </div>
-    ),
+    pr_open: () => null,
     pulled: () => null,
     resuming: () => (
       <div className="session-state">
@@ -856,6 +829,12 @@ const State = ({ row, act }: { row: Row; act: Act }) =>
         <Failure row={row} cause={error.cause} detail={error.detail} act={act} />
       ) : null,
   });
+
+export const ComposerStatus = ({ row, act }: { row: Row | undefined; act: Act }) => {
+  const banner = row === undefined ? null : composerStatus(row, act);
+
+  return <Reveal open={banner !== null}>{banner}</Reveal>;
+};
 
 const useUnseen = (session: string, row: Row | undefined, model: Option.Option<Transcript>) => {
   const [before] = useState(() => ({ rev: seenRev(session), line: seenLine(session) }));
@@ -882,6 +861,7 @@ const useUnseen = (session: string, row: Row | undefined, model: Option.Option<T
 };
 
 const SessionComposer = ({
+  question,
   skills,
   endpoint,
   inputRef,
@@ -902,27 +882,19 @@ const SessionComposer = ({
   status: ReactNode;
   modelPicker: ReactNode;
   stopButton: ReactNode;
+  question: string | undefined;
   skills: ReadonlyArray<string>;
 }) => {
-  const attachments = useAttachments(endpoint);
+  const { answer, busy } = useAnswer(endpoint.session, question);
+  const attachments = useAttachments(composerFor(endpoint));
+  useComposerSize(inputRef, attachments.text);
   const trouble = note ?? attachments.note ?? attachments.failure;
   const empty = attachments.text.trim() === "" && attachments.held.length === 0;
   const sendable = attachments.ready && !empty;
 
-  const attach = (picked: ReadonlyArray<Picked>) => {
-    onNote(attachments.add(picked));
-  };
+  const input = attachmentInput((picked) => onNote(attachments.add(picked)));
 
-  const onPaste = (event: ClipboardEvent<HTMLTextAreaElement>) => {
-    const pasted = Array.from(event.clipboardData.files);
-
-    if (pasted.length > 0) {
-      event.preventDefault();
-      attach(pasted.map((file) => ({ blob: file, name: file.name || "Pasted image" })));
-    }
-  };
-
-  const send = async () => {
+  const send = async (call?: string) => {
     const submission = attachments.begin();
 
     if (submission === undefined) {
@@ -932,7 +904,22 @@ const SessionComposer = ({
     onNote(undefined);
 
     try {
-      await submit(endpoint, submission.text, submission.key, submission.files);
+      if (call === undefined) {
+        await submit(endpoint, submission.text, submission.key, submission.files);
+      } else {
+        const result = await answer(
+          endpoint,
+          { call, text: submission.text, files: submission.files, by: "chat" },
+          submission.key,
+        );
+
+        if (!result.sent) {
+          submission.finish(result.error);
+
+          return;
+        }
+      }
+
       submission.finish();
     } catch (error) {
       submission.finish(String(error));
@@ -1026,19 +1013,8 @@ const SessionComposer = ({
         <form
           className="composer"
           data-open="true"
-          onDragOver={(event) => {
-            if (event.dataTransfer.types.includes("Files")) {
-              event.preventDefault();
-            }
-          }}
-          onDrop={(event) => {
-            const dropped = Array.from(event.dataTransfer.files);
-
-            if (dropped.length > 0) {
-              event.preventDefault();
-              attach(dropped.map((file) => ({ blob: file, name: file.name })));
-            }
-          }}
+          onDragOver={input.onDragOver}
+          onDrop={input.onDrop}
           onSubmit={(event) => {
             event.preventDefault();
             void send();
@@ -1069,7 +1045,7 @@ const SessionComposer = ({
               setIndex(0);
             }}
             onKeyDown={onKeyDown}
-            onPaste={onPaste}
+            onPaste={input.onPaste}
           />
           {selected !== undefined && (
             <div className="skill-menu" id={list} role="listbox" aria-label="Skills">
@@ -1090,30 +1066,19 @@ const SessionComposer = ({
             </div>
           )}
           <div className="composer-bar">
-            <label
-              className="composer-tool icon-button pressable"
-              aria-label="Attach"
-              title="Attach image or video"
-            >
-              <Icon name="paperclip" size={18} />
-              <input
-                type="file"
-                accept="image/*,video/*"
-                multiple
-                hidden
-                onChange={(event) => {
-                  attach(
-                    Array.from(event.target.files ?? [], (file) => ({
-                      blob: file,
-                      name: file.name,
-                    })),
-                  );
-                  event.target.value = "";
-                }}
-              />
-            </label>
+            {input.button}
             <div className="composer-spacer" />
             {modelPicker}
+            {question !== undefined && (
+              <button
+                className="state-button pressable"
+                type="button"
+                disabled={busy || !sendable || attachments.text.trim() === ""}
+                onClick={() => void send(question)}
+              >
+                Answer
+              </button>
+            )}
             {empty && stopButton ? (
               stopButton
             ) : (
@@ -1133,6 +1098,133 @@ const SessionComposer = ({
   );
 };
 
+const useSwipeBack = (host: RefObject<HTMLElement | null>) => {
+  const router = useRouter();
+  const canGoBack = useCanGoBack();
+
+  const drag = useRef<{ x: number; y: number; at: number; distance: number } | undefined>(
+    undefined,
+  );
+
+  const finish = (cancel: boolean) => {
+    const active = drag.current;
+    drag.current = undefined;
+    const chat = host.current;
+
+    if (!chat || !active) {
+      return;
+    }
+
+    chat.style.removeProperty("translate");
+
+    if (!active.distance) {
+      return;
+    }
+
+    const dx = active.distance;
+    const elapsed = performance.now() - active.at;
+    const back = !cancel && (dx > chat.clientWidth * 0.35 || (dx > 55 && dx > 0.6 * elapsed));
+
+    if (!still()) {
+      chat.animate([{ translate: dx + "px" }, { translate: back ? "100%" : "0px" }], {
+        duration: 160,
+        easing: "ease-out",
+      });
+    }
+
+    if (back) {
+      if (canGoBack) {
+        router.history.back();
+      } else {
+        void router.navigate({ to: "/", viewTransition: false });
+      }
+    }
+  };
+
+  return {
+    onTouchStart: (event: TouchEvent) => {
+      const first = event.touches[0];
+
+      if (
+        event.touches.length !== 1 ||
+        !first ||
+        first.clientX > 24 ||
+        window.innerWidth >= 768 ||
+        (window.visualViewport?.scale ?? 1) !== 1
+      ) {
+        finish(true);
+
+        return;
+      }
+
+      drag.current = { x: first.clientX, y: first.clientY, at: performance.now(), distance: 0 };
+    },
+    onTouchMove: (event: TouchEvent) => {
+      const active = drag.current;
+      const touch = event.touches[0];
+
+      if (!active || !touch) {
+        return;
+      }
+
+      const dx = touch.clientX - active.x;
+
+      if (!active.distance) {
+        const dy = Math.abs(touch.clientY - active.y);
+
+        if (Math.max(Math.abs(dx), dy) < 8) {
+          return;
+        }
+
+        if (dx <= dy * 1.25) {
+          drag.current = undefined;
+
+          return;
+        }
+      }
+
+      active.distance = Math.max(0, dx);
+
+      if (!still()) {
+        host.current?.style.setProperty("translate", active.distance + "px");
+      }
+    },
+    onTouchEnd: () => finish(false),
+    onTouchCancel: () => finish(true),
+  };
+};
+
+const ChatReminders = ({ session, call }: { session: string; call: string | undefined }) => {
+  const { view, snoozed } = useDeskView();
+
+  const reminders = resurfacedFirst(
+    view.briefs.filter(
+      (brief) =>
+        brief.session === session &&
+        brief.id.includes(":reminder:") &&
+        !brief.dismissed &&
+        !snoozed.has(brief.id),
+    ),
+    view.resurfaced,
+  );
+
+  return reminders.length === 0 ? null : (
+    <section className="chat-reminders" aria-label="Reminders">
+      {reminders.map((brief) => (
+        <details key={brief.id} open={call !== undefined && brief.id === deskItemId(session, call)}>
+          <summary>
+            <span>Reminder</span> {brief.title}
+          </summary>
+          <Markdown text={brief.body} streaming={false} />
+          <Link to="/desk" search={{ item: brief.id }}>
+            Open in Desk <Icon name="arrowRight" size={13} />
+          </Link>
+        </details>
+      ))}
+    </section>
+  );
+};
+
 export const Chat = ({
   session,
   sourceCall,
@@ -1142,6 +1234,9 @@ export const Chat = ({
   sourceCall?: string | undefined;
   sourcePanel?: Panel | undefined;
 }) => {
+  const reminderCall = sourceCall?.startsWith("reminder:") === true;
+  const transcriptCall = reminderCall ? undefined : sourceCall;
+
   const endpoint = useMemo(
     () => ({ base: window.location.origin, session, headers: {} }) satisfies Endpoint,
     [session],
@@ -1160,9 +1255,13 @@ export const Chat = ({
 
   const sessions = useSessions();
   const readingHost = useRef<HTMLElement>(null);
+  const swipeBack = useSwipeBack(readingHost);
   const readingActive = useRef(false);
 
   const row = sessions.rows.get(session);
+  const question = useQuestionId(row);
+
+  const status = row && Ui.guards.waiting(row.ui) && question === undefined ? undefined : row;
 
   const now = useNow();
 
@@ -1238,7 +1337,7 @@ export const Chat = ({
     }
   }, [session, seen]);
 
-  const [skills, setSkills] = useState<ReadonlyArray<string>>([REPO_SETUP]);
+  const [skills, setSkills] = useState<ReadonlyArray<string>>([REPO_SETUP, AUTOMATIONS]);
 
   useEffect(() => {
     let current = true;
@@ -1246,7 +1345,9 @@ export const Chat = ({
     void skillsStatus(endpoint).then(
       (status) => {
         if (current) {
-          setSkills([...new Set([REPO_SETUP, ...status.skills.map((skill) => skill.name)])]);
+          setSkills([
+            ...new Set([REPO_SETUP, AUTOMATIONS, ...status.skills.map((skill) => skill.name)]),
+          ]);
         }
       },
       () => undefined,
@@ -1263,7 +1364,10 @@ export const Chat = ({
 
   const [note, setNote] = useState<string>();
 
-  const [panel, setPanel] = useState(sourcePanel);
+  const [selectedPanel, setPanel] = useState(sourcePanel);
+  const [selectedPr, setSelectedPr] = useState<PullSelection>();
+  const project = row !== undefined && row.repo !== null;
+  const panel = project ? selectedPanel : undefined;
 
   const [expanded, setExpanded] = useState(false);
 
@@ -1273,11 +1377,11 @@ export const Chat = ({
 
   const jump = usePresence(away);
 
-  const pinned = useRef(sourceCall !== undefined ? false : (reading?.pinned ?? true));
+  const pinned = useRef(transcriptCall !== undefined ? false : (reading?.pinned ?? true));
 
   const gliding = useRef(false);
 
-  const diffState = useChanges(endpoint, row?.rev);
+  const diffState = useChanges(endpoint, project ? row.rev : undefined);
 
   const isCaptain = row?.kind === "captain";
 
@@ -1306,14 +1410,17 @@ export const Chat = ({
     diffState.summary?.files ?? 0,
   );
 
-  const sendFeedbackTo = async (to: string, message: string) => {
-    try {
-      await submit({ ...endpoint, session: to }, message, crypto.randomUUID(), []);
-    } catch (error) {
-      setNote(String(error));
-      throw error;
-    }
-  };
+  const sendFeedbackTo = useCallback(
+    async (to: string, message: string) => {
+      try {
+        await submit({ ...endpoint, session: to }, message, crypto.randomUUID(), []);
+      } catch (error) {
+        setNote(String(error));
+        throw error;
+      }
+    },
+    [endpoint],
+  );
 
   const sendFeedback = async (message: string) => sendFeedbackTo(session, message);
 
@@ -1399,11 +1506,22 @@ export const Chat = ({
 
   const thread = useRef<HTMLDivElement>(null);
 
+  const savedAt = useRef(0);
+
+  const pending = useRef<
+    { readonly lines: Parameters<typeof chatTextOf>[0]; readonly fresh: number } | undefined
+  >(undefined);
+
+  const savedFor = useRef<string>(undefined);
+
+  const flushTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+
   const model = useMemo(
     () => (history === undefined ? Option.none() : historyTranscript(history)),
     [history],
   );
 
+  const hasTranscript = Option.isSome(model);
   const unseen = useUnseen(session, row, model);
 
   const queued = Option.match(model, { onNone: () => [], onSome: (value) => value.queued });
@@ -1417,7 +1535,7 @@ export const Chat = ({
 
   const moment = `${settled}:${row?.ui._tag ?? ""}:${row?.rev ?? ""}`;
 
-  const sandbox = useSandbox(endpoint, moment);
+  const sandbox = useSandbox(endpoint, project ? moment : undefined);
 
   const sandboxState =
     row !== undefined && Ui.guards.running_command(row.ui)
@@ -1426,7 +1544,7 @@ export const Chat = ({
         ? "on"
         : "off";
 
-  const prState = usePr(endpoint, moment);
+  const prState = usePr(endpoint, project ? moment : undefined);
 
   const { pr } = prState;
 
@@ -1485,10 +1603,10 @@ export const Chat = ({
     };
   }, [initialReading, rememberReading]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const element = thread.current;
 
-    if (element !== null && pinned.current) {
+    if (element !== null && pinned.current && !gliding.current) {
       element.scrollTo({ top: element.scrollHeight });
     }
   }, [view, forkedFrom, diffState.summary]);
@@ -1501,26 +1619,31 @@ export const Chat = ({
     }
 
     const observer = new ResizeObserver(() => {
-      if (pinned.current) {
+      if (pinned.current && !gliding.current) {
         element.scrollTo({ top: element.scrollHeight });
       }
     });
 
     observer.observe(element);
+    const content = element.querySelector(".thread-inner");
+
+    if (content !== null) {
+      observer.observe(content);
+    }
 
     return () => observer.disconnect();
-  }, []);
+  }, [hasTranscript]);
 
   useEffect(() => {
     if (
       unseen >= 0 &&
-      sourceCall === undefined &&
+      transcriptCall === undefined &&
       reading === undefined &&
       !readingActive.current
     ) {
       thread.current?.querySelector(".new-divider")?.scrollIntoView({ block: "nearest" });
     }
-  }, [unseen, reading, sourceCall]);
+  }, [unseen, reading, transcriptCall]);
 
   const onScroll = () => {
     const element = thread.current;
@@ -1540,6 +1663,15 @@ export const Chat = ({
     pinned.current = !readingActive.current && below < 120;
     rememberReading({ top: element.scrollTop, pinned: pinned.current });
     setAway(below > 160);
+
+    const now = Date.now();
+
+    if (now - savedAt.current > 1500) {
+      savedAt.current = now;
+      const range = element.scrollHeight - element.clientHeight;
+
+      void savePosition(session, range <= 0 ? 0 : element.scrollTop / range);
+    }
   };
 
   const stopGliding = () => {
@@ -1565,11 +1697,59 @@ export const Chat = ({
 
   const title = row === undefined ? session : displayName(row);
 
+  const flush = useCallback(() => {
+    flushTimer.current = undefined;
+
+    const next = pending.current;
+
+    pending.current = undefined;
+
+    if (next === undefined) {
+      return;
+    }
+
+    const text = chatTextOf(next.lines);
+
+    if (text === "") {
+      return;
+    }
+
+    savedFor.current = session;
+    void saveChatSnapshot({ id: session, title, text, fresh: next.fresh });
+  }, [session, title]);
+
+  useLayoutEffect(() => {
+    if (Option.isNone(model)) {
+      return;
+    }
+
+    pending.current = { lines: model.value.lines, fresh: Date.now() };
+
+    if (savedFor.current !== session) {
+      flush();
+
+      return;
+    }
+
+    flushTimer.current ??= setTimeout(flush, 1200);
+  }, [session, model, flush]);
+
+  useEffect(() => {
+    return () => {
+      if (flushTimer.current !== undefined) {
+        clearTimeout(flushTimer.current);
+      }
+
+      flush();
+    };
+  }, [flush]);
+
   const openPanel = (next: Panel | undefined) => {
     const update = () => {
       setPanel(next);
 
       if (next === undefined) {
+        setSelectedPr(undefined);
         setExpanded(false);
       }
     };
@@ -1584,6 +1764,11 @@ export const Chat = ({
   const togglePanel = (next: Panel) => openPanel(panel === next ? undefined : next);
 
   const managed = row === undefined || row.kind === "subagent" ? undefined : row;
+
+  const share =
+    row === undefined ? null : (
+      <CopyButton text={shareText(row, window.location.origin)} label="Copy for a local agent" />
+    );
 
   return (
     <main ref={readingHost} className="chat" data-ui={row?.ui._tag} data-panel={panel}>
@@ -1655,12 +1840,7 @@ export const Chat = ({
                   Reconnecting…
                 </span>
               ) : null}
-              {row === undefined ? null : (
-                <CopyButton
-                  text={shareText(row, window.location.origin)}
-                  label="Copy for a local agent"
-                />
-              )}
+              <div className="desktop-only">{share}</div>
             </div>
           </header>
           <div
@@ -1669,7 +1849,11 @@ export const Chat = ({
             ref={thread}
             onScroll={onScroll}
             onWheel={stopGliding}
-            onTouchMove={stopGliding}
+            {...swipeBack}
+            onTouchMove={(event) => {
+              stopGliding();
+              swipeBack.onTouchMove(event);
+            }}
           >
             {forkedFrom === undefined ? null : (
               <div className="fork-crumb" data-forked-from={forkedFrom}>
@@ -1700,7 +1884,7 @@ export const Chat = ({
                   parent={parentRow}
                   unseen={unseen}
                   hasEarlier={history?.items[0]?.kind === "earlier"}
-                  sourceCall={sourceCall}
+                  sourceCall={transcriptCall}
                   gaps={history?.items.filter((item) => item.kind === "gap") ?? []}
                   loadHistory={loadHistory}
                   initialReached={reached}
@@ -1717,6 +1901,7 @@ export const Chat = ({
               ),
             })}
           </div>
+          <ChatReminders session={session} call={reminderCall ? sourceCall : undefined} />
           <div className="composer-wrap">
             <div className="perch">
               <CrewBar
@@ -1743,6 +1928,9 @@ export const Chat = ({
               ) : null}
             </div>
             <SessionComposer
+              question={
+                status !== undefined && Ui.guards.waiting(status.ui) ? status.ui.call : undefined
+              }
               skills={skills}
               endpoint={endpoint}
               inputRef={composer}
@@ -1751,11 +1939,7 @@ export const Chat = ({
               }
               note={note}
               onNote={setNote}
-              status={
-                <Reveal open={row !== undefined && stated(row.ui)}>
-                  {row === undefined ? null : <State row={row} act={act} />}
-                </Reveal>
-              }
+              status={<ComposerStatus row={status} act={act} />}
               modelPicker={<ModelPicker endpoint={endpoint} view={view} onError={setNote} />}
               stopButton={
                 stopping || (row !== undefined && runs(row.ui, showsTurn)) ? (
@@ -1821,16 +2005,12 @@ export const Chat = ({
                   role="tab"
                   className="tab"
                   aria-selected={panel === "pr"}
+                  aria-label="Pull requests"
+                  title="Pull requests"
                   onClick={() => setPanel("pr")}
                 >
                   <Icon name="branch" size={12} />
-                  <span>
-                    {prCrew.length > 0 || prState.count > 1
-                      ? "Pull requests"
-                      : pr === undefined
-                        ? "PR"
-                        : `PR #${pr.number}`}
-                  </span>
+                  <span>PRs</span>
                   {pr === undefined ? null : <ChecksDot rollup={pr.checksRollup} />}
                 </button>
               )}
@@ -1868,7 +2048,7 @@ export const Chat = ({
                 <Changes
                   endpoint={endpoint}
                   loaded={diffState.loaded}
-                  onSendFeedback={sendFeedback}
+                  onSendFeedback={sendFeedbackTo}
                 />
               ) : null}
               {panel === "pr" ? (
@@ -1879,7 +2059,9 @@ export const Chat = ({
                   now={now}
                   onRefresh={prState.refresh}
                   crew={prCrew}
-                  onSend={sendFeedback}
+                  selected={selectedPr}
+                  onSelect={setSelectedPr}
+                  onSend={sendFeedbackTo}
                 />
               ) : null}
               {panel === "preview" ? (
@@ -1893,12 +2075,13 @@ export const Chat = ({
                   onSendFeedback={sendFeedback}
                 />
               ) : null}
-              {panel === "boxes" && row !== undefined ? <BoxesPanel repo={row.repo} /> : null}
+              {panel === "boxes" && project ? <BoxesPanel repo={row.repo} /> : null}
             </div>
           </aside>
         )}
       </div>
       <Rail
+        share={share}
         row={row}
         session={session}
         captain={captain}
@@ -1964,7 +2147,15 @@ export const Chat = ({
               (Ui.guards.running_turn(row.ui) || Ui.guards.running_command(row.ui))) ? null : (
               <StatusPill row={row} />
             )}
-            {pr === undefined ? null : <PrPill pr={pr} onOpen={() => openPanel("pr")} />}
+            {pr === undefined ? null : (
+              <PrPill
+                pr={pr}
+                onOpen={() => {
+                  setSelectedPr({ session, number: pr.number });
+                  openPanel("pr");
+                }}
+              />
+            )}
           </>
         }
       />

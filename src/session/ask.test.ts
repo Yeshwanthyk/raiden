@@ -5,7 +5,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { OWNER } from "../home/object.ts";
 import { decodeFrame } from "../protocol/client.ts";
 import { transcript } from "../protocol/conversation.ts";
-import { DESK_PATH, DeskView } from "../protocol/desk.ts";
+import { DeskView } from "../protocol/desk.ts";
 import { LiveFrame } from "../protocol/session.ts";
 import { Event, Ui } from "./state.ts";
 
@@ -28,6 +28,8 @@ const WAITING = Ui.cases.waiting.make({
 });
 
 const ASK = `call ask_owner ${JSON.stringify(QUESTION)}`;
+
+const acceptedOf = Schema.decodeUnknownOption(Schema.Struct({ accepted: Schema.Literal(true) }));
 
 const uiOf = Schema.decodeUnknownOption(Schema.Struct({ ui: Schema.fromJsonString(Ui) }));
 
@@ -186,6 +188,33 @@ beforeEach(async () => {
 });
 
 describe("asking the owner", () => {
+  it("resumes a project-free Captain with the explicit Desk answer after eviction", async () => {
+    const id = "local-desk";
+
+    const response = await SELF.fetch(`${ORIGIN}/api/sessions`, {
+      method: "POST",
+      headers: { "idempotency-key": id },
+      body: JSON.stringify({
+        id,
+        kind: "captain",
+        text: ASK,
+        model: { provider: "anthropic", model: "claude-haiku-4-5" },
+      }),
+    });
+
+    expect(response.status).toBe(202);
+    await shows(id, WAITING, 1);
+    const { ui } = await shown(id);
+    const call = Ui.guards.waiting(ui) ? (ui.call ?? "") : "";
+    await evictDurableObject(env.Session.getByName(id));
+    expect(await answer("old", "tool_msg_0", "Green", id)).toMatchObject({ status: 409 });
+    expect(await answer("now", call, "Blue", id)).toMatchObject({
+      status: 202,
+      body: { accepted: true },
+    });
+    await shows(id, SETTLED, 2);
+  });
+
   it("ends the turn, shows as waiting, and stays asked after an eviction", async () => {
     await seed("asks", null);
     await say("asks", "m1", ASK);
@@ -200,7 +229,7 @@ describe("asking the owner", () => {
     await say("asks", "m2", "hold asks-2\nBlue");
     await working("asks", 2);
     await release("asks-2");
-    await shows("asks", SETTLED, 2);
+    await shows("asks", WAITING, 2);
   });
 
   it("replies to a brief once without answering an intervening question", async () => {
@@ -395,25 +424,176 @@ describe("asking the owner", () => {
     expect(events).toContainEqual({ kind: "answered", call: nextCall, by: "chat" });
   });
 
-  it("puts a child's question for the owner on the Desk", async () => {
-    await seed("boss", null);
-    await seed("boss-child", "boss");
+  it("recovers an accepted answer if the session restarted before appending answered", async () => {
+    const session = "recover-answer";
+    await seed(session, null);
+    await say(session, "question", ASK);
+    await shows(session, WAITING, 1);
+    const { ui } = await shown(session);
+    const call = Ui.guards.waiting(ui) ? (ui.call ?? "") : "";
+    expect(await answer("owner", call, "Blue", session)).toMatchObject({
+      body: { accepted: true },
+    });
+    await shows(session, SETTLED, 2);
+    const stub = env.Session.getByName(session);
+    await runInDurableObject(stub, (_, state) => {
+      expect(state.storage.sql.exec("DELETE FROM events WHERE kind = 'answered'").rowsWritten).toBe(
+        1,
+      );
+    });
+    await evictDurableObject(stub);
+    await linesOf(session);
+    await shows(session, SETTLED, 2);
 
-    const blocked = {
-      status: "blocked",
-      needs: "owner",
-      summary: QUESTION.why,
-      question: QUESTION.question,
-    };
+    const closed = await runInDurableObject(stub, (_, state) =>
+      state.storage.sql.exec("SELECT op FROM events WHERE kind = 'answered'").toArray(),
+    );
 
-    await say("boss-child", "m1", `call report ${JSON.stringify(blocked)}`);
-
-    await vi.waitFor(async () => {
-      const { ui } = await shown("boss-child");
-
-      expect(Ui.guards.waiting(ui) ? ui.question : ui._tag).toBe(QUESTION.question);
-    }, WAIT);
+    expect(closed).toEqual([{ op: `desk:${call}` }]);
+    expect(await answer("retry", call, "Red", session)).toMatchObject({
+      body: { accepted: false },
+    });
+    await shows(session, SETTLED, 2);
   });
+
+  it.each(["answer", "escalate", "race"])(
+    "screens an owner request before %s and survives restart",
+    async (action) => {
+      const parent = `boss-${action}`;
+      const child = `${parent}-child`;
+      await seed(parent, null);
+      await seed(child, parent);
+
+      const blocked = {
+        status: "blocked",
+        needs: "owner",
+        summary: QUESTION.why,
+        question: QUESTION.question,
+      };
+
+      await say(child, "m1", `call report ${JSON.stringify(blocked)}`);
+
+      const call = await vi.waitFor(async () => {
+        const { ui } = await shown(child);
+        const pending = Ui.guards.ready(ui) ? ui.screening : undefined;
+        expect(pending).toMatch(/^tool_msg_\d+$/u);
+
+        return pending ?? "";
+      }, WAIT);
+
+      const stub = env.Session.getByName(child);
+      const home = env.Home.getByName(OWNER);
+      expect(await home.settleCrew(parent, child, true)).toMatchObject({ ok: false });
+
+      const audit = async () =>
+        runInDurableObject(home, (_, state) =>
+          state.storage.sql
+            .exec("SELECT kind FROM desk_events WHERE session = ? ORDER BY seq", child)
+            .toArray()
+            .map((row) => row.kind),
+        );
+
+      expect(await audit()).toEqual([]);
+      await vi.waitFor(async () => {
+        const reports = (await linesOf(parent)).filter((line) => line.origin === "child");
+        expect(reports).toHaveLength(1);
+        expect(reports[0]?.text).toContain(`subagent_decide with call ${call}`);
+      }, WAIT);
+
+      await evictDurableObject(stub);
+      expect(await stub.reviewQuestion("other", call)).toMatchObject({ ok: false });
+      expect(await stub.reviewQuestion(parent, call + "x")).toMatchObject({ ok: false });
+
+      const direct = async () => {
+        const response = await SELF.fetch(`${ORIGIN}/api/sessions/${child}/answer`, {
+          method: "POST",
+          headers: { "idempotency-key": "reply" },
+          body: JSON.stringify({ call, text: "Green" }),
+        });
+
+        return { status: response.status, body: await response.json() };
+      };
+
+      expect(await direct()).toMatchObject({ status: 409 });
+
+      expect(await audit()).toEqual([]);
+
+      for (const key of [`desk:${call}`, `send:desk:${call}`, `send:review:${call}`]) {
+        expect(await post(child, key, "Not an answer")).toMatchObject({ status: 400 });
+      }
+
+      if (action === "race") {
+        const [answered, promoted] = await Promise.all([
+          stub.reviewQuestion(parent, call, "Blue"),
+          stub.reviewQuestion(parent, call),
+        ]);
+
+        expect(answered.ok).not.toBe(promoted.ok);
+
+        if (promoted.ok) {
+          const attempts = await Promise.all([direct(), direct()]);
+          expect(attempts.filter(({ body }) => Option.isSome(acceptedOf(body)))).toHaveLength(1);
+        }
+
+        await shows(child, SETTLED, 2);
+        await evictDurableObject(stub);
+        expect(await stub.reviewQuestion(parent, call)).toMatchObject({ ok: false });
+        expect(await audit()).toEqual(promoted.ok ? ["asked", "answered"] : []);
+
+        return;
+      }
+
+      const review =
+        action === "answer"
+          ? { id: child, call, action, answer: "Blue" }
+          : { id: child, call, action };
+
+      await say(parent, "screen", `call subagent_decide ${JSON.stringify(review)}`);
+
+      if (action === "answer") {
+        const lines = await shows(child, SETTLED, 2);
+        expect(lines.at(-2)).toMatchObject({ origin: "parent", text: "Blue" });
+        await evictDurableObject(stub);
+        expect(await stub.reviewQuestion(parent, call, "Blue")).toMatchObject({ ok: true });
+        expect(await stub.reviewQuestion("other", call, "Blue")).toMatchObject({ ok: false });
+        await shows(child, SETTLED, 2);
+        expect(await stub.reviewQuestion(parent, call)).toMatchObject({ ok: false });
+        expect(await audit()).toEqual([]);
+        const enclosed = await stub.enclose("grandchild", "Continue", 1, []);
+        expect(enclosed).toMatchObject({ ok: true, text: expect.not.stringContaining("Blue") });
+
+        return;
+      }
+
+      const waiting = Ui.cases.waiting.make({ question: QUESTION.question, why: QUESTION.why });
+      await shows(child, waiting, 1);
+      expect(await stub.reviewQuestion(parent, call)).toMatchObject({ ok: true });
+      expect(await stub.reviewQuestion(parent, call, "Blue")).toMatchObject({ ok: false });
+      await stub.deliver("Check the layout", "send:layout");
+      await shows(child, waiting, 2);
+      await say(child, "note", "Also check the sidebar.");
+      await shows(child, waiting, 3);
+      await evictDurableObject(stub);
+      const attempts = await Promise.all([direct(), direct()]);
+      expect(attempts.filter(({ body }) => Option.isSome(acceptedOf(body)))).toEqual([
+        {
+          status: 202,
+          body: { accepted: true, operationId: `send:desk:${call}` },
+        },
+      ]);
+      expect(await direct()).toMatchObject({ status: 202, body: { accepted: false } });
+      await shows(child, SETTLED, 4);
+      expect(await stub.enclose("grandchild", "Continue", 1, [])).toMatchObject({
+        ok: true,
+        text: expect.stringContaining("\nGreen"),
+      });
+      expect((await audit()).filter((kind) => kind !== "stale")).toEqual(["asked", "answered"]);
+      await vi.waitFor(async () => {
+        const reports = (await linesOf(parent)).filter((line) => line.origin === "child");
+        expect(reports.at(-1)?.text).toContain("Green");
+      }, WAIT);
+    },
+  );
 });
 
 const deskOf = Schema.decodeUnknownOption(DeskView);
@@ -453,7 +633,7 @@ describe("charts on the Desk", () => {
 
     await shows("charted", Ui.cases.waiting.make({ ...WAITING, visual: 2 }), 1);
 
-    const desk = await SELF.fetch(`${ORIGIN}${DESK_PATH}`);
+    const desk = await SELF.fetch(`${ORIGIN}/api/desk`);
 
     const view = Option.getOrThrow(deskOf(await desk.json()));
 
@@ -472,4 +652,17 @@ describe("charts on the Desk", () => {
     expect((await chartOf("charted", 2)).body).toBe(ASK_CHART);
     expect((await chartOf("charted", 9)).status).toBe(404);
   });
+});
+
+it.each([
+  `call codemode ${JSON.stringify({ code: `await tools.ask_owner(${JSON.stringify(QUESTION)}); return "continued";` })}`,
+  `with-status\n${ASK}`,
+])("leaves Desk clear when rejecting %s", async (message) => {
+  const id = message.startsWith("with-status") ? "mixed-ask" : "nested-ask";
+  await seed(id, null);
+  await say(id, "m1", message);
+  const lines = await shows(id, SETTLED, 1);
+  expect(lines.find((line) => line.tool)?.tool?.failed).toBe(true);
+  await say(id, "m2", ASK);
+  await shows(id, WAITING, 2);
 });

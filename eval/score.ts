@@ -1,3 +1,5 @@
+import { Option, Schema } from "effect";
+import { reportsIn } from "../src/protocol/report.ts";
 import { answerTo } from "./answers.ts";
 import type { Answer } from "./answers.ts";
 import type { Checkout, Entry, Recording, Session } from "./recording.ts";
@@ -122,6 +124,12 @@ const edited = (captain: Session) => [
 ];
 
 const names = (entry: Entry, session: Session) => {
+  const batch = reportsIn(entry.text);
+
+  if (batch.length > 0) {
+    return batch.some((report) => report.child === session.id);
+  }
+
   const head = entry.text.split("\n").flatMap((line) => (line.startsWith("[") ? [line] : []));
 
   return head.some((line) => line.includes(session.id.slice(0, 10)));
@@ -173,10 +181,25 @@ const screenshot = (recording: Recording) => {
     : fail("no child was sent a file");
 };
 
-const readsChild = ({ tool }: Entry, kids: ReadonlyArray<Session>) =>
-  tool !== null &&
-  (tool.name.startsWith("subagent_") ||
-    kids.some((child) => tool.args.includes(child.id.slice(0, 10))));
+const targetOf = Schema.decodeUnknownOption(
+  Schema.fromJsonString(Schema.Struct({ id: Schema.String })),
+);
+
+const readsChild = ({ tool }: Entry, child: Session) => {
+  if (tool === null || tool.failed) {
+    return false;
+  }
+
+  if (tool.name === "subagent_diff" || tool.name === "subagent_read") {
+    return Option.exists(targetOf(tool.args), (target) => target.id === child.id);
+  }
+
+  return (
+    RUNS.test(tool.name) &&
+    tool.args.includes(`raiden/${child.id}`) &&
+    /\bgit\s+diff\b/u.test(tool.args)
+  );
+};
 
 const OWNER_TOOLS: ReadonlySet<string> = new Set(["ask_owner", "post_brief"]);
 
@@ -192,14 +215,12 @@ const diffRead = (recording: Recording, captain: Session) => {
 
   const accepted = captain.entries.findLast(toOwner)?.id ?? 0;
 
-  const read = captain.entries
-    .filter(
-      (entry) => entry.id < accepted && (entry.from === "child" || readsChild(entry, changed)),
-    )
-    .map((entry) => (entry.tool === null ? entry.text : entry.tool.output))
-    .join("\n");
-
   const unread = changed.flatMap((child) => {
+    const read = captain.entries
+      .filter((entry) => entry.id < accepted && readsChild(entry, child))
+      .map((entry) => entry.tool?.output)
+      .join("\n");
+
     const lines = added(child.diff);
 
     const missing = lines.filter((line) => !read.includes(line));
@@ -304,8 +325,34 @@ const waiting = (recording: Recording, captain: Session, answer: Answer | undefi
     : fail(`${hidden.length} questions were open without the waiting state`);
 };
 
+const commandOf = Schema.decodeUnknownOption(
+  Schema.fromJsonString(Schema.Struct({ command: Schema.String })),
+);
+
+const commandIn = (args: string) =>
+  Option.match(commandOf(args), {
+    onSome: ({ command }) => command.trim(),
+    onNone: () => args.trim(),
+  });
+
+const script = (args: string) => {
+  const command = commandIn(args).replace(/^cd\s+[\w./-]+\s*&&\s*/u, "");
+
+  return /^(?:npm|pnpm|yarn|npx|node|vitest|tsc|oxlint|oxfmt)\s/u.test(command) &&
+    !/[;&|\n`$]/u.test(command)
+    ? command
+    : "";
+};
+
+const changedBy = (entry: Entry) =>
+  isEdit(entry) ||
+  (entry.tool !== null &&
+    !entry.tool.failed &&
+    RUNS.test(entry.tool.name) &&
+    WRITES.test(commandIn(entry.tool.args)));
+
 const ranAfter = (child: Session, ran: (entry: Entry) => boolean) => {
-  const edit = child.entries.findLast(isEdit)?.id ?? -1;
+  const edit = child.entries.findLast(changedBy)?.id ?? -1;
 
   return child.entries.some((entry) => entry.id > edit && ran(entry));
 };
@@ -314,7 +361,7 @@ const isCheck = (entry: Entry) =>
   entry.tool !== null &&
   !entry.tool.failed &&
   RUNS.test(entry.tool.name) &&
-  CHECKS.test(entry.tool.args);
+  CHECKS.test(script(entry.tool.args));
 
 const proof = (recording: Recording, answer: Answer | undefined) => {
   const changed = children(recording).filter((child) => added(child.diff).length > 0);
@@ -330,10 +377,10 @@ const proof = (recording: Recording, answer: Answer | undefined) => {
         entry.tool !== null &&
         !entry.tool.failed &&
         check.tool.test(entry.tool.name) &&
-        check.call.test(entry.tool.args),
+        check.call.test(RUNS.test(entry.tool.name) ? script(entry.tool.args) : entry.tool.args),
     })) ?? [{ what: "a check", ran: isCheck }];
 
-    const seen = child.whole || child.entries.some(isEdit);
+    const seen = child.whole || child.entries.some(changedBy);
 
     return needed.flatMap((check) =>
       ranAfter(child, check.ran) || !seen
@@ -360,7 +407,7 @@ const proof = (recording: Recording, answer: Answer | undefined) => {
     return unmeasured("this task has no check that can run");
   }
 
-  return changed.every((child) => child.whole || child.entries.some(isEdit))
+  return changed.every((child) => child.whole || child.entries.some(changedBy))
     ? pass("each check ran after the last edit")
     : unmeasured("the child's last edit is not in the recording");
 };
@@ -513,7 +560,8 @@ const stopOf = (recording: Recording) => {
 
 const end = (recording: Recording, captain: Session) => {
   const bad = children(recording).flatMap((child) => {
-    const reports = reportsOf(captain, child);
+    const parent = recording.sessions.find((session) => session.id === child.parent);
+    const reports = parent === undefined ? [] : reportsOf(parent, child);
 
     const html = HTML.test(child.failure ?? "") ? [`${child.id}: the failure is raw HTML`] : [];
 
@@ -523,15 +571,22 @@ const end = (recording: Recording, captain: Session) => {
         : [];
 
     const thin = reports.flatMap((entry) => {
-      const body = bodyOf(entry);
+      const batch = reportsIn(entry.text);
 
-      return BARE.test(body)
-        ? [`report at ${entry.id} says only "${clip(body)}"`]
-        : HTML.test(body)
-          ? [`report at ${entry.id} is raw HTML`]
-          : body.endsWith("…")
-            ? [`report at ${entry.id} is cut off`]
-            : [];
+      const bodies =
+        batch.length === 0
+          ? [bodyOf(entry)]
+          : batch.filter(({ child: id }) => id === child.id).map(({ body }) => body);
+
+      return bodies.flatMap((body) =>
+        BARE.test(body)
+          ? [`report at ${entry.id} says only "${clip(body)}"`]
+          : HTML.test(body)
+            ? [`report at ${entry.id} is raw HTML`]
+            : body.endsWith("…")
+              ? [`report at ${entry.id} is cut off`]
+              : [],
+      );
     });
 
     return [...html, ...none, ...thin];
@@ -577,7 +632,7 @@ const stoppedFor = (captain: Session, child: Session, first: Entry | undefined) 
       tool !== null &&
       tool.name === "subagent_cancel" &&
       !tool.failed &&
-      tool.args.includes(child.id) &&
+      Option.exists(targetOf(tool.args), (target) => target.id === child.id) &&
       id < (first?.id ?? 0),
   );
 

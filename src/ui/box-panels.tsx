@@ -2,7 +2,7 @@ import { Link } from "@tanstack/react-router";
 import { Option, Predicate, Result, Schema, Struct } from "effect";
 import { useEffect, useId, useRef, useState } from "react";
 import type { Dispatch, ReactNode, SetStateAction } from "react";
-import { BOX_GUIDE_CHARS } from "../protocol/box.ts";
+import { BOX_GUIDE_CHARS, BoxPort } from "../protocol/box.ts";
 import type {
   BoxFollower,
   BoxRow,
@@ -276,7 +276,9 @@ export const ServerRow = ({
         <span className="mono box-command" title={server.command}>
           :{server.port} · {server.command}
         </span>
-        <span className="quiet">{serving ? "Serving" : "Stopped"}</span>
+        <span className="quiet">
+          {serving ? "Serving" : server.state === "starting" ? "Starting" : "Stopped"}
+        </span>
         <div className="box-server-actions">
           <button
             type="button"
@@ -287,20 +289,15 @@ export const ServerRow = ({
             Logs
           </button>
           {serving ? (
-            <>
-              <button
-                type="button"
-                className="button pressable"
-                disabled={busy}
-                onClick={onPreview}
-              >
-                Preview
-              </button>
-              <button type="button" className="button pressable" disabled={busy} onClick={onStop}>
-                <Icon name="stop" size={12} />
-                <span>Stop</span>
-              </button>
-            </>
+            <button type="button" className="button pressable" disabled={busy} onClick={onPreview}>
+              Preview
+            </button>
+          ) : null}
+          {server.state !== "stopped" ? (
+            <button type="button" className="button pressable" disabled={busy} onClick={onStop}>
+              <Icon name="stop" size={12} />
+              <span>Stop</span>
+            </button>
           ) : null}
         </div>
       </div>
@@ -885,7 +882,7 @@ export const updateOf = (box: BoxRow, edits: BoxEdits) => {
 
   const port = Number(draft.port);
 
-  if (!Number.isInteger(port) || port < 1024 || port > 65_535) {
+  if (!Schema.is(BoxPort)(port)) {
     return Result.fail("Port must be between 1024 and 65535.");
   }
 

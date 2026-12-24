@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { DEFAULT_SOURCE, INSTRUCTIONS_BYTES } from "../protocol/skills.ts";
 import type { SkillsStatus } from "../protocol/skills.ts";
 import type { ModelChoice, ModelsStatus } from "../providers/contract.ts";
-import { DEFAULT_MODEL, Login } from "../providers/contract.ts";
+import { DEFAULT_MODEL, Login, startingModel } from "../providers/contract.ts";
 import { matchingModels, roomAbove } from "./model-picker.tsx";
 import {
   ago,
@@ -16,7 +16,6 @@ import {
   McpAdd,
   Skills,
   skillsState,
-  startingModel,
 } from "./settings.tsx";
 
 const NOW = Date.UTC(2026, 0, 2, 12);
@@ -102,6 +101,24 @@ describe("default models", () => {
     ).toStrictEqual(first);
   });
 
+  it("uses a connected provider locally and preserves explicit choices in either runtime", () => {
+    const bedrock = {
+      provider: "bedrock",
+      model: "global.anthropic.claude-sonnet-5",
+    } satisfies ModelChoice;
+
+    const connected = { ...locked, bedrock: "active" } satisfies ModelsStatus;
+    const local = { ...connected, local: true };
+    expect(startingModel(first, connected)).toEqual(first);
+    expect(startingModel(first, local).provider).toBe("bedrock");
+    expect(startingModel(bedrock, connected)).toEqual(bedrock);
+    expect(startingModel(bedrock, local)).toEqual(bedrock);
+    expect(startingModel(first, { ...local, ollama: "active" }).provider).toBe("ollama");
+    expect(defaultDetail("Captain", first, { ...locked, local: true })).toBe(
+      "Connect a model provider below.",
+    );
+  });
+
   it("keeps the saved model until the sign-in status is known", () => {
     expect(startingModel(sonnet, undefined)).toStrictEqual(sonnet);
   });
@@ -129,6 +146,7 @@ describe("model search", () => {
       "opencode-go",
     ]);
     expect(matchingModels("opus-5-5").map(({ provider }) => provider)).toEqual([
+      "bedrock",
       "anthropic",
       "claude",
     ]);

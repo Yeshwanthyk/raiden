@@ -1,8 +1,8 @@
-import { Option, Result } from "effect";
-import { Base64 } from "effect/encoding";
-import { CHUNK_BYTES, Down, kept, Relay, relative, relayOf } from "../runner/contract.ts";
-import type { ExecFrame, FileEntry, FilePart } from "../runner/contract.ts";
-import { joined } from "./checkout.ts";
+import { sha256 } from "../core/sha256.ts";
+import { Option } from "effect";
+import { partsOf, takeParts, Down, kept, Relay, relative, relayOf } from "../runner/contract.ts";
+import type { ExecFrame, FileEntry, FilePart, Incoming } from "../runner/contract.ts";
+import { joined } from "../core/bytes.ts";
 import type { Box, RunEvent } from "./exec.ts";
 import type { Edit, Files } from "./files.ts";
 import { ROOT } from "./root.ts";
@@ -11,8 +11,6 @@ export type RunnerLink = {
   readonly exec: (frame: ExecFrame) => Promise<ReadableStream<Uint8Array> | null>;
   readonly send: (frame: Down) => Promise<boolean>;
 };
-
-type Incoming = { readonly mode: number; readonly chunks: Array<Uint8Array>; done: boolean };
 
 type Ending =
   | {
@@ -59,6 +57,15 @@ const relativeCwd = (cwd: string) =>
       ? Option.some(cwd.slice(ROOT.length + 1)).pipe(Option.filter(relative))
       : Option.none();
 
+const digestOf = async (entries: ReadonlyArray<FileEntry>) =>
+  sha256(
+    JSON.stringify(
+      entries
+        .toSorted((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0))
+        .map(({ path, mode, hash }) => [path, mode, hash]),
+    ),
+  );
+
 export const runnerBox = (
   files: Pick<Files, "list" | "read" | "landRunner" | "discardRunner">,
   session: string,
@@ -82,7 +89,7 @@ export const runnerBox = (
     paths: ReadonlyArray<string>,
     listed: ReadonlyMap<string, number>,
   ) => {
-    const parts: Array<FilePart> = [];
+    let previous: FilePart | undefined;
 
     for (const path of paths) {
       const mode = listed.get(path);
@@ -91,53 +98,18 @@ export const runnerBox = (
         continue;
       }
 
-      const bytes = await files.read(path);
+      for (const part of partsOf(path, mode, await files.read(path))) {
+        if (previous !== undefined) {
+          await link.send(Down.cases.files.make({ id, files: [previous], last: false }));
+        }
 
-      if (bytes.length === 0) {
-        parts.push({ path, mode, data: "", done: true });
-      }
-
-      for (let at = 0; at < bytes.length; at += CHUNK_BYTES) {
-        parts.push({
-          path,
-          mode,
-          data: Base64.encode(bytes.subarray(at, at + CHUNK_BYTES)),
-          done: at + CHUNK_BYTES >= bytes.length,
-        });
+        previous = part;
       }
     }
 
-    if (parts.length === 0) {
-      await link.send(Down.cases.files.make({ id, files: [], last: true }));
-
-      return;
-    }
-
-    for (const [index, part] of parts.entries()) {
-      await link.send(
-        Down.cases.files.make({ id, files: [part], last: index === parts.length - 1 }),
-      );
-    }
-  };
-
-  const take = (record: Flight, parts: ReadonlyArray<FilePart>) => {
-    for (const part of parts) {
-      const decoded = Base64.decode(part.data);
-
-      const incoming = record.incoming.get(part.path) ?? {
-        mode: part.mode,
-        chunks: [],
-        done: false,
-      };
-
-      if (Result.isFailure(decoded) || incoming.done) {
-        record.bad = true;
-      } else {
-        incoming.chunks.push(decoded.success);
-        incoming.done = part.done;
-        record.incoming.set(part.path, incoming);
-      }
-    }
+    await link.send(
+      Down.cases.files.make({ id, files: previous === undefined ? [] : [previous], last: true }),
+    );
   };
 
   const follow = async function* (
@@ -157,7 +129,7 @@ export const runnerBox = (
             events.push({ name: each.stream, value: each.chunk });
           },
           changed: async (each) => {
-            take(record, each.files);
+            record.bad ||= !takeParts(record.incoming, each.files);
           },
           exit: async (each) => {
             record.ended.resolve({ kind: "exit", changed: each.changed, deleted: each.deleted });
@@ -259,6 +231,7 @@ export const runnerBox = (
 
       return {
         id,
+        manifest: async () => digestOf(entries),
         events: () => follow(record, stream, listed),
         kill: async () => {
           await link.send(Down.cases.kill.make({ id }));
@@ -268,6 +241,7 @@ export const runnerBox = (
     kill: async (exec) => {
       await link.send(Down.cases.kill.make({ id: exec }));
     },
+    manifest: async () => digestOf(await manifest()),
     installed: async () => true,
     push: async () => 0,
     pull: async (signal, exec) => {

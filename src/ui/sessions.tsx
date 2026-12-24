@@ -1,24 +1,26 @@
-import { Option } from "effect";
-import { createContext, useCallback, useContext, useEffect, useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
 import type { ReactNode } from "react";
 import type { Origin } from "../protocol/client.ts";
-import { decodeListFrame, deskView, listSessions, listUrl } from "../protocol/client.ts";
+import { deskView, followList, listUrl, snoozeDesk } from "../protocol/client.ts";
 import type { DeskView } from "../protocol/desk.ts";
-import { ListFrame } from "../protocol/home.ts";
-import { fold, foldBoxes, merge, mergeBox } from "../protocol/list.ts";
-import type { Boxes, Rows } from "../protocol/list.ts";
+import type { SessionList } from "../protocol/list.ts";
 import { keepOpen } from "./live.ts";
 import type { Connection } from "./live.ts";
+import {
+  noteNetworkTrouble,
+  readSidebarCache,
+  saveSidebarCache,
+  sidebarBoxes,
+  sidebarRows,
+  useReach,
+} from "./offline.ts";
 
 export const PAGE = {
   base: typeof window === "undefined" ? "" : window.location.origin,
   headers: {},
 } satisfies Origin;
 
-export type Sessions = {
-  readonly rows: Rows;
-  readonly boxes: Boxes;
-  readonly projects: ReadonlyArray<string>;
+export type Sessions = SessionList & {
   readonly loaded: boolean;
   readonly connection: Connection;
   readonly desk: number;
@@ -37,50 +39,27 @@ const openList = (update: (change: (sessions: Sessions) => Sessions) => void) =>
   keepOpen(
     listUrl(PAGE),
     (socket) => {
-      let pending: Array<ListFrame> | undefined = [];
-
-      socket.addEventListener("message", (event) => {
-        const frame = decodeListFrame(event.data);
-
-        if (Option.isNone(frame)) {
-          return;
-        }
-
-        if (pending === undefined) {
+      void followList(
+        PAGE,
+        socket,
+        (list, refreshDesk) => {
           update((sessions) => ({
             ...sessions,
-            rows: fold(sessions.rows, frame.value),
-            boxes: foldBoxes(sessions.boxes, frame.value),
-            desk: ListFrame.guards.desk(frame.value) ? sessions.desk + 1 : sessions.desk,
+            ...list,
+            loaded: true,
+            desk: refreshDesk ? sessions.desk + 1 : sessions.desk,
           }));
-        } else {
-          pending.push(frame.value);
-        }
-      });
-
-      socket.addEventListener("open", () => {
-        listSessions(PAGE).then(
-          (listing) => {
-            const buffered = pending ?? [];
-
-            pending = undefined;
-            update((sessions) => ({
-              ...sessions,
-              projects: listing.projects,
-              loaded: true,
-              desk: sessions.desk + 1,
-              rows: buffered.reduce(fold, listing.sessions.reduce(merge, EMPTY.rows)),
-              boxes: buffered.reduce(
-                foldBoxes,
-                (listing.boxes ?? []).reduce(mergeBox, EMPTY.boxes),
-              ),
-            }));
-          },
-          () => socket.close(4000, "The session list failed to load."),
-        );
-      });
+        },
+        () => window.dispatchEvent(new Event("raiden-mcp")),
+      ).catch(() => socket.close(4000, "The session list failed to load."));
     },
-    (connection) => update((sessions) => ({ ...sessions, connection })),
+    (connection) => {
+      update((sessions) => ({ ...sessions, connection }));
+
+      if (connection === "reconnecting") {
+        noteNetworkTrouble(PAGE);
+      }
+    },
   );
 
 export const SessionsContext = createContext(EMPTY);
@@ -88,7 +67,62 @@ export const SessionsContext = createContext(EMPTY);
 export const SessionsProvider = ({ children }: { children: ReactNode }) => {
   const [sessions, setSessions] = useState(EMPTY);
 
+  const reach = useReach();
+
   useEffect(() => openList(setSessions), []);
+
+  useEffect(() => {
+    if (!sessions.loaded || reach.kind !== "online") {
+      return;
+    }
+
+    const timer = setTimeout(() => {
+      void saveSidebarCache({
+        rows: [...sessions.rows.values()],
+        boxes: [...sessions.boxes.values()],
+        projects: sessions.projects,
+      });
+    }, 500);
+
+    return () => clearTimeout(timer);
+  }, [reach.kind, sessions.loaded, sessions.rows, sessions.boxes, sessions.projects]);
+
+  useEffect(() => {
+    if (sessions.loaded || reach.kind === "online" || reach.kind === "denied") {
+      return;
+    }
+
+    let live = true;
+
+    void readSidebarCache().then((cache) => {
+      if (!live || cache === undefined) {
+        return;
+      }
+
+      const rows = sidebarRows(cache);
+      const boxes = sidebarBoxes(cache);
+
+      if (rows.length === 0 && boxes.length === 0) {
+        return;
+      }
+
+      setSessions((current) =>
+        current.loaded
+          ? current
+          : {
+              ...current,
+              rows: new Map(rows.map((row) => [row.id, row])),
+              boxes: new Map(boxes.map((box) => [box.id, box])),
+              projects: cache.projects,
+              loaded: true,
+            },
+      );
+    });
+
+    return () => {
+      live = false;
+    };
+  }, [reach.kind, sessions.loaded]);
 
   return <SessionsContext value={sessions}>{children}</SessionsContext>;
 };
@@ -97,12 +131,45 @@ export const useSessions = () => useContext(SessionsContext);
 
 const EMPTY_DESK: DeskView = { briefs: [], tracks: [], events: [] };
 
-export const useDeskView = (seq: number) => {
+export const SNOOZE_DURATIONS = [
+  { hours: 1, label: "In an hour" },
+  { hours: 4, label: "In four hours" },
+  { hours: 24, label: "Tomorrow" },
+  { hours: 72, label: "In three days" },
+] as const;
+
+export const resurfacedFirst = <T extends { readonly id: string }>(
+  items: ReadonlyArray<T>,
+  resurfaced: ReadonlyArray<string> | undefined,
+) => {
+  if (!resurfaced?.length) {
+    return items;
+  }
+
+  const rank = new Map(resurfaced.map((id, index) => [id, index]));
+
+  return items.toSorted((a, b) => (rank.get(a.id) ?? rank.size) - (rank.get(b.id) ?? rank.size));
+};
+
+export const useDeskData = (seq: number | undefined) => {
   const [view, setView] = useState(EMPTY_DESK);
 
   const [error, setError] = useState<string>();
 
   const [revision, setRevision] = useState(0);
+
+  const snoozed = useMemo(
+    () => new Map(view.snoozed?.map(({ id, until }) => [id, until])),
+    [view.snoozed],
+  );
+
+  const snooze = useCallback(async (id: string, until: number) => {
+    try {
+      await snoozeDesk(PAGE, id, until);
+    } finally {
+      setRevision((value) => value + 1);
+    }
+  }, []);
 
   const dismissed = useCallback((id: string) => {
     setView((current) => ({
@@ -114,6 +181,10 @@ export const useDeskView = (seq: number) => {
   }, []);
 
   useEffect(() => {
+    if (seq === undefined) {
+      return;
+    }
+
     let current = true;
 
     const load = async () => {
@@ -138,8 +209,26 @@ export const useDeskView = (seq: number) => {
     };
   }, [seq, revision]);
 
-  return { view, error, dismissed, loading: view === EMPTY_DESK && error === undefined };
+  return {
+    view,
+    error,
+    dismissed,
+    snoozed,
+    snooze,
+    loading: view === EMPTY_DESK && error === undefined,
+  };
 };
+
+export const DeskContext = createContext<ReturnType<typeof useDeskData>>({
+  view: EMPTY_DESK,
+  loading: true,
+  error: undefined,
+  dismissed: () => undefined,
+  snoozed: new Map(),
+  snooze: () => Promise.resolve(),
+});
+
+export const useDeskView = () => useContext(DeskContext);
 
 const SEEN = "raiden:seen:";
 

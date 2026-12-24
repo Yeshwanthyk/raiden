@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { once } from "node:events";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -18,7 +18,7 @@ const Failed = Schema.Struct({
 
 const failedOf = Schema.decodeUnknownSync(Schema.fromJsonString(Failed));
 
-const SILENCE_MS = 2000;
+const SILENCE_MS = 1000;
 
 const Heard = Schema.Struct({
   type: Schema.String,
@@ -32,9 +32,13 @@ import { writeFileSync } from "node:fs";
 const left = ${JSON.stringify(lines)};
 writeFileSync(import.meta.filename + ".pid", String(process.pid));
 process.stdin.resume();
-setInterval(() => {
+const timer = setInterval(() => {
   const line = left.shift();
   if (line !== undefined) process.stdout.write(line + "\\n");
+  if (left.length === 0) {
+    clearInterval(timer);
+    process.stdin.pause();
+  }
 }, ${everyMs});
 `;
 
@@ -46,7 +50,8 @@ const asking = (model: string) =>
   });
 
 const answering = async (lines: ReadonlyArray<string>, everyMs: number) => {
-  const executable = join(await mkdtemp(join(tmpdir(), "raiden-bridge-")), "claude.mjs");
+  const directory = await mkdtemp(join(tmpdir(), "raiden-bridge-"));
+  const executable = join(directory, "claude.mjs");
 
   await writeFile(executable, printing(lines, everyMs));
 
@@ -71,6 +76,7 @@ const answering = async (lines: ReadonlyArray<string>, everyMs: number) => {
 
   return {
     bridge,
+    directory,
     took: Date.now() - started,
     pid: Number(await readFile(`${executable}.pid`, "utf8")),
     beats: heard.filter((line) => line.type === "alive").length,
@@ -151,7 +157,7 @@ describe("Claude silence", () => {
         ...Array.from({ length: 18 }, () => '{"type":"system","subtype":"thinking_tokens"}'),
         '{"type":"result","subtype":"success","is_error":false,"result":"answered late"}',
       ],
-      250,
+      120,
     ),
   ]);
 
@@ -160,14 +166,19 @@ describe("Claude silence", () => {
   });
 
   afterAll(async () => {
-    await Promise.all((await opened).map(async ({ bridge }) => bridge.close()));
+    await Promise.all(
+      (await opened).map(async ({ bridge, directory }) => {
+        await bridge.close();
+        await rm(directory, { recursive: true, force: true });
+      }),
+    );
   });
 
   it("ends a Claude Code that prints nothing but keep-alives, and stops its process", async () => {
     const [silenced] = await opened;
 
     expect(silenced.reason).toBe(
-      "Claude went silent: nothing arrived for 2 seconds, so raiden stopped this request. Retry, or switch models.",
+      "Claude went silent: nothing arrived for 1 seconds, so raiden stopped this request. Retry, or switch models.",
     );
     expect(silenced.beats).toBeGreaterThan(0);
     await expect.poll(() => alive(silenced.pid)).toBe(false);
@@ -178,5 +189,6 @@ describe("Claude silence", () => {
 
     expect(slow.reason).toBe("answered late");
     expect(slow.took).toBeGreaterThan(SILENCE_MS * 2);
+    await expect.poll(() => alive(slow.pid)).toBe(false);
   });
 });

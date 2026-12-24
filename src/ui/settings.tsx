@@ -1,15 +1,16 @@
-import { Link } from "@tanstack/react-router";
+import type { OptMemView, OptMemEdit } from "../protocol/optmem.ts";
+import { Permissions } from "./mcp.tsx";
 import { Option, Predicate, Schema } from "effect";
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { Origin } from "../protocol/client.ts";
+import { PAGE } from "./sessions.tsx";
 import {
   addMcpServer,
+  reconnectMcp,
   beginChatgpt,
   dropKey,
   forgetChatgpt,
   listRunners,
   mcpServers,
-  modelsStatus,
   newRunnerCode,
   readInstructions,
   readPreferences,
@@ -17,6 +18,7 @@ import {
   removeMcpServer,
   saveInstructions,
   savePreferences,
+  sharedMemory,
   skillsStatus,
   storeKey,
   syncMcpServer,
@@ -29,105 +31,71 @@ import { INSTRUCTIONS_BYTES } from "../protocol/skills.ts";
 import type { NewCode, RunnerView } from "../runner/contract.ts";
 import type { SkillSource, SkillsStatus } from "../protocol/skills.ts";
 import { CLAUDE_PROMPT } from "../providers/claude/prompt.ts";
-import { DEFAULT_MODEL, effortFor, Login, nameOf, unlocked } from "../providers/contract.ts";
+import {
+  FIRST_MODEL,
+  startingModel,
+  localDefault,
+  Login,
+  nameOf,
+  unlocked,
+} from "../providers/contract.ts";
 import type { ModelChoice, ModelsStatus, Vendor } from "../providers/contract.ts";
 import { Icon, Spinner } from "./icon.tsx";
+import { usePopover } from "./popover.ts";
 import { SidebarButton } from "./layout.tsx";
-import { ModelMenu } from "./model-picker.tsx";
+import { ModelMenu, useModels } from "./model-picker.tsx";
 import { useReading } from "./reading.tsx";
 import { useTheme } from "./theme.ts";
 import type { Appearance } from "./theme.ts";
+import { useSavedItems } from "./offline-reader.tsx";
+import {
+  clearSaved,
+  EXPIRY_MS,
+  reachNotice,
+  setOfflineEnabled,
+  useOfflineEnabled,
+  useReach,
+} from "./offline.ts";
 
 const WAIT = 2000;
 
-const origin = () => ({ base: window.location.origin, headers: {} }) satisfies Origin;
-
-export const useModels = (live: boolean) => {
-  const [status, setStatus] = useState<ModelsStatus>();
-
-  const [error, setError] = useState<string>();
-
-  const run = useCallback(async (request: Promise<ModelsStatus>) => {
-    try {
-      setStatus(await request);
-      setError(undefined);
-    } catch (error_) {
-      setError(String(error_));
-    }
-  }, []);
-
-  const pending = status !== undefined && Login.guards.pending(status.chatgpt);
-
-  useEffect(() => {
-    if (!live) {
-      return;
-    }
-
-    let current = true;
-
-    const load = async () => {
-      try {
-        const next = await modelsStatus(origin());
-
-        if (current) {
-          setStatus(next);
-          setError(undefined);
-        }
-      } catch (error_) {
-        if (current) {
-          setError(String(error_));
-        }
-      }
-    };
-
-    void load();
-
-    const timer = pending ? setInterval(() => void load(), WAIT) : undefined;
-
-    return () => {
-      current = false;
-      clearInterval(timer);
-    };
-  }, [live, pending]);
-
-  return { status, error, run };
-};
-
 type Defaults = typeof Preferences.Type;
-
-export const FIRST_MODEL = {
-  provider: DEFAULT_MODEL.provider,
-  model: DEFAULT_MODEL.id,
-  effort: effortFor(DEFAULT_MODEL.provider, DEFAULT_MODEL.id),
-} satisfies ModelChoice;
 
 export const FIRST_DEFAULTS = { captain: FIRST_MODEL, thread: FIRST_MODEL } satisfies Defaults;
 
 const signedOut = (choice: ModelChoice, status: ModelsStatus | undefined) =>
   status !== undefined && !unlocked(status, choice.provider);
 
-export const startingModel = (choice: ModelChoice, status: ModelsStatus | undefined) =>
-  signedOut(choice, status) ? FIRST_MODEL : choice;
-
 export const defaultDetail = (
   tier: string,
   choice: ModelChoice,
   status: ModelsStatus | undefined,
-) =>
-  signedOut(choice, status)
-    ? `${nameOf(choice.provider)} is signed out. A new ${tier} starts on ${nameOf(FIRST_MODEL.provider)} until you sign in.`
-    : "";
+) => {
+  if (!signedOut(choice, status)) {
+    return "";
+  }
+
+  if (status?.local) {
+    const { provider } = localDefault(status);
+
+    return unlocked(status, provider)
+      ? `Using ${nameOf(provider)} while the saved model is unavailable.`
+      : "Connect a model provider below.";
+  }
+
+  return `${nameOf(choice.provider)} is signed out. A new ${tier} starts on ${nameOf(FIRST_MODEL.provider)} until you sign in.`;
+};
 
 let known: Defaults | undefined;
 
 const loadDefaults = async () => {
-  known = await readPreferences(origin());
+  known = await readPreferences(PAGE);
 
   return known;
 };
 
 const storeDefaults = async (next: Defaults) => {
-  known = await savePreferences(origin(), next);
+  known = await savePreferences(PAGE, next);
 };
 
 export const useDefaults = () => {
@@ -240,7 +208,7 @@ const Chatgpt = ({
           <button
             type="button"
             className="state-button pressable"
-            onClick={() => void run(beginChatgpt(origin()))}
+            onClick={() => void run(beginChatgpt(PAGE))}
           >
             Sign in
           </button>
@@ -249,7 +217,7 @@ const Chatgpt = ({
           <button
             type="button"
             className="state-button pressable"
-            onClick={() => void run(forgetChatgpt(origin()))}
+            onClick={() => void run(forgetChatgpt(PAGE))}
           >
             Cancel
           </button>
@@ -258,7 +226,7 @@ const Chatgpt = ({
           <button
             type="button"
             className="state-button pressable"
-            onClick={() => void run(forgetChatgpt(origin()))}
+            onClick={() => void run(forgetChatgpt(PAGE))}
           >
             Sign out
           </button>
@@ -267,7 +235,7 @@ const Chatgpt = ({
           <button
             type="button"
             className="state-button pressable"
-            onClick={() => void run(beginChatgpt(origin()))}
+            onClick={() => void run(beginChatgpt(PAGE))}
           >
             Sign in again
           </button>
@@ -331,8 +299,9 @@ const DefaultModels = ({ status }: { status: ModelsStatus | undefined }) => {
             {TIERS.map(({ key, tier }) => (
               <Row key={key} title={tier} detail={defaultDetail(tier, defaults[key], status)}>
                 <ModelMenu
+                  status={status}
                   label={`${tier} default`}
-                  value={defaults[key]}
+                  value={status?.local ? startingModel(defaults[key], status) : defaults[key]}
                   saving={saving}
                   below
                   onChoose={(choice) => save({ ...defaults, [key]: choice })}
@@ -348,6 +317,7 @@ const DefaultModels = ({ status }: { status: ModelsStatus | undefined }) => {
               }
             >
               <ModelMenu
+                status={status}
                 label="Subagent default"
                 value={defaults.subagent ?? FIRST_MODEL}
                 saving={saving}
@@ -386,6 +356,7 @@ const KeyRow = ({
   prompt?: ReturnType<typeof apiKeyPrompt>;
 }) => {
   const [key, setKey] = useState("");
+  const [region, setRegion] = useState("us-east-1");
 
   const [testing, setTesting] = useState(false);
 
@@ -396,7 +367,12 @@ const KeyRow = ({
     setRefused(undefined);
 
     try {
-      const next = await storeKey(origin(), vendor, key.trim());
+      const next = await storeKey(
+        PAGE,
+        vendor,
+        key.trim(),
+        vendor === "bedrock" ? { region: region.trim() } : undefined,
+      );
 
       setKey("");
       await run(Promise.resolve(next));
@@ -420,7 +396,7 @@ const KeyRow = ({
           className="state-button pressable"
           data-tone="danger"
           aria-label={`Remove ${name} ${prompt.credential}`}
-          onClick={() => void run(dropKey(origin(), vendor))}
+          onClick={() => void run(dropKey(PAGE, vendor))}
         >
           Remove
         </button>
@@ -433,8 +409,17 @@ const KeyRow = ({
             void save();
           }}
         >
+          {vendor === "bedrock" ? (
+            <input
+              aria-label="AWS region"
+              placeholder="AWS region"
+              value={region}
+              required
+              onChange={(event) => setRegion(event.target.value)}
+            />
+          ) : null}
           <input
-            type="password"
+            type={vendor === "ollama" ? "text" : "password"}
             aria-label={`${name} ${prompt.credential}`}
             aria-invalid={refused !== undefined}
             aria-describedby={`${vendor}-detail`}
@@ -757,10 +742,7 @@ const useSkills = () => {
 
     const load = async () => {
       try {
-        const [skills, saved] = await Promise.all([
-          skillsStatus(origin()),
-          readInstructions(origin()),
-        ]);
+        const [skills, saved] = await Promise.all([skillsStatus(PAGE), readInstructions(PAGE)]);
 
         if (current) {
           setStatus(skills);
@@ -786,7 +768,7 @@ const useSkills = () => {
 
   const sync = useCallback(async (source: SkillSource) => {
     try {
-      setStatus(await syncSkills(origin(), source));
+      setStatus(await syncSkills(PAGE, source));
       setError(undefined);
     } catch {
       setReloads((count) => count + 1);
@@ -795,7 +777,7 @@ const useSkills = () => {
 
   const save = useCallback(async (text: string) => {
     try {
-      const next = await saveInstructions(origin(), text);
+      const next = await saveInstructions(PAGE, text);
 
       setInstructions(next.text);
 
@@ -822,7 +804,7 @@ export const useRunners = () => {
 
     const load = async () => {
       try {
-        const next = await listRunners(origin());
+        const next = await listRunners(PAGE);
 
         if (current) {
           setRunners(next.runners);
@@ -943,7 +925,7 @@ const Runners = () => {
     setCopied(false);
 
     try {
-      const next = await newRunnerCode(origin());
+      const next = await newRunnerCode(PAGE);
 
       setKnown(new Set(runners?.map((runner) => runner.name)));
       setCode(next);
@@ -957,7 +939,7 @@ const Runners = () => {
 
   const revoke = async (name: string) => {
     try {
-      await revokeRunner(origin(), name);
+      await revokeRunner(PAGE, name);
     } catch (error_) {
       setError(Predicate.isError(error_) ? error_.message : String(error_));
     }
@@ -1044,12 +1026,21 @@ const reasonOf = <E,>(error: E) =>
 export const mcpDetail = (server: McpServer) =>
   [
     `${server.tools.length} ${server.tools.length === 1 ? "tool" : "tools"}`,
-    server.hasToken ? "token saved" : "no token",
+    server.needsAuth
+      ? "sign-in required"
+      : server.oauth
+        ? "OAuth"
+        : server.hasToken
+          ? "token saved"
+          : "no token",
     server.url,
   ].join(" · ");
 
 export const mcpReady = (name: string, url: string) =>
-  isName(name.trim()) && Option.isSome(serverUrl(url.trim()));
+  isName(name.trim()) &&
+  !name.includes("__") &&
+  !name.trim().endsWith("_") &&
+  Option.isSome(serverUrl(url.trim()));
 
 const useMcp = () => {
   const [status, setStatus] = useState<McpServers>();
@@ -1058,10 +1049,21 @@ const useMcp = () => {
 
   const run = useCallback(async (request: Promise<McpServers>) => {
     try {
-      setStatus(await request);
+      const result = await request;
+
+      if (result.authorizationUrl) {
+        window.location.assign(result.authorizationUrl);
+
+        return;
+      }
+
+      setStatus(result);
       setError(undefined);
     } catch (error_) {
       setError(reasonOf(error_));
+      void mcpServers(PAGE)
+        .then(setStatus)
+        .catch(() => undefined);
     }
   }, []);
 
@@ -1070,7 +1072,7 @@ const useMcp = () => {
 
     const load = async () => {
       try {
-        const next = await mcpServers(origin());
+        const next = await mcpServers(PAGE);
 
         if (current) {
           setStatus(next);
@@ -1083,9 +1085,12 @@ const useMcp = () => {
     };
 
     void load();
+    const update = () => void load();
+    window.addEventListener("raiden-mcp", update);
 
     return () => {
       current = false;
+      window.removeEventListener("raiden-mcp", update);
     };
   }, []);
 
@@ -1111,6 +1116,11 @@ const McpRow = ({
       <div className="settings-text">
         <span className="settings-title">{server.name}</span>
         <span className="quiet">{mcpDetail(server)}</span>
+        <Permissions
+          key={JSON.stringify([server.updated, server.access])}
+          server={server}
+          run={run}
+        />
         {server.error === null ? null : (
           <span className="quiet mcp-error" data-mcp-error>
             {server.error}
@@ -1118,12 +1128,22 @@ const McpRow = ({
         )}
       </div>
       <div className="settings-control mcp-actions">
+        {server.oauth ? (
+          <button
+            type="button"
+            className="state-button pressable"
+            disabled={busy}
+            onClick={() => act(async () => reconnectMcp(PAGE, server.name))}
+          >
+            Reconnect
+          </button>
+        ) : null}
         <button
           type="button"
           className="state-button pressable"
           disabled={busy}
           aria-label={`Refresh ${server.name}`}
-          onClick={() => act(async () => syncMcpServer(origin(), server.name))}
+          onClick={() => act(async () => syncMcpServer(PAGE, server.name))}
         >
           {busy ? <Spinner size={12} /> : null}
           Refresh
@@ -1134,7 +1154,7 @@ const McpRow = ({
           disabled={busy}
           aria-label={`Remove ${server.name}`}
           data-tone="danger"
-          onClick={() => act(async () => removeMcpServer(origin(), server.name))}
+          onClick={() => act(async () => removeMcpServer(PAGE, server.name))}
         >
           Remove
         </button>
@@ -1143,100 +1163,227 @@ const McpRow = ({
   );
 };
 
+export const suggestedName = (text: string) => {
+  const url = URL.parse(text);
+
+  return (
+    url?.protocol === "runner:"
+      ? url.pathname.slice(1)
+      : (url?.hostname.replace(/^(?:mcp|api)\./u, "").split(".")[0] ?? "")
+  )
+    .toLowerCase()
+    .replaceAll(/[^a-z0-9-]+/gu, "-")
+    .slice(0, 32);
+};
+
 export const McpAdd = ({ run }: { run: (request: Promise<McpServers>) => Promise<void> }) => {
-  const [name, setName] = useState("");
-
   const [url, setUrl] = useState("");
-
-  const [token, setToken] = useState("");
-
+  const [name, setName] = useState<string>();
   const [adding, setAdding] = useState(false);
+  const [headers, setHeaders] = useState(0);
+  const derived = name ?? suggestedName(url);
 
   return (
     <div className="settings-row skills-source">
       <div className="settings-text">
         <span className="settings-title">Add a server</span>
         <span className="quiet">
-          raiden lists its tools before saving. Agents call them as tools.mcp__name__tool in a code
-          mode script.
+          Paste an MCP URL. If sign-in is required, you’ll return here after authorization.
         </span>
       </div>
       <form
-        className="key-form skills-form"
+        className="mcp-stack"
         onSubmit={(event) => {
           event.preventDefault();
+          const form = event.currentTarget;
+          const data = new FormData(form);
+          const field = (key: string) => String(data.get(key) ?? "").trim();
+
+          const pairs = Array.from(
+            { length: headers },
+            (_, i) => [field("key" + i), field("value" + i)] as const,
+          );
+
+          const id = field("client");
           setAdding(true);
-
-          const trimmed = token.trim();
-
           void run(
-            addMcpServer(origin(), {
-              name: name.trim(),
+            addMcpServer(PAGE, {
               url: url.trim(),
-              token: trimmed === "" ? undefined : trimmed,
+              name: derived.trim(),
+              token: field("mcp-server-token") || undefined,
+              headers: pairs.length ? Object.fromEntries(pairs) : undefined,
+              client: id
+                ? { id, secret: field("secret") || undefined, issuer: field("issuer") }
+                : undefined,
+              sse: data.has("sse"),
+              access: {
+                agents: data.has("agents") ? "all" : "main",
+                external: data.has("external"),
+                tools: null,
+              },
+            }).then((result) => {
+              if (!result.authorizationUrl) {
+                form.reset();
+                setUrl("");
+                setName(undefined);
+                setHeaders(0);
+              }
+
+              return result;
             }),
-          )
-            .then(() => {
-              setToken("");
-            })
-            .finally(() => setAdding(false));
+          ).finally(() => setAdding(false));
         }}
       >
-        <label className="settings-field">
-          Server name
-          <input
-            name="mcp-server-name"
-            placeholder="name"
-            spellCheck={false}
-            autoCapitalize="off"
-            value={name}
-            onChange={(event) => setName(event.target.value)}
-          />
-        </label>
-        <label className="settings-field">
-          Server URL
-          <input
-            className="skills-repo"
-            name="mcp-server-url"
-            type="url"
-            placeholder="https://example.com/mcp"
-            spellCheck={false}
-            autoCapitalize="off"
-            value={url}
-            onChange={(event) => setUrl(event.target.value)}
-          />
-        </label>
-        <label className="settings-field">
-          Token (optional)
-          <input
-            type="password"
-            name="mcp-server-token"
-            placeholder="Token (optional)"
-            autoComplete="off"
-            value={token}
-            onChange={(event) => setToken(event.target.value)}
-          />
-        </label>
-        <button
-          type="submit"
-          className="state-button pressable"
-          data-mcp-add
-          disabled={adding || !mcpReady(name, url)}
-        >
-          {adding ? <Spinner size={12} /> : null}
-          {adding ? "Connecting" : "Add"}
-        </button>
+        <div className="key-form skills-form mcp-fields">
+          <label className="settings-field">
+            Server URL
+            <input
+              type="url"
+              name="mcp-server-url"
+              className="skills-repo"
+              placeholder="https://example.com/mcp"
+              spellCheck={false}
+              autoCapitalize="off"
+              value={url}
+              onChange={(event) => setUrl(event.target.value)}
+            />
+          </label>
+          <label className="settings-field">
+            Server name
+            <input
+              name="mcp-server-name"
+              placeholder="name"
+              spellCheck={false}
+              autoCapitalize="off"
+              value={derived}
+              onChange={(event) => setName(event.target.value || undefined)}
+            />
+          </label>
+          <button
+            className="state-button pressable"
+            type="submit"
+            data-mcp-add
+            disabled={adding || !mcpReady(derived, url)}
+          >
+            {adding ? <Spinner size={12} /> : null}
+            {adding ? "Connecting" : "Connect"}
+          </button>
+        </div>
+        <details className="mcp-options">
+          <summary>Advanced</summary>
+          <div className="mcp-stack">
+            <span className="quiet">
+              For local commands, use runner://runner-name/server-name with a configured paired
+              runner.
+            </span>
+            <label className="settings-field">
+              Token (optional)
+              <input
+                type="password"
+                name="mcp-server-token"
+                autoComplete="off"
+                placeholder="Bearer token or API key"
+              />
+            </label>
+            <label>
+              <input type="checkbox" name="sse" /> Legacy HTTP + SSE
+            </label>
+            <label>
+              <input type="checkbox" name="agents" /> Include subagents
+            </label>
+            <label>
+              <input type="checkbox" name="external" /> Share with clients of Raiden’s MCP server
+            </label>
+            <details>
+              <summary>Registered OAuth client</summary>
+              <div className="mcp-stack">
+                <span className="quiet">
+                  Register this callback with the provider
+                  <br />
+                  {typeof window === "undefined" ? "" : window.location.origin}/oauth/mcp/callback
+                </span>
+                <label className="settings-field">
+                  Issuer URL
+                  <input name="issuer" type="url" />
+                </label>
+                <label className="settings-field">
+                  Client ID
+                  <input name="client" autoComplete="off" />
+                </label>
+                <label className="settings-field">
+                  Client secret
+                  <input name="secret" type="password" autoComplete="off" />
+                </label>
+              </div>
+            </details>
+            {Array.from({ length: headers }, (_, i) => (
+              <div className="mcp-fields" key={"header" + i}>
+                <label className="settings-field">
+                  Header
+                  <input name={"key" + i} required />
+                </label>
+                <label className="settings-field">
+                  Value
+                  <input name={"value" + i} type="password" autoComplete="off" required />
+                </label>
+              </div>
+            ))}
+            <div className="mcp-actions">
+              <button
+                className="state-button"
+                type="button"
+                disabled={headers >= 12}
+                onClick={() => setHeaders(headers + 1)}
+              >
+                Add header
+              </button>
+              {headers > 0 ? (
+                <button
+                  className="state-button"
+                  type="button"
+                  onClick={() => setHeaders(headers - 1)}
+                >
+                  Remove last header
+                </button>
+              ) : null}
+            </div>
+          </div>
+        </details>
       </form>
     </div>
   );
 };
 
+const connectionOutcome = (result: string) => {
+  if (result === "connected") {
+    return "Server connected.";
+  }
+
+  if (result === "expired") {
+    return "Sign-in expired. Connect again.";
+  }
+
+  return "Sign-in didn’t finish. Check access and try again.";
+};
+
 const Mcp = () => {
   const { status, error, run } = useMcp();
+  const [outcome] = useState(() => new URLSearchParams(globalThis.location?.search).get("mcp"));
+  useEffect(() => {
+    if (outcome) {
+      document.getElementById("mcp")?.scrollIntoView();
+      window.history.replaceState(window.history.state, "", "/settings#mcp");
+    }
+  }, [outcome]);
 
   return (
-    <section className="settings-section" aria-label="MCP servers">
+    <section className="settings-section" id="mcp" aria-label="MCP servers">
       <h2 className="settings-heading">MCP servers</h2>
+      {outcome ? (
+        <div className="notice" role="status">
+          {connectionOutcome(outcome)}
+        </div>
+      ) : null}
       {error === undefined ? null : (
         <div className="notice" data-tone="error" data-mcp-refused role="alert">
           <Icon name="alert" size={14} />
@@ -1265,6 +1412,288 @@ const APPEARANCES: ReadonlyArray<{ readonly id: Appearance; readonly label: stri
   { id: "dark", label: "Dark" },
 ];
 
+const sections = [
+  ["agent-defaults", "Agent defaults"],
+  ["connections", "Connections"],
+  ["memory", "Memory"],
+  ["customization", "Customization"],
+  ["offline", "Offline"],
+] as const;
+
+type Change = typeof OptMemEdit.Type;
+
+export const SharedMemory = () => {
+  const [view, setView] = useState<OptMemView>();
+  const [scope, setScope] = useState("personal");
+  const [error, setError] = useState<string>();
+  const [pending, setPending] = useState(true);
+  const [editing, setEditing] = useState<Change>();
+  const current = view?.scopes.find((item) => item.scope === scope);
+
+  const update = useCallback((change?: Change) => {
+    const request = async () => {
+      setPending(true);
+
+      try {
+        setView(await sharedMemory(PAGE, change));
+        setError(undefined);
+        setEditing(undefined);
+      } catch (error_) {
+        setError(Predicate.isError(error_) ? error_.message : "Could not load shared memory.");
+      } finally {
+        setPending(false);
+      }
+    };
+
+    void request();
+  }, []);
+
+  useEffect(() => {
+    update();
+  }, [update]);
+
+  return (
+    <section className="settings-section" aria-label="Shared memory" id="memory">
+      <h2 className="settings-heading">Shared memory</h2>
+      <p className="settings-intro">
+        Ask to remember a short note with OptMem. Independent chats and Captains can read enabled
+        notes. Crew members see only what a Captain shares. Turning memory off keeps your notes.
+      </p>
+      {error && (
+        <div role="alert" className="notice" data-tone="error">
+          {error}
+          <button type="button" className="state-button pressable" onClick={() => update()}>
+            Refresh
+          </button>
+        </div>
+      )}
+      {pending && <p role="status">{view ? "Updating memory…" : "Loading memory…"}</p>}
+      <div className="settings-card">
+        <Row
+          title="Scope"
+          detail={
+            scope === "personal"
+              ? "Personal notes are available across projects."
+              : "Project notes stay in this repository."
+          }
+        >
+          <select
+            aria-label="Memory scope"
+            className="state-button"
+            disabled={pending}
+            value={scope}
+            onChange={(event) => {
+              setEditing(undefined);
+              setScope(event.target.value);
+            }}
+          >
+            {view?.scopes.map((item) => (
+              <option key={item.scope} value={item.scope}>
+                {item.scope === "personal" ? "Personal" : item.scope}
+              </option>
+            ))}
+          </select>
+        </Row>
+        {current && (
+          <Row
+            title={current.enabled ? "On" : "Off"}
+            detail={`${current.notes.length} saved ${current.notes.length === 1 ? "note" : "notes"} · No chat history is imported.`}
+          >
+            <button
+              type="button"
+              className="state-button pressable"
+              disabled={pending}
+              onClick={() =>
+                update({
+                  scope,
+                  revision: current.revision,
+                  action: current.enabled ? "disable" : "enable",
+                })
+              }
+            >
+              {current.enabled ? "Turn off" : "Turn on"}
+            </button>
+          </Row>
+        )}
+        {current?.notes.length === 0 && <Row title="No saved notes yet." detail="" />}
+        {current?.notes.map((note) => {
+          const target = { scope, revision: current.revision, id: note.id };
+
+          return (
+            <Row
+              key={note.id}
+              title={note.text}
+              detail={`${note.date} · Entry #${note.entryId}${note.corrected ? " · Owner correction in Settings; original source may differ" : ""}`}
+            >
+              {editing?.id === note.id ? (
+                <form
+                  className="key-form"
+                  onSubmit={(event) => {
+                    event.preventDefault();
+                    update(editing);
+                  }}
+                >
+                  {editing.action === "correct" ? (
+                    <input
+                      aria-label="Edit note"
+                      value={editing.text}
+                      onChange={(event) => setEditing({ ...editing, text: event.target.value })}
+                      required
+                      maxLength={280}
+                    />
+                  ) : null}
+                  <button
+                    type="button"
+                    className="state-button pressable"
+                    onClick={() => setEditing(undefined)}
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    className="state-button pressable"
+                    disabled={pending}
+                    data-tone={editing.action === "forget" ? "danger" : undefined}
+                  >
+                    {editing.action === "forget" ? "Confirm forget" : "Save"}
+                  </button>
+                </form>
+              ) : (
+                <div className="runner-confirm">
+                  <a
+                    className="state-button pressable"
+                    href={`/s/${encodeURIComponent(note.session)}`}
+                    target="_blank"
+                    rel="noreferrer"
+                  >
+                    Source
+                  </a>
+                  <button
+                    type="button"
+                    className="state-button pressable"
+                    disabled={pending}
+                    onClick={() => setEditing({ ...target, action: "correct", text: note.text })}
+                  >
+                    Edit
+                  </button>
+                  <button
+                    type="button"
+                    className="state-button pressable"
+                    disabled={pending}
+                    onClick={() => setEditing({ ...target, action: "forget" })}
+                  >
+                    Forget
+                  </button>
+                </div>
+              )}
+            </Row>
+          );
+        })}
+      </div>
+      {current && current.notes.length > 0 && (
+        <p className="settings-intro">
+          Forget removes the note and derived summaries from shared memory. It doesn’t erase source
+          chats or earlier handoffs.
+        </p>
+      )}
+    </section>
+  );
+};
+
+const SectionMenu = () => {
+  const { open, setOpen, rootRef, mounted, menu } = usePopover();
+
+  return (
+    <div className="popover mobile-only" ref={rootRef}>
+      <button
+        type="button"
+        className="icon-button pressable"
+        aria-label="Jump to section"
+        aria-expanded={open}
+        onClick={() => setOpen(!open)}
+      >
+        <Icon name="list" size={20} />
+      </button>
+      {mounted ? (
+        <nav className="popover-menu" aria-label="Settings sections" data-align="end" {...menu}>
+          {sections.map(([id, label]) => (
+            <a key={id} className="popover-item" href={`#${id}`} onClick={() => setOpen(false)}>
+              {label}
+            </a>
+          ))}
+        </nav>
+      ) : null}
+    </div>
+  );
+};
+
+const OfflineSettings = () => {
+  const enabled = useOfflineEnabled();
+  const items = useSavedItems();
+  const reach = useReach();
+  const [clearing, setClearing] = useState(false);
+  const days = Math.round(EXPIRY_MS / 86_400_000);
+
+  const clear = async () => {
+    setClearing(true);
+
+    try {
+      await clearSaved();
+    } finally {
+      setClearing(false);
+    }
+  };
+
+  return (
+    <section className="settings-section" aria-label="Offline reading">
+      <h2 className="settings-heading">Offline reading</h2>
+      <div className="settings-card">
+        <Row
+          title="Save for offline reading"
+          detail="Keeps recent chat text, Box text, the sidebar list and your reading position in this browser so a cold start works with no network. Saved text is read-only: nothing is sent, replayed or turned into actions. This device only."
+        >
+          <div className="segmented" role="group" aria-label="Save for offline reading">
+            {[true, false].map((value) => (
+              <button
+                key={String(value)}
+                type="button"
+                className="segmented-option pressable"
+                aria-pressed={enabled === value}
+                onClick={() => setOfflineEnabled(value)}
+              >
+                {value ? "On" : "Off"}
+              </button>
+            ))}
+          </div>
+        </Row>
+        <Row
+          title="Saved copies"
+          detail={
+            enabled
+              ? `${items.length} saved ${items.length === 1 ? "copy" : "copies"}. Unpinned copies expire after ${days} days. Turning this off or clearing removes every copy, including pinned ones.`
+              : "Nothing is kept on this device."
+          }
+        >
+          <button
+            className="button pressable"
+            type="button"
+            disabled={clearing || items.length === 0}
+            onClick={() => void clear()}
+          >
+            {clearing ? "Clearing…" : "Clear"}
+          </button>
+        </Row>
+      </div>
+      {reach.kind === "online" ? null : <p className="settings-intro">{reachNotice(reach)}</p>}
+      <p className="settings-intro">
+        Saved copies belong to this server and this signed-in account. A refusal from Access, a
+        different account or clearing removes them here and in the iOS app. No tokens or API
+        responses are kept.
+      </p>
+    </section>
+  );
+};
+
 export const Settings = () => {
   const { status, error, run } = useModels(true);
 
@@ -1274,21 +1703,21 @@ export const Settings = () => {
   const reading = useReading();
 
   return (
-    <div className="page">
+    <div className="page settings-page">
       <header className="header">
-        <Link to="/" className="back icon-button pressable mobile-only" aria-label="Sessions">
-          <Icon name="chevronLeft" />
-        </Link>
         <SidebarButton />
         <div className="header-title">
           <h1>Settings</h1>
         </div>
+        <SectionMenu />
       </header>
       <main className="settings" data-scroll>
-        <nav className="settings-index" aria-label="Settings sections">
-          <a href="#agent-defaults">Agent defaults</a>
-          <a href="#connections">Connections</a>
-          <a href="#customization">Customization</a>
+        <nav className="settings-index desktop-only" aria-label="Settings sections">
+          {sections.map(([id, label]) => (
+            <a key={id} href={`#${id}`}>
+              {label}
+            </a>
+          ))}
         </nav>
         <div id="agent-defaults">
           <DefaultModels status={status} />
@@ -1303,13 +1732,38 @@ export const Settings = () => {
               </div>
             )}
             <div className="settings-card">
-              <Row title="Workers AI" provider="cloudflare" detail="Always on. No key needed." />
+              {status?.local ? (
+                <KeyRow
+                  vendor="ollama"
+                  name="Ollama"
+                  active={status.ollama === "active"}
+                  run={run}
+                  prompt={{
+                    credential: "Model tag",
+                    ask: "Use an installed model on 127.0.0.1:11434. Save runs a short test.",
+                    saved: `Using ${status.ollamaModel} on this computer.`,
+                  }}
+                />
+              ) : status === undefined ? null : (
+                <Row title="Workers AI" provider="cloudflare" detail="Always on. No key needed." />
+              )}
               {status === undefined ? (
                 <div className="settings-row">
                   <span className="quiet">{error === undefined ? "Loading…" : "Not loaded."}</span>
                 </div>
               ) : (
                 <>
+                  <KeyRow
+                    vendor="bedrock"
+                    name="Amazon Bedrock"
+                    active={status.bedrock === "active"}
+                    run={run}
+                    prompt={{
+                      credential: "Bedrock API key",
+                      ask: "Enter your AWS region and API key. Choose models in Default models or in a chat.",
+                      saved: `Connected in ${status.bedrockRegion}. Model access depends on your AWS permissions.`,
+                    }}
+                  />
                   <Chatgpt login={status.chatgpt} run={run} />
                   <KeyRow
                     vendor="opencode-go"
@@ -1323,13 +1777,15 @@ export const Settings = () => {
                     active={status.anthropic === "active"}
                     run={run}
                   />
-                  <KeyRow
-                    vendor="claude"
-                    name="Claude"
-                    prompt={CLAUDE_PROMPT}
-                    active={status.claude === "active"}
-                    run={run}
-                  />
+                  {status.local ? null : (
+                    <KeyRow
+                      vendor="claude"
+                      name="Claude"
+                      prompt={CLAUDE_PROMPT}
+                      active={status.claude === "active"}
+                      run={run}
+                    />
+                  )}
                 </>
               )}
             </div>
@@ -1337,6 +1793,7 @@ export const Settings = () => {
           <Runners />
           <Mcp />
         </div>
+        <SharedMemory />
         <div id="customization">
           <section className="settings-section" aria-label="Reading">
             <h2 className="settings-heading">Reading</h2>
@@ -1396,6 +1853,9 @@ export const Settings = () => {
           {skills.instructions === undefined ? null : (
             <Instructions saved={skills.instructions} save={skills.save} />
           )}
+        </div>
+        <div id="offline">
+          <OfflineSettings />
         </div>
       </main>
     </div>

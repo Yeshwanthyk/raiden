@@ -3,7 +3,8 @@ import { env } from "cloudflare:workers";
 import { Option, Schema } from "effect";
 import { describe, expect, it } from "vitest";
 import { BoxRow, BoxStatus } from "../protocol/box.ts";
-import { ALPINE_BYTES, ALPINE_KEY, loadAlpine } from "./linux.ts";
+import { PtyError } from "unkernel/web";
+import { ALPINE_BYTES, ALPINE_KEY, loadAlpine, runLinuxExec } from "./linux.ts";
 
 const ORIGIN = "https://raiden.test";
 
@@ -22,6 +23,12 @@ const createLinuxBox = async (repo: string, name: string) => {
 
   return Option.getOrThrow(boxOf(await response.json()));
 };
+
+const failing = (error: Error) => ({
+  exec: () => Promise.reject(error),
+  sync: async () => true,
+  stop: async () => ({ code: 0, kind: "stopped", reason: "stopped" }) as const,
+});
 
 describe("Linux Box hardening", () => {
   it("rejects and evicts a corrupted same-size Alpine image in R2 cache", async () => {
@@ -63,6 +70,18 @@ describe("Linux Box hardening", () => {
     });
 
     expect(badTimeout.status).toBe(400);
+  });
+
+  it("reports a VM whose terminal server does not answer as unresponsive", async () => {
+    const silent = await runLinuxExec(
+      failing(new PtyError("ETIMEDOUT", "kwtty: no terminal server")),
+      "true",
+    );
+
+    const refused = await runLinuxExec(failing(new PtyError("EPROTO", "kwtty: bad frame")), "true");
+
+    expect(silent).toMatchObject({ ok: false, vm: "unresponsive" });
+    expect(refused).toMatchObject({ ok: false, vm: "usable" });
   });
 
   it("exposes linux diagnostics in BoxStatus across eviction", async () => {

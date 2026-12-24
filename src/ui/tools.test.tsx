@@ -4,7 +4,8 @@ import { describe, expect, it } from "vitest";
 import { transcript } from "../protocol/conversation.ts";
 import type { View } from "../protocol/session.ts";
 import { patchFiles } from "./diff-lines.tsx";
-import { briefOf, EditBody, editsOf, WorkRows } from "./tools.tsx";
+import { briefOf } from "../protocol/activity.ts";
+import { EditBody, editsOf, WorkRows } from "./tools.tsx";
 
 type Call = {
   readonly name: string;

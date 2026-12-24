@@ -7,7 +7,7 @@ import {
   checkpointBudget,
   validateCheckpoint,
 } from "./checkpoint.ts";
-import { projectBatch } from "./project.ts";
+import { projectBatch, projectEntry } from "./project.ts";
 import type { MemoryStore } from "./store.ts";
 import { createMemoryTools } from "./tools.ts";
 
@@ -73,33 +73,97 @@ export type MemoryExtensionHost = {
   readonly now?: () => number;
 };
 
-const readWindow = async (conversation: Conversation, entryId: number, radius: number) => {
-  const minId = Math.max(1, entryId - radius);
+type Contribution = NonNullable<EntryRecord["model"]>;
 
-  const maxId = entryId + radius;
-
+const replacementIn = async (conversation: Conversation, sourceId: number, targetId: number) => {
   const page = await conversation.entries(
     {
       order: "ascending",
-      minEntryId: entryIdOf(minId),
-      maxEntryId: entryIdOf(maxId),
+      minEntryId: entryIdOf(sourceId),
+      maxEntryId: entryIdOf(sourceId),
     },
-    radius * 2 + 5,
+    1,
     undefined,
     BACKGROUND_CONTEXT,
   );
 
+  const edit = page.items[0]?.edits?.find(
+    (candidate) => Number(candidate.target) === targetId && candidate.action === "replace",
+  );
+
+  return edit?.action === "replace" ? edit.messages : undefined;
+};
+
+const readWindow = async (
+  store: MemoryStore,
+  conversation: Conversation,
+  entryId: number,
+  radius: number,
+  scopeStartId: number,
+) => {
+  const minId = Math.max(1, entryId - radius);
+
+  const maxId = entryId + radius;
+
+  const [page, view] = await Promise.all([
+    conversation.entries(
+      {
+        order: "ascending",
+        minEntryId: entryIdOf(minId),
+        maxEntryId: entryIdOf(maxId),
+      },
+      radius * 2 + 5,
+      undefined,
+      BACKGROUND_CONTEXT,
+    ),
+    conversation.context(BACKGROUND_CONTEXT),
+  ]);
+
+  const effective = new Map<number, Contribution>();
+
+  view.entries.forEach((entry, index) => {
+    effective.set(Number(entry.id), view.contributions[index] ?? []);
+  });
+
   const omitted = new Set<number>();
 
-  for (const entry of page.items) {
-    for (const edit of entry.edits ?? []) {
-      if (edit.action === "omit") {
-        omitted.add(edit.target);
-      }
-    }
-  }
+  const entries: Array<EntryRecord> = [];
 
-  const entries: ReadonlyArray<EntryRecord> = page.items;
+  for (const entry of page.items) {
+    const id = Number(entry.id);
+
+    const contribution = effective.get(id);
+
+    if (contribution !== undefined) {
+      if (contribution.length === 0 && projectEntry(entry, 0).length > 0) {
+        omitted.add(id);
+
+        continue;
+      }
+
+      entries.push({ ...entry, model: contribution });
+
+      continue;
+    }
+
+    const edit = store.latestEditOf(id, scopeStartId);
+
+    if (edit?.action === "omit") {
+      omitted.add(id);
+
+      continue;
+    }
+
+    if (edit?.action === "replace") {
+      const messages = await replacementIn(conversation, edit.sourceId, id);
+
+      entries.push(messages === undefined ? entry : { ...entry, model: messages });
+
+      continue;
+    }
+
+    entries.push(entry);
+  }
 
   return { entries, omitted };
 };
@@ -125,6 +189,8 @@ export const runBeforeCompact = (
 
   const visibleIds = store.visibleIdsInRange(scopeStartId, firstKeptId);
 
+  const latestCorrectionId = store.latestCorrectionEntryId(scopeStartId, firstKeptId);
+
   const cached = store.getCheckpoint(scopeStartId, firstKeptId);
 
   if (cached !== undefined) {
@@ -136,7 +202,10 @@ export const runBeforeCompact = (
       maxTokens,
     });
 
-    if (checked.ok) {
+    if (
+      checked.ok &&
+      (latestCorrectionId === undefined || checked.refs.includes(latestCorrectionId))
+    ) {
       return { kind: "summary", summary: cached.body } as const;
     }
   }
@@ -159,6 +228,22 @@ export const runBeforeCompact = (
   return { kind: "summary", summary: built.body } as const;
 };
 
+export const readMemoryEntries = async (
+  host: MemoryExtensionHost,
+  entryId: number,
+  radius: number,
+) => {
+  const conversation = await host.conversation();
+
+  await indexMemoryStep(host.store, conversation, INDEX_BATCH_LIMIT).catch(() => undefined);
+
+  const scopeStartId = host.store.state().scopeStartId;
+
+  const loaded = await readWindow(host.store, conversation, entryId, radius, scopeStartId);
+
+  return { scopeStartId, entries: loaded.entries, omitted: loaded.omitted };
+};
+
 export const createMemoryExtension = (host: MemoryExtensionHost) => {
   const tools = createMemoryTools({
     recall: async (query) => {
@@ -168,17 +253,7 @@ export const createMemoryExtension = (host: MemoryExtensionHost) => {
 
       return host.store.recall(query);
     },
-    readEntries: async (entryId, radius) => {
-      const conversation = await host.conversation();
-
-      await indexMemoryStep(host.store, conversation, INDEX_BATCH_LIMIT).catch(() => undefined);
-
-      const scopeStartId = host.store.state().scopeStartId;
-
-      const loaded = await readWindow(conversation, entryId, radius);
-
-      return { scopeStartId, entries: loaded.entries, omitted: loaded.omitted };
-    },
+    readEntries: (entryId, radius) => readMemoryEntries(host, entryId, radius),
   });
 
   const compactHook = hook(CompactionTask, {

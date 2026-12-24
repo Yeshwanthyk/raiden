@@ -4,11 +4,10 @@ import type { TranscriptItem, TranscriptView } from "@earendil-works/pi-durable"
 import { Option, Predicate } from "effect";
 import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import type { Endpoint } from "../protocol/client.ts";
-import { decodeFrame, historyLoader, liveUrl } from "../protocol/client.ts";
+import { followSession, historyLoader, liveUrl } from "../protocol/client.ts";
 import { historyWindow } from "../protocol/conversation.ts";
-import { advance } from "../protocol/live.ts";
-import type { Held } from "../protocol/live.ts";
 import type { View } from "../protocol/session.ts";
+import { noteNetworkTrouble } from "./offline.ts";
 
 export type Connection = "connecting" | "open" | "reconnecting";
 
@@ -95,36 +94,16 @@ const openLive = (
   onView: (view: View) => void,
   onConnection: (state: Connection) => void,
 ) => {
-  let active = true;
-
-  const close = keepOpen(
+  return keepOpen(
     liveUrl(endpoint),
-    (socket) => {
-      let held: Held | undefined;
-      socket.addEventListener("message", (event) => {
-        if (!active || socket.readyState !== WebSocket.OPEN) {
-          return;
-        }
-
-        const next = Option.flatMap(decodeFrame(event.data), (frame) => advance(held, frame));
-
-        if (Option.isNone(next)) {
-          socket.close(4000, "The live view skipped a frame.");
-
-          return;
-        }
-
-        held = next.value;
-        onView(next.value.view);
-      });
-    },
+    (socket) =>
+      followSession(
+        socket,
+        ({ view }) => onView(view),
+        () => socket.close(4000, "The live view skipped a frame."),
+      ),
     onConnection,
   );
-
-  return () => {
-    active = false;
-    close();
-  };
 };
 
 type RetainedValue =
@@ -243,26 +222,28 @@ type ReadingPosition = { top: number; pinned: boolean };
 
 type WarmSnapshot = { view: View | undefined; history: TranscriptView | undefined };
 
+type ViewListener = (source: "live" | "history") => void;
+
 const createWarmView = (endpoint: Endpoint, account: (snapshot: WarmSnapshot) => void) => {
   const transcript = new ConversationTranscript(historyLoader(endpoint));
   let current: WarmSnapshot = { view: undefined, history: undefined };
   let scroll: ReadingPosition | undefined;
   let reached: number | undefined;
-  const listeners = new Set<() => void>();
+  const listeners = new Set<ViewListener>();
 
-  const publish = (next: WarmSnapshot) => {
+  const publish = (next: WarmSnapshot, source: "live" | "history") => {
     current = next;
     account(next);
 
     for (const listener of listeners) {
-      listener();
+      listener(source);
     }
   };
 
   return {
     snapshot: () => current,
     position: () => ({ scroll, reached }),
-    subscribe: (listener: () => void) => {
+    subscribe: (listener: ViewListener) => {
       listeners.add(listener);
 
       return () => {
@@ -280,26 +261,71 @@ const createWarmView = (endpoint: Endpoint, account: (snapshot: WarmSnapshot) =>
         Option.map(historyWindow(view), (window) => transcript.merge(window)),
       );
 
-      publish({ view, history });
+      publish({ view, history }, "live");
     },
     load: async (gap?: HistoryGap) => {
       const history = await (gap === undefined
         ? transcript.loadEarlier(BACKGROUND_CONTEXT)
         : transcript.fillGap(gap, BACKGROUND_CONTEXT));
 
-      publish({ view: current.view, history });
+      publish({ view: current.view, history }, "history");
     },
   };
 };
 
 const warmViews = createWarmViews();
 
+export const subscribeOnPaint = (
+  subscribe: (notify: ViewListener) => () => void,
+  notify: () => void,
+) => {
+  let paint: number | undefined;
+
+  const cancelPaint = () => {
+    if (paint !== undefined) {
+      cancelAnimationFrame(paint);
+      paint = undefined;
+    }
+  };
+
+  const unsubscribe = subscribe((source) => {
+    if (source === "history") {
+      cancelPaint();
+      notify();
+
+      return;
+    }
+
+    paint ??= requestAnimationFrame(() => {
+      paint = undefined;
+      notify();
+    });
+  });
+
+  return () => {
+    unsubscribe();
+    cancelPaint();
+  };
+};
+
 export const useLive = (endpoint: Endpoint) => {
   const entry = useMemo(() => warmViews.get(endpoint), [endpoint]);
-  const { view, history } = useSyncExternalStore(entry.subscribe, entry.snapshot, entry.snapshot);
+
+  const subscribe = useMemo(
+    () => (notify: () => void) => subscribeOnPaint(entry.subscribe, notify),
+    [entry],
+  );
+
+  const { view, history } = useSyncExternalStore(subscribe, entry.snapshot, entry.snapshot);
   const [connection, setConnection] = useState<Connection>("connecting");
   useEffect(() => {
-    const close = openLive(endpoint, entry.merge, setConnection);
+    const close = openLive(endpoint, entry.merge, (state) => {
+      setConnection(state);
+
+      if (state === "reconnecting") {
+        noteNetworkTrouble(endpoint);
+      }
+    });
 
     return () => {
       close();

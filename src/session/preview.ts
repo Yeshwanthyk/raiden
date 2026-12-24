@@ -1,4 +1,10 @@
 import { Option } from "effect";
+import { Hex } from "effect/encoding";
+import { sha256 } from "../core/sha256.ts";
+
+export const NAVIGATION = new Set(["document", "iframe"]);
+
+export const PREVIEW_LINK = /\/preview-link\/(\d{1,5})$/u;
 
 export const PREVIEW_BASE = "/";
 
@@ -56,9 +62,6 @@ const targetOf = (text: string) =>
 
 const encoder = new TextEncoder();
 
-const hex = (bytes: Uint8Array) =>
-  Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
-
 const bytesOf = (text: string) =>
   Uint8Array.from({ length: text.length / 2 }, (_, index) =>
     Number.parseInt(text.slice(index * 2, index * 2 + 2), 16),
@@ -84,13 +87,12 @@ const keyOf = async (secret: string, use: "link" | "cookie") =>
   );
 
 const signed = async (secret: string, use: "link" | "cookie", body: string) =>
-  `${body}.${hex(new Uint8Array(await crypto.subtle.sign("HMAC", await keyOf(secret, use), encoder.encode(body))))}`;
+  `${body}.${Hex.encode(new Uint8Array(await crypto.subtle.sign("HMAC", await keyOf(secret, use), encoder.encode(body))))}`;
 
 const holds = async (secret: string, use: "link" | "cookie", body: string, mac: string) =>
   crypto.subtle.verify("HMAC", await keyOf(secret, use), bytesOf(mac), encoder.encode(body));
 
-export const labelOf = async (session: string) =>
-  hex(new Uint8Array(await crypto.subtle.digest("SHA-256", encoder.encode(session)))).slice(0, 16);
+export const labelOf = async (session: string) => (await sha256(session)).slice(0, 16);
 
 export const previewHost = async (origin: Origin, session: string, target: PreviewTarget) =>
   `${await labelOf(session)}-${target}${origin.suffix}`;
@@ -113,7 +115,7 @@ export const previewLink = async (
 ) => {
   const url = new URL(path, `https://${await previewHost(origin, session, target)}`);
 
-  const nonce = hex(crypto.getRandomValues(new Uint8Array(16)));
+  const nonce = Hex.encode(crypto.getRandomValues(new Uint8Array(16)));
 
   url.searchParams.set(
     PREVIEW_PARAM,

@@ -55,7 +55,7 @@ import { DEFAULT_SOURCE } from "../../../../src/protocol/skills.ts";
 import type { Transcript } from "../../../../src/protocol/conversation.ts";
 import { transcript } from "../../../../src/protocol/conversation.ts";
 import { ListFrame } from "../../../../src/protocol/home.ts";
-import { fold } from "../../../../src/protocol/list.ts";
+import { foldList, initialList } from "../../../../src/protocol/list.ts";
 import type { Rows } from "../../../../src/protocol/list.ts";
 import { advance } from "../../../../src/protocol/live.ts";
 import { Ui } from "../../../../src/session/state.ts";
@@ -285,14 +285,6 @@ const TailEvent = Schema.fromJsonString(
 
 type Tailed = typeof TailEvent.Type;
 
-const PullRequest = Schema.fromJsonString(
-  Schema.Struct({
-    headRefName: Schema.String,
-    state: Schema.String,
-    files: Schema.Array(Schema.Struct({ path: Schema.String })),
-  }),
-);
-
 const record = (name: string, ok: boolean, detail: Detail) => {
   const index = String(steps.length + 1).padStart(2, "0");
 
@@ -518,7 +510,7 @@ const watchList = (origin: Origin) => {
   const socket = new WebSocket(listUrl(origin), { headers: { ...origin.headers } });
   const frames: Array<ListFrame> = [];
   const waiters = new Set<() => void>();
-  let rows: Rows = new Map();
+  let list = initialList({ sessions: [], projects: [] });
   let ended: string | undefined;
 
   const notify = () => {
@@ -539,7 +531,7 @@ const watchList = (origin: Origin) => {
 
     if (Option.isSome(frame)) {
       frames.push(frame.value);
-      rows = fold(rows, frame.value);
+      list = foldList(list, frame.value);
     }
 
     notify();
@@ -558,9 +550,9 @@ const watchList = (origin: Origin) => {
       };
 
       const wake = () => {
-        if (test(rows)) {
+        if (test(list.rows)) {
           done();
-          resolve(rows);
+          resolve(list.rows);
         } else if (ended !== undefined) {
           done();
           reject(new Error(`${ended} Waiting for ${label}.`));
@@ -618,8 +610,6 @@ const brief = (rows: Rows, ids: ReadonlyArray<string>) =>
   });
 
 const answers = (page: Page) => page.locator('.answer[data-role="assistant"]');
-
-const shipButton = (page: Page) => page.locator(".header-button[data-primary]");
 
 const chatIn = (page: Page, ui: string) => page.locator(`main.chat[data-ui="${ui}"]`);
 
@@ -680,18 +670,14 @@ const chatSteps = async (
       };
     });
 
-    await check("ship-hidden-clean", async () => {
+    await check("clean-session-diff", async () => {
       await chatIn(page, "settled").waitFor({ timeout: 30_000 });
-
-      const buttons = await shipButton(page).count();
-
-      await page.screenshot({ path: join(evidence, "ship-hidden-clean.png") });
 
       const { diff } = await changes({ base, headers, session: name });
 
       return {
-        ok: buttons === 0 && diff === "",
-        detail: { session: name, buttons, diff, screenshot: "ship-hidden-clean.png" },
+        ok: diff === "",
+        detail: { session: name, diff },
       };
     });
 
@@ -1026,11 +1012,12 @@ const sidebarSteps = async (
         (frame) =>
           ListFrame.guards.row(frame) && (frame.row.id === ids.alpha || frame.row.id === ids.beta),
       );
-      const inOrder = ours.reduce(fold, new Map());
+      const empty = initialList({ sessions: [], projects: [] });
+      const inOrder = ours.reduce(foldList, empty).rows;
       const scrambled = [...ours]
         .reverse()
         .flatMap((frame) => [frame, frame])
-        .reduce(fold, new Map());
+        .reduce(foldList, empty).rows;
       const listing = await listSessions(origin);
       const fetched = new Map(listing.sessions.map((each) => [each.id, each]));
       const expected = brief(inOrder, [ids.alpha, ids.beta]);
@@ -1074,7 +1061,7 @@ const repoSteps = async (
   const origin = { base, headers } satisfies Origin;
   const title = `Raiden Fixture ${process.pid}`;
   const frames: Array<string> = [];
-  const pr = { id: "", number: 0 };
+  let editSession = "";
   const mainBefore = await mainSha(fixture);
   const list = watchList(origin);
   const browser = await chromium.launch();
@@ -1133,11 +1120,10 @@ const repoSteps = async (
         retry: await failure.getByRole("button", { name: "Retry" }).isVisible(),
         cloning: await page.getByText("Cloning").isVisible(),
         working: await page.locator(".live").isVisible(),
-        ship: await shipButton(page).count(),
       };
 
       return {
-        ok: shown.failed && shown.retry && !shown.cloning && !shown.working && shown.ship === 0,
+        ok: shown.failed && shown.retry && !shown.cloning && !shown.working,
         detail: {
           id,
           repo: missing,
@@ -1150,7 +1136,7 @@ const repoSteps = async (
     });
 
     const listing = await listSessions(origin);
-    const older = listing.sessions.filter((each) => each.repo.startsWith("verify/alpha-"));
+    const older = listing.sessions.filter((each) => each.repo?.startsWith("verify/alpha-"));
     const adopted = older.find((each) => !Ui.guards.error(each.ui)) ?? older[0];
 
     if (adopted === undefined) {
@@ -1183,7 +1169,7 @@ const repoSteps = async (
 
     await check("edit-shows-diff", async () => {
       await page.goto(`${base}/new`);
-      pr.id = await startSession(page, fixture, `Change the README title to "${title}".`);
+      editSession = await startSession(page, fixture, `Change the README title to "${title}".`);
       await settledIn(page, 1);
 
       const panel = async (each: Page) => {
@@ -1198,145 +1184,24 @@ const repoSteps = async (
 
       const desktop = await panel(page);
 
-      const offered = page.locator('.header-button[data-ship="ship"]');
-
-      await offered.waitFor({ timeout: 30_000 });
-
-      const label = (await offered.textContent()) ?? "";
-
       await page.screenshot({ path: join(evidence, "changes-desktop.png") });
-      await hand.goto(`${base}/s/${pr.id}`);
+      await hand.goto(`${base}/s/${editSession}`);
       await hand.locator('.connection[data-state="open"]').waitFor({ timeout: 30_000 });
 
       const mobile = await panel(hand);
 
       await hand.screenshot({ path: join(evidence, "changes-phone.png") });
 
-      const { diff } = await changes({ ...origin, session: pr.id });
+      const { diff } = await changes({ ...origin, session: editSession });
 
       return {
-        ok: desktop === 1 && mobile === 1 && label === "Ship" && diff.includes(`+# ${title}`),
+        ok: desktop === 1 && mobile === 1 && diff.includes(`+# ${title}`),
         detail: {
-          id: pr.id,
+          id: editSession,
           desktop,
           mobile,
-          label,
           diff,
           screenshots: ["changes-desktop.png", "changes-phone.png"],
-        },
-      };
-    });
-
-    await check("ship-opens-pr", async () => {
-      await page.locator('.header-button[data-ship="ship"]').click();
-
-      const link = page.locator('.session-state[data-state="pr_open"] a');
-
-      await link.waitFor({ timeout: TURN });
-      await chatIn(page, "pr_open").waitFor({ timeout: 30_000 });
-      pr.number = Number((await link.getAttribute("href"))?.split("/").at(-1));
-
-      const buttons = await shipButton(page).count();
-
-      await page.screenshot({ path: join(evidence, "pr-open-desktop.png") });
-      await hand.goto(`${base}/s/${pr.id}`);
-      await hand.locator('.session-state[data-state="pr_open"] a').waitFor({ timeout: 30_000 });
-      await hand.screenshot({ path: join(evidence, "pr-open-phone.png") });
-
-      const viewed = Schema.decodeUnknownSync(PullRequest)(
-        (
-          await gh([
-            "pr",
-            "view",
-            String(pr.number),
-            "--repo",
-            fixture,
-            "--json",
-            "headRefName,state,files",
-          ])
-        ).out,
-      );
-      const diff = (await gh(["pr", "diff", String(pr.number), "--repo", fixture])).out;
-      const files = viewed.files.map((file) => file.path);
-
-      return {
-        ok:
-          viewed.headRefName === `raiden/${pr.id}` &&
-          viewed.state === "OPEN" &&
-          buttons === 0 &&
-          files.length === 1 &&
-          files[0] === "README.md" &&
-          diff.includes(`+# ${title}`),
-        detail: {
-          number: pr.number,
-          buttons,
-          head: viewed.headRefName,
-          state: viewed.state,
-          files,
-          diff,
-          screenshots: ["pr-open-desktop.png", "pr-open-phone.png"],
-        },
-      };
-    });
-
-    await check("push-update", async () => {
-      const again = `${title} v2`;
-
-      await page.getByLabel("Message").fill(`Change the README title to "${again}".`);
-      await page.getByLabel("Message").press("Enter");
-      await settledIn(page, 2);
-
-      const offered = page.locator('.header-button[data-ship="update"]');
-
-      await offered.waitFor({ timeout: 30_000 });
-
-      const label = (await offered.textContent()) ?? "";
-
-      await page.screenshot({ path: join(evidence, "push-update.png") });
-      await offered.click();
-      await chatIn(page, "shipping")
-        .or(chatIn(page, "pr_open"))
-        .first()
-        .waitFor({ timeout: 30_000 });
-      await chatIn(page, "pr_open").waitFor({ timeout: TURN });
-
-      const number = Number(
-        (await page.locator('.session-state[data-state="pr_open"] a').getAttribute("href"))
-          ?.split("/")
-          .at(-1),
-      );
-      const viewed = Schema.decodeUnknownSync(PullRequest)(
-        (
-          await gh([
-            "pr",
-            "view",
-            String(pr.number),
-            "--repo",
-            fixture,
-            "--json",
-            "headRefName,state,files",
-          ])
-        ).out,
-      );
-      const diff = (await gh(["pr", "diff", String(pr.number), "--repo", fixture])).out;
-      const files = viewed.files.map((file) => file.path);
-
-      return {
-        ok:
-          label === "Push update" &&
-          number === pr.number &&
-          viewed.state === "OPEN" &&
-          files.length === 1 &&
-          files[0] === "README.md" &&
-          diff.includes(`+# ${again}`) &&
-          (await shipButton(page).count()) === 0,
-        detail: {
-          label,
-          number,
-          state: viewed.state,
-          files,
-          diff,
-          screenshot: "push-update.png",
         },
       };
     });
@@ -1359,7 +1224,7 @@ const repoSteps = async (
       const built = await run(["vite", "build"], "build.log");
       const sources = {
         socketFrames: frames.join("\n"),
-        liveSnapshot: await firstFrame({ ...origin, session: pr.id }),
+        liveSnapshot: await firstFrame({ ...origin, session: editSession }),
         listing: JSON.stringify(await listSessions(origin)),
         bundle: readTree(join(root, "dist")),
         evidence: readTree(evidence),
@@ -1382,45 +1247,6 @@ const repoSteps = async (
       };
     });
   } finally {
-    await check("pr-cleanup", async () => {
-      if (pr.id === "") {
-        return { ok: true, detail: { skipped: "no edit session" } };
-      }
-
-      const branch = `repos/${fixture}/git/refs/heads/raiden/${pr.id}`;
-      const closed =
-        pr.number > 0 ? await gh(["pr", "close", String(pr.number), "--repo", fixture]) : null;
-      const deleted = await gh(["api", "-X", "DELETE", branch]);
-      const gone = await gh(["api", `repos/${fixture}/git/ref/heads/raiden/${pr.id}`]);
-      const state =
-        pr.number > 0
-          ? (
-              await gh([
-                "pr",
-                "view",
-                String(pr.number),
-                "--repo",
-                fixture,
-                "--json",
-                "state",
-                "-q",
-                ".state",
-              ])
-            ).out
-          : null;
-
-      return {
-        ok: gone.out.includes('"Not Found"') && (pr.number === 0 || state === "CLOSED"),
-        detail: {
-          number: pr.number,
-          branch: `raiden/${pr.id}`,
-          closed: closed?.code ?? null,
-          deleted: deleted.code,
-          state,
-          refGone: gone.out.includes('"Not Found"'),
-        },
-      };
-    });
     list.close();
     await browser.close();
   }

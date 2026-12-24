@@ -46,6 +46,7 @@
         "SUBTITLE_MODEL": "@cf/ibm-granite/granite-4.0-h-micro",
         "RAIDEN_STAGE": "dev",
         "PREVIEW_SUFFIX": "-raiden-dev-preview.yeshyendamuri.dev",
+        "APP_ORIGIN": "https://raiden-dev.yeshyendamuri.dev",
       },
       "version_metadata": { "binding": "CF_VERSION_METADATA" },
       "ai": { "binding": "AI", "remote": true },
@@ -94,7 +95,7 @@
           "scheduling_policy": "durable_object",
           "images": {
             "app": {
-              "image": "registry.cloudflare.com/raiden/claude@sha256:24e255a16f98ad407935fe2ee1f6a127680fcac5955eab777b7d016ec1c1781d",
+              "image": "registry.cloudflare.com/raiden/claude@sha256:67846496d63a029e589c25f801df75074d10f70fca85c4b428b3c9a847c31567",
             },
           },
         },

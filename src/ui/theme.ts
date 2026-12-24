@@ -15,59 +15,29 @@ const readAppearance = () => {
   try {
     const raw = localStorage.getItem(KEY);
 
-    if (raw === "light" || raw === "dark" || raw === "system") {
-      return raw satisfies Appearance;
-    }
+    return (raw === "light" || raw === "dark" ? raw : "system") satisfies Appearance;
   } catch {
     return "system" as const;
   }
-
-  return "system" as const;
 };
 
-const resolve = (appearance: Appearance) => {
-  if (appearance === "light" || appearance === "dark") {
-    return appearance satisfies ResolvedTheme;
-  }
+const system = { appearance: "system", resolved: "light" } as const;
 
-  return (media?.matches === true ? "dark" : "light") satisfies ResolvedTheme;
-};
+type Theme = { readonly appearance: Appearance; readonly resolved: ResolvedTheme };
+
+let current: Theme = system;
 
 const apply = (appearance: Appearance) => {
-  if (typeof document === "undefined") {
-    return;
-  }
+  const resolved =
+    appearance === "system" ? (media?.matches === true ? "dark" : "light") : appearance;
 
-  const theme = resolve(appearance);
+  current = { appearance, resolved };
 
-  document.documentElement.dataset.theme = theme;
-  document
-    .querySelector('meta[name="theme-color"]')
-    ?.setAttribute("content", theme === "dark" ? "#161615" : "#fbfbfa");
-};
-
-let current: Appearance = readAppearance();
-
-apply(current);
-
-media?.addEventListener("change", () => {
-  if (current === "system") {
-    apply(current);
-
-    for (const listener of listeners) {
-      listener();
-    }
-  }
-});
-
-export const setAppearance = (next: Appearance) => {
-  current = next;
-  apply(next);
-
-  try {
-    localStorage.setItem(KEY, next);
-  } catch {
-    return;
+  if (typeof document !== "undefined") {
+    document.documentElement.dataset.theme = resolved;
+    document
+      .querySelector('meta[name="theme-color"]')
+      ?.setAttribute("content", resolved === "dark" ? "#161615" : "#fbfbfa");
   }
 
   for (const listener of listeners) {
@@ -75,8 +45,26 @@ export const setAppearance = (next: Appearance) => {
   }
 };
 
+apply(readAppearance());
+
+media?.addEventListener("change", () => {
+  if (current.appearance === "system") {
+    apply("system");
+  }
+});
+
+export const setAppearance = (next: Appearance) => {
+  apply(next);
+
+  try {
+    localStorage.setItem(KEY, next);
+  } catch {
+    return;
+  }
+};
+
 export const toggleTheme = () => {
-  setAppearance(resolve(current) === "dark" ? "light" : "dark");
+  setAppearance(current.resolved === "dark" ? "light" : "dark");
 };
 
 const subscribe = (listener: () => void) => {
@@ -87,17 +75,12 @@ const subscribe = (listener: () => void) => {
   };
 };
 
-export const useTheme = () => {
-  const appearance = useSyncExternalStore(
+export const useTheme = () => ({
+  ...useSyncExternalStore(
     subscribe,
     () => current,
-    () => "system" as const,
-  );
-
-  return {
-    appearance,
-    resolved: resolve(appearance),
-    setAppearance,
-    toggleTheme,
-  };
-};
+    () => system,
+  ),
+  setAppearance,
+  toggleTheme,
+});

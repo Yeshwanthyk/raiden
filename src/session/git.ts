@@ -1,4 +1,4 @@
-import { persist } from "./checkout.ts";
+import { MAX_AGENTS_BYTES, persist } from "./checkout.ts";
 import type { Checkout } from "./checkout.ts";
 import { Diff } from "./diff.ts";
 import { API_HOST, GIT_HOST, ROOT } from "./root.ts";
@@ -37,8 +37,6 @@ const reasonIn = (text: string) =>
 const HEAD_REF = /^([0-9a-f]{40}|[0-9a-f]{64}) HEAD\0([^\n]*)/u;
 
 const SYMREF = /(?:^| )symref=HEAD:refs\/heads\/(\S+)/u;
-
-const MAX_AGENTS_BYTES = 262_144;
 
 export const parseHead = (body: string) => {
   let offset = 0;
@@ -112,9 +110,9 @@ export const probeHead = async (
       );
 
       if (file.ok) {
-        const text = await file.text();
+        const bytes = await file.arrayBuffer();
 
-        agents = text.length > MAX_AGENTS_BYTES ? text.slice(0, MAX_AGENTS_BYTES) : text;
+        agents = new TextDecoder().decode(bytes.slice(0, MAX_AGENTS_BYTES));
       }
     } catch {
       agents = null;
@@ -190,18 +188,14 @@ export const unshipped = async (checkout: Checkout, base: string) => {
   }
 };
 
-const patchOf = async (checkout: Checkout, base: string) => {
-  const found = await checkout.fresh();
+export const savedDiff = (checkout: Checkout, base: string, row = checkout.saved()) => {
+  if (row === undefined || row.stale !== 0 || row.note !== null) {
+    return Diff.cases.unreadable.make({ reason: "not_ready" });
+  }
 
-  if (found.head === base && found.changes === 0) {
+  if (row.head === base && row.changes === 0) {
     return Diff.cases.clean.make({});
   }
-
-  if (found.base !== base) {
-    await checkout.wake();
-  }
-
-  const row = found.base === base ? found : await checkout.fresh();
 
   if (row.base !== base) {
     return Diff.cases.unreadable.make({ reason: "failed" });
@@ -214,6 +208,18 @@ const patchOf = async (checkout: Checkout, base: string) => {
   const patch = checkout.patch(row);
 
   return patch === "" ? Diff.cases.clean.make({}) : Diff.cases.changed.make({ patch });
+};
+
+const patchOf = async (checkout: Checkout, base: string) => {
+  const found = await checkout.fresh();
+
+  if (found.base !== base && !(found.head === base && found.changes === 0)) {
+    await checkout.wake();
+
+    return savedDiff(checkout, base, await checkout.fresh());
+  }
+
+  return savedDiff(checkout, base, found);
 };
 
 export const diff = async (checkout: Checkout, base: string) => {

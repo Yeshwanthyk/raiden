@@ -1,5 +1,5 @@
 import { Link } from "@tanstack/react-router";
-import { useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import type { Row, Spend } from "../protocol/home.ts";
 import { spentLabel, tokensLabel } from "../protocol/list.ts";
@@ -30,7 +30,13 @@ export type RailActions = {
   readonly spend: RailSpend | undefined;
 };
 
-const Actions = ({ settle, fork, remove, spend }: RailActions) => {
+const Actions = ({
+  settle,
+  fork,
+  remove,
+  spend,
+  target,
+}: RailActions & { target: string | undefined }) => {
   const { open, setOpen, rootRef, mounted, menu } = usePopover();
 
   const [confirming, setConfirming] = useState(false);
@@ -121,6 +127,16 @@ const Actions = ({ settle, fork, remove, spend }: RailActions) => {
             <span>{resolved === "dark" ? "Light mode" : "Dark mode"}</span>
           </button>
           <Link
+            to="/automations"
+            search={{ target }}
+            role="menuitem"
+            className="popover-item"
+            onClick={() => setOpen(false)}
+          >
+            <Icon name="bolt" size={15} />
+            <span>Automations</span>
+          </Link>
+          <Link
             to="/settings"
             role="menuitem"
             className="popover-item"
@@ -186,7 +202,11 @@ const Status = ({
         type="button"
         className="rail-button pressable"
         aria-label="Status"
-        title={`${CONNECTION[connection]} · sandbox ${SANDBOX_LABEL[sandbox].toLowerCase()}`}
+        title={
+          row?.repo === null
+            ? CONNECTION[connection]
+            : `${CONNECTION[connection]} · sandbox ${SANDBOX_LABEL[sandbox].toLowerCase()}`
+        }
         aria-expanded={open}
         onClick={() => setOpen((value) => !value)}
       >
@@ -202,21 +222,30 @@ const Status = ({
             <span>Connection</span>
             <span>{CONNECTION[connection]}</span>
           </div>
-          <div className="status-row">
-            <span>Sandbox</span>
-            <span>{SANDBOX_LABEL[sandbox]}</span>
-          </div>
-          {row === undefined ? null : (
+          {row?.repo === null ? (
             <div className="status-row">
-              <span>Project</span>
-              <span className="mono">{row.repo}</span>
+              <span>Workspace</span>
+              <span>No project</span>
             </div>
+          ) : (
+            <>
+              <div className="status-row">
+                <span>Sandbox</span>
+                <span>{SANDBOX_LABEL[sandbox]}</span>
+              </div>
+              {row === undefined ? null : (
+                <div className="status-row">
+                  <span>Project</span>
+                  <span className="mono">{row.repo}</span>
+                </div>
+              )}
+              <div className="status-row">
+                <span>Branch</span>
+                <span className="mono">{branch}</span>
+              </div>
+              {setup}
+            </>
           )}
-          <div className="status-row">
-            <span>Branch</span>
-            <span className="mono">{branch}</span>
-          </div>
-          {setup}
           <div className="status-pills">{children}</div>
         </div>
       ) : null}
@@ -225,6 +254,7 @@ const Status = ({
 };
 
 export const Rail = ({
+  share,
   row,
   session,
   captain,
@@ -246,6 +276,7 @@ export const Rail = ({
   row: Row | undefined;
   session: string;
   captain: Row | undefined;
+  share: ReactNode;
   crew: ReactNode;
   panel: Panel | undefined;
   onPanel: (panel: Panel) => void;
@@ -263,13 +294,38 @@ export const Rail = ({
 }) => {
   const { search } = useLayout();
 
-  return (
-    <nav className="rail" aria-label="Quick access">
+  const [open, setOpen] = useState(false);
+  const sheet = useRef<HTMLDialogElement>(null);
+  const start = useRef(0);
+
+  useLayoutEffect(() => {
+    const dialog = sheet.current;
+
+    if (!open || dialog === null) {
+      return;
+    }
+
+    const wide = window.matchMedia("(min-width: 768px)");
+    const dismiss = () => setOpen(false);
+    wide.addEventListener("change", dismiss);
+    dialog.showModal();
+
+    return () => {
+      wide.removeEventListener("change", dismiss);
+      dialog.close();
+    };
+  }, [open]);
+
+  const showPanel = (value: Panel) => {
+    setOpen(false);
+    onPanel(value);
+  };
+
+  const tools = (
+    <div className="rail-tools">
       <div className="rail-top">
-        <Link to="/" className="back round-button pressable mobile-only" aria-label="Sessions">
-          <Icon name="chevronLeft" />
-        </Link>
         <Actions
+          target={row?.kind === "subagent" ? undefined : session}
           settle={actions.settle}
           fork={actions.fork}
           remove={actions.remove}
@@ -277,7 +333,7 @@ export const Rail = ({
         />
         <Link
           to="/new"
-          search={{ repo: row?.repo }}
+          search={{ repo: row?.repo === null ? "" : row?.repo }}
           className="round-button pressable desktop-only"
           aria-label="New session"
           title="New session"
@@ -308,56 +364,70 @@ export const Rail = ({
           </Link>
         )}
         {crew}
-        <button
-          type="button"
-          className="rail-button pressable changes-button"
-          aria-label="Changes"
-          title={
-            diffFiles > 0
-              ? `Changes (${diffFiles} ${diffFiles === 1 ? "file" : "files"})`
-              : "Changes"
-          }
-          aria-pressed={panel === "changes"}
-          onClick={() => onPanel("changes")}
-        >
-          <Icon name="diff" size={18} />
-          {diffFiles > 0 ? <span className="rail-count tabular">{diffFiles}</span> : null}
-        </button>
-        <button
-          type="button"
-          className="rail-button pressable"
-          aria-label="PR"
-          title={hasPulls ? "Pull requests" : "No pull request yet"}
-          aria-pressed={panel === "pr"}
-          disabled={!hasPulls}
-          onClick={() => onPanel("pr")}
-        >
-          {shipping ? <Spinner size={16} /> : <Icon name="branch" size={18} />}
-          {pr === undefined ? null : (
-            <span className="rail-badge" data-pr={pr.state}>
-              <ChecksDot rollup={pr.checksRollup} />
-            </span>
-          )}
-        </button>
-        <button
-          type="button"
-          className="rail-button pressable"
-          aria-label="Preview"
-          title={
-            previewNotes > 0
-              ? `Preview (${previewNotes} ${previewNotes === 1 ? "annotation" : "annotations"})`
-              : "Preview"
-          }
-          aria-pressed={panel === "preview"}
-          onClick={() => onPanel("preview")}
-        >
-          <Icon name="globe" size={18} />
-          {previewNotes > 0 ? (
-            <span className="rail-count tabular">{previewNotes}</span>
-          ) : serving ? (
-            <span className="rail-dot preview-live-dot" aria-hidden="true" />
-          ) : null}
-        </button>
+        {row === undefined || row.repo === null ? null : (
+          <>
+            <button
+              type="button"
+              className="rail-button pressable changes-button"
+              aria-label="Changes"
+              title={
+                diffFiles > 0
+                  ? `Changes (${diffFiles} ${diffFiles === 1 ? "file" : "files"})`
+                  : "Changes"
+              }
+              aria-pressed={panel === "changes"}
+              onClick={() => showPanel("changes")}
+            >
+              <Icon name="diff" size={18} />
+              {diffFiles > 0 ? <span className="rail-count tabular">{diffFiles}</span> : null}
+            </button>
+            <button
+              type="button"
+              className="rail-button pressable"
+              aria-label="PR"
+              title={hasPulls ? "Pull requests" : "No pull request yet"}
+              aria-pressed={panel === "pr"}
+              disabled={!hasPulls}
+              onClick={() => showPanel("pr")}
+            >
+              {shipping ? <Spinner size={16} /> : <Icon name="branch" size={18} />}
+              {pr === undefined ? null : (
+                <span className="rail-badge" data-pr={pr.state}>
+                  <ChecksDot rollup={pr.checksRollup} />
+                </span>
+              )}
+            </button>
+            <button
+              type="button"
+              className="rail-button pressable"
+              aria-label="Preview"
+              title={
+                previewNotes > 0
+                  ? `Preview (${previewNotes} ${previewNotes === 1 ? "annotation" : "annotations"})`
+                  : "Preview"
+              }
+              aria-pressed={panel === "preview"}
+              onClick={() => showPanel("preview")}
+            >
+              <Icon name="globe" size={18} />
+              {previewNotes > 0 ? (
+                <span className="rail-count tabular">{previewNotes}</span>
+              ) : serving ? (
+                <span className="rail-dot preview-live-dot" aria-hidden="true" />
+              ) : null}
+            </button>
+            {open ? (
+              <button
+                type="button"
+                className="rail-button pressable"
+                aria-label="Boxes"
+                onClick={() => showPanel("boxes")}
+              >
+                <Icon name="box" size={18} />
+              </button>
+            ) : null}
+          </>
+        )}
         <Status
           row={row}
           branch={`raiden/${session.slice(0, 8)}`}
@@ -373,10 +443,94 @@ export const Rail = ({
         className="round-button rail-search pressable"
         aria-label="Search"
         title="Search (⌘K)"
-        onClick={search}
+        onClick={() => {
+          setOpen(false);
+          search();
+        }}
       >
         <Icon name="search" size={17} />
       </button>
+    </div>
+  );
+
+  return (
+    <nav className="rail" aria-label="Quick access">
+      <Link to="/" className="back round-button pressable mobile-only" aria-label="Sessions">
+        <Icon name="chevronLeft" />
+      </Link>
+
+      <button
+        type="button"
+        className="round-button pressable mobile-only"
+        aria-label="Chat tools"
+        aria-haspopup="dialog"
+        aria-expanded={open}
+        onClick={() => setOpen(true)}
+      >
+        <Icon name="more" />
+      </button>
+      {open ? (
+        <dialog
+          ref={sheet}
+          className="tools-sheet"
+          aria-label="Chat tools"
+          onCancel={() => setOpen(false)}
+          onClick={(event) => {
+            if (event.target === event.currentTarget) {
+              setOpen(false);
+            }
+          }}
+        >
+          <div>
+            <div
+              className="tools-heading"
+              onPointerDown={(event) => {
+                if (
+                  !event.isPrimary ||
+                  event.button !== 0 ||
+                  event.target !== event.currentTarget
+                ) {
+                  return;
+                }
+
+                start.current = event.clientY;
+                event.currentTarget.setPointerCapture(event.pointerId);
+              }}
+              onPointerMove={(event) => {
+                if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+                  sheet.current?.style.setProperty(
+                    "translate",
+                    "0 " + Math.max(0, event.clientY - start.current) + "px",
+                  );
+                }
+              }}
+              onPointerUp={(event) => {
+                if (
+                  event.currentTarget.hasPointerCapture(event.pointerId) &&
+                  event.clientY - start.current > 64
+                ) {
+                  setOpen(false);
+                }
+              }}
+              onLostPointerCapture={() => sheet.current?.style.removeProperty("translate")}
+            >
+              Chat tools
+              <button
+                type="button"
+                className="icon-button pressable"
+                aria-label="Close tools"
+                onClick={() => setOpen(false)}
+              >
+                <Icon name="x" />
+              </button>
+            </div>
+            {tools}
+            <div className="sheet-copy">{share}</div>
+          </div>
+        </dialog>
+      ) : (
+        tools
+      )}
     </nav>
   );
 };

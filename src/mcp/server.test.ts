@@ -42,7 +42,7 @@ const listedOf = Schema.decodeUnknownSync(Listed);
 const Brief = Schema.Struct({
   id: Schema.String,
   title: Schema.String,
-  repo: Schema.String,
+  repo: Schema.NullOr(Schema.String),
   status: Schema.String,
   kind: Schema.String,
   updated: Schema.Number,
@@ -178,6 +178,19 @@ describe("MCP server", () => {
     expect(result.isError).toBe(true);
   });
 
+  it("creates and lists a project-free session once across omitted and null repo retries", async () => {
+    const request = { key: "no-project", text: "Write a project-free plan" };
+    const id = await sessionIdFor(request.key);
+    const first = await callTool("create_session", request);
+    expect(first.content[0].text).toBe(JSON.stringify({ id, accepted: true }));
+    const again = await callTool("create_session", { ...request, repo: null });
+    expect(again.content[0].text).toBe(JSON.stringify({ id, accepted: false }));
+    const conflict = await callTool("create_session", { ...request, repo: "acme/app" });
+    expect(conflict.isError).toBe(true);
+    const listing = await callTool("list_sessions", { search: "project-free plan" });
+    expect(briefsOf(listing.content[0].text)).toMatchObject([{ id, repo: null, kind: "session" }]);
+  });
+
   it("lists sessions newest first and filters by search", async () => {
     await seed("mcp-list-old", "Older work", 1);
     await seed("mcp-list-new", null, 2);
@@ -261,6 +274,32 @@ describe("run_code", () => {
 
     expect(result.isError).toBeUndefined();
     expect(ranOf(result.content[0].text).value).toMatch(/^caught: .*400/u);
+  });
+
+  it("bounds serialized output in bytes, including console messages", async () => {
+    const result = await callTool("run_code", {
+      code: 'console.log("界".repeat(200000)); return "界".repeat(200000);',
+    });
+
+    expect(result.isError).toBe(true);
+    expect(result.content[0].text).toContain("output limit");
+    expect(result.content[0].text.length).toBeLessThan(200);
+  });
+
+  it("stops dispatching after the tool budget and starts the next run fresh", async () => {
+    await addServer("budget");
+
+    const before = (await fixtureCalls()).length;
+    const call = "tools.mcp__budget__add({ a: 1, b: 2 })";
+
+    const result = await callTool("run_code", {
+      code: `for (let i = 0; i < 33; i++) await ${call};`,
+    });
+
+    expect(result.isError).toBe(true);
+    expect(result.content[0].text).toContain("tool call limit");
+    expect((await fixtureCalls()).length - before).toBe(32);
+    expect((await callTool("run_code", { code: `return await ${call};` })).isError).toBeUndefined();
   });
 
   it("ends a script that computes forever as a tool error", async () => {

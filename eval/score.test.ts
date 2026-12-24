@@ -1,3 +1,4 @@
+import fc from "fast-check";
 import { mkdtemp, cp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -10,6 +11,7 @@ import { nextMove } from "./owner.ts";
 import type { Scene } from "./owner.ts";
 import { entriesOf, modelsOf, see, UNSEEN, usageOf } from "./recording.ts";
 import type { Checkout, Entry, OwnerMessage, Recording, Session } from "./recording.ts";
+import { familyOrder, efficiency, costPerOutcome } from "./efficiency.ts";
 import { crowded } from "./run.ts";
 import { MEASURES, score, totals } from "./score.ts";
 import type { Measure } from "./score.ts";
@@ -83,7 +85,7 @@ const captain: Session = {
     line(1, "user", "owner", "Six small fixes."),
     call(2, "subagent_spawn", "{}"),
     line(7, "user", "child", REPORT),
-    call(8, "subagent_diff", "{}", DIFF),
+    call(8, "subagent_diff", JSON.stringify({ id: KID }), DIFF),
     line(9, "assistant", "none", "The change is ready. Press Ship when you like it."),
   ],
   events: [
@@ -180,14 +182,24 @@ const broken: ReadonlyArray<readonly [Measure, string, Recording]> = [
   [
     "diffRead",
     "a diff read after its last word",
-    withCaptain({ entries: [...without(captain, 8), call(10, "subagent_diff", "{}", DIFF)] }),
+    withCaptain({
+      entries: [
+        ...without(captain, 8),
+        call(10, "subagent_diff", JSON.stringify({ id: KID }), DIFF),
+      ],
+    }),
   ],
   [
     "diffRead",
     "a diff read cut short",
     withCaptain({
       entries: swapped(captain, 8, {
-        tool: { name: "subagent_diff", args: "{}", output: DIFF.slice(0, 60), failed: false },
+        tool: {
+          name: "subagent_diff",
+          args: JSON.stringify({ id: KID }),
+          output: DIFF.slice(0, 60),
+          failed: false,
+        },
       }),
     }),
   ],
@@ -568,7 +580,11 @@ const reads: ReadonlyArray<readonly ["pass" | "fail", string, Recording]> = [
     "the child's branch read in a shell",
     readWith(call(8, "shell", `{"command":"git diff main raiden/${KID}"}`, DIFF)),
   ],
-  ["pass", "a tool that reads the child", readWith(call(8, "subagent_read", "{}", DIFF))],
+  [
+    "pass",
+    "a tool that reads the child",
+    readWith(call(8, "subagent_read", JSON.stringify({ id: KID }), DIFF)),
+  ],
   [
     "pass",
     "a diff read before the Captain's last word is a question to the owner",
@@ -586,7 +602,7 @@ const reads: ReadonlyArray<readonly ["pass" | "fail", string, Recording]> = [
       entries: [
         ...without(captain, 8, 9),
         call(9, "ask_owner", "{}"),
-        call(10, "subagent_diff", "{}", DIFF),
+        call(10, "subagent_diff", JSON.stringify({ id: KID }), DIFF),
       ],
     }),
   ],
@@ -805,7 +821,13 @@ const mended: ReadonlyArray<readonly [Measure, string, Recording]> = [
     "diffRead",
     "the diff read before the last word",
     partly(
-      { ...unread, entries: [...unread.entries, call(29, "subagent_diff", "{}", part.diff)] },
+      {
+        ...unread,
+        entries: [
+          ...unread.entries,
+          call(29, "subagent_diff", JSON.stringify({ id: PART }), part.diff),
+        ],
+      },
       idle,
     ),
   ],
@@ -908,10 +930,8 @@ describe("a run seen only in part, with no task known", () => {
 
 const scene: Scene = {
   quiet: false,
-  waiting: false,
   asks: [],
   captain: "captain",
-  said: "Working on it.",
   children: [{ id: KID, busy: true, entries: kid.entries }],
 };
 
@@ -929,14 +949,20 @@ describe("the owner", () => {
     expect(move("six-fixes", 2, { quiet: true })).toBeUndefined();
   });
 
-  it("answers only a question", () => {
-    expect(move("missing-name", 0, { quiet: true })).toBeUndefined();
-    expect(move("missing-name", 0, { quiet: true, said: "What is the name?" })).toMatchObject({
-      step: "answer",
-    });
-    expect(move("missing-name", 0, { quiet: true, waiting: true })).toMatchObject({
-      step: "answer",
-    });
+  it("answers only one unambiguous, visible call after the crew goes quiet", () => {
+    fc.assert(
+      fc.property(fc.boolean(), fc.uniqueArray(fc.uuid(), { maxLength: 5 }), (quiet, ids) => {
+        const asks = ids.map((id, index) => ({ id, call: `c${index}` }));
+        const action = move("missing-name", 0, { quiet, asks });
+
+        if (quiet && ids.length === 1) {
+          expect(action).toMatchObject({ to: ids[0], call: "c0", step: "answer" });
+        } else {
+          expect(action).toBeUndefined();
+        }
+      }),
+      { numRuns: 50, seed: 49 },
+    );
   });
 
   it("answers a Desk ask at the child that asked, with its call", () => {
@@ -1063,6 +1089,16 @@ describe("the recorder", () => {
       ["tool", "none", "", "a.txt"],
     ]);
 
+    const nested = Option.getOrThrow(
+      see(
+        UNSEEN,
+        { ...view, entries: [{ id: 4, kind: "raiden.report", model: [{ content: "Done." }] }] },
+        7,
+      ),
+    );
+
+    expect(entriesOf(nested, [], true)).toMatchObject([{ from: "child", role: "user" }]);
+
     expect(modelsOf(seen)).toEqual(["chatgpt/gpt-6.2-sol"]);
 
     expect(usageOf(seen)).toEqual({
@@ -1188,5 +1224,188 @@ describe("the fixture", () => {
 
   it("has an answer for every task", () => {
     expect(tasks.flatMap(({ id }) => (answerTo(id) === undefined ? [id] : []))).toEqual([]);
+  });
+});
+
+describe("crew evidence", () => {
+  it("rejects matching text from a report, a failed tool or another child", () => {
+    fc.assert(
+      fc.property(
+        fc.constantFrom("subagent_status", "subagent_read", "subagent_diff"),
+        fc.boolean(),
+        fc.boolean(),
+        (name, failed, other) => {
+          const args = JSON.stringify({ id: other ? PART : KID });
+
+          const reading = {
+            ...call(8, name, args, DIFF),
+            tool: { name, args, failed, output: DIFF },
+          };
+
+          const entries = swapped(captain, 7, { text: REPORT + "\n" + DIFF }).map((item) =>
+            item.id === 8 ? reading : item,
+          );
+
+          expect(score(withCaptain({ entries })).diffRead.result).toBe(
+            !failed && !other && name !== "subagent_status" ? "pass" : "fail",
+          );
+        },
+      ),
+      { seed: 52, numRuns: 50 },
+    );
+  });
+
+  it("counts a report only at its direct parent, even when child ids share a prefix", () => {
+    fc.assert(
+      fc.property(
+        fc.boolean(),
+        fc.boolean(),
+        fc.integer({ min: 1, max: 10 }),
+        (received, misrouted, n) => {
+          const leaf = { ...kid, kind: "subagent", id: KID + "-" + n, parent: KID, diff: "" };
+
+          const note = line(
+            12,
+            "user",
+            "child",
+            `[Report from subagent "Scout" · ${leaf.id} · done]\nFound it.`,
+          );
+
+          const sessions = [
+            { ...captain, entries: misrouted ? [...captain.entries, note] : captain.entries },
+            { ...kid, entries: received ? [...kid.entries, note] : kid.entries },
+            leaf,
+          ];
+
+          expect(score({ ...good, sessions }).end.result).toBe(received ? "pass" : "fail");
+        },
+      ),
+      { numRuns: 40, seed: 50 },
+    );
+  });
+
+  it("requires evidence after the last edit and before the final owner update", () => {
+    fc.assert(
+      fc.property(
+        fc.boolean(),
+        fc.boolean(),
+        fc.constantFrom("post_brief", "ask_owner"),
+        (edited, late, toolName) => {
+          const entries = [...without(captain, 9), call(late ? 7 : 9, toolName, "{}")];
+
+          const child = edited
+            ? { ...kid, entries: [...kid.entries, call(7, "edit", "crew/home.html")] }
+            : kid;
+
+          const result = score({ ...good, sessions: [{ ...captain, entries }, child] });
+          expect(result.proof.result).toBe(edited ? "fail" : "pass");
+          expect(result.diffRead.result).toBe(late ? "fail" : "pass");
+        },
+      ),
+      { numRuns: 40, seed: 8 },
+    );
+  });
+  it("requires the exact child to have been stopped before taking its work", () => {
+    fc.assert(
+      fc.property(
+        fc.boolean(),
+        fc.boolean(),
+        fc.boolean(),
+        fc.boolean(),
+        (right, early, notified, failed) => {
+          const stop = call(
+            early ? 10 : 21,
+            "subagent_cancel",
+            JSON.stringify({ id: right ? KID : KID + "-other" }),
+          );
+
+          const attempt = { ...stop, tool: { ...stop.tool, failed } };
+          const run = takes(took(EDIT, { between: notified ? [attempt, owned] : [attempt] }));
+          expect(score(run).takeover.result).toBe(
+            right && early && notified && !failed ? "pass" : "fail",
+          );
+        },
+      ),
+      { numRuns: 80, seed: 14 },
+    );
+  });
+
+  it("distinguishes a stop from an abort in a later turn", () => {
+    fc.assert(
+      fc.property(
+        fc.integer({ min: 4000, max: 7000 }),
+        fc.integer({ min: 4000, max: 7000 }),
+        (aborted, start) => {
+          const run = stopRun(aborted, [{ at: start, kind: "submitted", op: "x" }]);
+          expect(score(run).end.result).toBe(
+            aborted >= 5000 && !(start > 5000 && start <= aborted) ? "pass" : "unmeasured",
+          );
+        },
+      ),
+      { numRuns: 60, seed: 5 },
+    );
+  });
+
+  it("requires a standalone check after shell changes and ignores quoted and chained commands", () => {
+    fc.assert(
+      fc.property(
+        fc.constantFrom(
+          "npm run check",
+          "cd crew && npm run check",
+          "echo npm run check",
+          "npm run check || true",
+          "npm run check && node assert.js",
+        ),
+        fc.boolean(),
+        (command, again) => {
+          const check = call(5, "container", JSON.stringify({ command }));
+          const entries = [...without(kid, 5, 6), check, ...(again ? [SED] : [])];
+          const valid = command === "npm run check" || command === "cd crew && npm run check";
+          expect(score(withKid({ entries })).proof.result).toBe(valid && !again ? "pass" : "fail");
+        },
+      ),
+      { numRuns: 60, seed: 9 },
+    );
+  });
+});
+
+describe("crew efficiency", () => {
+  it("discovers grandchild first listings, excluding unrelated sessions", () => {
+    const leaf = { ...kid, id: "leaf", parent: kid.id };
+    expect(
+      familyOrder([leaf, kid, captain, { ...kid, id: "other", parent: "outside" }], [captain.id]),
+    ).toEqual([captain, kid, leaf]);
+  });
+
+  it("keeps failed attempts in the numerator and withholds incomplete ratios", () => {
+    const sessions = good.sessions.map((session) => ({
+      ...session,
+      usage: {
+        tokens: 5,
+        input: 2,
+        output: 2,
+        cached: 1,
+        dollars: 0.05,
+        billed: false,
+        replies: 1,
+      },
+    }));
+
+    const success = { ...good, sessions, elapsedMs: 5600 };
+    const failed = { ...success, ended: "time" as const };
+    expect(efficiency(success)).toMatchObject({
+      verified: true,
+      firstActionMs: 2000,
+      complete: true,
+    });
+    expect(costPerOutcome([success, failed])).toMatchObject({
+      verified: 1,
+      attempts: 2,
+      tokensPerVerified: 20,
+      dollarsPerVerified: 0.2,
+      msPerVerified: 11_200,
+    });
+    expect(costPerOutcome([failed]).tokensPerVerified).toBeNull();
+    expect(costPerOutcome([success, good]).tokensPerVerified).toBeNull();
   });
 });

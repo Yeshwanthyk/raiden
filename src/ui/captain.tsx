@@ -1,33 +1,15 @@
 import { useRef, useState } from "react";
 import type { KeyboardEvent } from "react";
 import { patchSessionIdentity } from "../protocol/client.ts";
-import { PORTRAITS, portraitAt } from "../protocol/home.ts";
+import { PORTRAITS } from "../protocol/home.ts";
 import type { Avatar, Row, SessionIdentity } from "../protocol/home.ts";
 import { displayName } from "../protocol/list.ts";
+import { avatarOf } from "../protocol/avatar.ts";
 import { Icon } from "./icon.tsx";
 import { usePopover } from "./popover.ts";
 import { PAGE } from "./sessions.tsx";
 
 type Portrait = typeof Avatar.Type;
-
-const hash = (text: string) => {
-  let value = 2_166_136_261;
-
-  for (const character of text) {
-    value = Math.imul(value ^ (character.codePointAt(0) ?? 0), 16_777_619) >>> 0;
-  }
-
-  return value;
-};
-
-export const avatarOf = (id: string, avatar?: Portrait | null) => {
-  const portrait = avatar ?? portraitAt(hash(id));
-
-  return {
-    portrait,
-    src: `/avatars/captain-${portrait}.png`,
-  };
-};
 
 export const CaptainAvatar = ({
   id,

@@ -1,6 +1,7 @@
+import { MEMO_URL } from "../../src/home/memo.ts";
 import { spawn } from "node:child_process";
 import type { ChildProcess } from "node:child_process";
-import { mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { writeFileSync, mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { Schema } from "effect";
 import { DIR, GIT_ENV, serveOrigin } from "./origin.ts";
@@ -125,6 +126,23 @@ const run = (id: string, key: string, body: Uint8Array, port: number) => {
 };
 
 export const sandboxes = (hooks: Origin) => async (url: URL, body: ArrayBuffer) => {
+  const memo = process.env.RAIDEN_OPTMEM_TEST;
+
+  if (memo && url.href === MEMO_URL) {
+    return new Response(readFileSync(memo, "utf8"));
+  }
+
+  if (memo && url.href === "http://memo/trace") {
+    mkdirSync("work/optmem", { recursive: true });
+    writeFileSync("work/optmem/home.jsonl", new Uint8Array(body));
+
+    return new Response("");
+  }
+
+  if (memo && url.href === "http://memo/run") {
+    return fetch("http://127.0.0.1:8789/run", { method: "POST", body });
+  }
+
   if (url.host !== SANDBOX_HOST) {
     return undefined;
   }

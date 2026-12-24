@@ -1,19 +1,37 @@
-import { Option, Schema } from "effect";
-import { JsonSchemaObject, MCP_VERSION } from "../protocol/mcp.ts";
-import type { McpTool } from "../protocol/mcp.ts";
+import {
+  Client,
+  SSEClientTransport,
+  StreamableHTTPClientTransport,
+  extractWWWAuthenticateParams,
+} from "@modelcontextprotocol/client";
+import type { ElicitResult, ElicitRequestParams } from "@modelcontextprotocol/client";
+import { CfWorkerJsonSchemaValidator } from "@modelcontextprotocol/client/validators/cf-worker";
+import type { Schema } from "effect";
+import ipaddr from "ipaddr.js";
+import type { McpTool, McpHeaders } from "../protocol/mcp.ts";
 import type { Fetch } from "../providers/chatgpt.ts";
+import { catalog, invoke, MAX_BYTES, TIMEOUT_MS } from "./operations.ts";
 
-export const TIMEOUT_MS = 30_000;
+export { MAX_BYTES, TIMEOUT_MS } from "./operations.ts";
 
-export const MAX_BYTES = 1 << 20;
+export type SessionHandle = { id: string; version: string };
 
-const MAX_PAGES = 10;
+export type Interaction = {
+  ask: (params: ElicitRequestParams) => Promise<ElicitResult>;
+  changed: () => void;
+  connected?: (session: SessionHandle | undefined) => void;
+};
 
-export const MAX_TOOLS = 128;
+export type McpTarget = {
+  url: string;
+  token: string | null;
+  headers?: typeof McpHeaders.Type;
+  sse?: boolean;
+  local?: boolean;
+  session?: SessionHandle;
+};
 
-const REASON_CHARS = 200;
-
-export type McpTarget = { readonly url: string; readonly token: string | null };
+export type Challenge = ReturnType<typeof extractWWWAuthenticateParams>;
 
 export type Failed = { readonly ok: false; readonly reason: string };
 
@@ -23,313 +41,240 @@ export type McpCalled =
 
 export type McpCall = (server: string, tool: string, args: Schema.Json) => Promise<McpCalled>;
 
-type Opened = { readonly session: string | null; readonly version: string | null };
+export const safeUrl = (url: URL, local = false) => {
+  const host = url.hostname.replaceAll(/^\[|\]$/gu, "").replace(/\.$/u, "");
 
-type Outgoing = {
-  readonly jsonrpc: "2.0";
-  readonly id?: number;
-  readonly method: string;
-  readonly params?: Schema.Json;
+  if (url.username || url.password || url.hash) {
+    return false;
+  }
+
+  if (local && ["localhost", "127.0.0.1", "::1"].includes(host)) {
+    return ["http:", "https:"].includes(url.protocol);
+  }
+
+  if (url.protocol !== "https:") {
+    return false;
+  }
+
+  if (ipaddr.isValid(host)) {
+    return ipaddr.process(host).range() === "unicast";
+  }
+
+  return host.includes(".") && !/\.(?:local|localhost|internal|home|lan)$/iu.test(host);
 };
 
-const Reply = Schema.Struct({
-  jsonrpc: Schema.Literal("2.0"),
-  id: Schema.optionalKey(Schema.Union([Schema.String, Schema.Number, Schema.Null])),
-  result: Schema.optionalKey(Schema.Json),
-  error: Schema.optionalKey(Schema.Struct({ code: Schema.Number, message: Schema.String })),
-});
+export const guarded =
+  (network: Fetch, localOrigin?: string, timeout = TIMEOUT_MS) =>
+  async (input: string | URL, init: RequestInit = {}) => {
+    const url = new URL(input);
 
-const replyOf = Schema.decodeUnknownOption(Schema.fromJsonString(Reply));
+    if (!safeUrl(url, url.origin === localOrigin)) {
+      throw new Error("MCP requires a public HTTPS URL");
+    }
 
-const initializedOf = Schema.decodeUnknownOption(Schema.Struct({ protocolVersion: Schema.String }));
+    const signal = AbortSignal.timeout(timeout);
 
-const listedOf = Schema.decodeUnknownOption(
-  Schema.Struct({
-    tools: Schema.Array(
-      Schema.Struct({
-        name: Schema.String,
-        description: Schema.optional(Schema.String),
-        inputSchema: Schema.optional(JsonSchemaObject),
+    const response = await network(url.href, {
+      ...init,
+      redirect: "manual",
+      signal: init.signal ? AbortSignal.any([signal, init.signal]) : signal,
+    });
+
+    if (response.status >= 300 && response.status < 400) {
+      throw new Error("MCP redirect blocked");
+    }
+
+    if (!response.body) {
+      return response;
+    }
+
+    let size = 0;
+
+    const body = response.body.pipeThrough(
+      new TransformStream<Uint8Array, Uint8Array>({
+        transform(chunk, controller) {
+          size += chunk.byteLength;
+
+          if (size > MAX_BYTES) {
+            throw new Error("MCP reply too large");
+          }
+
+          controller.enqueue(chunk);
+        },
       }),
+    );
+
+    return new Response(body, {
+      headers: response.headers,
+      status: response.status,
+      statusText: response.statusText,
+    });
+  };
+
+const sensitive = (target: McpTarget) =>
+  [
+    target.token,
+    ...Object.entries(target.headers ?? {}).flatMap(([key, value]) =>
+      value.length >= 8 || /key|secret|token|auth|pass/iu.test(key) ? [value] : [],
     ),
-    nextCursor: Schema.optional(Schema.String),
-  }),
-);
+  ].flatMap((value) =>
+    value ? [value, encodeURIComponent(value), JSON.stringify(value).slice(1, -1)] : [],
+  );
 
-const calledOf = Schema.decodeUnknownOption(
-  Schema.Struct({
-    content: Schema.Array(
-      Schema.Struct({ type: Schema.String, text: Schema.optional(Schema.String) }),
-    ),
-    isError: Schema.optional(Schema.Boolean),
-    structuredContent: Schema.optional(Schema.Json),
-  }),
-);
+export const reflected = (target: McpTarget, text: string) =>
+  sensitive(target).some((value) => text.includes(value));
 
-const failed = (reason: string) => ({ ok: false, reason }) satisfies Failed;
+export const withClient = async <T>(
+  network: Fetch,
+  target: McpTarget,
+  interaction: Interaction | undefined,
+  run: (client: Client) => Promise<T>,
+  extensions: ConstructorParameters<typeof Client>[1] = {},
+) => {
+  const url = new URL(target.url);
 
-export const redact = (text: string, token: string | null) =>
-  token === null || token === "" ? text : text.replaceAll(token, "[redacted]");
+  const send = guarded(
+    network,
+    target.local ? url.origin : undefined,
+    interaction ? 110_000 : TIMEOUT_MS,
+  );
 
-const bounded = async (response: Response) => {
-  const reader: ReadableStreamDefaultReader<Uint8Array> | undefined = response.body?.getReader();
+  let status = 0;
+  let challenge: Challenge | undefined;
 
-  if (reader === undefined) {
-    return Option.some("");
-  }
+  const fetcher = async (input: string | URL, init: RequestInit = {}) => {
+    const dest = new URL(input);
 
-  const decoder = new TextDecoder();
-  let size = 0;
-  let text = "";
-
-  for (;;) {
-    const chunk = await reader.read();
-
-    if (chunk.done) {
-      return Option.some(text + decoder.decode());
+    if (dest.origin !== url.origin) {
+      throw new Error("MCP endpoint changed");
     }
 
-    size += chunk.value.byteLength;
+    const headers = new Headers(init.headers);
 
-    if (size > MAX_BYTES) {
-      await reader.cancel();
-
-      return Option.none<string>();
+    for (const [key, value] of Object.entries(target.headers ?? {})) {
+      headers.set(key, value);
     }
 
-    text += decoder.decode(chunk.value, { stream: true });
-  }
-};
+    if (target.token) {
+      headers.set("authorization", "Bearer " + target.token);
+    }
 
-export const eventData = (text: string) =>
-  text.split(/\r\n\r\n|\n\n|\r\r/u).flatMap((block) => {
-    const data = block
-      .split(/\r\n|\r|\n/u)
-      .flatMap((line) => (line.startsWith("data:") ? [line.slice(5).replace(/^ /u, "")] : []))
-      .join("\n");
+    const response = await send(dest, { ...init, headers });
 
-    return data.trim() === "" ? [] : [data];
-  });
+    if (!response.ok && (init.method === "POST" || target.sse)) {
+      status = response.status;
 
-export const replyFor = (text: string, type: string, id: number) =>
-  (type.includes("text/event-stream") ? eventData(text) : [text])
-    .flatMap((data) => Option.toArray(replyOf(data)))
-    .find((reply) => reply.id === id);
+      if (status === 401 || status === 403) {
+        challenge = extractWWWAuthenticateParams(response);
+      }
+    }
 
-const post = async (fetch: Fetch, target: McpTarget, opened: Opened, message: Outgoing) => {
-  const headers = new Headers({
-    "content-type": "application/json",
-    accept: "application/json, text/event-stream",
-  });
+    return response;
+  };
 
-  if (target.token !== null) {
-    headers.set("authorization", `Bearer ${target.token}`);
-  }
+  const transport = target.sse
+    ? new SSEClientTransport(url, { fetch: fetcher })
+    : new StreamableHTTPClientTransport(url, {
+        fetch: fetcher,
+        ...(target.session && {
+          sessionId: target.session.id,
+          protocolVersion: target.session.version,
+        }),
+        onInsufficientScope: "throw",
+      });
 
-  if (opened.session !== null) {
-    headers.set("mcp-session-id", opened.session);
-  }
+  const client = new Client(
+    { name: "raiden", version: "1" },
+    {
+      ...extensions,
+      versionNegotiation: { mode: target.sse ? "legacy" : "auto" },
+      jsonSchemaValidator: new CfWorkerJsonSchemaValidator(),
+      capabilities: interaction ? { elicitation: { form: {}, url: {} } } : {},
+    },
+  );
 
-  if (opened.version !== null) {
-    headers.set("mcp-protocol-version", opened.version);
+  if (interaction) {
+    client.setRequestHandler("elicitation/create", async (request) =>
+      reflected(target, JSON.stringify(request.params))
+        ? { action: "decline" }
+        : interaction.ask(request.params),
+    );
+
+    for (const name of [
+      "notifications/tools/list_changed",
+      "notifications/prompts/list_changed",
+      "notifications/resources/list_changed",
+    ] as const) {
+      client.setNotificationHandler(name, interaction.changed);
+    }
   }
 
   try {
-    const response = await fetch(target.url, {
-      method: "POST",
-      headers,
-      body: JSON.stringify(message),
-      redirect: "manual",
-      signal: AbortSignal.timeout(TIMEOUT_MS),
-    });
+    await client.connect(transport, { timeout: TIMEOUT_MS });
+    status = 0;
+    const version = client.getNegotiatedProtocolVersion() ?? target.session?.version;
 
-    return { ok: true, response } as const;
-  } catch (error) {
-    return failed(`raiden couldn't reach the server: ${String(error)}`);
-  }
-};
+    const session =
+      "terminateSession" in transport && transport.sessionId && version
+        ? { id: transport.sessionId, version }
+        : undefined;
 
-const request = async (
-  fetch: Fetch,
-  target: McpTarget,
-  opened: Opened,
-  message: Outgoing & { readonly id: number },
-) => {
-  const sent = await post(fetch, target, opened, message);
+    interaction?.connected?.(session);
+    const value = await run(client);
 
-  if (!sent.ok) {
-    return sent;
-  }
-
-  const { response } = sent;
-
-  const body = await bounded(response).catch(() => Option.none<string>());
-
-  if (Option.isNone(body)) {
-    return failed(`The server's reply to ${message.method} was unreadable or over 1 MiB.`);
-  }
-
-  if (!response.ok) {
-    return failed(
-      `The server answered ${message.method} with ${response.status}: ${body.value.slice(0, REASON_CHARS)}`,
-    );
-  }
-
-  const reply = replyFor(body.value, response.headers.get("content-type") ?? "", message.id);
-
-  if (reply === undefined) {
-    return failed(`The server's reply to ${message.method} was not JSON-RPC.`);
-  }
-
-  if (reply.error !== undefined) {
-    return failed(
-      `The server refused ${message.method} (${reply.error.code}): ${reply.error.message}`,
-    );
-  }
-
-  return {
-    ok: true,
-    result: reply.result ?? null,
-    session: response.headers.get("mcp-session-id"),
-  } as const;
-};
-
-const open = async (fetch: Fetch, target: McpTarget) => {
-  const closed = { session: null, version: null } satisfies Opened;
-
-  const initialized = await request(fetch, target, closed, {
-    jsonrpc: "2.0",
-    id: 1,
-    method: "initialize",
-    params: {
-      protocolVersion: MCP_VERSION,
-      capabilities: {},
-      clientInfo: { name: "raiden", version: "1" },
-    },
-  });
-
-  if (!initialized.ok) {
-    return initialized;
-  }
-
-  const version = initializedOf(initialized.result);
-
-  if (Option.isNone(version)) {
-    return failed("The server's initialize result had no protocolVersion.");
-  }
-
-  const opened = {
-    session: initialized.session,
-    version: version.value.protocolVersion,
-  } satisfies Opened;
-
-  const notified = await post(fetch, target, opened, {
-    jsonrpc: "2.0",
-    method: "notifications/initialized",
-  });
-
-  if (notified.ok) {
-    await notified.response.body?.cancel();
-  }
-
-  return { ok: true, opened } as const;
-};
-
-const schemaOf = (input: JsonSchemaObject | undefined) =>
-  input?.type === "object" ? input : { type: "object", properties: {} };
-
-const listTools = async (fetch: Fetch, target: McpTarget, opened: Opened) => {
-  const tools: Array<McpTool> = [];
-  let cursor: string | undefined;
-
-  for (let page = 0; page < MAX_PAGES; page += 1) {
-    const listed = await request(fetch, target, opened, {
-      jsonrpc: "2.0",
-      id: page + 2,
-      method: "tools/list",
-      params: cursor === undefined ? {} : { cursor },
-    });
-
-    if (!listed.ok) {
-      return listed;
+    if (!interaction && "terminateSession" in transport && session) {
+      await transport.terminateSession().catch(() => undefined);
     }
 
-    const result = listedOf(listed.result);
+    return { ok: true, value, session } as const;
+  } catch {
+    const reason = challenge
+      ? "Sign in or check your credentials. Server response [redacted]."
+      : status
+        ? "MCP server returned HTTP " + status + "."
+        : "MCP request failed. Check the endpoint, protocol and server availability.";
 
-    if (Option.isNone(result)) {
-      return failed("The server's tools/list result was not a list of tools.");
-    }
-
-    tools.push(
-      ...result.value.tools.map((tool) => ({
-        name: tool.name,
-        description: tool.description ?? "",
-        inputSchema: schemaOf(tool.inputSchema),
-      })),
-    );
-
-    cursor = result.value.nextCursor;
-
-    if (cursor === undefined || tools.length >= MAX_TOOLS) {
-      break;
-    }
+    return { ok: false, reason, status, challenge } as const;
+  } finally {
+    await client.close().catch(() => undefined);
   }
-
-  return { ok: true, tools: tools.slice(0, MAX_TOOLS) } as const;
 };
 
-export const connect = async (fetch: Fetch, target: McpTarget) => {
-  const opened = await open(fetch, target);
+export const connect = async (network: Fetch, target: McpTarget) => {
+  const answer = await withClient(network, target, undefined, catalog);
 
-  if (!opened.ok) {
-    return failed(redact(opened.reason, target.token));
+  if (answer.ok && reflected(target, JSON.stringify(answer.value))) {
+    return { ok: false, reason: "Server returned credentials in its catalog." } as const;
   }
 
-  const listed = await listTools(fetch, target, opened.opened);
-
-  return listed.ok ? listed : failed(redact(listed.reason, target.token));
+  return answer.ok ? ({ ok: true, tools: answer.value } as const) : answer;
 };
-
-const partText = (part: { readonly type: string; readonly text?: string | undefined }) =>
-  part.type === "text" ? (part.text ?? "") : `[${part.type} content]`;
 
 export const callTool = async (
-  fetch: Fetch,
+  network: Fetch,
   target: McpTarget,
   name: string,
   args: Schema.Json,
+  tool: Pick<McpTool, "name" | "operation" | "remote"> = { name },
+  interaction?: Interaction,
 ) => {
-  const opened = await open(fetch, target);
+  const answer = await withClient(network, target, interaction, async (client) =>
+    invoke(client, tool, args),
+  );
 
-  if (!opened.ok) {
-    return failed(redact(opened.reason, target.token));
+  if (!answer.ok) {
+    return answer;
   }
 
-  const called = await request(fetch, target, opened.opened, {
-    jsonrpc: "2.0",
-    id: 2,
-    method: "tools/call",
-    params: { name, arguments: args },
-  });
+  let { text } = answer.value;
 
-  if (!called.ok) {
-    return failed(redact(called.reason, target.token));
+  for (const value of new Set(sensitive(target))) {
+    text = text.replaceAll(value, "[redacted]");
   }
 
-  const result = calledOf(called.result);
-
-  if (Option.isNone(result)) {
-    return failed("The server's tools/call result had no content.");
+  if (new TextEncoder().encode(text).byteLength > MAX_BYTES) {
+    return { ok: false, reason: "MCP result exceeds 1 MiB." } as const;
   }
 
-  const text =
-    result.value.content.length === 0 && result.value.structuredContent !== undefined
-      ? JSON.stringify(result.value.structuredContent)
-      : result.value.content.map(partText).join("\n");
-
-  return {
-    ok: true,
-    text: redact(text, target.token),
-    isError: result.value.isError === true,
-  } as const;
+  return { ok: true, text, isError: answer.value.isError, session: answer.session } as const;
 };

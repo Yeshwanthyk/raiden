@@ -6,9 +6,9 @@ import { OWNER } from "./home/object.ts";
 import { RUNNER_PATH, RUNNERS_PATH } from "./home/runners.ts";
 import { ownerCall } from "./mcp/proxy.ts";
 import { mcp } from "./mcp/server.ts";
-import { DESK_DISMISS_PATH, DESK_FEEDBACK_PATH, DESK_PATH } from "./protocol/desk.ts";
-import { FORK_PATH, SECRETS_SCAN } from "./protocol/home.ts";
-import { MCP_SERVERS_PATH } from "./protocol/mcp.ts";
+import { homeApi, SECRETS_SCAN } from "./protocol/home.ts";
+import { clientDocument } from "./home/mcp-auth.ts";
+import { MCP_SERVERS_PATH, MCP_ANSWER, MCP_CALLBACK, MCP_METADATA } from "./protocol/mcp.ts";
 import { Vendor } from "./providers/contract.ts";
 import type { Origin } from "./session/preview.ts";
 import { admit, onPreview, previewOrigin } from "./session/preview.ts";
@@ -43,30 +43,16 @@ const SESSION_DEBUG_PATH = /^\/api\/sessions\/([A-Za-z0-9_-]{1,64})\/debug$/u;
 
 const FILES_PATH = /^\/api\/sessions\/([A-Za-z0-9_-]{1,64})\/files(?:\/([0-9a-f]{32}))?$/u;
 
+const PAIR_PATH = "/api/runners/pair";
+
 const HOME_PATHS = new Set([
   "/api/live",
-  DESK_PATH,
-  DESK_FEEDBACK_PATH,
-  DESK_DISMISS_PATH,
-  "/api/sessions",
-  "/api/preferences",
-  "/api/boxes",
-  FORK_PATH,
-  "/api/vault",
-  "/api/vault/github",
-  "/api/repos",
-  "/api/models",
-  "/api/models/chatgpt",
+  ...Object.values(homeApi).map(([path]) => path),
   ...Vendor.literals.map((vendor) => `/api/models/keys/${vendor}`),
-  "/api/skills",
-  "/api/skills/sync",
-  "/api/instructions",
   "/api/runners",
   "/api/runners/codes",
-  "/api/runners/pair",
+  PAIR_PATH,
 ]);
-
-const PAIR_PATH = "/api/runners/pair";
 
 const runnerEntry = (pathname: string) => pathname === PAIR_PATH || RUNNER_PATH.test(pathname);
 
@@ -77,6 +63,19 @@ const devWithAccess = (env: Env) =>
     onNone: () => true,
     onSome: (vars) => vars.RAIDEN_DEV === "1" && Boolean(vars.ACCESS_AUD),
   });
+
+const principalOf = async (email: string | undefined) => {
+  if (email === undefined) {
+    return undefined;
+  }
+
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(email));
+
+  return [...new Uint8Array(digest)]
+    .slice(0, 8)
+    .map((byte) => byte.toString(16).padStart(2, "0"))
+    .join("");
+};
 
 const CROSS = new Set(["same-site", "cross-site"]);
 
@@ -110,10 +109,6 @@ type Route = (
 ) => Promise<Response>;
 
 const route: Route = async (request, env, url, codemodeInterruptBudget) => {
-  if (url.pathname === "/api/health") {
-    return Response.json({ name: "raiden", version: env.CF_VERSION_METADATA });
-  }
-
   if (url.pathname === MCP_PATH) {
     return mcp(
       request,
@@ -130,6 +125,8 @@ const route: Route = async (request, env, url, codemodeInterruptBudget) => {
     RUNNER_PATH.test(url.pathname) ||
     RUNNERS_PATH.test(url.pathname) ||
     MCP_SERVERS_PATH.test(url.pathname) ||
+    url.pathname === MCP_CALLBACK ||
+    url.pathname === MCP_ANSWER ||
     (url.pathname === SECRETS_SCAN && Option.exists(stageOf(env), devOnly))
   ) {
     return env.Home.getByName(OWNER).fetch(request);
@@ -180,8 +177,20 @@ export const worker = (access: Access, codemodeInterruptBudget?: number) =>
           return await previewRoute(request, env, origin.value);
         }
 
+        const hook = /^\/hooks\/events\/([0-9a-f-]{36})\/([1-9]\d{0,9})$/u.exec(url.pathname);
+
+        if (hook?.[1] && request.method === "POST") {
+          return await env.Home.getByName(OWNER)
+            .receiveEvent(hook[1], Number(hook[2]), request)
+            .catch(() => new Response(null, { status: 503 }));
+        }
+
         if (runnerEntry(url.pathname) && !devWithAccess(env)) {
           return await env.Home.getByName(OWNER).fetch(request);
+        }
+
+        if (url.pathname === MCP_METADATA && request.method === "GET") {
+          return Response.json(clientDocument(url.origin));
         }
 
         const refused = await access.refuse(request, env);
@@ -192,6 +201,14 @@ export const worker = (access: Access, codemodeInterruptBudget?: number) =>
 
         if (foreign(request, url)) {
           return new Response("Forbidden.", { status: 403 });
+        }
+
+        if (url.pathname === "/api/health") {
+          return Response.json({
+            name: "raiden",
+            version: env.CF_VERSION_METADATA,
+            principal: await principalOf(await access.principal(request, env)),
+          });
         }
 
         return await route(request, env, url, codemodeInterruptBudget);

@@ -2,7 +2,7 @@ import { RpcTarget } from "cloudflare:workers";
 import type { WorkerEntrypoint } from "cloudflare:workers";
 import type { Workspace } from "@cloudflare/computer";
 import { JsonSchema, Option, Result, Schema, SchemaRepresentation } from "effect";
-import { sha256 } from "../home/runners.ts";
+import { sha256 } from "../core/sha256.ts";
 import { BoxCallName, BoxSqlBody } from "../protocol/box.ts";
 import type { BoxCall, BoxCallBody, BoxCaller } from "../protocol/box.ts";
 import { ROOT } from "../session/root.ts";

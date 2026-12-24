@@ -1,3 +1,5 @@
+import { McpRequests } from "./mcp.tsx";
+import { Match } from "effect";
 import { Link, Outlet, useMatches, useNavigate, useParams } from "@tanstack/react-router";
 import {
   createContext,
@@ -5,13 +7,15 @@ import {
   useContext,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
 } from "react";
-import { deleteSession, settle } from "../protocol/client.ts";
+import { answerAsk, deleteSession, settle } from "../protocol/client.ts";
 import type { Row } from "../protocol/home.ts";
 import {
-  captainSubtitle,
+  ago,
+  sidebarBoxes,
   captainsOf,
   childrenOf,
   crewOf,
@@ -22,17 +26,26 @@ import {
   settledRoots,
 } from "../protocol/list.ts";
 import type { Boxes, Group, Rows } from "../protocol/list.ts";
-import { subtitleText } from "../protocol/subtitle.ts";
-import { blockersOf } from "../protocol/desk.ts";
+import { blockersOf, chainOf, deskItemId, needsReview } from "../protocol/desk.ts";
+import type { Blocker, Brief } from "../protocol/desk.ts";
+import { slotOf, slotToneOf, subtitleOf } from "../protocol/sidebar.ts";
 import { Ui } from "../session/state.ts";
 import { CaptainAvatar, CaptainIdentityMenu } from "./captain.tsx";
 import { CommandMenu } from "./command-menu.tsx";
 import { DotGrid, Icon } from "./icon.tsx";
-import { glide, usePresence, useReorder, useRevisions } from "./motion.tsx";
+import { glide, usePresence, useStableOrder, useRevisions } from "./motion.tsx";
 import { usePopover } from "./popover.ts";
 import { useKnownPr } from "./pr.tsx";
 import { ChecksDot } from "./pr-parts.tsx";
-import { PAGE, seenRev, SessionsProvider, useSessions } from "./sessions.tsx";
+import {
+  DeskContext,
+  useDeskData,
+  PAGE,
+  resurfacedFirst,
+  seenRev,
+  SessionsProvider,
+  useSessions,
+} from "./sessions.tsx";
 import { useTheme } from "./theme.ts";
 
 const SHOWN = 5;
@@ -49,25 +62,66 @@ const ROUTES = {
   "/b/$boxId": "chat",
   "/settings": "settings",
   "/desk": "settings",
+  "/automations": "settings",
 } as const;
 
 const usePage = () => useMatches({ select: (matches) => matches.at(-1)?.fullPath }) ?? "/";
 
+type AttentionItem =
+  | Blocker
+  | { readonly kind: "brief"; readonly id: string; readonly brief: Brief };
+
+const attentionCount = (blockers: ReadonlyArray<Blocker>, reviews: number | undefined) =>
+  blockers.length + (reviews ?? 0);
+
 type LayoutState = {
+  readonly answer: typeof answerAsk;
+  readonly answers: ReadonlyMap<string, "sending" | "sent">;
+  readonly blockers: ReadonlyArray<Blocker>;
+  readonly attention: number;
+  readonly nextAttention: AttentionItem | undefined;
   readonly sidebar: boolean;
   readonly showSidebar: () => void;
   readonly toggleSidebar: () => void;
   readonly search: () => void;
+  readonly openBoxes: () => void;
 };
 
 const LayoutContext = createContext<LayoutState>({
+  blockers: [],
+  attention: 0,
+  nextAttention: undefined,
+  answer: answerAsk,
+  answers: new Map(),
   sidebar: true,
   showSidebar: () => undefined,
   toggleSidebar: () => undefined,
   search: () => undefined,
+  openBoxes: () => undefined,
 });
 
 export const useLayout = () => useContext(LayoutContext);
+
+export const useQuestionId = (row: Row | undefined) => {
+  const { answers } = useLayout();
+
+  if (row === undefined || !Ui.guards.waiting(row.ui)) {
+    return;
+  }
+
+  const id = deskItemId(row.id, row.ui.call ?? row.rev);
+
+  return answers.get(id) === "sent" ? undefined : id;
+};
+
+export const useAnswer = (session: string, call: string | undefined) => {
+  const { answer, answers } = useLayout();
+
+  return {
+    answer,
+    busy: call !== undefined && answers.get(deskItemId(session, call)) === "sending",
+  };
+};
 
 const storedSidebar = () => {
   try {
@@ -111,37 +165,7 @@ export const useNow = () => {
 
 export type Mark = "working" | "failed" | "unseen" | "waiting" | "quiet";
 
-const FAILURES = {
-  clone: "Clone failed",
-  sign_in: "Sign in again",
-  blocked: "Blocked",
-  run: "Turn failed",
-  ship: "Hand-off failed",
-} as const;
-
-export const ago = (at: number, now: number) => {
-  const seconds = Math.max(0, Math.round((now - at) / 1000));
-
-  if (seconds < 45) {
-    return "now";
-  }
-
-  const minutes = Math.round(seconds / 60);
-
-  if (minutes < 60) {
-    return `${minutes}m`;
-  }
-
-  const hours = Math.round(minutes / 60);
-
-  if (hours < 24) {
-    return `${hours}h`;
-  }
-
-  const days = Math.round(hours / 24);
-
-  return days < 7 ? `${days}d` : `${Math.round(days / 7)}w`;
-};
+export { ago, slotOf };
 
 export const markOf = (row: Row, current: boolean, now: number) =>
   Ui.match(row.ui, {
@@ -189,40 +213,6 @@ export const needsOwner = (
     deleted: () => false,
   });
 };
-
-const slotToneOf = (row: Row, now: number) =>
-  Ui.match(row.ui, {
-    new: () => (orphaned(row, now) ? ("failed" as const) : ("quiet" as const)),
-    cloning: () => "working" as const,
-    ready: () => "quiet" as const,
-    running_turn: () => "quiet" as const,
-    running_command: () => "working" as const,
-    settled: () => "quiet" as const,
-    waiting: () => "waiting" as const,
-    shipping: () => "working" as const,
-    pr_open: ({ merged }) => (merged === true ? ("merged" as const) : ("done" as const)),
-    pulled: () => "quiet" as const,
-    resuming: () => "working" as const,
-    error: () => "failed" as const,
-    deleted: () => "quiet" as const,
-  });
-
-export const slotOf = (row: Row, now: number) =>
-  Ui.match(row.ui, {
-    new: () => (orphaned(row, now) ? "Not started" : ago(row.updated, now)),
-    cloning: () => "Cloning",
-    ready: () => ago(row.updated, now),
-    running_turn: () => ago(row.updated, now),
-    running_command: (running) => running.command,
-    settled: () => ago(row.updated, now),
-    waiting: () => "Waiting on you",
-    shipping: () => "Handing off",
-    pr_open: ({ number, merged }) => (merged === true ? "Merged" : `#${number}`),
-    pulled: (pulled) => `↓ ${pulled.machine}`,
-    resuming: () => "Resuming",
-    error: (error) => FAILURES[error.cause],
-    deleted: () => "Deleted",
-  });
 
 export const StatusMark = ({ mark }: { mark: Mark }) => {
   const changed = useRevisions(mark) > 0;
@@ -332,35 +322,6 @@ const SessionRow = ({
   );
 };
 
-const subtitleOf = (row: Row, crew: ReadonlyArray<Row>, now: number, latest: Row | undefined) => {
-  const current =
-    subtitleText(row.activity) ||
-    (latest === undefined
-      ? undefined
-      : subtitleText(latest.activity) ||
-        (latest.id === row.id ? undefined : subtitleText(displayName(latest))) ||
-        "Working");
-
-  const topic = current || captainSubtitle(row, crew) || "No messages yet";
-
-  return Ui.match(row.ui, {
-    new: () => (orphaned(row, now) ? "Not started" : topic),
-    cloning: () => "Cloning",
-    ready: () => topic,
-    running_turn: () => topic,
-    running_command: () => topic,
-    settled: () => topic,
-    waiting: ({ question }) => `Waiting on you: ${question}`,
-    shipping: () => "Handing off",
-    pr_open: ({ number, merged }) =>
-      current || (merged === true ? `Merged #${number}` : `Pull request #${number}`),
-    pulled: (pulled) => `Pulled to ${pulled.machine}`,
-    resuming: () => "Resuming",
-    error: (error) => FAILURES[error.cause],
-    deleted: () => topic,
-  });
-};
-
 export const CaptainDetails = ({
   row,
   crew,
@@ -401,6 +362,7 @@ export const CaptainDetails = ({
       </span>
       <span
         className="captain-sub"
+        data-waiting={Ui.guards.waiting(row.ui) || undefined}
         data-failed={markOf(row, true, now) === "failed" || undefined}
         title={subtitle}
       >
@@ -511,7 +473,7 @@ const Children = ({
 }) => {
   const [all, setAll] = useState(false);
 
-  const children = childrenOf(rows, parent);
+  const children = useStableOrder(childrenOf(rows, parent), (row) => row.id);
 
   const kids = children.filter((kid) => kid.settled !== true);
 
@@ -570,19 +532,30 @@ const Fold = ({
 }) => {
   const [all, setAll] = useState(false);
 
-  const shown = all ? group.rows : group.rows.slice(0, SHOWN);
+  const ordered = useStableOrder(group.rows, (row) => row.id);
+  const active = current === undefined ? undefined : rows.get(current);
+  const root = active && chainOf(rows, active)[0]?.id;
+
+  const shown =
+    all || ordered.slice(SHOWN).some((row) => row.id === root) ? ordered : ordered.slice(0, SHOWN);
 
   return (
     <details className="fold-group" open data-repo={group.repo}>
-      <summary className="fold-toggle" title={group.repo}>
+      <summary className="fold-toggle" title={group.repo ?? "No project"}>
         <Icon name="chevronRight" size={12} className="fold-chevron" />
-        <span className="fold-name">{shortRepo(group.repo)}</span>
+        <span className="fold-name">
+          {group.repo === null ? "No project" : shortRepo(group.repo)}
+        </span>
         <Link
           to="/new"
-          search={{ repo: group.repo }}
+          search={{ repo: group.repo ?? "" }}
           className="fold-new pressable"
-          aria-label={`New session in ${group.repo}`}
-          title={`New session in ${group.repo}`}
+          aria-label={
+            group.repo === null ? "New session without a project" : `New session in ${group.repo}`
+          }
+          title={
+            group.repo === null ? "New session without a project" : `New session in ${group.repo}`
+          }
           onClick={(event) => event.stopPropagation()}
         >
           <Icon name="plus" size={13} />
@@ -596,7 +569,7 @@ const Fold = ({
             <Children rows={rows} parent={row.id} current={current} now={now} />
           </div>
         ))}
-        {group.rows.length > SHOWN && !all ? (
+        {shown.length < group.rows.length ? (
           <button className="show-more" type="button" onClick={() => setAll(true)}>
             Show {group.rows.length - SHOWN} more
           </button>
@@ -664,45 +637,94 @@ const SidebarMenu = ({ onCollapse }: { onCollapse: () => void }) => {
   );
 };
 
-export const BoxesSection = ({ boxes }: { boxes: Boxes }) => {
-  const shown = [...boxes.values()].toSorted(
-    (a, b) => a.repo.localeCompare(b.repo) || a.name.localeCompare(b.name),
+export const BoxesPicker = ({ boxes, onClose }: { boxes: Boxes; onClose: () => void }) => {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const [query, setQuery] = useState("");
+  const needle = query.trim().toLowerCase();
+
+  const shown = sidebarBoxes(boxes).filter((box) =>
+    [box.name, box.description, box.repo, ...box.projects].some((value) =>
+      value.toLowerCase().includes(needle),
+    ),
   );
 
+  useLayoutEffect(() => {
+    dialog.current?.showModal();
+    dialog.current?.querySelector("input")?.focus({ preventScroll: true });
+  }, []);
+
   return (
-    <section className="boxes-section" aria-labelledby="sidebar-boxes">
-      <div className="sidebar-section boxes-head">
-        <h3 id="sidebar-boxes">Boxes</h3>
+    <dialog
+      ref={dialog}
+      className="visual-viewer boxes-picker"
+      aria-label="Boxes"
+      onClose={onClose}
+      onClick={(event) => {
+        if (event.target === event.currentTarget) {
+          dialog.current?.close();
+        }
+      }}
+    >
+      <div className="visual-viewer-head">
+        <h2>Boxes</h2>
+        <span className="desk-spacer" />
         <Link
           to="/b/new"
           search={{ repo: undefined }}
-          className="boxes-new pressable"
+          onClick={onClose}
+          className="button pressable"
           aria-label="New Box"
           title="New Box"
         >
-          <Icon name="plus" size={13} />
+          <Icon name="plus" size={13} /> New Box
         </Link>
-      </div>
-      {shown.map((box) => (
-        <Link
-          key={box.id}
-          to="/b/$boxId"
-          params={{ boxId: box.id }}
-          className="session-row box-row pressable"
+        <button
+          type="button"
+          className="icon-button"
+          aria-label="Close"
+          onClick={() => dialog.current?.close()}
         >
-          <Icon name="box" size={13} className="box-row-icon" />
-          <span className="title mono" title={box.description || box.name}>
-            {box.name}
-          </span>
-          <span className="slot" title={[box.repo, ...box.projects].join(", ")}>
-            <span className="box-row-repo">{shortRepo(box.repo)}</span>
-            {box.projects.length === 0 ? null : (
-              <span className="box-row-shared">{` +${box.projects.length}`}</span>
-            )}
-          </span>
-        </Link>
-      ))}
-    </section>
+          <Icon name="x" />
+        </button>
+      </div>
+      <input
+        type="search"
+        aria-label="Find a Box or project"
+        placeholder="Find a Box or project…"
+        value={query}
+        onChange={(event) => setQuery(event.target.value)}
+        onKeyDown={(event) => {
+          if (event.key === "Enter" && !event.nativeEvent.isComposing) {
+            dialog.current?.querySelector<HTMLAnchorElement>(".box-row")?.click();
+          }
+        }}
+      />
+      <div className="visual-viewer-body">
+        {shown.length === 0 ? (
+          <p className="quiet">{needle ? "No matching Boxes" : "No Boxes yet"}</p>
+        ) : null}
+        {shown.map((box) => (
+          <Link
+            key={box.id}
+            to="/b/$boxId"
+            params={{ boxId: box.id }}
+            onClick={onClose}
+            className="session-row box-row pressable"
+          >
+            <Icon name="box" size={13} className="box-row-icon" />
+            <span className="title mono" title={box.description || box.name}>
+              {box.name}
+            </span>
+            <span className="slot" title={[box.repo, ...box.projects].join(", ")}>
+              <span className="box-row-repo">{shortRepo(box.repo)}</span>
+              {box.projects.length === 0 ? null : (
+                <span className="box-row-shared">{` +${box.projects.length}`}</span>
+              )}
+            </span>
+          </Link>
+        ))}
+      </div>
+    </dialog>
   );
 };
 
@@ -739,7 +761,33 @@ const useArriving = (loaded: boolean) => {
   return arriving;
 };
 
-export const ViewSwitch = ({ asking }: { asking: number }) => {
+const MobileTabs = ({ asking }: { asking: number }) => (
+  <nav className="mobile-tabs mobile-only" aria-label="Views">
+    <Link to="/" activeOptions={{ exact: true }} viewTransition={false}>
+      <Icon name="home" size={24} />
+      Home
+    </Link>
+    <Link
+      to="/desk"
+      aria-label={asking > 0 ? `Desk, ${asking} waiting` : "Desk"}
+      viewTransition={false}
+    >
+      <span className="mobile-desk-icon">
+        <Icon name="inbox" size={24} />
+        {asking > 0 ? (
+          <span className="sidebar-tab-count">{asking > 99 ? "99+" : asking}</span>
+        ) : null}
+      </span>
+      Desk
+    </Link>
+    <Link to="/settings" viewTransition={false}>
+      <Icon name="settings" size={24} />
+      Settings
+    </Link>
+  </nav>
+);
+
+const ViewSwitch = ({ asking }: { asking: number }) => {
   const route = useMatches().at(-1)?.pathname ?? "/";
 
   const navRef = useRef<HTMLElement>(null);
@@ -807,11 +855,13 @@ export const ViewSwitch = ({ asking }: { asking: number }) => {
 };
 
 export const Sidebar = ({
+  blockers,
   current,
   now,
   onSearch,
   onCollapse,
 }: {
+  blockers: ReadonlyArray<Blocker>;
   current: string | undefined;
   now: number;
   onSearch: () => void;
@@ -821,7 +871,8 @@ export const Sidebar = ({
 
   const arriving = useArriving(sessions.loaded);
 
-  const list = useReorder(sessions.rows);
+  const { nextAttention, openBoxes } = useLayout();
+  const { boxId } = useParams({ strict: false });
 
   const [traveler, setTraveler] = useState(current);
 
@@ -829,21 +880,29 @@ export const Sidebar = ({
     setTraveler(current);
   }
 
-  const captains = captainsOf(sessions.rows);
+  const captains = useStableOrder(captainsOf(sessions.rows), (row) => row.id);
 
-  const folds = groups(sessions.rows, sessions.projects).flatMap((group) => {
-    const threads = group.rows.filter((row) => row.kind !== "captain");
+  const folds = useStableOrder(
+    groups(sessions.rows, sessions.projects).flatMap((group) => {
+      const threads = group.rows.filter((row) => row.kind !== "captain");
 
-    return threads.length === 0 ? [] : [{ ...group, rows: threads }];
-  });
+      return threads.length === 0 ? [] : [{ ...group, rows: threads }];
+    }),
+    (group) => group.repo ?? "",
+  );
 
-  const settled = settledRoots(sessions.rows);
+  const settled = useStableOrder(settledRoots(sessions.rows), (row) => row.id);
 
-  const blockers = blockersOf(sessions.rows);
+  const asking = attentionCount(blockers, sessions.reviews);
+  const next = nextAttention ?? blockers[0];
+  const source = next?.kind === "brief" ? sessions.rows.get(next.brief.session) : next?.row;
 
-  const asking = blockers.length;
-
-  const [oldest] = blockers;
+  const waitingTitle = Match.value(next).pipe(
+    Match.when({ kind: "ask" }, ({ question }) => question),
+    Match.when({ kind: "brief" }, ({ brief }) => brief.title),
+    Match.when({ kind: "failure" }, () => "Recovery needed"),
+    Match.orElse(() => "Review ready"),
+  );
 
   return (
     <aside className="sidebar" aria-label="Sessions">
@@ -868,6 +927,14 @@ export const Sidebar = ({
             {sessions.connection === "open" ? "" : sessions.connection}
           </span>
         </span>
+        <button
+          type="button"
+          className="icon-button pressable mobile-only"
+          aria-label="Search"
+          onClick={onSearch}
+        >
+          <Icon name="search" size={19} />
+        </button>
         <SidebarMenu onCollapse={onCollapse} />
       </div>
 
@@ -876,13 +943,12 @@ export const Sidebar = ({
         data-scroll
         data-arriving={arriving || undefined}
         aria-label="Session list"
-        ref={list}
       >
         {sessions.loaded ? null : <Waking lost={sessions.connection === "reconnecting"} />}
-        {oldest === undefined ? null : (
+        {asking === 0 ? null : (
           <Link
             to="/desk"
-            search={{ item: oldest.id }}
+            search={{ item: next?.id }}
             className="sidebar-waiting mobile-only-block pressable"
           >
             <span className="sidebar-waiting-head">
@@ -890,10 +956,10 @@ export const Sidebar = ({
               <span>Waiting on you</span>
               <Icon name="chevronRight" size={14} />
             </span>
-            <span className="sidebar-waiting-question">
-              {oldest.kind === "ask" ? oldest.ask.question : "Recovery needed"}
-            </span>
-            <span className="sidebar-waiting-from">{displayName(oldest.row)}</span>
+            <span className="sidebar-waiting-question">{waitingTitle}</span>
+            {source === undefined ? null : (
+              <span className="sidebar-waiting-from">{displayName(source)}</span>
+            )}
           </Link>
         )}
         {captains.length === 0 ? null : (
@@ -932,7 +998,13 @@ export const Sidebar = ({
           </Link>
         ) : null}
         {folds.map((group) => (
-          <Fold key={group.repo} group={group} rows={sessions.rows} current={current} now={now} />
+          <Fold
+            key={group.repo ?? ""}
+            group={group}
+            rows={sessions.rows}
+            current={current}
+            now={now}
+          />
         ))}
         {settled.length > 0 ? (
           <details className="fold-group settled-group">
@@ -977,11 +1049,20 @@ export const Sidebar = ({
             </div>
           </details>
         ) : null}
-        {sessions.loaded && sessions.boxes.size > 0 ? (
-          <BoxesSection boxes={sessions.boxes} />
-        ) : null}
       </nav>
-      <div className="sidebar-foot">
+      <button
+        type="button"
+        className="boxes-launch pressable"
+        onClick={openBoxes}
+        aria-haspopup="dialog"
+        data-active={boxId !== undefined || undefined}
+      >
+        <Icon name="box" size={16} className="box-row-icon" />
+        Boxes
+        <span className="fold-count">{sessions.boxes.size}</span>
+        <Icon name="chevronRight" size={13} />
+      </button>
+      <div className="sidebar-foot desktop-only">
         <ViewSwitch asking={asking} />
         <div className="sidebar-foot-actions">
           <Link
@@ -1013,13 +1094,80 @@ const editingNow = () =>
   document.activeElement?.matches("input, textarea, select, [contenteditable='true']") === true;
 
 const Shell = () => {
+  useLayoutEffect(() => {
+    const viewport = window.visualViewport;
+
+    if (!viewport) {
+      return;
+    }
+
+    const resize = () => {
+      const style = document.documentElement.style;
+
+      if (viewport.scale === 1 && viewport.height < window.innerHeight - 1) {
+        style.setProperty("--visible-height", viewport.height + "px");
+      } else {
+        style.removeProperty("--visible-height");
+      }
+    };
+
+    resize();
+    viewport.addEventListener("resize", resize);
+
+    return () => {
+      viewport.removeEventListener("resize", resize);
+      document.documentElement.style.removeProperty("--visible-height");
+    };
+  }, []);
+
   const { sessionId } = useParams({ strict: false });
 
   const navigate = useNavigate();
 
   const page = usePage();
 
-  const { rows } = useSessions();
+  const { rows, reviews, boxes, desk, loaded, connection } = useSessions();
+
+  const pending = useMemo(() => blockersOf(rows), [rows]);
+  const [answers, setAnswers] = useState<ReadonlyMap<string, "sending" | "sent">>(new Map());
+
+  const answer: typeof answerAsk = async (endpoint, ask, key) => {
+    const id = deskItemId(endpoint.session, ask.call);
+
+    setAnswers((previous) => {
+      const open = new Set(pending.map((item) => item.id));
+
+      return new Map(
+        [...previous].filter(([item, state]) => state === "sending" || open.has(item)),
+      ).set(id, "sending");
+    });
+
+    let sent = false;
+
+    try {
+      const result = await answerAsk(endpoint, ask, key);
+      sent = result.sent;
+
+      return result;
+    } finally {
+      setAnswers((previous) => {
+        const next = new Map(previous);
+
+        if (sent) {
+          next.set(id, "sent");
+        } else {
+          next.delete(id);
+        }
+
+        return next;
+      });
+    }
+  };
+
+  const blockers = useMemo(
+    () => pending.filter(({ id }) => answers.get(id) !== "sent"),
+    [pending, answers],
+  );
 
   const now = useNow();
 
@@ -1030,6 +1178,27 @@ const Shell = () => {
   const settling = useRef(false);
 
   const palette = usePresence(menu);
+  const [pickingBox, setPickingBox] = useState(false);
+  const data = useDeskData(loaded || connection === "reconnecting" ? desk : undefined);
+
+  const available = resurfacedFirst(
+    blockers.filter(({ id }) => !data.snoozed.has(id)),
+    data.view.resurfaced,
+  );
+
+  const attention = attentionCount(available, reviews);
+
+  const [nextAttention] = resurfacedFirst<AttentionItem>(
+    [
+      ...available.filter(({ kind }) => kind === "ask"),
+      ...available.filter(({ kind }) => kind === "failure"),
+      ...data.view.briefs
+        .filter((brief) => !brief.dismissed && needsReview(brief) && !data.snoozed.has(brief.id))
+        .toSorted((a, b) => a.at - b.at)
+        .map((brief) => ({ kind: "brief", id: brief.id, brief }) as const),
+    ],
+    data.view.resurfaced,
+  );
 
   useEffect(() => {
     try {
@@ -1051,7 +1220,11 @@ const Shell = () => {
     };
 
     const onKey = (event: KeyboardEvent) => {
-      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
+      if (
+        (event.metaKey || event.ctrlKey) &&
+        event.key.toLowerCase() === "k" &&
+        !document.querySelector("dialog[open]")
+      ) {
         clearChord();
         event.preventDefault();
         setMenu((open) => !open);
@@ -1153,34 +1326,54 @@ const Shell = () => {
   const route = ROUTES[page];
 
   return (
-    <LayoutContext value={{ sidebar, showSidebar, toggleSidebar, search: openSearch }}>
-      <div className="app" data-route={route} data-sidebar={sidebar ? "open" : "closed"}>
-        <Sidebar
-          current={sessionId}
-          now={now}
-          onSearch={openSearch}
-          onCollapse={() => setSidebar(false)}
-        />
-        <div className="main">
-          <Outlet />
+    <DeskContext value={data}>
+      <LayoutContext
+        value={{
+          blockers,
+          attention,
+          nextAttention,
+          answer,
+          answers,
+          sidebar,
+          showSidebar,
+          toggleSidebar,
+          search: openSearch,
+          openBoxes: () => setPickingBox(true),
+        }}
+      >
+        <div className="app" data-route={route} data-sidebar={sidebar ? "open" : "closed"}>
+          <Sidebar
+            blockers={available}
+            current={sessionId}
+            now={now}
+            onSearch={openSearch}
+            onCollapse={() => setSidebar(false)}
+          />
+          <div className="main">
+            <Outlet />
+          </div>
+          {route === "list" || route === "settings" ? <MobileTabs asking={attention} /> : null}
         </div>
-      </div>
-      {palette.mounted ? (
-        <CommandMenu
-          state={palette.state}
-          sidebar={sidebar}
-          onToggleSidebar={toggleSidebar}
-          onClose={closeMenu}
-          renderMark={renderMark}
-          formatAgo={formatAgo}
-        />
-      ) : null}
-    </LayoutContext>
+        {pickingBox ? <BoxesPicker boxes={boxes} onClose={() => setPickingBox(false)} /> : null}
+        {palette.mounted ? (
+          <CommandMenu
+            blockers={available}
+            state={palette.state}
+            sidebar={sidebar}
+            onToggleSidebar={toggleSidebar}
+            onClose={closeMenu}
+            renderMark={renderMark}
+            formatAgo={formatAgo}
+          />
+        ) : null}
+      </LayoutContext>
+    </DeskContext>
   );
 };
 
 export const Layout = () => (
   <SessionsProvider>
     <Shell />
+    <McpRequests />
   </SessionsProvider>
 );

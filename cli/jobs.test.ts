@@ -1,11 +1,11 @@
 import { createHash } from "node:crypto";
-import { chmod, mkdtemp, readFile, stat, writeFile } from "node:fs/promises";
+import { chmod, mkdtemp, readFile, stat, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Predicate } from "effect";
 import { Base64 } from "effect/encoding";
 import { describe, expect, it } from "vitest";
-import { diffOf, openJobs, partsOf, scan } from "./jobs.ts";
+import { diffOf, openJobs, scan } from "./jobs.ts";
 import type { Wire } from "./jobs.ts";
 import { readSaved, writeSecret } from "./runner.ts";
 
@@ -41,26 +41,26 @@ describe("runner token file", () => {
 });
 
 describe("runner jobs", () => {
-  it("diffs a scan by hash and mode, and splits files into parts", async () => {
+  it("detects changes even when file size and modification time match", async () => {
     const dir = await scratch();
 
     await writeFile(join(dir, "a.txt"), "one");
+    await utimes(join(dir, "a.txt"), 100, 100);
 
     const before = await scan(dir);
 
     await writeFile(join(dir, "a.txt"), "two");
+    await utimes(join(dir, "a.txt"), 100, 100);
     await writeFile(join(dir, "b.txt"), "");
 
     const after = await scan(dir);
 
     expect(diffOf(before, after)).toEqual({ changed: ["a.txt", "b.txt"], deleted: [] });
     expect(diffOf(after, new Map())).toEqual({ changed: [], deleted: ["a.txt", "b.txt"] });
-    expect(partsOf("b.txt", 0o644, new Uint8Array())).toEqual([
-      { path: "b.txt", mode: 0o644, data: "", done: true },
-    ]);
   });
 
-  it("syncs the manifest, runs the command and returns only what changed", async () => {
+  const inputs = ["valid", "missing", "unfinished", "corrupt", "duplicate"];
+  it.each(inputs)("runs only with verified input (%s)", async (problem) => {
     const root = await scratch();
 
     const sent: Array<Sent> = [];
@@ -72,23 +72,22 @@ describe("runner jobs", () => {
         sent.push(frame);
 
         if (Predicate.isTagged(frame, "need")) {
-          jobs.receive(
-            down(
-              "files",
-              JSON.stringify({
-                id: frame.id,
-                files: [
-                  {
-                    path: "src/in.txt",
-                    mode: 0o644,
-                    data: Base64.encode(new TextEncoder().encode("hello\n")),
-                    done: true,
-                  },
-                ],
-                last: true,
-              }),
+          const part = {
+            path: "src/in.txt",
+            mode: 0o644,
+            data: Base64.encode(
+              new TextEncoder().encode(problem === "corrupt" ? "wrong" : "hello\n"),
             ),
-          );
+            done: problem !== "unfinished",
+          };
+
+          const files = problem === "missing" ? [] : [part];
+
+          if (problem === "duplicate") {
+            files.push(part);
+          }
+
+          jobs.receive(down("files", JSON.stringify({ id: frame.id, files, last: true })));
         }
 
         if (Predicate.isTagged(frame, "exit") || Predicate.isTagged(frame, "refused")) {
@@ -117,6 +116,13 @@ describe("runner jobs", () => {
     await exited.promise;
 
     const dir = join(root, "sessions", "s1");
+
+    if (problem !== "valid") {
+      expect(sent.at(-1)?._tag).toBe("refused");
+      await expect(stat(join(dir, "src", "out.txt"))).rejects.toMatchObject({ code: "ENOENT" });
+
+      return;
+    }
 
     expect(await readFile(join(dir, "src", "out.txt"), "utf8")).toBe("hello\n");
 

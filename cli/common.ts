@@ -43,13 +43,25 @@ export const ask = (question: string) =>
     (prompt) => Effect.sync(() => prompt.close()),
   );
 
+export const developmentServer = (base: URL) =>
+  base.protocol === "http:" && base.hostname === "127.0.0.1";
+
 export const address = Effect.gen(function* () {
   const env = process.env["RAIDEN_URL"];
 
   if (env !== undefined && env !== "") {
-    return URL.canParse(env)
-      ? new URL(env).origin
-      : yield* failure("setup", `RAIDEN_URL is not a URL: ${env}`, "unset RAIDEN_URL", 2);
+    const base = URL.parse(env);
+
+    if (base === null || (base.protocol !== "https:" && !developmentServer(base))) {
+      return yield* failure(
+        "setup",
+        "Use HTTPS or the development server on 127.0.0.1.",
+        "Check RAIDEN_URL.",
+        2,
+      );
+    }
+
+    return base.origin;
   }
 
   const config = yield* readConfig;
@@ -66,10 +78,15 @@ export const address = Effect.gen(function* () {
   return config.url;
 });
 
+export const connectTo = (url: string) =>
+  developmentServer(new URL(url))
+    ? Effect.succeed({ base: url, headers: {} })
+    : Effect.map(access(url), (token) => origin(url, token));
+
 export const connect = Effect.gen(function* () {
   const url = yield* address;
 
-  return { url, origin: origin(url, yield* access(url)) };
+  return { url, origin: yield* connectTo(url) };
 });
 
 export const readStdin = Effect.gen(function* () {

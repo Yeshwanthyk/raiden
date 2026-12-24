@@ -1,8 +1,14 @@
-import { evictDurableObject, runInDurableObject, SELF } from "cloudflare:test";
+import {
+  evictDurableObject,
+  runDurableObjectAlarm,
+  runInDurableObject,
+  SELF,
+} from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { Option, Schema } from "effect";
 import fc from "fast-check";
 import { describe, expect, it, vi } from "vitest";
+import { seedCheckout } from "../../tools/sandbox/seed.ts";
 import { decodeListFrame } from "../protocol/client.ts";
 import { BoxRow } from "../protocol/box.ts";
 import { ListFrame } from "../protocol/home.ts";
@@ -10,7 +16,7 @@ import type { Listing, Refused, Row, ScanAnswer } from "../protocol/home.ts";
 import { DEFAULT_MODEL } from "../providers/contract.ts";
 import { Event, Ui } from "../session/state.ts";
 import { captainName } from "../protocol/list.ts";
-import { digest, LIST_READ_ONLY, OWNER, writeActivity } from "./object.ts";
+import { digest, LIST_READ_ONLY, OWNER, respell, writeActivity } from "./object.ts";
 
 const ORIGIN = "https://raiden.test";
 
@@ -361,26 +367,6 @@ describe("Home", () => {
     expect(await rowIn("retired-portrait")).toMatchObject({ avatar: "mecha" });
   });
 
-  it("loads a row from before summary and avatar existed", async () => {
-    const stub = env.Home.getByName("identity-legacy");
-
-    await seed("identity-legacy", stub);
-
-    await runInDurableObject(stub, (_, state) => {
-      state.storage.sql.exec("ALTER TABLE sessions DROP COLUMN summary");
-      state.storage.sql.exec("ALTER TABLE sessions DROP COLUMN avatar");
-    });
-    await evictDurableObject(stub);
-
-    const body: Listing = await (await stub.fetch(`${ORIGIN}/api/sessions`)).json();
-
-    expect(body.sessions.find((row) => row.id === "identity-legacy")).toMatchObject({
-      title: null,
-      summary: null,
-      avatar: null,
-    });
-  });
-
   it("round-trips model preferences and refuses an unknown model", async () => {
     const url = `${ORIGIN}/api/preferences`;
     const put = (body: string) => SELF.fetch(url, { method: "PUT", body });
@@ -581,17 +567,22 @@ describe("Home", () => {
       timeout: 4000,
     });
 
-    const [first = 0] = await due();
+    const retry = async () => {
+      await runInDurableObject(session, (_, state) => {
+        state.storage.sql.exec("UPDATE cf_agents_jobs SET time = 0 WHERE id = 'publish'");
+      });
+      expect(await runDurableObjectAlarm(session)).toBe(true);
+    };
 
-    await vi.waitFor(async () => expect((await due())[0]).toBeGreaterThan(first), {
-      timeout: 4000,
-    });
+    await retry();
+    expect((await due())[0]).toBeGreaterThan(0);
 
     const list = await listen();
 
     await runInDurableObject(home(), (_, state) => {
       state.storage.sql.exec("ALTER TABLE sessions_held RENAME TO sessions");
     });
+    await retry();
 
     const published = await runInDurableObject(session, (_, state) =>
       state.storage.sql.exec("SELECT rev, ui FROM published").one(),
@@ -1156,6 +1147,102 @@ describe("Captain, Thread and Subagent tiers", () => {
     }
   });
 
+  it("drops cached crew access when membership changes", async () => {
+    await place("cap-before", { kind: "captain" });
+    await place("cap-after", { kind: "captain" });
+    await spawn("cap-before", "changing-child", "session");
+
+    await runInDurableObject(home(), (instance, state) => {
+      expect(instance.crew("cap-before")).toMatchObject([{ id: "changing-child" }]);
+      expect(instance.crew("cap-after")).toEqual([]);
+      expect(instance.crewMeta("cap-before", "changing-child")?.id).toBe("changing-child");
+      state.storage.sql.exec(
+        "UPDATE sessions SET parent = 'cap-after' WHERE id = 'changing-child'",
+      );
+      expect(instance.crewMeta("cap-before", "changing-child")).toBeNull();
+      expect(instance.crewMeta("cap-after", "changing-child")?.id).toBe("changing-child");
+      expect(instance.crew("cap-before")).toEqual([]);
+      expect(instance.crew("cap-after")).toMatchObject([{ id: "changing-child" }]);
+    });
+  });
+
+  it("only probes the model when enabled and shares the result before allocation", async () => {
+    await place("cap-denied", { kind: "captain" });
+    await runInDurableObject(home(), (_, state) => {
+      state.storage.sql.exec(
+        "INSERT OR REPLACE INTO vault_keys (vendor, value, updated) VALUES ('opencode-go', 'go-disabled', 0)",
+      );
+    });
+
+    const results = await Promise.all(
+      ["first", "next"].map(async (id) =>
+        home().spawnChild("cap-denied", id, "spawn:" + id, id, "Work", "session", {
+          provider: "opencode-go",
+          model: "deepseek-v4-pro",
+        }),
+      ),
+    );
+
+    if (!("RAIDEN_PROBE_GO" in env && env.RAIDEN_PROBE_GO === "1")) {
+      for (const result of results) {
+        expect(result.ok).toBe(true);
+        expect(result).not.toHaveProperty("probe");
+      }
+
+      return;
+    }
+
+    expect(
+      results.filter((result) => "probe" in result && result.probe !== undefined),
+    ).toHaveLength(1);
+
+    for (const result of results) {
+      expect(result).toMatchObject({
+        ok: false,
+        reason: expect.stringContaining("confirm access"),
+      });
+    }
+
+    expect(await home().crew("cap-denied")).toEqual([]);
+
+    const changed = await SELF.fetch(`${ORIGIN}/api/models/keys/opencode-go`, {
+      method: "PUT",
+      body: JSON.stringify({ key: "go-enabled" }),
+    });
+
+    expect(changed.status).toBe(200);
+    await changed.text();
+
+    const start = (id: string) =>
+      home().spawnChild("cap-denied", id, "spawn:" + id, id, "Work", "session", {
+        provider: "opencode-go",
+        model: "deepseek-v4-pro",
+      });
+
+    expect(await start("granted")).toMatchObject({ ok: true, probe: { totalTokens: 9 } });
+    expect(await start("same-key")).toMatchObject({ ok: true });
+    expect(await start("warm")).not.toHaveProperty("probe");
+  });
+
+  it("directs repeat work to the original Thread and replays only its own request", async () => {
+    await place("cap-reuse", { kind: "captain" });
+
+    const request = (id: string) =>
+      home().spawnChild("cap-reuse", id, "spawn:" + id, "Prices", "Work", "session", undefined, {
+        assignment: { objective: "Work", originals: [] },
+        text: "Work",
+        files: [],
+      });
+
+    expect(await request("prices-one")).toMatchObject({ ok: true });
+    expect(await request("prices-one")).toMatchObject({ ok: true, accepted: false });
+    expect(await request("prices-two")).toMatchObject({
+      ok: false,
+      reason: expect.stringContaining("prices-one"),
+    });
+    expect(await home().crew("cap-reuse")).toMatchObject([{ id: "prices-one" }]);
+  });
+
   it("refuses a child on a model whose provider isn't signed in, and creates no row", async () => {
     await place("cap-locked", { kind: "captain" });
 
@@ -1215,26 +1302,6 @@ describe("Captain, Thread and Subagent tiers", () => {
       reason: "Conflicting child id or key.",
     });
     expect(await rowIn("retry-thread")).toMatchObject({ kind: "session" });
-  });
-
-  it("adds the kind column to a Session that stored only its parent", async () => {
-    await place("cap-legacy", { kind: "captain" });
-    await spawn("cap-legacy", "legacy-child", "subagent");
-
-    const stub = env.Session.getByName("legacy-child");
-
-    await runInDurableObject(stub, (_, state) => {
-      state.storage.sql.exec("ALTER TABLE meta DROP COLUMN kind");
-    });
-    await evictDurableObject(stub);
-
-    expect(await metaOf("legacy-child")).toStrictEqual([{ parent: "cap-legacy", kind: null }]);
-    expect(await spawn("cap-legacy", "legacy-child", "subagent")).toMatchObject({
-      accepted: false,
-    });
-    expect(await metaOf("legacy-child")).toStrictEqual([
-      { parent: "cap-legacy", kind: "subagent" },
-    ]);
   });
 });
 
@@ -1382,44 +1449,6 @@ describe("shared Boxes", () => {
     expect((await patchBox(box.id, { projects: [] })).status).toBe(404);
   });
 
-  it("loads a Box from before guide and box_projects existed", async () => {
-    const stub = env.Home.getByName("boxes-legacy");
-
-    await runInDurableObject(stub, (_, state) => {
-      state.storage.sql.exec("DROP TABLE IF EXISTS box_projects");
-      state.storage.sql.exec("DROP TABLE boxes");
-      state.storage.sql.exec(
-        "CREATE TABLE boxes (id TEXT PRIMARY KEY, repo TEXT NOT NULL, name TEXT NOT NULL, description TEXT NOT NULL, setup TEXT NOT NULL, command TEXT NOT NULL, port INTEGER NOT NULL, updated INTEGER NOT NULL, UNIQUE(repo, name))",
-      );
-      state.storage.sql.exec(
-        "INSERT INTO boxes (id, repo, name, description, setup, command, port, updated) VALUES ('box_legacy', 'acme/old', 'board', 'Old board', '', '', 5173, 7)",
-      );
-    });
-    await evictDurableObject(stub);
-
-    const legacy = {
-      id: "box_legacy",
-      repo: "acme/old",
-      name: "board",
-      kind: "container",
-      description: "Old board",
-      setup: "",
-      command: "",
-      port: 5173,
-      updated: 7,
-      guide: "",
-      projects: [],
-    };
-
-    expect(await boxesIn(stub)).toStrictEqual([legacy]);
-    expect((await patchBox("box_legacy", { projects: ["acme/new"] }, stub)).status).toBe(200);
-    await evictDurableObject(stub);
-    expect(await stub.boxByRef("acme/new", "board")).toMatchObject({
-      id: "box_legacy",
-      projects: ["acme/new"],
-    });
-  });
-
   it("is one project however the repo's name is typed", async () => {
     const box = await madeBox("Acme/Case-One", "board");
 
@@ -1445,52 +1474,12 @@ describe("shared Boxes", () => {
       "Acme/Case-One",
     ]);
   });
-
-  it("joins the rows of a repo stored under two spellings", async () => {
-    const stub = env.Home.getByName("repos-legacy");
-
-    await runInDurableObject(stub, (_, state) => {
-      const { sql } = state.storage;
-
-      sql.exec("DROP INDEX IF EXISTS projects_repo");
-      sql.exec("INSERT INTO projects (repo) VALUES ('Acme/Old'), ('acme/old'), ('acme/else')");
-      sql.exec(
-        "INSERT INTO sessions (id, repo, prompt, title, rev, ui, updated, kind) VALUES ('old-captain', 'acme/old', 'Seeded', NULL, 3, ?, 0, 'captain')",
-        JSON.stringify(Ui.cases.new.make({})),
-      );
-      sql.exec(
-        "INSERT INTO boxes (id, repo, name, description, setup, command, port, updated) VALUES ('box_one', 'Acme/Old', 'board', '', '', '', 5173, 7), ('box_two', 'acme/old', 'notes', '', '', '', 5173, 7), ('box_three', 'acme/old', 'board', '', '', '', 5173, 7), ('box_four', 'acme/else', 'shared', '', '', '', 5173, 7)",
-      );
-      sql.exec(
-        "INSERT INTO box_projects (box_id, repo) VALUES ('box_one', 'acme/old'), ('box_four', 'Acme/Old'), ('box_four', 'acme/old')",
-      );
-    });
-    await evictDurableObject(stub);
-
-    const found = await stub.boxesForRepo("acme/old");
-
-    expect(found.map(({ id, repo, projects }) => ({ id, repo, projects }))).toStrictEqual([
-      { id: "box_one", repo: "Acme/Old", projects: [] },
-      { id: "box_three", repo: "acme/old", projects: [] },
-      { id: "box_two", repo: "Acme/Old", projects: [] },
-      { id: "box_four", repo: "acme/else", projects: ["Acme/Old"] },
-    ]);
-    expect(await stub.repo("old-captain")).toBe("Acme/Old");
-
-    await evictDurableObject(stub);
-
-    const response = await stub.fetch(`${ORIGIN}/api/sessions`);
-
-    const body: Listing = await response.json();
-
-    expect(body.projects).toStrictEqual(["Acme/Old", "acme/else"]);
-    expect(await stub.boxesForRepo("acme/old")).toStrictEqual(found);
-  });
 });
 
 const STATES = [
   Ui.cases.new.make({}),
   Ui.cases.cloning.make({}),
+  Ui.cases.ready.make({ screening: "pending" }),
   Ui.cases.ready.make({}),
   Ui.cases.running_turn.make({}),
   Ui.cases.running_command.make({ command: "npm test" }),
@@ -1549,7 +1538,13 @@ const openOf = (generated: Tree, member: number) =>
   [member, ...below(generated, member)].filter((index) => {
     const tag = tagOf(generated, index);
 
-    return tag === "waiting" || BUSY.has(tag);
+    const ui = STATES[generated.states[index] ?? 0];
+
+    return (
+      tag === "waiting" ||
+      BUSY.has(tag) ||
+      (ui !== undefined && Ui.guards.ready(ui) && ui.screening !== undefined)
+    );
   });
 
 const plant = (sql: SqlStorage, generated: Tree) => {
@@ -1624,6 +1619,69 @@ describe("settling a crew member", () => {
         }),
         { numRuns: 400, seed: 1 },
       );
+    });
+  });
+
+  it("settles exactly the safe targets in mixed, overlapping and repeated batches", async () => {
+    await runInDurableObject(env.Home.getByName("batch-settle-property"), (home, state) => {
+      const { sql } = state.storage;
+      fc.assert(
+        fc.property(tree, (generated) => {
+          plant(sql, generated);
+          const targets = [...generated.states.keys()];
+          const ids = targets.map(node);
+
+          const allowed = targets
+            .flatMap((member) =>
+              expectedOf({ ...generated, member }).kind === "settled" ? [node(member)] : [],
+            )
+            .toSorted();
+
+          const caller = node(generated.caller);
+          const result = home.settleCrew(caller, [...ids, node(generated.member)], true);
+          expect(result.ok).toBe(false);
+          expect(result.detail.split("\n")).toHaveLength(ids.length);
+          expect(settledIn(sql)).toStrictEqual(allowed);
+          const writes = () => sql.exec("SELECT total_changes() AS count").one()["count"];
+          const before = writes();
+          expect(home.settleCrew(caller, ids, true)).toStrictEqual(result);
+          expect(writes()).toBe(before);
+          home.settleCrew(caller, allowed, false);
+          expect(settledIn(sql)).toStrictEqual([]);
+        }),
+        { numRuns: 100, seed: 24 },
+      );
+    });
+  });
+
+  it("reopens a settled Thread on fresh work or a pending decision below it, never on stale publishes", async () => {
+    await runInDurableObject(env.Home.getByName("settle-wake-race"), (home, state) => {
+      const idle = STATES.findIndex((ui) => Ui.guards.settled(ui));
+
+      plant(state.storage.sql, {
+        parents: [0, 1, 0],
+        states: [idle, idle, idle, idle],
+        caller: 0,
+        member: 1,
+      });
+
+      let rev = 0;
+
+      for (const ui of [
+        Ui.cases.running_turn.make({}),
+        Ui.cases.ready.make({ screening: "q" }),
+        Ui.cases.waiting.make({ question: "Which?" }),
+      ]) {
+        expect(home.settleCrew(node(0), [node(1), node(3)], true).ok).toBe(true);
+        expect(home.publish(node(2), { rev, ui }).resting).toBe(true);
+        rev++;
+        expect(home.publish(node(2), { rev, ui }).resting).toBe(false);
+        expect(home.resting(node(1))).toBe(false);
+        expect(home.resting(node(3))).toBe(true);
+        expect(home.settleCrew(node(0), node(1), true).ok).toBe(false);
+        rev++;
+        home.publish(node(2), { rev, ui: Ui.cases.settled.make({}) });
+      }
     });
   });
 
@@ -1809,5 +1867,296 @@ describe("settling a crew member", () => {
     const again = await SELF.fetch(`${ORIGIN}/api/sessions/${parentId}`, { method: "DELETE" });
 
     expect(again.status).toBe(404);
+  });
+});
+
+describe("crew authorization", () => {
+  it("exposes exactly the live descendants to every caller, including across deleted ancestors", async () => {
+    await runInDurableObject(env.Home.getByName("crew-authority-property"), (home, state) => {
+      fc.assert(
+        fc.property(tree, (generated) => {
+          plant(state.storage.sql, generated);
+          const indices = [...generated.states.keys(), -1];
+
+          for (const caller of indices) {
+            const members = below(generated, caller)
+              .filter((index) => tagOf(generated, index) !== "deleted")
+              .toReversed();
+
+            const listed = home.crew(node(caller));
+            expect(listed.map(({ id }) => id)).toStrictEqual(members.map(node));
+
+            for (const member of indices) {
+              const id = node(member);
+              expect(home.crewMeta(node(caller), id)).toStrictEqual(
+                listed.find((row) => row.id === id) ?? null,
+              );
+            }
+          }
+        }),
+        { numRuns: 60, seed: 408 },
+      );
+    });
+  });
+});
+
+it("ignores stale crew publishes and keeps spend across UI-only updates", async () => {
+  await runInDurableObject(env.Home.getByName("crew-publish"), (home, state) => {
+    fc.assert(
+      fc.property(
+        tree,
+        fc.array(fc.record({ rev: fc.integer({ min: 1, max: 9 }), paid: fc.boolean() }), {
+          minLength: 2,
+          maxLength: 12,
+        }),
+        (generated, updates) => {
+          plant(state.storage.sql, generated);
+          const child = node(1);
+          let latest = 0;
+          let tokens = 0;
+
+          for (const [index, { rev, paid }] of updates.entries()) {
+            const spent = paid ? { dollars: 1, tokens: index + 1, estimated: true } : undefined;
+            home.publish(child, { rev, ui: Ui.cases.ready.make({}) }, undefined, spent);
+
+            if (rev > latest) {
+              latest = rev;
+
+              if (paid) {
+                tokens = index + 1;
+              }
+            }
+
+            const row = home.childMeta(node(0), child);
+            expect([row?.rev, row?.spend?.tokens ?? 0]).toEqual([latest, tokens]);
+          }
+        },
+      ),
+      { seed: 402, numRuns: 40 },
+    );
+  });
+});
+
+it("never reuses stale crew access or card content across same-revision changes", async () => {
+  await runInDurableObject(env.Home.getByName("crew-refresh"), (home, state) => {
+    const { sql } = state.storage;
+    fc.assert(
+      fc.property(
+        tree,
+        fc.array(
+          fc.record({
+            title: fc.string({ maxLength: 30 }),
+            move: fc.boolean(),
+            deleted: fc.boolean(),
+            settled: fc.boolean(),
+          }),
+          { minLength: 2, maxLength: 10 },
+        ),
+        (generated, changes) => {
+          plant(sql, generated);
+          const root = node(0);
+          const child = node(1);
+
+          for (const { title, move, deleted, settled } of changes) {
+            const ui = deleted ? Ui.cases.deleted.make({}) : Ui.cases.ready.make({});
+            sql.exec(
+              "UPDATE sessions SET title=?, parent=?, settled=?, ui=? WHERE id=?",
+              title,
+              move ? null : root,
+              settled ? 1 : 0,
+              JSON.stringify(ui),
+              child,
+            );
+            const row = home.crewMeta(root, child);
+            expect(home.crew(root).find(({ id }) => id === child) ?? null).toStrictEqual(row);
+
+            if (move || deleted) {
+              expect(row).toBeNull();
+            } else {
+              expect(row).toMatchObject({ title, settled, ui });
+            }
+          }
+        },
+      ),
+      { numRuns: 50, seed: 501 },
+    );
+  });
+});
+
+describe("respell gate", () => {
+  it("migrates mixed-case duplicates and own-repo links once, skips scans on second wake, and retries after partial failure", async () => {
+    const stub = env.Home.getByName("respell-migration");
+
+    await runInDurableObject(stub, (_, state) => {
+      const { sql } = state.storage;
+      sql.exec("DROP INDEX IF EXISTS projects_repo");
+      sql.exec("DELETE FROM box_projects");
+      sql.exec("DELETE FROM boxes");
+      sql.exec("DELETE FROM sessions");
+      sql.exec("DELETE FROM projects");
+      sql.exec("INSERT INTO projects (repo) VALUES ('Acme/App'), ('acme/app'), ('Acme/Other')");
+      sql.exec(
+        "INSERT INTO sessions (id, repo, prompt, rev, ui, updated) VALUES ('s1', 'Acme/App', 'p', 1, ?, 1), ('s2', 'acme/app', 'p', 1, ?, 2)",
+        JSON.stringify(Ui.cases.ready.make({})),
+        JSON.stringify(Ui.cases.ready.make({})),
+      );
+      sql.exec(
+        "INSERT INTO boxes (id, repo, name, description, setup, command, port, updated) VALUES ('box_1', 'acme/app', 'b1', '', '', '', 5173, 1), ('box_2', 'Acme/Other', 'b2', '', '', '', 5173, 2)",
+      );
+      sql.exec(
+        "INSERT INTO box_projects (box_id, repo) VALUES ('box_2', 'acme/app'), ('box_2', 'ACME/OTHER')",
+      );
+    });
+
+    await evictDurableObject(stub);
+
+    const snapshot = () =>
+      runInDurableObject(stub, (_, state) => {
+        const { sql } = state.storage;
+
+        return {
+          hasIndex: sql.exec("PRAGMA index_info(projects_repo)").toArray().length > 0,
+          projects: sql.exec("SELECT repo FROM projects ORDER BY repo").toArray(),
+          sessions: sql.exec("SELECT id, repo FROM sessions ORDER BY id").toArray(),
+          boxes: sql.exec("SELECT id, repo FROM boxes ORDER BY id").toArray(),
+          boxProjects: sql
+            .exec("SELECT box_id, repo FROM box_projects ORDER BY box_id, repo")
+            .toArray(),
+        };
+      });
+
+    const first = await snapshot();
+
+    expect(first).toStrictEqual({
+      hasIndex: true,
+      projects: [{ repo: "Acme/App" }, { repo: "Acme/Other" }],
+      sessions: [
+        { id: "s1", repo: "Acme/App" },
+        { id: "s2", repo: "Acme/App" },
+      ],
+      boxes: [
+        { id: "box_1", repo: "Acme/App" },
+        { id: "box_2", repo: "Acme/Other" },
+      ],
+      boxProjects: [{ box_id: "box_2", repo: "Acme/App" }],
+    });
+
+    await evictDurableObject(stub);
+    expect(await snapshot()).toStrictEqual(first);
+
+    await runInDurableObject(stub, (_, state) => {
+      const { sql } = state.storage;
+      const spy = vi.spyOn(sql, "exec");
+
+      try {
+        respell(sql);
+        expect(spy.mock.calls.map(([query]) => query)).toStrictEqual([
+          "PRAGMA index_info(projects_repo)",
+        ]);
+      } finally {
+        spy.mockRestore();
+      }
+
+      sql.exec("DROP INDEX projects_repo");
+      sql.exec("INSERT INTO projects (repo) VALUES ('ACME/APP')");
+      sql.exec("INSERT INTO box_projects (box_id, repo) VALUES ('box_2', 'acme/other')");
+      sql.exec(
+        "CREATE TRIGGER fail_respell BEFORE DELETE ON projects BEGIN SELECT RAISE(ABORT, 'partial failure'); END",
+      );
+
+      expect(() => respell(sql)).toThrow("partial failure");
+      sql.exec("DROP TRIGGER fail_respell");
+      expect(sql.exec("PRAGMA index_info(projects_repo)").toArray()).toHaveLength(0);
+
+      respell(sql);
+      expect(sql.exec("PRAGMA index_info(projects_repo)").toArray()).toHaveLength(1);
+      expect(sql.exec("SELECT repo FROM projects ORDER BY repo").toArray()).toStrictEqual([
+        { repo: "Acme/App" },
+        { repo: "Acme/Other" },
+      ]);
+      expect(
+        sql.exec("SELECT box_id, repo FROM box_projects ORDER BY box_id, repo").toArray(),
+      ).toStrictEqual([{ box_id: "box_2", repo: "Acme/App" }]);
+    });
+  });
+
+  it("keeps one repo spelling and no own-repo link across create, fork, spawn and updateBox after the gate is active", async () => {
+    await runInDurableObject(home(), (_, state) => {
+      respell(state.storage.sql);
+    });
+
+    expect(
+      (await place("gate-cap", { kind: "captain", repo: "Acme/Gate-One" }, "gate-cap")).status,
+    ).toBe(202);
+    expect((await place("gate-dup", { repo: "acme/gate-one" }, "gate-dup")).status).toBe(202);
+    expect(await rowIn("gate-dup")).toMatchObject({ repo: "Acme/Gate-One" });
+
+    const head = await seedCheckout("gate-dup");
+
+    await runInDurableObject(env.Session.getByName("gate-dup"), (_, state) => {
+      state.storage.sql.exec("DELETE FROM events");
+
+      for (const event of [
+        Event.cases.created.make({
+          repo: "Acme/Gate-One",
+          branch: "raiden/gate-dup",
+          key: "gate-dup",
+        }),
+        Event.cases.cloned.make({ head, defaultBranch: "main" }),
+      ]) {
+        state.storage.sql.exec(
+          "INSERT INTO events (at, src, kind, op, data) VALUES (?, 'seed', ?, NULL, ?)",
+          Date.now(),
+          event._tag,
+          JSON.stringify(event),
+        );
+      }
+    });
+    await evictDurableObject(env.Session.getByName("gate-dup"));
+
+    const forked = await SELF.fetch(`${ORIGIN}/api/sessions/fork`, {
+      method: "POST",
+      headers: { "idempotency-key": "gate-fork" },
+      body: JSON.stringify({ id: "gate-fork", from: "gate-dup" }),
+    });
+
+    expect(forked.status).toBe(202);
+    expect(await rowIn("gate-fork")).toMatchObject({ repo: "Acme/Gate-One" });
+
+    expect(await spawn("gate-cap", "gate-child", "subagent", "gate-child")).toMatchObject({
+      ok: true,
+    });
+    expect(await rowIn("gate-child")).toMatchObject({ repo: "Acme/Gate-One" });
+
+    const boxOne = await madeBox("ACME/GATE-ONE", "gate-box-one");
+
+    expect(boxOne.repo).toBe("Acme/Gate-One");
+
+    const boxTwo = await madeBox("Acme/Gate-Two", "gate-box-two");
+
+    expect(
+      (
+        await patchBox(boxTwo.id, {
+          projects: ["acme/GATE-one", "ACME/gate-one", "ACME/GATE-TWO"],
+        })
+      ).status,
+    ).toBe(200);
+    expect(await sharesOf(boxTwo.id)).toStrictEqual([{ repo: "Acme/Gate-One" }]);
+
+    const { projects } = await listing();
+
+    expect(projects.filter((repo) => repo.toLowerCase() === "acme/gate-one")).toStrictEqual([
+      "Acme/Gate-One",
+    ]);
+
+    const ownLinks = await runInDurableObject(home(), (_, state) =>
+      state.storage.sql
+        .exec(
+          "SELECT box_id, repo FROM box_projects WHERE EXISTS (SELECT 1 FROM boxes WHERE boxes.id = box_id AND boxes.repo = box_projects.repo COLLATE NOCASE)",
+        )
+        .toArray(),
+    );
+
+    expect(ownLinks).toStrictEqual([]);
   });
 });

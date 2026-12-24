@@ -65,7 +65,7 @@ git bundle create -q "$dir/bundle" refs/raiden/save --branches --not refs/raiden
   exit 1
 }
 if [ -f AGENTS.md ]; then
-  head -c 262144 AGENTS.md > "$dir/agents"
+  head -c "$5" AGENTS.md > "$dir/agents"
 else
   : > "$dir/agents"
 fi
@@ -80,7 +80,8 @@ if [ "$(size "$dir/patch")" -gt 16777216 ]; then
   : > "$dir/patch"
   full=1
 fi
-printf 'raiden-save %s %s %s %s %s %s %s %s\n' "$head" "$base" "$changes" "$full" \
+revision=$(printf '%s\n' "$base" "$head" "$tree" "${index:-clean}" | git hash-object --stdin)
+printf 'raiden-save %s %s %s %s %s %s %s %s %s\n' "$head" "$base" "$changes" "$full" \
   "$(size "$dir/bundle")" "$(size "$dir/patch")" "$(size "$dir/agents")" \
-  "$(git symbolic-ref -q --short HEAD || echo -)"
+  "$(git symbolic-ref -q --short HEAD || echo -)" "$revision"
 cat "$dir/bundle" "$dir/patch" "$dir/agents"

@@ -5,9 +5,9 @@ import type { Row, SessionKind } from "../protocol/home.ts";
 import { displayName } from "../protocol/list.ts";
 import { told } from "../session/events.ts";
 import { Ui } from "../session/state.ts";
-import { avatarOf } from "./captain.tsx";
+import { avatarOf } from "../protocol/avatar.ts";
 import { asksOf, forkable, Said } from "./chat.tsx";
-import { headlineOf, leadOf, reportOf, rosterOf } from "./crew.tsx";
+import { headlineOf, leadOf, rosterOf } from "./crew.tsx";
 import { CaptainDetails, markOf, needsOwner } from "./layout.tsx";
 import { firstUnseen, workedLabel, workedOf } from "./turns.ts";
 
@@ -85,22 +85,6 @@ describe("captain sidebar details", () => {
 const line = (id: number, role: Line["role"], at?: number) =>
   ({ id, role, text: "text", files: [], at }) satisfies Line;
 
-describe("reportOf", () => {
-  it("reads the tier, name, child and body of a crew report", () => {
-    expect(reportOf("[thread Fix (the) loop (th-1a2b)]\nDone.\n\nOpened #42.")).toEqual({
-      tier: "thread",
-      label: "Fix (the) loop",
-      child: "th-1a2b",
-      body: "Done.\n\nOpened #42.",
-    });
-  });
-
-  it("leaves what a person typed alone", () => {
-    expect(reportOf("[thread] please look at this")).toBeUndefined();
-    expect(reportOf("Read [thread A (th-1)]\nfirst")).toBeUndefined();
-  });
-});
-
 const fromChild = (text: string) => ({ ...line(1, "user"), text, origin: "child" as const });
 
 const said = (each: Line) =>
@@ -152,11 +136,7 @@ describe("a report from a child", () => {
     expect(html).toContain("Nothing raiden wrote.");
   });
 
-  it("keeps the old form, and an owner's message that quotes a heading", () => {
-    expect(said({ ...fromChild("[thread A (th-1)]\nDone."), origin: "user" })).toContain(
-      'class="crew-event-text">Done.',
-    );
-    expect(said(fromChild("[thread A (th-1)]\nDone."))).toContain('class="crew-event-name">A<');
+  it("keeps a quoted report heading in the owner's message", () => {
     expect(said({ ...fromChild(BATCH), origin: "user" })).toContain("user-message");
   });
 

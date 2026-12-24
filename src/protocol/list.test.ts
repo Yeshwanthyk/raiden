@@ -13,9 +13,12 @@ import {
   crewSpend,
   spentLabel,
   tokensLabel,
-  foldBoxes,
+  foldList,
+  initialList,
+  sidebarBoxes,
+  retainOrder,
   groups,
-  openCrewOf,
+  initialRows,
   merge,
   ORPHANED_AFTER,
   orphaned,
@@ -37,6 +40,36 @@ const row = (ui: Ui, rev: number, age: number) =>
     ui,
     updated: NOW - age,
   }) satisfies Row;
+
+describe("retainOrder", () => {
+  it("keeps live payloads in place, drops removed rows and inserts newcomers together", () => {
+    const rank = new Map([
+      ["a", 0],
+      ["gone", 1],
+      ["b", 2],
+    ]);
+
+    const items = [
+      { id: "b", rev: 5 },
+      { id: "c", rev: 1 },
+      { id: "d", rev: 1 },
+      { id: "a", rev: 3 },
+    ];
+
+    expect(retainOrder(items, rank, (item) => item.id)).toEqual([
+      items[1],
+      items[2],
+      items[3],
+      items[0],
+    ]);
+    expect(retainOrder(items, rank, (item) => item.id, "last")).toEqual([
+      items[3],
+      items[0],
+      items[1],
+      items[2],
+    ]);
+  });
+});
 
 describe("orphaned", () => {
   it("marks a new row that no publish reached within the window", () => {
@@ -110,17 +143,6 @@ describe("the Captain, Thread and Subagent tiers", () => {
     expect(crewOf(crew, "captain-newer")).toStrictEqual([]);
   });
 
-  it("leaves a settled thread and everything below it out of the open crew", () => {
-    expect(ids(openCrewOf(crew, "captain"))).toStrictEqual(ids(crewOf(crew, "captain")));
-
-    const put = new Map(
-      rows.map((each) => [each.id, each.id === "thread-a" ? settle(each) : each]),
-    );
-
-    expect(ids(openCrewOf(put, "captain"))).toStrictEqual(["thread-b", "scout"]);
-    expect(ids(crewOf(put, "captain"))).toContain("thread-a");
-  });
-
   it("keeps a live subagent whose thread was deleted in the captain's crew", () => {
     const left = new Map(crew).set("left", tier("left", "subagent", "thread-gone", 1));
 
@@ -155,6 +177,26 @@ const held = {
 const merged = (from: Row, next: Row) => merge(new Map([[from.id, from]]), next).get(next.id);
 
 describe("merge", () => {
+  it("builds a listing with the same defaults and revision rules as streamed rows", () => {
+    const listing = [
+      ...rows,
+      held,
+      { ...held, rev: 1, title: "Stale" },
+      { ...held, rev: 4, title: null },
+    ];
+
+    expect(initialRows(listing)).toStrictEqual(listing.reduce(merge, new Map<string, Row>()));
+  });
+
+  it("indexes an updated crew independently from its previous snapshot", () => {
+    const before = initialRows(rows);
+    const original = ids(crewOf(before, "captain"));
+    const after = merge(before, tier("new", "session", "captain", 0));
+
+    expect(ids(crewOf(after, "captain"))).toEqual(["new", ...original]);
+    expect(ids(crewOf(before, "captain"))).toEqual(original);
+  });
+
   it("keeps the title, summary and avatar a published row leaves out", () => {
     const published = row(Ui.cases.running_turn.make({}), 4, 0);
 
@@ -203,6 +245,12 @@ describe("captainSubtitle", () => {
 
   it("prefers the summary", () => {
     expect(captainSubtitle({ ...captain, summary: "  Shipped it  " }, rows)).toBe("Shipped it");
+  });
+
+  it("unwraps a leading bold label and preserves literal stars in the preview", () => {
+    const summary = "**Update** Match src/**/*.ts";
+
+    expect(captainSubtitle({ ...captain, summary }, rows)).toBe("Update Match src/**/*.ts");
   });
 
   it("falls back to its newest live titled thread", () => {
@@ -314,7 +362,7 @@ describe("the parent marker", () => {
   });
 });
 
-const oldBox = {
+const boxFields = {
   id: "box_old",
   repo: "acme/one",
   name: "board",
@@ -326,39 +374,44 @@ const oldBox = {
 };
 
 const box = (id: string, name: string, repo: string, projects: ReadonlyArray<string>) =>
-  ({ ...oldBox, id, name, kind: "container", repo, guide: "", projects }) satisfies BoxRow;
+  ({ ...boxFields, id, name, kind: "container", repo, guide: "", projects }) satisfies BoxRow;
 
 describe("Boxes", () => {
-  it("decodes a Box row and frame from before guide and projects existed", () => {
-    const row = Schema.decodeUnknownOption(BoxRow)(oldBox);
+  it("orders sidebar Boxes by project and name and drops removed Boxes", () => {
+    const rows = [
+      box("box_b", "a", "org/two", []),
+      box("box_c", "z", "org/one", []),
+      box("box_a", "a", "org/one", ["org/two"]),
+    ];
 
-    expect(Option.getOrThrow(row)).toStrictEqual({
-      ...oldBox,
-      kind: "container",
-      guide: "",
-      projects: [],
-    });
+    const before = new Map(rows.map((row) => [row.id, row]));
 
-    const frame = Option.getOrThrow(
-      decodeListFrame(`{"_tag":"box","box":${JSON.stringify(oldBox)}}`),
+    const after = foldList(
+      { rows: new Map(), projects: [], boxes: before },
+      Option.getOrThrow(decodeListFrame('{"_tag":"boxRemoved","id":"box_a"}')),
     );
 
-    expect(boxesFor(foldBoxes(new Map(), frame), "acme/one")).toStrictEqual([
-      { ...oldBox, kind: "container", guide: "", projects: [] },
-    ]);
+    expect(sidebarBoxes(before).map((row) => row.id)).toStrictEqual(["box_a", "box_c", "box_b"]);
+    expect(sidebarBoxes(after.boxes).map((row) => row.id)).toStrictEqual(["box_c", "box_b"]);
   });
 
   it("decodes a Box row with guide and projects, and refuses ones out of bounds", () => {
     const decode = Schema.decodeUnknownOption(BoxRow);
 
     const held = {
-      ...oldBox,
+      ...boxFields,
       kind: "container",
       guide: "g".repeat(2000),
       projects: ["acme/two"],
     };
 
-    expect(Option.getOrThrow(decode(held))).toStrictEqual(held);
+    const frame = Option.getOrThrow(
+      decodeListFrame(`{"_tag":"box","box":${JSON.stringify(held)}}`),
+    );
+
+    expect(
+      boxesFor(foldList(initialList({ sessions: [], projects: [] }), frame).boxes, "acme/one"),
+    ).toStrictEqual([held]);
     expect(Option.isNone(decode({ ...held, guide: "g".repeat(2001) }))).toBe(true);
     expect(Option.isNone(decode({ ...held, projects: ["not a repo"] }))).toBe(true);
   });
@@ -432,4 +485,13 @@ describe("crew spend", () => {
   ])("formats %s tokens as %s", (tokens, label) => {
     expect(tokensLabel(tokens)).toBe(label);
   });
+});
+
+it("keeps the waiting count on old Desk frames and clears it on the last review", () => {
+  const start = initialList({ sessions: [], projects: [], reviews: 2 });
+  expect(start.reviews).toBe(2);
+  const old = Option.getOrThrow(decodeListFrame('{"_tag":"desk"}'));
+  expect(foldList(start, old)).toBe(start);
+  const cleared = Option.getOrThrow(decodeListFrame('{"_tag":"desk","reviews":0}'));
+  expect(foldList(start, cleared).reviews).toBe(0);
 });

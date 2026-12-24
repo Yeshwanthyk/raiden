@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Raiden</string>
+
+    <string name="shortcut_new_session_short">New session</string>
+    <string name="shortcut_new_session_long">Start a new Raiden session</string>
+    <string name="shortcut_open_desk_short">Open desk</string>
+    <string name="shortcut_open_desk_long">Open the Raiden desk</string>
+    <string name="shortcut_servers_short">Servers</string>
+    <string name="shortcut_servers_long">Manage Raiden servers</string>
+</resources>

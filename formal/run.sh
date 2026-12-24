@@ -44,11 +44,12 @@ mutant() {
   cp -R "$root/src" "$dir/"
   cp conform.ts "$dir/formal/"
   python3 - "$dir/src/session/exec.ts" "$from" "$to" "$count" <<'PY'
-import sys
+import sys, re
 path, old, new, count = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4])
 text = open(path).read()
-assert text.count(old) == count, f"{old!r} found {text.count(old)} times, expected {count}; update the mutant"
-open(path, "w").write(text.replace(old, new))
+changed, matches = re.subn(old, lambda _: new, text)
+assert matches == count, f"{old!r} found {matches} times, expected {count}; update the mutant"
+open(path, "w").write(changed)
 PY
   node --experimental-strip-types --no-warnings "$dir/formal/conform.ts" > "$dir/trace.jsonl"
   local code=0
@@ -60,5 +61,6 @@ PY
   fi
   echo "conform without $name: rejected (exit 20), as it must be"
 }
-mutant finalize 'await finalize(exec)' 'Option.some("pulled" as const)' 2
-mutant chain 'const chain = serial();' 'const chain = async <A>(work: () => Promise<A>) => work();' 1
+mutant finalize 'await finalize\(exec(?:, record)?\)' 'Option.some("pulled" as const)' 2
+mutant chain 'const chain = serial\(\);' 'const chain = async <A>(work: () => Promise<A>) => work();' 1
+bash "$here/automation/run.sh"

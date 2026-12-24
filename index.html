@@ -16,13 +16,14 @@
     <meta name="twitter:image" content="/og.png" />
     <script>
       (() => {
+        let saved;
         try {
-          const saved = localStorage.getItem("raiden:theme");
-          const dark =
-            saved === "dark" ||
-            (saved !== "light" && window.matchMedia("(prefers-color-scheme: dark)").matches);
-          document.documentElement.dataset.theme = dark ? "dark" : "light";
+          saved = localStorage.getItem("raiden:theme");
         } catch {}
+        const dark =
+          saved === "dark" ||
+          (saved !== "light" && window.matchMedia("(prefers-color-scheme: dark)").matches);
+        document.documentElement.dataset.theme = dark ? "dark" : "light";
       })();
     </script>
   </head>

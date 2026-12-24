@@ -263,6 +263,60 @@ describe("models", () => {
     );
   });
 
+  it("uses one regional Bedrock key for Claude and GPT-OSS, keeps secrets private and supports removal", async () => {
+    const body = {
+      key: "bedrock-fixture-only",
+      region: "us-west-2",
+    };
+
+    for (const region of ["us-west-2.example.com", "us-west-2@evil", "http://localhost"]) {
+      expect((await putKey("bedrock", JSON.stringify({ ...body, region }))).status).toBe(400);
+    }
+
+    const connected = await putKey("bedrock", JSON.stringify(body));
+    const response = await connected.text();
+    expect(response).not.toContain(body.key);
+    expect(connected.status, response).toBe(200);
+    expect(await status()).toMatchObject({
+      bedrock: "active",
+      bedrockRegion: body.region,
+    });
+    const denied = await putKey("bedrock", JSON.stringify({ ...body, key: "other-secret" }));
+    expect(denied.status).toBe(422);
+    expect(await denied.text()).not.toContain("other-secret");
+    const home = env.Home.getByName(OWNER);
+    const configured = createModels();
+
+    for (const provider of providers(async (id) => home.modelKey(id))) {
+      configured.setProvider(provider);
+    }
+
+    const model = configured.getModel("bedrock", "global.anthropic.claude-sonnet-5");
+    expect.assert(model !== undefined);
+
+    const turn = await configured.completeSimple(model, {
+      messages: [{ role: "user", content: "regional turn", timestamp: Date.now() }],
+    });
+
+    expect(turn.stopReason).toBe("stop");
+    expect(turn.content).toMatchObject([{ type: "text", text: "Answer: regional turn" }]);
+    const other = configured.getModel("bedrock", "openai.gpt-oss-20b-1:0");
+    expect.assert(other !== undefined);
+
+    const again = await configured.completeSimple(other, {
+      messages: [{ role: "user", content: "another model", timestamp: Date.now() }],
+    });
+
+    expect(again.content).toMatchObject([{ type: "text", text: "Second model" }]);
+    await SELF.fetch(`${ORIGIN}/api/models/keys/bedrock`, { method: "DELETE" });
+    expect(await home.modelKey("bedrock")).toBeNull();
+    expect((await status()).bedrockRegion).toBeUndefined();
+  });
+
+  it("keeps the host loopback out of deployed providers", async () => {
+    expect((await putKey("ollama", JSON.stringify({ key: "qwen3" }))).status).toBe(409);
+  });
+
   it("starts with every provider signed out", async () => {
     expect(await status()).toEqual({
       chatgpt: Login.cases.signed_out.make({}),

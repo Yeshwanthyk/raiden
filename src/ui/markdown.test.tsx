@@ -1,6 +1,13 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import { fenceDiffs, Markdown } from "./markdown.tsx";
+import { fenceDiffs } from "../protocol/markdown.ts";
+import {
+  createPluginLoader,
+  loadMarkdownPlugins,
+  Markdown,
+  needsCodeHighlight,
+  needsMermaid,
+} from "./markdown.tsx";
 
 const DIAGRAM = "```mermaid\nflowchart LR\n  A --> B\n```";
 
@@ -20,6 +27,89 @@ const html = (text: string, streaming = false) =>
   renderToStaticMarkup(<Markdown text={text} streaming={streaming} />);
 
 describe("Markdown", () => {
+  it("renders plain code and mermaid source in the same frame before lazy plugins load", () => {
+    const codeOut = html("```ts\nconst a = 1;\n```");
+
+    expect(codeOut).toContain('data-markdown="code-block" data-language="ts"');
+    expect(codeOut).toContain('data-markdown="line-numbers"');
+    expect(codeOut).toContain('data-code-action="copy"');
+    expect(codeOut).toContain("const a = 1;");
+    expect(codeOut).not.toContain("light-dark(");
+
+    const mermaidOut = html(DIAGRAM);
+
+    expect(mermaidOut).toContain('data-markdown="code-block" data-language="mermaid"');
+    expect(mermaidOut).toContain("flowchart LR");
+    expect(mermaidOut).not.toContain("<svg");
+  });
+
+  it("detects code and mermaid fences across syntax shapes and post-fenceDiffs content", () => {
+    expect(needsCodeHighlight("plain **prose** with `inline`")).toBe(false);
+    expect(needsMermaid("plain **prose** with `inline`")).toBe(false);
+    expect(needsCodeHighlight("    const indented = 1;\n")).toBe(false);
+    expect(needsCodeHighlight("```\nplain fence\n```")).toBe(false);
+
+    expect(needsCodeHighlight("```ts\nconst a = 1;\n```")).toBe(true);
+    expect(needsCodeHighlight("~~~py\nx = 1\n~~~")).toBe(true);
+    expect(needsCodeHighlight("````json\n{}\n````")).toBe(true);
+    expect(needsCodeHighlight("> - ```rb\n>   puts 1\n>   ```")).toBe(true);
+    expect(needsCodeHighlight("1. ~~~sh\n   echo hi")).toBe(true);
+    expect(needsCodeHighlight("```ts\nconst open = 1")).toBe(true);
+    expect(needsCodeHighlight(fenceDiffs(DIFF))).toBe(true);
+    expect(needsMermaid(fenceDiffs(DIFF))).toBe(false);
+
+    expect(needsMermaid(DIAGRAM)).toBe(true);
+    expect(needsCodeHighlight(DIAGRAM)).toBe(false);
+    expect(needsMermaid("````mermaid\nflowchart LR\n  A --> B\n````")).toBe(true);
+    expect(needsCodeHighlight("````mermaid\nflowchart LR\n  A --> B\n````")).toBe(false);
+    expect(needsMermaid("> ~~~mermaid\n> sequenceDiagram")).toBe(true);
+    expect(needsMermaid("```mermaid")).toBe(true);
+  });
+
+  it("deduplicates concurrent loads, caches success, and allows a later retry after failure", async () => {
+    let calls = 0;
+    const deferred = Promise.withResolvers<string>();
+
+    const shared = createPluginLoader(() => {
+      calls++;
+
+      return deferred.promise;
+    });
+
+    const first = shared.load();
+    const second = shared.load();
+
+    expect(calls).toBe(1);
+    expect(shared.current()).toBeUndefined();
+
+    deferred.resolve("ready");
+
+    expect(await Promise.all([first, second])).toStrictEqual(["ready", "ready"]);
+    expect(shared.current()).toBe("ready");
+    expect(await shared.load()).toBe("ready");
+    expect(calls).toBe(1);
+
+    let attempts = 0;
+
+    const flaky = createPluginLoader(async () => {
+      attempts++;
+
+      if (attempts === 1) {
+        throw new Error("chunk blocked");
+      }
+
+      return "recovered";
+    });
+
+    expect(await flaky.load()).toBeUndefined();
+    expect(flaky.current()).toBeUndefined();
+    expect(attempts).toBe(1);
+
+    expect(await flaky.load()).toBe("recovered");
+    expect(flaky.current()).toBe("recovered");
+    expect(attempts).toBe(2);
+  });
+
   it("renders GitHub Markdown", () => {
     const out = html("**bold** and `code`\n\n| a | b |\n| - | - |\n| 1 | 2 |\n\n- [x] done");
 
@@ -58,7 +148,9 @@ describe("Markdown", () => {
     expect(html("[x](javascript:alert(1))")).not.toContain("javascript:");
   });
 
-  it("renders mermaid diagrams as inline SVG", () => {
+  it("renders mermaid diagrams as inline SVG once loaded", async () => {
+    await loadMarkdownPlugins();
+
     const out = html(DIAGRAM);
 
     expect(out).toContain('data-markdown="mermaid"');
@@ -117,7 +209,9 @@ describe("Markdown", () => {
     expect(html(fenced).match(/data-markdown="code-block"/gu)).toHaveLength(1);
   });
 
-  it("highlights fenced code blocks with language, line numbers, and copy control", () => {
+  it("highlights fenced code blocks with language, line numbers, and copy control once loaded", async () => {
+    await loadMarkdownPlugins();
+
     const out = html("```ts\nconst a = 1;\n```");
 
     expect(out).toContain('data-language="ts"');

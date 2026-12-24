@@ -1,7 +1,8 @@
+import { Predicate } from "effect";
 import { Ui } from "../session/state.ts";
 import type { BoxRow } from "./box.ts";
 import { ListFrame } from "./home.ts";
-import type { Row, Spend } from "./home.ts";
+import type { Listing, Row, Spend } from "./home.ts";
 import { sameRepo } from "./repo.ts";
 
 import { subtitleText } from "./subtitle.ts";
@@ -16,9 +17,7 @@ const sameIdentity = (held: Row, next: Row) =>
   (held.activity ?? null) === next.activity &&
   (held.avatar ?? null) === next.avatar;
 
-export const merge = (rows: Rows, row: Row) => {
-  const held = rows.get(row.id);
-
+const mergedRow = (held: Row | undefined, row: Row) => {
   const settledChanged =
     held !== undefined &&
     row.settled !== undefined &&
@@ -43,43 +42,109 @@ export const merge = (rows: Rows, row: Row) => {
     (held.rev > row.rev ||
       (held.rev === row.rev && held.title !== null && sameIdentity(held, next)))
   ) {
-    return rows;
+    return held;
   }
 
-  return new Map(rows).set(row.id, next);
+  return next;
 };
 
-export const fold = (rows: Rows, frame: ListFrame) =>
+export const initialRows: (listing: ReadonlyArray<Row>) => Rows = (listing) => {
+  const rows = new Map<string, Row>();
+
+  for (const row of listing) {
+    rows.set(row.id, mergedRow(rows.get(row.id), row));
+  }
+
+  return rows;
+};
+
+export const merge = (rows: Rows, row: Row) => {
+  const held = rows.get(row.id);
+  const next = mergedRow(held, row);
+
+  return held === next ? rows : new Map(rows).set(row.id, next);
+};
+
+export type SessionList = {
+  readonly reviews?: number;
+  readonly rows: Rows;
+  readonly boxes: Boxes;
+  readonly projects: ReadonlyArray<string>;
+};
+
+export const initialList: (listing: Listing) => SessionList = (listing) => ({
+  rows: initialRows(listing.sessions),
+  boxes: new Map(listing.boxes?.map((box) => [box.id, box])),
+  projects: listing.projects,
+  reviews: listing.reviews ?? 0,
+});
+
+const without = <T>(items: ReadonlyMap<string, T>, id: string) => {
+  const next = new Map(items);
+  next.delete(id);
+
+  return next;
+};
+
+export const foldList = (list: SessionList, frame: ListFrame) =>
   ListFrame.match(frame, {
-    row: (changed) => merge(rows, changed.row),
-    removed: (removed) => new Map([...rows].filter(([id]) => id !== removed.id)),
-    box: () => rows,
-    boxRemoved: () => rows,
-    desk: () => rows,
+    row: ({ row }) => {
+      const rows = merge(list.rows, row);
+
+      return rows === list.rows ? list : { ...list, rows };
+    },
+    removed: ({ id }) => ({ ...list, rows: without(list.rows, id) }),
+    box: ({ box }) => ({ ...list, boxes: new Map(list.boxes).set(box.id, box) }),
+    boxRemoved: ({ id }) => ({ ...list, boxes: without(list.boxes, id) }),
+    desk: ({ reviews }) =>
+      reviews === undefined || reviews === list.reviews ? list : { ...list, reviews },
+    mcp: () => list,
   });
 
-export const mergeBox = (boxes: Boxes, box: BoxRow) => new Map(boxes).set(box.id, box);
-
-export const foldBoxes = (boxes: Boxes, frame: ListFrame) =>
-  ListFrame.match(frame, {
-    row: () => boxes,
-    removed: () => boxes,
-    box: (changed) => mergeBox(boxes, changed.box),
-    boxRemoved: (removed) => new Map([...boxes].filter(([id]) => id !== removed.id)),
-    desk: () => boxes,
-  });
+export const sidebarBoxes = (boxes: Boxes) =>
+  [...boxes.values()].toSorted(
+    (a, b) => a.repo.localeCompare(b.repo) || a.name.localeCompare(b.name),
+  );
 
 export const boxesFor = (boxes: Boxes, repo: string) =>
   [...boxes.values()]
     .filter((box) => [box.repo, ...box.projects].some((each) => sameRepo(each, repo)))
     .toSorted((a, b) => a.name.localeCompare(b.name));
 
+export const ago = (at: number, now: number) => {
+  const seconds = Math.max(0, Math.round((now - at) / 1000));
+
+  if (seconds < 45) {
+    return "now";
+  }
+
+  const minutes = Math.round(seconds / 60);
+
+  if (minutes < 60) {
+    return `${minutes}m`;
+  }
+
+  const hours = Math.round(minutes / 60);
+
+  if (hours < 24) {
+    return `${hours}h`;
+  }
+
+  const days = Math.round(hours / 24);
+
+  return days < 7 ? `${days}d` : `${Math.round(days / 7)}w`;
+};
+
 export const firstLine = (text: string) =>
   text.split("\n").find((line) => line.trim() !== "") ?? "";
 
 const CAPTAIN_CHARS = 80;
 
-export const captainName = (repo: string) => {
+export const captainName = (repo: Row["repo"]) => {
+  if (repo === null) {
+    return "Captain";
+  }
+
   const short = repo.split("/").at(-1) ?? repo;
 
   const words = short.split(/[._-]+/u).filter((word) => word !== "");
@@ -100,7 +165,7 @@ export const displayName = (row: Row) => {
   return row.kind === "captain" ? captainName(row.repo) : firstLine(row.prompt);
 };
 
-export type Group = { readonly repo: string; readonly rows: ReadonlyArray<Row> };
+export type Group = { readonly repo: Row["repo"]; readonly rows: ReadonlyArray<Row> };
 
 export const isRoot = (row: Row) => row.parent === undefined || row.parent === null;
 
@@ -138,12 +203,52 @@ export const settledRoots = (rows: Rows) =>
     .filter((row) => isRoot(row) && row.settled === true && !Ui.guards.deleted(row.ui))
     .toSorted(orderRow);
 
+export const retainOrder = <T>(
+  items: ReadonlyArray<T>,
+  rank: ReadonlyMap<string, number>,
+  key: (item: T) => string,
+  insert: "first" | "last" = "first",
+) => {
+  const next = insert === "first" ? -1 : rank.size;
+
+  return items.toSorted((a, b) => (rank.get(key(a)) ?? next) - (rank.get(key(b)) ?? next));
+};
+
 const newest = (a: Row, b: Row) => b.updated - a.updated;
 
-const alive = (row: Row) => !Ui.guards.deleted(row.ui);
+const alive = (row: Row) => !Predicate.isTagged(row.ui, "deleted");
 
-const below = (rows: Rows, parentId: string) =>
-  [...rows.values()].filter((row) => row.parent === parentId).toSorted(newest);
+const byParent = new WeakMap<Rows, Map<string, Array<Row>>>();
+
+const below = (rows: Rows, parentId: string) => {
+  let index = byParent.get(rows);
+
+  if (index === undefined) {
+    index = new Map<string, Array<Row>>();
+
+    for (const row of rows.values()) {
+      if (row.parent === null || row.parent === undefined) {
+        continue;
+      }
+
+      const children = index.get(row.parent);
+
+      if (children === undefined) {
+        index.set(row.parent, [row]);
+      } else {
+        children.push(row);
+      }
+    }
+
+    for (const children of index.values()) {
+      children.sort(newest);
+    }
+
+    byParent.set(rows, index);
+  }
+
+  return index.get(parentId) ?? [];
+};
 
 export const childrenOf = (rows: Rows, parentId: string) => below(rows, parentId).filter(alive);
 
@@ -158,10 +263,23 @@ export const threadsOf = (rows: Rows, captainId: string) =>
 export const subagentsOf = (rows: Rows, parentId: string) =>
   childrenOf(rows, parentId).filter((row) => row.kind === "subagent");
 
-export const crewOf = (rows: Rows, rootId: string) =>
-  below(rows, rootId)
-    .flatMap((child) => [child, ...below(rows, child.id)])
-    .filter(alive);
+export const crewOf = (rows: Rows, rootId: string) => {
+  const crew: Array<Row> = [];
+
+  for (const child of below(rows, rootId)) {
+    if (alive(child)) {
+      crew.push(child);
+    }
+
+    for (const member of below(rows, child.id)) {
+      if (alive(member)) {
+        crew.push(member);
+      }
+    }
+  }
+
+  return crew;
+};
 
 export const crewSpend: (rows: Rows, rootId: string) => Spend | null = (rows, rootId) => {
   const pending = new Set([rootId]);
@@ -224,18 +342,11 @@ const topicOf = (text: string) =>
     .replaceAll(/\s+/gu, " ")
     .trim();
 
-const unsettled = (row: Row) => row.settled !== true && alive(row);
-
-export const openCrewOf = (rows: Rows, rootId: string) =>
-  below(rows, rootId)
-    .filter(unsettled)
-    .flatMap((child) => [child, ...below(rows, child.id).filter(unsettled)]);
-
 export const captainSubtitle = (row: Row, crew: ReadonlyArray<Row>) => {
   const summary = subtitleText(row.activity) || subtitleText(row.summary);
 
   if (summary !== "") {
-    return summary;
+    return summary.replace(/^\*\*([^*]+)\*\*(?=\s|$)/u, "$1");
   }
 
   const [thread] = crew

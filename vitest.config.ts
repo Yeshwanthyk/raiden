@@ -1,4 +1,3 @@
-import { availableParallelism } from "node:os";
 import { cloudflareTest } from "@cloudflare/vitest-plugin";
 import { defineConfig } from "vitest/config";
 import { pushes } from "./tools/model/github.ts";
@@ -24,19 +23,20 @@ const unitSources = [
   "src/session/words.test.ts",
   "src/skills/collect.test.ts",
   "src/skills/frontmatter.test.ts",
+  "src/ui/box-snapshot.test.ts",
   "src/ui/share.test.ts",
+  "src/ui/offline.test.ts",
 ];
 
 export default defineConfig({
   test: {
-    maxWorkers: Math.min(4, availableParallelism()),
+    maxWorkers: 2,
     projects: [
       {
         test: {
           name: "lint-rules",
           globals: true,
-          include: ["tools/oxlint/anti-slop/**/*.test.ts"],
-          exclude: ["**/require-safety-comment-for-type-assertion.test.ts"],
+          include: ["tools/oxlint/**/*.test.ts"],
         },
       },
       {
@@ -45,10 +45,10 @@ export default defineConfig({
           include: [
             ...unitSources,
             "src/ui/*.test.tsx",
-            "tools/oxlint/raiden/*.test.ts",
             "deploy/**/*.test.ts",
             "cli/*.test.ts",
             "eval/*.test.ts",
+            "scripts/*.test.ts",
           ],
         },
       },
@@ -74,8 +74,13 @@ export default defineConfig({
               },
               bindings: {
                 RAIDEN_DEV: "1",
+                RAIDEN_OPTMEM_TEST: process.env.RAIDEN_OPTMEM_TEST ? "1" : "0",
+                RAIDEN_SUPERVISE: process.env.RAIDEN_SUPERVISE ?? "0",
+                RAIDEN_REPORT_RETRY: process.env.RAIDEN_REPORT_RETRY ?? "0",
+                RAIDEN_PROBE_GO: process.env.RAIDEN_PROBE_GO ?? "0",
                 RAIDEN_DEV_EMAIL: OWNER,
                 ACCESS_EMAILS: OWNER,
+                APP_ORIGIN: "https://raiden.test",
                 PREVIEW_SUFFIX: ".preview.raiden.test",
                 PREVIEW_SECRET: "raiden-test-preview-secret",
               },
@@ -86,7 +91,7 @@ export default defineConfig({
           name: "contract",
           fsModuleCache: false,
           setupFiles: ["./src/session/git.setup.ts"],
-          include: ["src/**/*.test.ts"],
+          include: process.env.RAIDEN_SIM === "1" ? ["src/home/crew.sim.ts"] : ["src/**/*.test.ts"],
           exclude: unitSources,
         },
       },

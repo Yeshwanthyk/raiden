@@ -10,6 +10,7 @@ import type { ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import type { BoxRow } from "../protocol/box.ts";
+import { blockersOf } from "../protocol/desk.ts";
 import type { Row } from "../protocol/home.ts";
 import { Ui } from "../session/state.ts";
 import {
@@ -27,6 +28,7 @@ import {
 } from "./box-panels.tsx";
 import type { BoxEdits, BoxPanel } from "./box-panels.tsx";
 import {
+  appFailure,
   appPrompt,
   BoxesPanel,
   BoxMenu,
@@ -37,7 +39,7 @@ import {
   NEW_BOX_PROMPT,
 } from "./box.tsx";
 import type { BoxApp } from "./box.tsx";
-import { BoxesSection, Sidebar } from "./layout.tsx";
+import { BoxesPicker, Sidebar } from "./layout.tsx";
 import { NewSession } from "./new-session.tsx";
 import { SessionsContext } from "./sessions.tsx";
 import type { Sessions } from "./sessions.tsx";
@@ -146,7 +148,13 @@ const sent = (adding: string) => Result.map(updateOf(BOX, { adding }), (update) 
 
 const sidebar = (sessions: Sessions, path = "/") =>
   render(
-    <Sidebar current={undefined} now={NOW} onSearch={idle} onCollapse={idle} />,
+    <Sidebar
+      blockers={blockersOf(sessions.rows)}
+      current={undefined}
+      now={NOW}
+      onSearch={idle}
+      onCollapse={idle}
+    />,
     sessions,
     path,
   );
@@ -215,8 +223,19 @@ describe("Box page with an app", () => {
 });
 
 describe("Box page without an app", () => {
-  it("asks for one through the composer, by the Box's id and repo", async () => {
+  it("offers an explicit server open without starting a container on mount", async () => {
     const page = await screen({ state: "empty" });
+    expect(page).toContain("Open server");
+    expect(page).toContain('action="/api/boxes/box_board/preview-link/5173?open=1"');
+    expect(page).not.toContain("build an app");
+    expect(page).not.toContain("<iframe");
+  });
+
+  it("asks for one through the composer, by the Box's id and repo", async () => {
+    const page = await screen({ state: "empty" }, undefined, {
+      ...SESSIONS,
+      boxes: new Map([[BOX.id, { ...BOX, command: "  " }]]),
+    });
 
     expect(textOf(page)).toContain("This Box has no app yet");
     expect(page).toContain("<code>/workspace/app/index.html</code>");
@@ -255,6 +274,17 @@ describe("Box page without an app", () => {
 
     expect(page).toContain('<p role="alert">Preview link unavailable.</p>');
     expect(page).toContain("Try again");
+  });
+
+  it("names an offline device instead of blaming the app", () => {
+    expect(appFailure(false, "Failed to fetch")).toStrictEqual({
+      title: "You’re offline",
+      text: "This Box app needs a connection to load. Connect to the network and try again.",
+    });
+    expect(appFailure(true, "Failed to fetch")).toStrictEqual({
+      title: "Couldn’t load this app",
+      text: "Failed to fetch",
+    });
   });
 });
 
@@ -656,26 +686,29 @@ describe("New Box", () => {
 });
 
 describe("Sidebar Boxes", () => {
-  it("lists Boxes after the session groups", async () => {
+  it("keeps one Boxes entry outside the scrolling session list", async () => {
     const page = await sidebar(SESSIONS);
-
-    const at = ["Add a Captain", THREAD.title, ">Boxes<", "/b/box_board"].map((text) =>
-      page.indexOf(text),
-    );
-
-    expect(at).not.toContain(-1);
-    expect(at.toSorted((a, b) => a - b)).toEqual(at);
+    expect(page.indexOf(">Boxes<")).toBeGreaterThan(page.indexOf("</nav>"));
+    expect(page).not.toContain("/b/box_board");
   });
 
-  it("is pinned open with its own New Box link", async () => {
-    const section = await render(<BoxesSection boxes={SESSIONS.boxes} />, SESSIONS, "/");
+  it("opens a searchable picker with its own New Box link", async () => {
+    const section = await render(
+      <BoxesPicker boxes={SESSIONS.boxes} onClose={idle} />,
+      SESSIONS,
+      "/",
+    );
 
-    expect(section).not.toContain("<details");
+    expect(section).toContain("Find a Box or project");
     expect(section).toMatch(/<a [^>]*aria-label="New Box"[^>]*href="\/b\/new"/u);
   });
 
   it("names the Box, its home repo and how many more share it", async () => {
-    const section = await render(<BoxesSection boxes={SESSIONS.boxes} />, SESSIONS, "/");
+    const section = await render(
+      <BoxesPicker boxes={SESSIONS.boxes} onClose={idle} />,
+      SESSIONS,
+      "/",
+    );
 
     expect(section).toContain(">board</span>");
     expect(section).toContain('title="acme/docs-site, acme/api, globex/web"');
@@ -684,20 +717,18 @@ describe("Sidebar Boxes", () => {
   });
 
   it("marks the open Box", async () => {
-    const section = await render(<BoxesSection boxes={SESSIONS.boxes} />, SESSIONS, "/b/box_board");
+    const section = await render(
+      <BoxesPicker boxes={SESSIONS.boxes} onClose={idle} />,
+      SESSIONS,
+      "/b/box_board",
+    );
 
     expect(section).toMatch(
       /<a [^>]*box-row[^>]*aria-current="page"|aria-current="page"[^>]*box-row/u,
     );
   });
 
-  it("omits the Boxes section when there are no Boxes", async () => {
-    const empty = await sidebar({ ...SESSIONS, boxes: new Map() });
-
-    expect(empty).not.toContain(">Boxes<");
-    expect(empty).not.toContain("box-row");
-    expect(await sidebar({ ...SESSIONS, boxes: new Map(), loaded: false })).not.toContain(
-      ">Boxes<",
-    );
+  it("keeps creation reachable even when the directory is empty", async () => {
+    expect(await sidebar({ ...SESSIONS, boxes: new Map() })).toContain(">Boxes<");
   });
 });

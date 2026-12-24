@@ -1,5 +1,8 @@
 import cloudflare from "@cloudflare/oxlint-config";
 import { defineConfig } from "oxlint";
+import { sharedBrowserModules } from "./tools/oxlint/raiden/imports.ts";
+
+const testFiles = ["**/*.test.ts", "**/*.test.tsx", "**/*.setup.ts"];
 
 export default defineConfig({
   ...cloudflare,
@@ -26,6 +29,9 @@ export default defineConfig({
   ],
   rules: {
     ...cloudflare.rules,
+    "vitest/no-focused-tests": "error",
+    "vitest/no-disabled-tests": "error",
+    "vitest/no-identical-title": "error",
 
     "landmines-testing/no-fixed-sleep": "error",
     "landmines-testing/no-flake-masking": "error",
@@ -77,6 +83,7 @@ export default defineConfig({
         ],
       },
     ],
+    "raiden/no-async-transaction": "error",
     "raiden/no-comments": "error",
     "raiden/no-effect-run": "error",
     "raiden/no-json-parse": "error",
@@ -94,8 +101,28 @@ export default defineConfig({
       rules: { "raiden/pure-fold": "error" },
     },
     {
-      files: ["src/session/**"],
+      files: ["src/**"],
+      excludeFiles: testFiles,
       rules: { "raiden/no-proxy-token": "error" },
+    },
+    {
+      files: ["src/session/**"],
+      excludeFiles: testFiles,
+      rules: { "raiden/session-proxy": "error" },
+    },
+    {
+      files: ["src/session/**", "src/ui/**"],
+      excludeFiles: testFiles,
+      rules: { "raiden/no-direct-fetch": "error" },
+    },
+    {
+      files: [
+        "src/ui/**",
+        "src/protocol/**",
+        ...sharedBrowserModules.map((name) => `src/${name}.ts`),
+      ],
+      excludeFiles: testFiles,
+      rules: { "raiden/browser-imports": "error" },
     },
   ],
 });

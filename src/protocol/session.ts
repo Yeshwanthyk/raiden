@@ -68,10 +68,29 @@ export type LiveFrame = typeof LiveFrame.Type;
 
 export const Changes = Schema.Struct({ diff: Schema.String });
 
+export const PrFile = Schema.Struct({
+  filename: Schema.String,
+  previous_filename: Schema.optionalKey(Schema.String),
+  status: Schema.String,
+  additions: Schema.Int,
+  deletions: Schema.Int,
+  patch: Schema.optionalKey(Schema.String),
+});
+
+export type PrFile = typeof PrFile.Type;
+
+export const PrFiles = Schema.Struct({
+  files: Schema.Array(PrFile),
+  total: Schema.Int,
+  next: Schema.NullOr(Schema.Int),
+});
+
+export type PrFiles = typeof PrFiles.Type;
+
 export const Server = Schema.Struct({
   port: Schema.Number,
   command: Schema.String,
-  state: Schema.Literals(["serving", "stopped"]),
+  state: Schema.Literals(["starting", "serving", "stopped"]),
   tail: Schema.Array(Schema.String),
 });
 

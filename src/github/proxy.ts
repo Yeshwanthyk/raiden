@@ -294,10 +294,10 @@ export class GithubProxy extends WorkerEntrypoint<Env, Partial<{ session: string
     return bound === undefined ? unbound : pullStatus(bound.target, number);
   }
 
-  async pullDiff(number: number) {
+  async pullDiff(number: number, page = 1, head?: string) {
     const bound = await this.#target();
 
-    return bound === undefined ? unbound : pullDiff(bound.target, number);
+    return bound === undefined ? unbound : pullDiff(bound.target, number, page, head);
   }
 
   async attach(number: number, request: AttachRequest) {

@@ -1,13 +1,16 @@
+import type { Usage } from "@earendil-works/pi-ai";
+import type { Assignment } from "../session/handoff.ts";
 import { createAI } from "agents/models/pi-ai";
 import { generateSubtitle } from "./subtitle.ts";
 import { DurableObject } from "cloudflare:workers";
+import { sha256 } from "../core/sha256.ts";
 import { keyOf as fileKey } from "../files/store.ts";
-import { Effect, Layer, Option, Result, Schema } from "effect";
+import { Effect, Layer, Option, Predicate, Record as Dict, Result, Schema } from "effect";
 import { openEdge } from "../core/edge.ts";
 import {
   CreateSession,
   ForkSession,
-  FORK_PATH,
+  homeApi,
   ListFrame,
   PageQuery,
   Preferences,
@@ -22,11 +25,11 @@ import type { Deleted, Listing, RepoPage, ScanAnswer, SessionKind } from "../pro
 import { captainName, firstLine } from "../protocol/list.ts";
 import { IdempotencyKey } from "../protocol/session.ts";
 import { keep } from "../session/fold.ts";
-import { Ui } from "../session/state.ts";
+import { isWorking, Ui } from "../session/state.ts";
 import { notInCrew, unfinished } from "../session/subagents.ts";
 import type { Published } from "../session/state.ts";
 import { answer, BadBody, Busy, Conflict, NoKey, Unforkable } from "./contract.ts";
-import { testCall } from "../providers/catalog.ts";
+import { probeModel, testCall } from "../providers/catalog.ts";
 import { bridgesOf } from "../providers/bridges.ts";
 import {
   afterRenew,
@@ -39,7 +42,11 @@ import {
 } from "../providers/chatgpt.ts";
 import type { ChatGptLogin, Fetch } from "../providers/chatgpt.ts";
 import {
+  available,
+  bedrockKeyOf,
   DEFAULT_MODEL,
+  localDefault,
+  startingModel,
   KeyBody,
   lockedOut,
   Login,
@@ -50,33 +57,29 @@ import {
   VERIFICATION_URL,
 } from "../providers/contract.ts";
 import type { ModelChoice, ModelsStatus } from "../providers/contract.ts";
+import { localRuntime } from "../access/contract.ts";
 import { checkToken, openVault } from "./vault.ts";
+import { AutomationArgs, FOLLOW_KEY, TASK_KEY } from "../protocol/automation.ts";
+import { openFeed } from "./feed.ts";
+import { openAutomations } from "./automations.ts";
+import { evaluateCheck } from "./check.ts";
 import { openDesk } from "./desk.ts";
-import {
-  DESK_DISMISS_PATH,
-  DESK_FEEDBACK_PATH,
-  DESK_PATH,
-  DismissBody,
-  FeedbackBody,
-} from "../protocol/desk.ts";
+import { openReceiver } from "./event-receiver.ts";
+import { openMcpEvents } from "./mcp-events.ts";
+import { blockersOf, DismissBody, FeedbackBody } from "../protocol/desk.ts";
 import type { AnsweredBy, DeskView, Posted, Tracked, TrackPosted } from "../protocol/desk.ts";
 import { listRepos } from "../github/repos.ts";
 import { Instructions, SkillSource } from "../protocol/skills.ts";
+import { openOptMem } from "./optmem.ts";
+import { MEMO_BOX } from "./memo.ts";
+import type { OptMemArgs } from "../protocol/optmem.ts";
 import { openSkills, syncSkills } from "./skills.ts";
 import { openRunners } from "./runners.ts";
 import type { Down, ExecFrame } from "../runner/contract.ts";
 import { NoRunner, refuse } from "../runner/contract.ts";
-import {
-  openMcp,
-  addServer,
-  listServers,
-  removeServer,
-  sessionTools,
-  syncServer,
-  targetFor,
-} from "./mcp.ts";
+import { openMcp, executeMcp, mcpRoute, sessionTools, feedTools } from "./mcp.ts";
 import { BoxRow, CreateBoxBody, UpdateBoxBody } from "../protocol/box.ts";
-import { MCP_SERVERS_PATH } from "../protocol/mcp.ts";
+import { MCP_SERVERS_PATH, MCP_CALLBACK, MCP_ANSWER } from "../protocol/mcp.ts";
 import { Repo, sameRepo } from "../protocol/repo.ts";
 
 export const OWNER = "owner";
@@ -98,11 +101,16 @@ const rowOf = (raw: Readonly<Record<string, SqlStorageValue>>) =>
     (row) =>
       ({
         ...row,
+        repo: row.repo === "" ? null : row.repo,
         settled: row.settled === true || row.settled === 1,
       }) satisfies Row,
   );
 
 const repoOf = Schema.decodeUnknownOption(Schema.Struct({ repo: Schema.String }));
+
+const operations = new Map<string, keyof typeof homeApi>(
+  Dict.toEntries(homeApi).map(([name, [path, method]]) => [`${method} ${path}`, name] as const),
+);
 
 const createOf = Schema.decodeUnknownOption(
   Schema.Struct({ id: Schema.String, key: Schema.String, body: Schema.String }),
@@ -122,7 +130,7 @@ type Placed = {
 };
 
 export const digest = async (
-  repo: string,
+  repo: Row["repo"],
   text: string,
   model?: ModelChoice,
   placed: Placed = {},
@@ -138,12 +146,7 @@ export const digest = async (
     ...(files.length === 0 ? [] : [{ files }]),
   ];
 
-  const bytes = await crypto.subtle.digest(
-    "SHA-256",
-    new TextEncoder().encode(JSON.stringify(payload)),
-  );
-
-  return [...new Uint8Array(bytes)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+  return sha256(JSON.stringify(payload));
 };
 
 const spawnRefusal = (parent: Row, grandparent: Row | undefined, childKind: ChildKind) => {
@@ -212,14 +215,6 @@ const VISIBLE =
 const RESPELLED =
   "SELECT later.repo FROM projects later JOIN projects first ON first.repo = later.repo COLLATE NOCASE AND first.rowid < later.rowid";
 
-const working = (ui: Ui) =>
-  Ui.guards.new(ui) ||
-  Ui.guards.cloning(ui) ||
-  Ui.guards.running_turn(ui) ||
-  Ui.guards.running_command(ui) ||
-  Ui.guards.shipping(ui) ||
-  Ui.guards.resuming(ui);
-
 export const writeActivity = (
   sql: SqlStorage,
   id: string,
@@ -234,7 +229,11 @@ export const writeActivity = (
     generation,
   ).rowsWritten > 0;
 
-const respell = (sql: SqlStorage) => {
+export const respell = (sql: SqlStorage) => {
+  if (sql.exec("PRAGMA index_info(projects_repo)").toArray().length > 0) {
+    return;
+  }
+
   for (const table of ["sessions", "boxes", "box_projects"]) {
     sql.exec(
       `UPDATE OR IGNORE ${table} SET repo = (SELECT first.repo FROM projects first WHERE first.repo = ${table}.repo COLLATE NOCASE ORDER BY first.rowid LIMIT 1) WHERE repo IN (${RESPELLED})`,
@@ -280,15 +279,168 @@ export class Home extends DurableObject<Env> {
 
   #renewing: Promise<string | null> | undefined;
 
+  #optmem = openOptMem(this.ctx.storage.sql, async (job) =>
+    this.env.Box.getByName(MEMO_BOX).memo(job),
+  );
+
+  #memoryRoot(session: string) {
+    const row = this.#row(session);
+
+    if (
+      !row ||
+      row.parent !== null ||
+      (row.kind !== "session" && row.kind !== "captain") ||
+      Ui.guards.deleted(row.ui)
+    ) {
+      return undefined;
+    }
+
+    const task = this.ctx.storage.sql
+      .exec("SELECT 1 FROM creates WHERE id = ? AND key = ?", session, TASK_KEY + session)
+      .toArray();
+
+    return task.length === 0 ? row : undefined;
+  }
+
+  optmemScopes(session: string) {
+    return this.#optmem.scopes(this.#memoryRoot(session));
+  }
+
+  optmemSelection(session: string, ids: ReadonlyArray<string>) {
+    return this.#optmem.select(this.#memoryRoot(session), ids);
+  }
+
+  async optmem(session: string, args: OptMemArgs) {
+    try {
+      return await this.#optmem.call(this.#memoryRoot(session), args);
+    } catch {
+      return "OptMem unavailable. Continue without shared memory.";
+    }
+  }
+
   #skills = openSkills(this.ctx.storage);
 
   #syncing = false;
 
   #runners = openRunners(this.ctx);
 
-  #mcp = openMcp(this.ctx.storage.sql);
+  #mcp = openMcp(this.ctx.storage.sql, {
+    local: localRuntime(this.env),
+    bridge: this.#runners.bridge,
+    notify: () => this.#broadcastFrame(JSON.stringify(ListFrame.cases.mcp.make({}))),
+  });
 
   #desk = openDesk(this.ctx.storage.sql);
+
+  #events = openMcpEvents(network, this.#mcp, this.#vault);
+  #receiver: ReturnType<typeof openReceiver> = openReceiver(
+    this.ctx.storage,
+    this.#vault,
+    (id, revision, event) => this.#checks.signal(id, revision, event),
+  );
+
+  #feed = openFeed(this.ctx.storage, {
+    tools: (source) => {
+      const tools = feedTools(this.#mcp, this.#vault, { source });
+      const server = source.action?.server;
+
+      return server && server !== source.server
+        ? [
+            ...tools,
+            ...feedTools(this.#mcp, this.#vault, { server, audience: source.audience ?? "main" }),
+          ]
+        : tools;
+    },
+    invoke: async (id, server, name, args, audience, revision, authorized) =>
+      executeMcp(
+        network,
+        this.#mcp,
+        this.#vault,
+        "feed:" + id,
+        audience,
+        server,
+        name,
+        args,
+        revision,
+        authorized,
+      ),
+    active: (id, revision) => this.#checks.enabled(id, revision),
+    changed: () => {
+      this.#deskChanged();
+      this.ctx.waitUntil(this.#arm());
+    },
+  });
+  async recordPattern(target: string, text: string) {
+    const row = this.#row(target);
+
+    if (row && row.kind !== "subagent" && !this.resting(target)) {
+      await this.#feed.record(target, text);
+    }
+  }
+  #checks = openAutomations(this.ctx.storage, {
+    feed: this.#feed,
+    events: this.#events,
+    receiver: this.#receiver,
+    dismiss: (id) => this.#desk.dismiss(id, Date.now()),
+    resurface: (id) => this.#desk.resurface(id, Date.now()),
+    lookup: async (rule, operation) =>
+      this.env.Session.getByName(rule.target).lookupFollow(rule.id, operation),
+    follow: async (rule, operation) =>
+      this.env.Session.getByName(rule.target).followAutomation(
+        rule.id,
+        rule.revision,
+        operation,
+        rule.prompt,
+      ),
+    row: (id) => this.#row(id),
+    crew: (id) => this.#crew(id),
+    resting: (id) => this.resting(id),
+    desk: () => this.#desk.view(Date.now()),
+    models: () => this.models(),
+    githubToken: () => this.#vault.token(),
+    startTask: async (rule, id, target) => {
+      const key = TASK_KEY + id;
+
+      const text = `Scheduled task · ${rule.name}\n\n${rule.prompt}`.replaceAll(
+        /<(?=raiden-)/giu,
+        "<\u200B",
+      );
+
+      this.#register(key, id, {
+        id,
+        repo: target.repo,
+        prompt: firstLine(rule.prompt).slice(0, PROMPT_CHARS),
+        title: `Run · ${rule.name}`.slice(0, 80).trim(),
+        parent: null,
+        kind: "session",
+        runner: target.runner ?? null,
+      });
+
+      const result = await this.env.Session.getByName(id).begin(
+        target.repo,
+        text,
+        key,
+        undefined,
+        rule.choice,
+        target.runner ?? undefined,
+        "session",
+      );
+
+      if (!result.accepted) {
+        throw new Error("Task Thread was not started.");
+      }
+    },
+    stopTask: async (id) => this.env.Session.getByName(id).stopTask(),
+    evaluate: async (rule, facts, signal) =>
+      evaluateCheck(this.env, this.#ai, async (id) => this.modelKey(id), rule, facts, signal),
+    post: (target, call, brief) => this.#desk.brief(target, call, brief, Date.now()),
+    changed: () => {
+      this.#deskChanged();
+      this.ctx.waitUntil(this.#arm());
+    },
+    later: (work) => this.ctx.waitUntil(work),
+  });
+
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS projects (repo TEXT PRIMARY KEY)");
@@ -335,6 +487,8 @@ export class Home extends DurableObject<Env> {
       ctx.storage.sql.exec("ALTER TABLE sessions ADD COLUMN parent TEXT");
     }
 
+    ctx.storage.sql.exec("CREATE INDEX IF NOT EXISTS sessions_parent ON sessions(parent)");
+
     if (!cols.has("kind")) {
       ctx.storage.sql.exec("ALTER TABLE sessions ADD COLUMN kind TEXT NOT NULL DEFAULT 'session'");
     }
@@ -374,26 +528,53 @@ export class Home extends DurableObject<Env> {
     respell(ctx.storage.sql);
   }
 
-  #row(id: string) {
-    const [row] = this.ctx.storage.sql
-      .exec("SELECT * FROM sessions WHERE id = ?", id)
-      .toArray()
-      .flatMap((raw) => Option.toArray(rowOf(raw)));
+  #decoded = new Map<string, { raw: Readonly<Record<string, SqlStorageValue>>; row: Row }>();
+
+  #decode(raw: Readonly<Record<string, SqlStorageValue>>) {
+    const id = String(raw.id);
+    const cached = this.#decoded.get(id);
+
+    if (cached !== undefined && Object.keys(raw).every((key) => cached.raw[key] === raw[key])) {
+      return Option.some(cached.row);
+    }
+
+    const row = rowOf(raw);
+
+    if (Option.isSome(row)) {
+      if (this.#decoded.size >= 256) {
+        this.#decoded.clear();
+      }
+
+      this.#decoded.set(id, { raw, row: row.value });
+    }
 
     return row;
   }
 
-  #leads(id: string) {
+  #row(id: string) {
+    const [row] = this.ctx.storage.sql
+      .exec("SELECT * FROM sessions WHERE id = ?", id)
+      .toArray()
+      .flatMap((raw) => Option.toArray(this.#decode(raw)));
+
+    return row;
+  }
+
+  #leads(id: string, repo: Row["repo"]) {
     const row = this.#row(id);
 
-    return row?.kind === "captain" && !Ui.guards.deleted(row.ui);
+    return (
+      row?.kind === "captain" &&
+      !Ui.guards.deleted(row.ui) &&
+      (repo === null) === (row.repo === null)
+    );
   }
 
   #write(row: Row) {
     this.ctx.storage.sql.exec(
       "INSERT OR REPLACE INTO sessions (id, repo, prompt, title, rev, ui, updated, parent, kind, settled, forkedFrom, runner, activity, summary, avatar, spend) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
       row.id,
-      row.repo,
+      row.repo ?? "",
       row.prompt,
       row.title,
       row.rev,
@@ -442,7 +623,7 @@ export class Home extends DurableObject<Env> {
     const active = [
       ...this.crew(captain.id).toSorted((a, b) => a.id.localeCompare(b.id)),
       captain,
-    ].filter((each) => !each.settled && working(each.ui));
+    ].filter((each) => !each.settled && isWorking(each.ui));
 
     const track = this.#desk.activeTrack(active.map((each) => each.id));
     const step = track?.steps.find((each) => each.state === "now");
@@ -503,8 +684,18 @@ export class Home extends DurableObject<Env> {
     }
   }
 
+  #reviews() {
+    const count = this.ctx.storage.sql
+      .exec(
+        "SELECT count(*) AS n FROM (SELECT state,wake FROM feed_cards ORDER BY state='open' DESC,rowid DESC LIMIT 100) WHERE state='open' AND wake IS NULL",
+      )
+      .one();
+
+    return this.#desk.reviews() + Number(count.n);
+  }
+
   #deskChanged() {
-    this.#broadcastFrame(JSON.stringify(ListFrame.cases.desk.make({})));
+    this.#broadcastFrame(JSON.stringify(ListFrame.cases.desk.make({ reviews: this.#reviews() })));
   }
 
   track(session: string, call: string, posted: TrackPosted) {
@@ -540,6 +731,10 @@ export class Home extends DurableObject<Env> {
 
   deskAnswered(session: string, call: string, by: AnsweredBy) {
     if (this.#desk.answered(session, call, by, Date.now())) {
+      if (this.#checks.published(session)) {
+        this.ctx.waitUntil(this.#arm());
+      }
+
       this.#deskChanged();
     }
   }
@@ -554,6 +749,10 @@ export class Home extends DurableObject<Env> {
 
     if (repo === undefined) {
       return "";
+    }
+
+    if (repo === null) {
+      return this.#desk.guidance([session]);
     }
 
     const peers = this.ctx.storage.sql
@@ -804,8 +1003,9 @@ export class Home extends DurableObject<Env> {
       sessions: sql
         .exec("SELECT * FROM sessions ORDER BY updated DESC")
         .toArray()
-        .flatMap((raw) => Option.toArray(rowOf(raw))),
+        .flatMap((raw) => Option.toArray(this.#decode(raw))),
       boxes: this.#boxes(),
+      reviews: this.#reviews(),
     } satisfies Listing;
   }
 
@@ -818,11 +1018,44 @@ export class Home extends DurableObject<Env> {
     return stored;
   }
 
+  #creation(id: string, key: string, hash: string) {
+    const stored = this.#createFor(id, key);
+
+    if (stored === undefined) {
+      return this.#row(id) === undefined ? "fresh" : "conflict";
+    }
+
+    return stored.id === id && stored.key === key && stored.body === hash ? "replay" : "conflict";
+  }
+
+  #register(key: string, hash: string, initial: Omit<Row, "rev" | "ui" | "updated">) {
+    const row = { ...initial, rev: 0, ui: Ui.cases.new.make({}), updated: Date.now() };
+
+    this.ctx.storage.transactionSync(() => {
+      this.ctx.storage.sql.exec(
+        "INSERT INTO creates (id, key, body) VALUES (?, ?, ?)",
+        row.id,
+        key,
+        hash,
+      );
+      this.#write(row);
+    });
+    this.#broadcast(row);
+
+    if (row.parent || row.kind === "captain") {
+      this.#refreshActivity(row);
+    }
+  }
+
   async #create(request: Request) {
     const key = keyOf(request.headers.get("Idempotency-Key"));
 
     if (Option.isNone(key)) {
       return answer(new NoKey());
+    }
+
+    if (key.value.startsWith(TASK_KEY) || key.value.startsWith(FOLLOW_KEY)) {
+      return answer(new BadBody());
     }
 
     const body = sessionOf(await request.text());
@@ -831,7 +1064,30 @@ export class Home extends DurableObject<Env> {
       return answer(new BadBody());
     }
 
-    const { id, repo: typed, text, kind, title, parent, model, runner, files = [] } = body.value;
+    const {
+      id,
+      repo: typed = null,
+      text,
+      kind,
+      title,
+      parent,
+      model: requested,
+      runner,
+      files = [],
+    } = body.value;
+
+    const model =
+      requested ??
+      (localRuntime(this.env)
+        ? startingModel(
+            this.#preferences()[kind === "captain" ? "captain" : "thread"],
+            this.models(),
+          )
+        : undefined);
+
+    if (typed === null && runner !== undefined && runner !== null) {
+      return Response.json({ error: "A paired runner requires a project." }, { status: 400 });
+    }
 
     if (runner !== undefined && runner !== null && !this.#runners.known(runner)) {
       return refuse(new NoRunner({ name: runner }));
@@ -853,7 +1109,7 @@ export class Home extends DurableObject<Env> {
       }
     }
 
-    const hash = await digest(typed, text, model, { title, parent }, files);
+    const hash = await digest(typed, text, requested, { title, parent }, files);
 
     if (
       files.length > 0 &&
@@ -870,43 +1126,34 @@ export class Home extends DurableObject<Env> {
       }
     }
 
-    const stored = this.#createFor(id, key.value);
+    const creation = this.#creation(id, key.value, hash);
 
-    if (stored === undefined && this.#row(id) === undefined) {
-      if (parent !== undefined && parent !== null && (kind === "captain" || !this.#leads(parent))) {
+    if (creation === "fresh") {
+      if (
+        parent !== undefined &&
+        parent !== null &&
+        (kind === "captain" || !this.#leads(parent, typed))
+      ) {
         return answer(new BadBody());
       }
 
-      const repo = this.#spelled(typed);
+      const repo = typed === null ? null : this.#spelled(typed);
 
-      const row = {
+      if (repo !== null) {
+        this.ctx.storage.sql.exec("INSERT OR IGNORE INTO projects (repo) VALUES (?)", repo);
+      }
+
+      this.#register(key.value, hash, {
         id,
         repo,
         prompt: firstLine(text).slice(0, PROMPT_CHARS),
         title: title ?? (kind === "captain" ? captainName(repo) : null),
-        rev: 0,
-        ui: Ui.cases.new.make({}),
-        updated: Date.now(),
         parent: parent ?? null,
         kind: kind ?? "session",
         settled: false,
         runner: runner ?? null,
-      } satisfies Row;
-
-      this.ctx.storage.sql.exec("INSERT OR IGNORE INTO projects (repo) VALUES (?)", repo);
-      this.ctx.storage.sql.exec(
-        "INSERT INTO creates (id, key, body) VALUES (?, ?, ?)",
-        id,
-        key.value,
-        hash,
-      );
-      this.#write(row);
-      this.#broadcast(row);
-
-      if (row.parent || row.kind === "captain") {
-        this.#refreshActivity(row);
-      }
-    } else if (stored?.id !== id || stored.key !== key.value || stored.body !== hash) {
+      });
+    } else if (creation === "conflict") {
       return answer(new Conflict({ id }));
     }
 
@@ -966,33 +1213,20 @@ export class Home extends DurableObject<Env> {
 
     const hash = await digest(parent.repo, JSON.stringify(["fork", from, at ?? null]));
 
-    const stored = this.#createFor(id, key.value);
-
-    const fresh = stored === undefined && this.#row(id) === undefined;
+    const creation = this.#creation(id, key.value, hash);
+    const fresh = creation === "fresh";
 
     if (fresh) {
-      const row = {
+      this.#register(key.value, hash, {
         id,
         repo: parent.repo,
         prompt: parent.prompt,
         title: parent.title,
-        rev: 0,
-        ui: Ui.cases.new.make({}),
-        updated: Date.now(),
         parent: null,
         kind: "session",
         forkedFrom: from,
-      } satisfies Row;
-
-      this.ctx.storage.sql.exec(
-        "INSERT INTO creates (id, key, body) VALUES (?, ?, ?)",
-        id,
-        key.value,
-        hash,
-      );
-      this.#write(row);
-      this.#broadcast(row);
-    } else if (stored?.id !== id || stored.key !== key.value || stored.body !== hash) {
+      });
+    } else if (creation === "conflict") {
       return answer(new Conflict({ id }));
     }
 
@@ -1017,6 +1251,52 @@ export class Home extends DurableObject<Env> {
     return Response.json({ id, accepted: forked.accepted }, { status: 202 });
   }
 
+  #access = new Map<
+    string,
+    { until: number; pending: Promise<{ reason?: string; usage?: Usage }> }
+  >();
+
+  async #checkGo(model: string, credential: string) {
+    const result = await this.#edge.runPromise(
+      Effect.result(probeModel("opencode-go", credential, model)),
+    );
+
+    if (Result.isFailure(result)) {
+      return { reason: "Model access could not be checked." };
+    }
+
+    const { stopReason, usage } = result.success;
+
+    return stopReason === "stop" || stopReason === "length"
+      ? { usage }
+      : {
+          reason: `Could not confirm access to opencode-go/${model}. Check access or select another model.`,
+          usage,
+        };
+  }
+
+  async #goAccess(model: string, credential: string) {
+    const prior = this.#access.get(model);
+    const fresh = prior === undefined || prior.until <= Date.now();
+
+    const held = fresh
+      ? { until: Date.now() + 300_000, pending: this.#checkGo(model, credential) }
+      : prior;
+
+    this.#access.set(model, held);
+    const result = await held.pending;
+
+    if (this.#access.get(model) !== held || credential !== this.#vault.key("opencode-go")) {
+      return { reason: "Model credentials changed. Retry the assignment." };
+    }
+
+    if (result.reason !== undefined) {
+      held.until = Math.min(held.until, Date.now() + 30_000);
+    }
+
+    return fresh ? result : { reason: result.reason };
+  }
+
   async spawnChild(
     parentId: string,
     childId: string,
@@ -1025,7 +1305,11 @@ export class Home extends DurableObject<Env> {
     text: string,
     childKind: ChildKind = "subagent",
     model?: ModelChoice,
-    brief: { readonly text: string; readonly files: ReadonlyArray<string> } = { text, files: [] },
+    brief: {
+      readonly text: string;
+      readonly files: ReadonlyArray<string>;
+      readonly assignment?: Assignment;
+    } = { text, files: [] },
     sparse?: ReadonlyArray<string>,
   ) {
     const parent = this.#row(parentId);
@@ -1040,43 +1324,91 @@ export class Home extends DurableObject<Env> {
       return { ok: false, reason: refused } as const;
     }
 
-    const hash = await digest(parent.repo, text);
+    if (parent.repo === null && sparse !== undefined) {
+      return { ok: false, reason: "Sparse checkout requires a project." } as const;
+    }
 
-    const stored = this.#createFor(childId, key);
+    const hash =
+      brief.assignment === undefined
+        ? await digest(parent.repo, text)
+        : await digest(
+            parent.repo,
+            JSON.stringify([childKind, text, brief.text, brief.assignment, sparse]),
+            model,
+            { parent: parentId, title },
+            brief.files,
+          );
 
-    if (stored === undefined && this.#row(childId) === undefined) {
+    let probe: Usage | undefined;
+
+    if (model !== undefined && this.#creation(childId, key, hash) === "fresh") {
+      if (!offered(model.provider, model.model) || unmatched(model) !== undefined) {
+        return { ok: false, reason: "Unsupported child model or effort." } as const;
+      }
+
+      if (
+        model.provider === "opencode-go" &&
+        "RAIDEN_PROBE_GO" in this.env &&
+        this.env.RAIDEN_PROBE_GO === "1"
+      ) {
+        const credential = this.#vault.key(model.provider);
+
+        if (credential === null) {
+          return { ok: false, reason: lockedOut(model.provider) } as const;
+        }
+
+        const access = await this.#goAccess(model.model, credential);
+        probe = "usage" in access ? access.usage : undefined;
+
+        if (access.reason !== undefined) {
+          return { ok: false, reason: access.reason, probe } as const;
+        }
+      }
+    }
+
+    const creation = this.#creation(childId, key, hash);
+
+    if (creation === "fresh") {
       if (model !== undefined && !unlocked(this.models(), model.provider)) {
         return { ok: false, reason: lockedOut(model.provider) } as const;
       }
 
-      const row = {
+      const current = this.#row(parentId);
+
+      if (current === undefined || Ui.guards.deleted(current.ui) || current.repo !== parent.repo) {
+        return { ok: false, reason: "Parent session unavailable.", probe } as const;
+      }
+
+      if (childKind === "session" && brief.assignment !== undefined && title.trim() !== "") {
+        const name = title.trim().slice(0, 60).toLowerCase();
+
+        const existing = this.children(parentId).find(
+          (row) =>
+            row.kind === "session" &&
+            !row.settled &&
+            !Ui.guards.deleted(row.ui) &&
+            row.title?.toLowerCase() === name,
+        );
+
+        if (existing !== undefined) {
+          return {
+            ok: false,
+            reason: `Open Thread ${existing.id} has that title. For related work use subagent_send with that id. Use a distinct title for separate work.`,
+            probe,
+          } as const;
+        }
+      }
+
+      this.#register(key, hash, {
         id: childId,
         repo: parent.repo,
         prompt: firstLine(text).slice(0, PROMPT_CHARS),
         title: title.trim() === "" ? null : title.trim().slice(0, 60),
-        rev: 0,
-        ui: Ui.cases.new.make({}),
-        updated: Date.now(),
         parent: parentId,
         kind: childKind,
         runner: parent.runner ?? null,
-      } satisfies Row;
-
-      this.ctx.storage.sql.exec(
-        "INSERT INTO creates (id, key, body) VALUES (?, ?, ?)",
-        childId,
-        key,
-        hash,
-      );
-      this.#write(row);
-      this.#broadcast(row);
-      this.#refreshActivity(row);
-    } else if (
-      stored?.id !== childId ||
-      stored.key !== key ||
-      stored.body !== hash ||
-      this.#row(childId)?.kind !== childKind
-    ) {
+      });
+    } else if (creation === "conflict" || this.#row(childId)?.kind !== childKind) {
       return { ok: false, reason: "Conflicting child id or key." } as const;
     }
 
@@ -1090,16 +1422,22 @@ export class Home extends DurableObject<Env> {
       childKind,
       brief.files,
       sparse,
+      brief.assignment,
     );
 
-    return { ok: true, id: childId, accepted: receipt.accepted } as const;
+    return {
+      ok: true,
+      id: childId,
+      accepted: receipt.accepted,
+      ...(probe === undefined ? undefined : { probe }),
+    } as const;
   }
 
   children(parentId: string) {
     return this.ctx.storage.sql
       .exec("SELECT * FROM sessions WHERE parent = ? ORDER BY updated DESC", parentId)
       .toArray()
-      .flatMap((raw) => Option.toArray(rowOf(raw)));
+      .flatMap((raw) => Option.toArray(this.#decode(raw)));
   }
 
   childMeta(parentId: string, childId: string) {
@@ -1108,40 +1446,104 @@ export class Home extends DurableObject<Env> {
     return row !== undefined && row.parent === parentId ? row : null;
   }
 
+  #rosters = new Map<string, { changes: number; rows: Array<Row>; members: Map<string, Row> }>();
+
+  #changes() {
+    return Number(this.ctx.storage.sql.exec("SELECT total_changes() AS n").one().n);
+  }
+
   crew(id: string) {
-    return this.#crew(id)
-      .filter((each) => each !== id)
-      .flatMap((each) => this.#row(each) ?? [])
+    const changes = this.#changes();
+
+    const prior = this.#rosters.get(id);
+
+    if (prior?.changes === changes) {
+      return prior.rows;
+    }
+
+    const rows = this.ctx.storage.sql
+      .exec(
+        "WITH RECURSIVE crew(id) AS (SELECT id FROM sessions WHERE id = ? UNION SELECT s.id FROM sessions s JOIN crew c ON s.parent = c.id) SELECT s.* FROM crew c JOIN sessions s ON s.id = c.id WHERE c.id <> ?",
+        id,
+        id,
+      )
+      .toArray()
+      .flatMap((raw) => Option.toArray(this.#decode(raw)))
       .filter((row) => !Ui.guards.deleted(row.ui))
       .toSorted((a, b) => b.updated - a.updated);
+
+    if (rows.length <= 256) {
+      if (this.#rosters.size >= 4 && prior === undefined) {
+        this.#rosters.clear();
+      }
+
+      this.#rosters.set(id, { changes, rows, members: new Map(rows.map((row) => [row.id, row])) });
+    }
+
+    return rows;
   }
 
   crewMeta(id: string, memberId: string) {
-    return this.crew(id).find((row) => row.id === memberId) ?? null;
+    if (memberId === id) {
+      return null;
+    }
+
+    const prior = this.#rosters.get(id);
+
+    if (prior !== undefined && prior.changes === this.#changes()) {
+      return prior.members.get(memberId) ?? null;
+    }
+
+    const [raw] = this.ctx.storage.sql
+      .exec(
+        "WITH RECURSIVE ancestors(id, parent) AS (SELECT id, parent FROM sessions WHERE id = ? UNION SELECT s.id, s.parent FROM sessions s JOIN ancestors a ON s.id = a.parent) SELECT * FROM sessions WHERE id = ? AND EXISTS (SELECT 1 FROM ancestors WHERE id = ?)",
+        memberId,
+        memberId,
+        id,
+      )
+      .toArray();
+
+    const row = raw === undefined ? undefined : Option.getOrUndefined(this.#decode(raw));
+
+    return row === undefined || Ui.guards.deleted(row.ui) ? null : row;
   }
 
-  settleCrew(id: string, memberId: string, settled: boolean) {
-    const member = this.crewMeta(id, memberId);
+  settleCrew(id: string, targets: string | ReadonlyArray<string>, settled: boolean) {
+    const ids = Predicate.isString(targets) ? [targets] : [...new Set(targets)];
+    const rest = new Set<string>();
 
-    if (member === null) {
-      return { ok: false, detail: notInCrew(memberId) };
-    }
+    const results = ids.map((target) => {
+      const member = this.crewMeta(id, target);
 
-    if (!settled) {
-      this.wake(memberId);
+      if (member === null) {
+        return { ok: false, detail: notInCrew(target) };
+      }
 
-      return { ok: true, detail: `Unsettled ${memberId}.` };
-    }
+      if (!settled) {
+        this.wake(target);
 
-    const open = this.#open(member).map(({ row, reason }) => `${row.id} ${reason}`);
+        return { ok: true, detail: `Unsettled ${target}.` };
+      }
 
-    if (open.length > 0) {
-      return { ok: false, detail: `Not settled: ${open.join("; ")}.` };
-    }
+      const { open } = this.#putAway(member, rest);
 
-    this.#putAway(member, true);
+      if (open.length > 0) {
+        const reasons = open.map(({ row, reason }) => `${row.id} ${reason}`);
 
-    return { ok: true, detail: `Settled ${memberId}.` };
+        return { ok: false, detail: `Not settled: ${reasons.join("; ")}.` };
+      }
+
+      return { ok: true, detail: `Settled ${target}.` };
+    });
+
+    this.#restCrew(rest);
+
+    return {
+      ok: results.every((result) => result.ok),
+      detail: results
+        .map(({ detail, ok }, i) => (ids.length > 1 && !ok ? `${ids[i]}: ${detail}` : detail))
+        .join("\n"),
+    };
   }
 
   #live(request: Request) {
@@ -1156,7 +1558,49 @@ export class Home extends DurableObject<Env> {
     return new Response(null, { status: 101, webSocket: pair[0] });
   }
 
-  publish(id: string, incoming: Published, excerpt?: string, spend?: Spend | null) {
+  taskStopped(id: string) {
+    this.#checks.stopped(id);
+  }
+
+  taskActive(id: string) {
+    return this.#checks.active(id);
+  }
+
+  #publishRow(row: Row) {
+    if (this.#rosters.size === 0 || Ui.guards.deleted(row.ui)) {
+      this.#write(row);
+
+      return;
+    }
+
+    const before = this.#changes();
+    this.#write(row);
+    const after = this.#changes();
+
+    for (const roster of this.#rosters.values()) {
+      if (roster.changes !== before) {
+        continue;
+      }
+
+      if (roster.members.has(row.id)) {
+        roster.members.set(row.id, row);
+        roster.rows = roster.rows
+          .map((member) => (member.id === row.id ? row : member))
+          .sort((a, b) => b.updated - a.updated);
+      }
+
+      roster.changes = after;
+    }
+  }
+
+  publish(
+    id: string,
+    incoming: Published,
+    excerpt?: string,
+    spend?: Spend | null,
+    taskModel?: string,
+    evidence?: { operation: string; accepted: number },
+  ) {
     const stored = this.#row(id);
 
     if (stored === undefined) {
@@ -1172,10 +1616,7 @@ export class Home extends DurableObject<Env> {
         this.#deskChanged();
       }
 
-      const active =
-        Ui.guards.running_turn(incoming.ui) ||
-        Ui.guards.running_command(incoming.ui) ||
-        Ui.guards.cloning(incoming.ui);
+      const active = unfinished(incoming) !== undefined;
 
       const row = {
         ...stored,
@@ -1189,14 +1630,45 @@ export class Home extends DurableObject<Env> {
         settled: active ? false : stored.settled,
       };
 
-      this.#write(row);
+      if (Ui.guards.deleted(stored.ui)) {
+        this.#write(row);
+      } else {
+        this.#publishRow(row);
+      }
+
+      if (stored.parent && evidence) {
+        this.ctx.storage.sql.exec(
+          "INSERT OR REPLACE INTO crew_evidence(child,parent,operation,accepted) VALUES(?,?,?,?)",
+          id,
+          stored.parent,
+          evidence.operation,
+          evidence.accepted,
+        );
+      }
+
+      if (this.#checks.published(id)) {
+        this.ctx.waitUntil(this.#arm());
+      }
+
+      if (taskModel) {
+        this.#checks.progress(row, excerpt, taskModel);
+      }
+
       this.#broadcast(row);
 
       if (
-        working(row.ui) !== working(stored.ui) ||
+        isWorking(row.ui) !== isWorking(stored.ui) ||
         (!row.activity && row.kind === "captain" && Ui.guards.running_turn(row.ui))
       ) {
         this.#refreshActivity(row);
+      }
+
+      if (active) {
+        if (row.parent !== undefined && row.parent !== null) {
+          this.wake(row.parent);
+        }
+
+        return { known: true, titled: stored.title !== null, resting: false };
       }
     }
 
@@ -1217,20 +1689,14 @@ export class Home extends DurableObject<Env> {
   wake(id: string) {
     const above = this.ctx.storage.sql
       .exec(
-        "WITH RECURSIVE above(id, parent) AS (SELECT id, parent FROM sessions WHERE id = ? UNION SELECT s.id, s.parent FROM sessions s JOIN above a ON s.id = a.parent) SELECT id FROM above",
+        "WITH RECURSIVE above(id, parent) AS (SELECT id, parent FROM sessions WHERE id = ? UNION SELECT s.id, s.parent FROM sessions s JOIN above a ON s.id = a.parent) SELECT s.* FROM above a JOIN sessions s ON s.id = a.id WHERE s.settled = 1",
         id,
       )
-      .toArray();
+      .toArray()
+      .flatMap((raw) => Option.toArray(this.#decode(raw)));
 
-    for (const each of above) {
-      const stored = this.#row(String(each["id"]));
-
-      if (stored?.settled === true) {
-        const row = { ...stored, settled: false };
-
-        this.#write(row);
-        this.#broadcast(row);
-      }
+    for (const stored of above) {
+      this.#flag(stored, false);
     }
   }
 
@@ -1245,7 +1711,9 @@ export class Home extends DurableObject<Env> {
   }
 
   tokenForProxy(id: string) {
-    return { repo: this.#row(id)?.repo ?? null, token: this.#vault.token() };
+    const repo = this.#row(id)?.repo ?? null;
+
+    return { repo, token: repo === null ? null : this.#vault.token() };
   }
 
   repo(id: string) {
@@ -1329,15 +1797,42 @@ export class Home extends DurableObject<Env> {
             ? Login.cases.active.make({})
             : Login.cases.needs_login.make({});
 
-    return {
+    const bedrock = Option.getOrUndefined(bedrockKeyOf(this.#vault.key("bedrock")));
+
+    const keys = {
       chatgpt,
       anthropic: this.#vault.key("anthropic") === null ? "signed_out" : "active",
       claude: this.#vault.key("claude") === null ? "signed_out" : "active",
       "opencode-go": this.#vault.key("opencode-go") === null ? "signed_out" : "active",
     } satisfies ModelsStatus;
+
+    const status: ModelsStatus =
+      bedrock === undefined
+        ? keys
+        : {
+            ...keys,
+            bedrock: "active",
+            bedrockRegion: bedrock.region,
+          };
+
+    if (!localRuntime(this.env)) {
+      return status;
+    }
+
+    const ollama = this.#vault.key("ollama");
+
+    return (
+      ollama === null
+        ? { ...status, local: true }
+        : { ...status, local: true, ollama: "active", ollamaModel: ollama }
+    ) satisfies ModelsStatus;
   }
 
   async modelKey(provider: string) {
+    if (provider === "ollama" && !localRuntime(this.env)) {
+      return null;
+    }
+
     const vendor = vendorOf(provider);
 
     if (Option.isSome(vendor)) {
@@ -1385,12 +1880,102 @@ export class Home extends DurableObject<Env> {
     }
 
     this.#vault.wait(started.success, Date.now() + DEVICE_CODE_TTL_MS);
-    await this.ctx.storage.setAlarm(Date.now() + started.success.intervalMs);
+    await this.#arm();
 
     return Response.json(this.models());
   }
 
+  async #arm() {
+    const login = this.#vault.pending();
+
+    const at = Math.min(
+      this.#desk.next(),
+      this.#feed.next(),
+      this.#checks.next() ?? Infinity,
+      login?.error === null ? Math.min(login.poll_at, login.expires_at) : Infinity,
+    );
+
+    if (Number.isFinite(at)) {
+      await this.ctx.storage.setAlarm(at);
+    } else {
+      await this.ctx.storage.deleteAlarm();
+    }
+  }
+
+  currentFollow(target: string, rule: string, revision: number, operation: string, prompt: string) {
+    return this.#checks.currentFollow(target, rule, revision, operation, prompt);
+  }
+
+  async receiveEvent(id: string, revision: number, request: Request) {
+    const result = await this.#receiver.receive(id, revision, request);
+
+    if (result.ok) {
+      await this.#arm();
+    }
+
+    return result;
+  }
+
+  async automation(
+    actor: string | null,
+    args: AutomationArgs,
+    key: string | null,
+    origin?: string,
+  ) {
+    const result = await this.#checks.command(actor, args, key, origin);
+
+    if (
+      !("error" in result) &&
+      args.action !== "list" &&
+      args.action !== "inspect" &&
+      args.action !== "preview"
+    ) {
+      await this.#arm();
+      this.#deskChanged();
+    }
+
+    return result;
+  }
+
+  async #automation(request: Request) {
+    const args = Schema.decodeUnknownOption(Schema.fromJsonString(AutomationArgs))(
+      await request.text(),
+    );
+
+    if (Option.isNone(args)) {
+      return Response.json(
+        { error: "Invalid automation request. Check the time, model, name and prompt." },
+        { status: 400 },
+      );
+    }
+
+    const key = Option.getOrNull(keyOf(request.headers.get("Idempotency-Key")));
+    const result = await this.automation(null, args.value, key, new URL(request.url).origin);
+
+    return Response.json(result, { status: "error" in result ? 409 : 200 });
+  }
+
   override async alarm() {
+    const now = Date.now();
+
+    try {
+      if (this.#desk.wake(now)) {
+        this.#deskChanged();
+      }
+
+      this.#feed.wake(now);
+      this.#checks.tick(now);
+      const login = this.#vault.pending();
+
+      if (login?.error === null && Math.min(login.poll_at, login.expires_at) <= now) {
+        await this.#pollLogin();
+      }
+    } finally {
+      await this.#arm();
+    }
+  }
+
+  async #pollLogin() {
     const pending = this.#vault.pending();
 
     if (pending === undefined || pending.error !== null) {
@@ -1418,12 +2003,10 @@ export class Home extends DurableObject<Env> {
       const at = Math.min(Date.now() + slower.intervalMs, pending.expires_at);
 
       this.#vault.slower(slower, at);
-      await this.ctx.storage.setAlarm(at);
     } else if (Result.isFailure(polled)) {
       this.#vault.ended(polled.failure.refusal);
     } else if (polled.success === "pending") {
       this.#vault.later(Date.now() + pending.device.intervalMs);
-      await this.ctx.storage.setAlarm(Date.now() + pending.device.intervalMs);
     } else {
       this.#vault.putLogin(polled.success);
       this.#vault.done();
@@ -1452,7 +2035,7 @@ export class Home extends DurableObject<Env> {
 
   async #forget() {
     this.#vault.dropLogin();
-    await this.ctx.storage.deleteAlarm();
+    await this.#arm();
 
     return Response.json(this.models());
   }
@@ -1460,14 +2043,32 @@ export class Home extends DurableObject<Env> {
   async #key(request: Request, vendor: Vendor) {
     if (request.method === "DELETE") {
       this.#vault.dropKey(vendor);
+      this.#access.clear();
 
       return Response.json(this.models());
     }
 
-    const body = keyBodyOf(await request.text());
+    if (!available(this.models(), vendor)) {
+      return Response.json({ error: "Provider unavailable in this runtime." }, { status: 409 });
+    }
+
+    const raw = await request.text();
+
+    const body =
+      vendor === "bedrock"
+        ? Option.map(bedrockKeyOf(raw), (value) => ({ key: JSON.stringify(value) }))
+        : keyBodyOf(raw);
 
     if (Option.isNone(body)) {
-      return Response.json({ error: 'The body must be {"key": <string>}.' }, { status: 400 });
+      return Response.json(
+        {
+          error:
+            vendor === "bedrock"
+              ? "Enter a valid AWS region and Bedrock API key."
+              : 'The body must be {"key": <string>}.',
+        },
+        { status: 400 },
+      );
     }
 
     const tested = await this.#edge.runPromise(
@@ -1479,6 +2080,7 @@ export class Home extends DurableObject<Env> {
     }
 
     this.#vault.putKey(vendor, tested.success);
+    this.#access.clear();
 
     return Response.json(this.models());
   }
@@ -1540,32 +2142,48 @@ export class Home extends DurableObject<Env> {
     return Response.json({ text: this.#skills.instructions() });
   }
 
-  mcpTools() {
-    return sessionTools(this.#mcp);
+  #audience(session?: string) {
+    if (session === undefined) {
+      return "external";
+    }
+
+    const row = this.#row(session);
+
+    return !row || row.kind === "subagent" ? "subagent" : "main";
   }
+  async watchEvents(session: string, server: string) {
+    if (
+      this.#audience(session) !== "main" ||
+      !this.watchSources(session, server).some((tool) => tool.readable)
+    ) {
+      return "[]";
+    }
 
-  mcpForProxy(server: string, tool: string) {
-    return targetFor(this.#mcp, this.#vault, server, tool);
+    return JSON.stringify(await this.#events.list(server));
   }
+  watchSources(session: string, server?: string) {
+    const row = this.#row(session);
 
-  async #mcpServers(request: Request, name: string | undefined, sync: boolean) {
-    if (name === undefined && request.method === "GET") {
-      return Response.json(listServers(this.#mcp, this.#vault));
+    if (!row || Ui.guards.deleted(row.ui)) {
+      return [];
     }
 
-    if (name === undefined && request.method === "POST") {
-      return addServer(network, this.#mcp, this.#vault, await request.text());
-    }
-
-    if (name !== undefined && sync && request.method === "POST") {
-      return syncServer(network, this.#mcp, this.#vault, name);
-    }
-
-    if (name !== undefined && !sync && request.method === "DELETE") {
-      return removeServer(this.#mcp, this.#vault, name);
-    }
-
-    return Response.json({ error: "Not found." }, { status: 404 });
+    return feedTools(this.#mcp, this.#vault, { server, audience: this.#audience(session) });
+  }
+  mcpTools(session?: string) {
+    return sessionTools(this.#mcp, this.#audience(session), this.#vault);
+  }
+  async callMcp(server: string, tool: string, args: Schema.Json, session?: string) {
+    return executeMcp(
+      network,
+      this.#mcp,
+      this.#vault,
+      session === undefined ? "external" : "session:" + session,
+      this.#audience(session),
+      server,
+      tool,
+      args,
+    );
   }
 
   async #identity(id: string, request: Request) {
@@ -1593,7 +2211,7 @@ export class Home extends DurableObject<Env> {
     this.#write(row);
     this.#broadcast(row);
 
-    if (row.parent && row.title !== stored.title && working(row.ui)) {
+    if (row.parent && row.title !== stored.title && isWorking(row.ui)) {
       this.#refreshActivity(row);
     }
 
@@ -1613,7 +2231,8 @@ export class Home extends DurableObject<Env> {
       .exec("SELECT body FROM preferences WHERE slot = 0")
       .toArray();
 
-    const fallback: typeof Preferences.Type = { captain: defaultModel, thread: defaultModel };
+    const model = localRuntime(this.env) ? localDefault(this.models()) : defaultModel;
+    const fallback: typeof Preferences.Type = { captain: model, thread: model };
 
     return Option.getOrElse(preferencesOf(stored?.body), () => fallback);
   }
@@ -1645,7 +2264,7 @@ export class Home extends DurableObject<Env> {
     if (written > 0 && row !== undefined) {
       this.#broadcast(row);
 
-      if (row.parent && working(row.ui)) {
+      if (row.parent && isWorking(row.ui)) {
         this.#refreshActivity(row);
       }
     }
@@ -1653,12 +2272,78 @@ export class Home extends DurableObject<Env> {
     return written > 0;
   }
 
-  #open(member: Row) {
-    return [member, ...this.crew(member.id)].flatMap((row) => {
+  #flag(stored: Row, settled: boolean) {
+    if ((stored.settled === true) === settled) {
+      return stored;
+    }
+
+    const row = {
+      ...stored,
+      settled,
+      activity: settled && stored.kind === "captain" ? null : stored.activity,
+    };
+
+    this.ctx.storage.sql.exec(
+      "UPDATE sessions SET settled = ?, activity = ? WHERE id = ?",
+      settled ? 1 : 0,
+      row.activity ?? null,
+      row.id,
+    );
+    this.#broadcast(row);
+    this.#refreshActivity(row);
+
+    if (settled && row.kind === "captain") {
+      this.ctx.storage.sql.exec(
+        "UPDATE activity_clock SET generation = generation + 1, fact = '' WHERE id = ?",
+        row.id,
+      );
+    }
+
+    return row;
+  }
+
+  #putAway(member: Row, rest: Set<string>) {
+    const tree = [member, ...this.crew(member.id)];
+
+    const open = tree.flatMap((row) => {
       const reason = unfinished(row);
 
       return reason === undefined ? [] : [{ row, reason }];
     });
+
+    if (open.length > 0 || member.settled === true) {
+      return { open, row: member };
+    }
+
+    for (const row of tree) {
+      rest.add(row.id);
+    }
+
+    return { open, row: this.#flag(member, true) };
+  }
+
+  #restCrew(rest: ReadonlySet<string>) {
+    if (rest.size === 0) {
+      return;
+    }
+
+    const ids = [...rest];
+
+    let paused = false;
+
+    for (const id of ids) {
+      paused = this.#checks.retire(id, false) || paused;
+    }
+
+    this.ctx.waitUntil(this.#arm());
+
+    if (this.#desk.withdraw(ids, Date.now(), "settled") || paused) {
+      this.#deskChanged();
+    }
+
+    this.ctx.waitUntil(
+      Promise.allSettled(ids.map(async (id) => this.env.Session.getByName(id).rest())),
+    );
   }
 
   #settle(id: string, settled: boolean) {
@@ -1668,7 +2353,16 @@ export class Home extends DurableObject<Env> {
       return Response.json({ error: "Session not found." }, { status: 404 });
     }
 
-    const open = settled ? this.#open(stored) : [];
+    if (!settled) {
+      if (stored.parent !== undefined && stored.parent !== null) {
+        this.wake(stored.parent);
+      }
+
+      return Response.json(this.#flag(stored, false));
+    }
+
+    const rest = new Set<string>();
+    const { open, row } = this.#putAway(stored, rest);
 
     if (open.length > 0) {
       return answer(
@@ -1678,54 +2372,18 @@ export class Home extends DurableObject<Env> {
             .map(({ row }) =>
               Ui.guards.waiting(row.ui)
                 ? `${row.title ?? row.id} is waiting for your answer`
-                : `${row.title ?? row.id} is still working`,
+                : Ui.guards.ready(row.ui) && row.ui.screening !== undefined
+                  ? `${row.title ?? row.id} is waiting for parent review`
+                  : `${row.title ?? row.id} is still working`,
             )
             .join("; "),
         }),
       );
     }
 
-    return Response.json(this.#putAway(stored, settled));
-  }
+    this.#restCrew(rest);
 
-  #putAway(stored: Row, settled: boolean) {
-    const row = {
-      ...stored,
-      settled,
-      activity: settled && stored.kind === "captain" ? null : stored.activity,
-    } satisfies Row;
-
-    this.#write(row);
-    this.#broadcast(row);
-
-    this.#refreshActivity(row);
-
-    if (settled) {
-      if (row.kind === "captain") {
-        this.ctx.storage.sql.exec(
-          "UPDATE activity_clock SET generation = generation + 1, fact = '' WHERE id = ?",
-          row.id,
-        );
-      }
-
-      const at = Date.now();
-
-      const withdrawn = this.#crew(row.id)
-        .map((each) => this.#desk.withdraw(each, at, "settled"))
-        .some(Boolean);
-
-      if (withdrawn) {
-        this.#deskChanged();
-      }
-
-      this.ctx.waitUntil(
-        Promise.allSettled(
-          this.#crew(row.id).map(async (each) => this.env.Session.getByName(each).rest()),
-        ),
-      );
-    }
-
-    return row;
+    return Response.json(row);
   }
 
   #delete(id: string) {
@@ -1741,12 +2399,18 @@ export class Home extends DurableObject<Env> {
       let changed = false;
 
       for (const each of ids) {
+        changed = this.#checks.retire(each, true) || changed;
         this.ctx.storage.sql.exec(
           "UPDATE activity_clock SET generation = generation + 1, fact = '' WHERE id = ?",
           each,
         );
         this.ctx.storage.sql.exec("DELETE FROM sessions WHERE id = ?", each);
         this.ctx.storage.sql.exec("DELETE FROM creates WHERE id = ?", each);
+        this.ctx.storage.sql.exec(
+          "DELETE FROM crew_evidence WHERE child=? OR parent=?",
+          each,
+          each,
+        );
         changed = this.#desk.remove(each) || changed;
       }
 
@@ -1769,6 +2433,8 @@ export class Home extends DurableObject<Env> {
       Promise.allSettled(ids.map(async (each) => this.env.Session.getByName(each).remove())),
     );
 
+    this.ctx.waitUntil(this.#arm());
+
     return Response.json({ id, removed: ids } satisfies Deleted);
   }
 
@@ -1779,6 +2445,75 @@ export class Home extends DurableObject<Env> {
   runnerSend(name: string, frame: Down) {
     return this.#runners.send(name, frame);
   }
+
+  #handlers = {
+    vault: () => Response.json({ github: this.#vault.status() }),
+    storeGithub: (request) => this.#store(request),
+    repos: (request) => this.#repos(new URL(request.url)),
+    models: () => Response.json(this.models()),
+    beginChatgpt: () => this.#begin(),
+    forgetChatgpt: () => this.#forget(),
+    optmem: () => this.#optmem.view(),
+    editOptmem: (request) => this.#optmem.edit(request),
+    skills: () => Response.json(this.#skills.status(this.#syncing)),
+    syncSkills: (request) => this.#sync(request),
+    instructions: () => Response.json({ text: this.#skills.instructions() }),
+    saveInstructions: (request) => this.#saveInstructions(request),
+    sessions: () => Response.json(this.#listing()),
+    create: (request) => this.#create(request),
+    fork: (request) => this.#fork(request),
+    automation: (request) => this.#automation(request),
+    feed: () => Response.json(this.#feed.view()),
+    review: async (request) => this.#feed.review(request),
+    feedOriginal: async (request) => this.#feed.original(await request.text()),
+    feedTools: () => Response.json(feedTools(this.#mcp, this.#vault)),
+    desk: () => this.#deskView(),
+    feedback: (request) => this.#deskFeedback(request),
+    snooze: async (request) => {
+      const body = Schema.decodeUnknownOption(
+        Schema.fromJsonString(Schema.Struct({ id: Schema.String, until: Schema.Int })),
+      )(await request.text());
+
+      if (Option.isNone(body)) {
+        return Response.json({ error: "Invalid snooze." }, { status: 400 });
+      }
+
+      const { id, until } = body.value;
+      const rows = new Map(this.#listing().sessions.map((row) => [row.id, row]));
+
+      if (
+        (until !== 0 &&
+          !blockersOf(rows).some((item) => item.id === id) &&
+          !this.#desk.view(Date.now()).briefs.some((item) => item.id === id && !item.dismissed)) ||
+        !this.#desk.snooze(id, until, Date.now())
+      ) {
+        return Response.json({ error: "Item changed or time unavailable." }, { status: 409 });
+      }
+
+      this.#deskChanged();
+      await this.#arm();
+
+      return Response.json({ ok: true });
+    },
+    dismiss: (request) => this.#deskDismiss(request),
+    preferences: () => Response.json(this.#preferences()),
+    savePreferences: (request) => this.#savePreferences(request),
+    boxes: () => Response.json({ boxes: this.#boxes() }),
+    createBox: async (request) => {
+      const body = createBoxOf(await request.text());
+
+      if (Option.isNone(body)) {
+        return Response.json({ error: "Invalid box body." }, { status: 400 });
+      }
+
+      const created = this.createBox(body.value);
+
+      return created.ok
+        ? Response.json(created.box, { status: 201 })
+        : Response.json({ error: created.reason }, { status: 409 });
+    },
+  } satisfies Record<keyof typeof homeApi, (request: Request) => Response | Promise<Response>>;
+
   override async fetch(request: Request) {
     const { pathname } = new URL(request.url);
 
@@ -1792,28 +2527,10 @@ export class Home extends DurableObject<Env> {
       return this.#live(request);
     }
 
-    if (pathname === "/api/vault" && request.method === "GET") {
-      return Response.json({ github: this.#vault.status() });
-    }
+    const operation = operations.get(`${request.method} ${pathname}`);
 
-    if (pathname === "/api/vault/github" && request.method === "PUT") {
-      return this.#store(request);
-    }
-
-    if (pathname === "/api/repos" && request.method === "GET") {
-      return this.#repos(new URL(request.url));
-    }
-
-    if (pathname === "/api/models" && request.method === "GET") {
-      return Response.json(this.models());
-    }
-
-    if (pathname === "/api/models/chatgpt" && request.method === "POST") {
-      return this.#begin();
-    }
-
-    if (pathname === "/api/models/chatgpt" && request.method === "DELETE") {
-      return this.#forget();
+    if (operation !== undefined) {
+      return this.#handlers[operation](request);
     }
 
     const vendor = vendorOf(KEY_PATH.exec(pathname)?.[1]);
@@ -1822,58 +2539,12 @@ export class Home extends DurableObject<Env> {
       return this.#key(request, vendor.value);
     }
 
-    if (pathname === "/api/skills" && request.method === "GET") {
-      return Response.json(this.#skills.status(this.#syncing));
-    }
-
-    if (pathname === "/api/skills/sync" && request.method === "POST") {
-      return this.#sync(request);
-    }
-
-    if (pathname === "/api/instructions" && request.method === "GET") {
-      return Response.json({ text: this.#skills.instructions() });
-    }
-
-    if (pathname === "/api/instructions" && request.method === "PUT") {
-      return this.#saveInstructions(request);
-    }
-
-    const mcpServers = MCP_SERVERS_PATH.exec(pathname);
-
-    if (mcpServers !== null) {
-      return this.#mcpServers(request, mcpServers[1], mcpServers[2] !== undefined);
+    if (MCP_SERVERS_PATH.test(pathname) || pathname === MCP_ANSWER || pathname === MCP_CALLBACK) {
+      return mcpRoute(network, this.#mcp, this.#vault, request);
     }
 
     if (pathname === SECRETS_SCAN && request.method === "POST") {
       return this.#scan(request);
-    }
-
-    if (pathname === "/api/sessions" && request.method === "GET") {
-      return Response.json(this.#listing());
-    }
-
-    if (pathname === "/api/sessions" && request.method === "POST") {
-      return this.#create(request);
-    }
-
-    if (pathname === DESK_PATH && request.method === "GET") {
-      return this.#deskView();
-    }
-
-    if (pathname === DESK_FEEDBACK_PATH && request.method === "POST") {
-      return this.#deskFeedback(request);
-    }
-
-    if (pathname === DESK_DISMISS_PATH && request.method === "POST") {
-      return this.#deskDismiss(request);
-    }
-
-    if (pathname === "/api/preferences" && request.method === "GET") {
-      return Response.json(this.#preferences());
-    }
-
-    if (pathname === "/api/preferences" && request.method === "PUT") {
-      return this.#savePreferences(request);
     }
 
     const identityMatch = IDENTITY_PATH.exec(pathname);
@@ -1890,24 +2561,6 @@ export class Home extends DurableObject<Env> {
 
     if (settleMatch !== null && request.method === "POST") {
       return this.#settle(settleMatch[1] ?? "", settleMatch[2] === "settle");
-    }
-
-    if (pathname === "/api/boxes" && request.method === "GET") {
-      return Response.json({ boxes: this.#boxes() });
-    }
-
-    if (pathname === "/api/boxes" && request.method === "POST") {
-      const body = createBoxOf(await request.text());
-
-      if (Option.isNone(body)) {
-        return Response.json({ error: "Invalid box body." }, { status: 400 });
-      }
-
-      const created = this.createBox(body.value);
-
-      return created.ok
-        ? Response.json(created.box, { status: 201 })
-        : Response.json({ error: created.reason }, { status: 409 });
     }
 
     const boxMatch = BOX_PATH.exec(pathname);
@@ -1948,10 +2601,6 @@ export class Home extends DurableObject<Env> {
           ? Response.json({ deleted: answer.deleted })
           : Response.json({ error: answer.error }, { status: 502 });
       }
-    }
-
-    if (pathname === FORK_PATH && request.method === "POST") {
-      return this.#fork(request);
     }
 
     return Response.json({ error: "Not found." }, { status: 404 });

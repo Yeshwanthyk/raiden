@@ -1,11 +1,13 @@
 import { Option, Schema } from "effect";
 import {
   Brief,
-  briefId,
+  deskItemId,
   DeskEvent,
   GUIDANCE_NOTES,
   guidanceText,
   OPEN_TRACKS,
+  REVIEW_TONES,
+  UPDATE_TONES,
   Track,
   TRACK_SHOWN_MS,
 } from "../protocol/desk.ts";
@@ -48,6 +50,10 @@ const EVENTS_SHOWN = 1000;
 
 const TRACKS_SHOWN = 50;
 
+const SNOOZE_LIMIT = 1000;
+
+const RESURFACED_SHOWN = 100;
+
 type Logged = {
   readonly session: string;
   readonly call: string;
@@ -64,9 +70,17 @@ export const openDesk = (sql: SqlStorage) => {
   sql.exec(
     "CREATE TABLE IF NOT EXISTS desk_events (seq INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, session TEXT NOT NULL, call TEXT NOT NULL, kind TEXT NOT NULL, by TEXT, verdict TEXT, text TEXT)",
   );
+  sql.exec("CREATE INDEX IF NOT EXISTS desk_open ON desk_briefs(tone) WHERE dismissed=0");
   sql.exec("CREATE INDEX IF NOT EXISTS desk_events_call ON desk_events (session, call, kind)");
   sql.exec(
     "CREATE TABLE IF NOT EXISTS desk_tracks (session TEXT NOT NULL, key TEXT NOT NULL, title TEXT NOT NULL, status TEXT NOT NULL, steps TEXT NOT NULL, note TEXT, visual INTEGER, rev INTEGER NOT NULL, at INTEGER NOT NULL, dismissed INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (session, key))",
+  );
+
+  sql.exec(
+    "CREATE TABLE IF NOT EXISTS desk_attention (id TEXT PRIMARY KEY, wake INTEGER, surfaced INTEGER)",
+  );
+  sql.exec(
+    "CREATE INDEX IF NOT EXISTS desk_attention_wake ON desk_attention(wake) WHERE wake IS NOT NULL",
   );
 
   const briefCols = new Set(
@@ -104,6 +118,17 @@ export const openDesk = (sql: SqlStorage) => {
       ),
     );
 
+  const clearAttention = (id: string) => {
+    sql.exec("DELETE FROM desk_attention WHERE id = ?", id);
+  };
+
+  const trimResurfaced = () => {
+    sql.exec(
+      "DELETE FROM desk_attention WHERE wake IS NULL AND id NOT IN (SELECT id FROM desk_attention WHERE wake IS NULL ORDER BY surfaced DESC, rowid DESC LIMIT ?)",
+      RESURFACED_SHOWN,
+    );
+  };
+
   const log = ({ session, call, kind, by, verdict, text }: Logged, at: number) => {
     sql.exec(
       "INSERT INTO desk_events (at, session, call, kind, by, verdict, text) VALUES (?, ?, ?, ?, ?, ?, ?)",
@@ -136,17 +161,62 @@ export const openDesk = (sql: SqlStorage) => {
       .toArray()
       .map((row) => String(row["call"]));
 
-  const withdraw = (session: string, at: number, why: string) => {
-    const open = openAsks(session);
-
-    for (const call of open) {
-      log({ session, call, kind: "withdrawn", text: why }, at);
-    }
-
-    return open.length > 0;
-  };
-
   return {
+    snooze: (id: string, until: number, now: number) => {
+      if (until === 0) {
+        return (
+          sql.exec("DELETE FROM desk_attention WHERE id = ? AND wake IS NOT NULL", id).rowsWritten >
+          0
+        );
+      }
+
+      if (!Number.isFinite(until) || until <= now) {
+        return false;
+      }
+
+      return (
+        sql.exec(
+          "INSERT INTO desk_attention (id, wake) SELECT ?, ? WHERE EXISTS (SELECT 1 FROM desk_attention WHERE id = ? AND wake IS NOT NULL) OR (SELECT count(*) FROM desk_attention WHERE wake IS NOT NULL) < ? ON CONFLICT(id) DO UPDATE SET wake = excluded.wake, surfaced = NULL WHERE wake IS NOT excluded.wake",
+          id,
+          until,
+          id,
+          SNOOZE_LIMIT,
+        ).rowsWritten > 0
+      );
+    },
+    resurface: (id: string, now: number) => {
+      sql.exec("INSERT OR REPLACE INTO desk_attention (id, surfaced) VALUES (?, ?)", id, now);
+      trimResurfaced();
+    },
+    next: () =>
+      Number(
+        sql.exec("SELECT min(wake) AS at FROM desk_attention WHERE wake IS NOT NULL").one().at ??
+          Infinity,
+      ),
+    wake: (now: number) => {
+      const changed =
+        sql.exec(
+          "INSERT OR REPLACE INTO desk_attention (id, surfaced) SELECT id, ? FROM desk_attention WHERE wake <= ? ORDER BY wake, rowid",
+          now,
+          now,
+        ).rowsWritten > 0;
+
+      if (changed) {
+        trimResurfaced();
+      }
+
+      return changed;
+    },
+    reviews: () =>
+      Number(
+        sql
+          .exec(
+            "SELECT count(*) AS n FROM (SELECT 1 FROM desk_briefs b WHERE dismissed=0 AND tone IN (?,?) AND NOT EXISTS (SELECT 1 FROM desk_attention a WHERE a.id = b.id AND a.wake IS NOT NULL) LIMIT ?)",
+            ...REVIEW_TONES,
+            BRIEFS_SHOWN,
+          )
+          .one().n,
+      ),
     activeTrack: (sessions: ReadonlyArray<string>) =>
       sql
         .exec(
@@ -162,6 +232,7 @@ export const openDesk = (sql: SqlStorage) => {
 
       for (const older of openAsks(session)) {
         log({ session, call: older, kind: "withdrawn", text: "asked something newer" }, at);
+        clearAttention(deskItemId(session, older));
       }
 
       log({ session, call, kind: "asked", text: question }, at);
@@ -174,22 +245,61 @@ export const openDesk = (sql: SqlStorage) => {
       }
 
       log({ session, call, kind: "answered", by }, at);
+      clearAttention(deskItemId(session, call));
 
       return true;
     },
     stale: (session: string, call: string, at: number) => {
       log({ session, call, kind: "stale" }, at);
     },
-    withdraw,
+    withdraw: (sessions: ReadonlyArray<string>, at: number, why: string) => {
+      const calls = sql
+        .exec(
+          "INSERT INTO desk_events (at, session, call, kind, text) SELECT DISTINCT ?, a.session, a.call, 'withdrawn', ? FROM desk_events a WHERE a.session IN (SELECT value FROM json_each(?)) AND a.kind = 'asked' AND NOT EXISTS (SELECT 1 FROM desk_events b WHERE b.session = a.session AND b.call = a.call AND b.kind IN ('answered', 'withdrawn')) RETURNING session, call",
+          at,
+          why,
+          JSON.stringify(sessions),
+        )
+        .toArray();
+
+      for (const call of calls) {
+        clearAttention(deskItemId(String(call.session), String(call.call)));
+      }
+
+      return calls.length > 0;
+    },
     remove: (session: string) => {
       const briefs = sql.exec("DELETE FROM desk_briefs WHERE session = ?", session).rowsWritten;
       const tracks = sql.exec("DELETE FROM desk_tracks WHERE session = ?", session).rowsWritten;
       const events = sql.exec("DELETE FROM desk_events WHERE session = ?", session).rowsWritten;
 
-      return briefs + tracks + events > 0;
+      const attention = sql.exec(
+        "DELETE FROM desk_attention WHERE substr(id, 1, ?) IN (?, ?)",
+        session.length + 1,
+        `${session}:`,
+        `${session}/`,
+      ).rowsWritten;
+
+      return briefs + tracks + events + attention > 0;
     },
     brief: (session: string, call: string, posted: Posted, at: number) => {
-      const id = briefId(session, call);
+      const id = deskItemId(session, call);
+
+      if (
+        call.startsWith("reminder:item:") &&
+        sql.exec(
+          "UPDATE desk_briefs SET title=?,body=?,at=?,dismissed=0 WHERE id=? AND session=?",
+          posted.title,
+          posted.body,
+          at,
+          id,
+          session,
+        ).rowsWritten
+      ) {
+        log({ session, call, kind: "brief", text: posted.title }, at);
+
+        return true;
+      }
 
       const written = sql.exec(
         "INSERT OR IGNORE INTO desk_briefs (id, session, title, body, tone, files, actions, visual, html, at, dismissed) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)",
@@ -272,11 +382,13 @@ export const openDesk = (sql: SqlStorage) => {
           key,
         );
         log({ session, call: key, kind: "dismissed" }, at);
+        clearAttention(id);
 
         return true;
       }
 
       sql.exec("UPDATE desk_briefs SET dismissed = 1 WHERE id = ?", id);
+      clearAttention(id);
       log(
         {
           session: String(stored["session"]),
@@ -295,13 +407,17 @@ export const openDesk = (sql: SqlStorage) => {
       briefs: [
         ...sql
           .exec(
-            "SELECT * FROM desk_briefs WHERE dismissed = 0 AND tone IN ('review', 'risk') ORDER BY rowid LIMIT ?",
+            "SELECT * FROM desk_briefs WHERE rowid IN (SELECT b.rowid FROM desk_briefs b LEFT JOIN desk_attention a ON b.id=a.id WHERE b.dismissed=0 AND b.tone IN (?,?) AND a.wake IS NULL ORDER BY b.rowid LIMIT ?) OR rowid IN (SELECT b.rowid FROM desk_briefs b JOIN desk_attention a ON b.id=a.id WHERE b.dismissed=0 AND b.tone IN (?,?) AND a.wake IS NOT NULL ORDER BY a.wake LIMIT ?) ORDER BY rowid",
+            ...REVIEW_TONES,
+            BRIEFS_SHOWN,
+            ...REVIEW_TONES,
             BRIEFS_SHOWN,
           )
           .toArray(),
         ...sql
           .exec(
-            "SELECT * FROM desk_briefs WHERE dismissed = 0 AND tone IN ('progress', 'done') ORDER BY rowid DESC LIMIT ?",
+            "SELECT * FROM desk_briefs WHERE dismissed = 0 AND tone IN (?, ?) ORDER BY rowid DESC LIMIT ?",
+            ...UPDATE_TONES,
             BRIEFS_SHOWN,
           )
           .toArray(),
@@ -337,6 +453,14 @@ export const openDesk = (sql: SqlStorage) => {
             ),
           ),
         ),
+      snoozed: sql
+        .exec("SELECT id, wake FROM desk_attention WHERE wake IS NOT NULL ORDER BY wake, rowid")
+        .toArray()
+        .map(({ id, wake }) => ({ id: String(id), until: Number(wake) })),
+      resurfaced: sql
+        .exec("SELECT id FROM desk_attention WHERE wake IS NULL ORDER BY surfaced DESC, rowid DESC")
+        .toArray()
+        .map(({ id }) => String(id)),
       events: sql
         .exec("SELECT * FROM desk_events ORDER BY seq DESC LIMIT ?", EVENTS_SHOWN)
         .toArray()
@@ -349,8 +473,8 @@ export const openDesk = (sql: SqlStorage) => {
 
       const notes = sql
         .exec(
-          `SELECT COALESCE((SELECT text FROM desk_events q WHERE q.session = f.session AND q.call = f.call AND q.kind IN ('asked', 'brief') ORDER BY q.seq LIMIT 1), f.call) AS question, f.text AS note FROM desk_events f WHERE f.kind = 'feedback' AND f.verdict = 'noise' AND f.session IN (${sessions.map(() => "?").join(", ")}) ORDER BY f.seq DESC LIMIT ?`,
-          ...sessions,
+          `SELECT COALESCE((SELECT text FROM desk_events q WHERE q.session = f.session AND q.call = f.call AND q.kind IN ('asked', 'brief') ORDER BY q.seq LIMIT 1), f.call) AS question, f.text AS note FROM desk_events f WHERE f.kind = 'feedback' AND f.verdict = 'noise' AND f.session IN (SELECT value FROM json_each(?)) ORDER BY f.seq DESC LIMIT ?`,
+          JSON.stringify(sessions),
           GUIDANCE_NOTES,
         )
         .toArray()

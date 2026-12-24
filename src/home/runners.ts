@@ -1,5 +1,8 @@
+import { localReply } from "../runner/mcp.ts";
+import type { Bridge, LocalReply, LocalMcp } from "../runner/mcp.ts";
 import { Option, Schema } from "effect";
 import { Hex } from "effect/encoding";
+import { sha256 } from "../core/sha256.ts";
 import {
   BadPair,
   bearer,
@@ -58,9 +61,6 @@ type Pending = {
   readonly writer: WritableStreamDefaultWriter<Uint8Array>;
 };
 
-export const sha256 = async (text: string) =>
-  Hex.encode(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text))));
-
 const secret = (bytes: number) => Hex.encode(crypto.getRandomValues(new Uint8Array(bytes)));
 
 const lineOf = (frame: Relay) => new TextEncoder().encode(`${JSON.stringify(frame)}\n`);
@@ -91,7 +91,46 @@ export const openRunners = (ctx: DurableObjectState) => {
   const greeted = (name: string) =>
     (stored(name)?.online ?? 0) === 1 ? sockets(name)[0] : undefined;
 
+  const waiting = new Map<
+    string,
+    { socket: WebSocket; finish: (value: LocalReply["result"]) => void }
+  >();
+
+  const bridge: Bridge = async (name, server, call) => {
+    const socket = greeted(name);
+
+    if (!socket) {
+      return { ok: false, reason: "MCP runner is offline." };
+    }
+
+    const id = crypto.randomUUID();
+    const frame = { mcp: "request", server, id, ...(call && { call }) } satisfies LocalMcp;
+    const relay = Promise.withResolvers<LocalReply["result"]>();
+
+    const timer = setTimeout(
+      () => relay.resolve({ ok: false, reason: "MCP runner timed out. The outcome is unknown." }),
+      115_000,
+    );
+
+    waiting.set(id, { socket, finish: relay.resolve });
+
+    try {
+      socket.send(JSON.stringify(frame));
+
+      return await relay.promise;
+    } finally {
+      waiting.delete(id);
+      clearTimeout(timer);
+    }
+  };
+
   const lose = (socket: WebSocket, reason: string) => {
+    for (const call of waiting.values()) {
+      if (call.socket === socket) {
+        call.finish({ ok: false, reason });
+      }
+    }
+
     for (const [id, entry] of pending) {
       if (entry.socket === socket) {
         pending.delete(id);
@@ -265,6 +304,7 @@ export const openRunners = (ctx: DurableObjectState) => {
   };
 
   return {
+    bridge,
     route: async (request: Request, pathname: string) => {
       const socket = RUNNER_PATH.exec(pathname)?.[1];
 
@@ -295,6 +335,18 @@ export const openRunners = (ctx: DurableObjectState) => {
     owns: (socket: WebSocket) => runnerOf(ctx.getTags(socket)) !== undefined,
     message: (socket: WebSocket, data: string | ArrayBuffer) => {
       const name = runnerOf(ctx.getTags(socket));
+
+      const reply = Option.flatMap(textOf(data), localReply);
+
+      if (Option.isSome(reply)) {
+        const call = waiting.get(reply.value.id);
+
+        if (call?.socket === socket) {
+          call.finish(reply.value.result);
+        }
+
+        return;
+      }
 
       const frame = Option.flatMap(textOf(data), upOf);
 

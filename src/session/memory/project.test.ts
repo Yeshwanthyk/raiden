@@ -30,6 +30,14 @@ const makeEntry = (
 };
 
 describe("session memory projection", () => {
+  it("keeps automation instructions out of owner goal checkpoints", () => {
+    const entry = makeEntry(1, "raiden.automation-follow", [
+      { role: "user", content: PARENT_TAG + "Read status", timestamp: 1 },
+    ]);
+
+    expect(projectEntry(entry, 1)).toEqual([]);
+  });
+
   it("excludes pi.system, pi.compaction, thinking, aborted/error/deferred, and memory tools", () => {
     const entries: ReadonlyArray<EntryRecord> = [
       makeEntry(1, "pi.system", [{ role: "system", content: "sys", timestamp: 1 }]),

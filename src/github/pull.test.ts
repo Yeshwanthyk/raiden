@@ -156,37 +156,100 @@ const stored = async (session: string, file: string, type: string, name: string,
     customMetadata: { name },
   });
 
-const diffing = (answered: Response, pull: PullNode = PULL) => {
-  const answer: Answer = (call) => (isStatus(call) ? status(pull) : answered);
-
-  return github(answer);
+const FILE = {
+  filename: "src/module.py",
+  status: "modified",
+  additions: 1,
+  deletions: 1,
+  patch: "@@ -1 +1 @@\n-old\n+new",
 };
 
 describe("pullDiff", () => {
-  it("reads the PR's own diff after checking whose PR it is", async () => {
-    const { calls, target } = diffing(new Response("diff --git a/a b/a\n"));
+  it("lists reviewable files when the whole PR diff would return 406", async () => {
+    const renamed = {
+      filename: "new name",
+      previous_filename: "old name",
+      status: "renamed",
+      additions: 0,
+      deletions: 0,
+    };
+
+    const { calls, target } = github((call) => {
+      if (isStatus(call)) {
+        return status(PULL);
+      }
+
+      return call.url.pathname.endsWith("/files")
+        ? Response.json([{ ...FILE, raw_url: "private" }, renamed])
+        : new Response("{}", { status: 406 });
+    });
 
     const result = await pullDiff(target, 7);
-
-    expect(result).toStrictEqual({ ok: true, diff: "diff --git a/a b/a\n" });
-    expect(calls[1]?.url.pathname).toBe("/repos/acme/widget/pulls/7");
+    expect(result).toStrictEqual({
+      ok: true,
+      answer: { files: [FILE, renamed], total: 2, next: null },
+    });
+    expect(calls).toHaveLength(2);
+    expect(calls[1]?.url.pathname).toBe("/repos/acme/widget/pulls/7/files");
+    expect(calls[1]?.url.searchParams.get("per_page")).toBe("100");
+    expect(decodeVariables(calls[0]?.body ?? "").query).not.toContain("reviewThreads");
     safe(calls, result);
   });
 
   it("asks GitHub for nothing more when the PR's head is on a fork", async () => {
-    const { calls, target } = diffing(new Response("diff"), {
-      ...PULL,
-      headRepository: { nameWithOwner: "mallory/widget" },
-    });
+    const { calls, target } = github(
+      always({ ...PULL, headRepository: { nameWithOwner: "mallory/widget" } }),
+    );
 
     expect(await pullDiff(target, 7)).toMatchObject({ ok: false, status: 403 });
     expect(calls).toHaveLength(1);
   });
 
-  it("says a diff GitHub will not send is too large", async () => {
-    const { target } = diffing(new Response("{}", { status: 406 }));
+  it("keeps pages bounded and rejects a moved head", async () => {
+    const { calls, target } = github((call) =>
+      isStatus(call)
+        ? status({ ...PULL, changedFiles: 201 })
+        : Response.json(Array.from({ length: 100 }, (_, i) => ({ ...FILE, filename: String(i) }))),
+    );
 
-    expect(await pullDiff(target, 7)).toMatchObject({ ok: false, status: 413 });
+    expect(await pullDiff(target, 7, 2, HEAD)).toMatchObject({
+      ok: true,
+      answer: { next: 3, total: 201 },
+    });
+    expect(calls[1]?.url.searchParams.get("page")).toBe("2");
+    expect(await pullDiff(target, 7, 3, "stale")).toMatchObject({ ok: false, status: 409 });
+    expect(await pullDiff(target, 7, 31)).toMatchObject({ ok: false, status: 400 });
+    expect(calls).toHaveLength(3);
+  });
+
+  it("preserves other patches and filenames under the response budget", async () => {
+    const { target } = github((call) =>
+      isStatus(call)
+        ? status(PULL)
+        : Response.json([
+            { ...FILE, filename: "large", patch: "x".repeat(4 * 1024 * 1024 + 1) },
+            FILE,
+          ]),
+    );
+
+    expect(await pullDiff(target, 7)).toStrictEqual({
+      ok: true,
+      answer: {
+        files: [{ filename: "large", status: "modified", additions: 1, deletions: 1 }, FILE],
+        total: 2,
+        next: null,
+      },
+    });
+  });
+
+  it("distinguishes malformed file responses and rate limits from empty PRs", async () => {
+    for (const [response, code] of [
+      [Response.json([{}]), 502],
+      [new Response("", { status: 429 }), 429],
+    ] as const) {
+      const { target } = github((call) => (isStatus(call) ? status(PULL) : response));
+      expect(await pullDiff(target, 7)).toMatchObject({ ok: false, status: code });
+    }
   });
 });
 

@@ -1,12 +1,12 @@
 import { useNavigate } from "@tanstack/react-router";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
-import type { FeedItem } from "../protocol/desk.ts";
+import type { Blocker, FeedItem } from "../protocol/desk.ts";
 import { feedOf } from "../protocol/desk.ts";
-import { captainsOf, displayName } from "../protocol/list.ts";
-import { Ui } from "../session/state.ts";
+import { displayName } from "../protocol/list.ts";
+import { isWorking, Ui } from "../session/state.ts";
 import { Icon } from "./icon.tsx";
-import { glide } from "./motion.tsx";
+import { glide, useStableOrder } from "./motion.tsx";
 import { useDeskView, useSessions } from "./sessions.tsx";
 import { toggleTheme, useTheme } from "./theme.ts";
 
@@ -21,7 +21,7 @@ type Command = {
 
 const deskLabel = (item: FeedItem) => {
   if (item.kind === "ask") {
-    return item.ask.question;
+    return item.question;
   }
 
   if (item.kind === "failure") {
@@ -32,27 +32,11 @@ const deskLabel = (item: FeedItem) => {
     return item.brief.title;
   }
 
-  return item.kind === "track" ? item.track.title : item.row.summary || "Working";
+  return item.track.title;
 };
 
-const isWorking = (ui: Ui) =>
-  Ui.match(ui, {
-    new: () => true,
-    cloning: () => true,
-    ready: () => false,
-    running_turn: () => true,
-    running_command: () => true,
-    settled: () => false,
-    waiting: () => false,
-    shipping: () => true,
-    pr_open: () => false,
-    pulled: () => false,
-    resuming: () => true,
-    error: () => false,
-    deleted: () => false,
-  });
-
 export const CommandMenu = ({
+  blockers,
   state,
   sidebar,
   onToggleSidebar,
@@ -60,6 +44,7 @@ export const CommandMenu = ({
   renderMark,
   formatAgo,
 }: {
+  blockers: ReadonlyArray<Blocker>;
   state: "open" | "closing";
   sidebar: boolean;
   onToggleSidebar: () => void;
@@ -67,9 +52,9 @@ export const CommandMenu = ({
   renderMark: (id: string) => ReactNode;
   formatAgo: (at: number) => string;
 }) => {
-  const { rows, boxes, projects, desk } = useSessions();
+  const { rows, boxes, projects } = useSessions();
 
-  const { view } = useDeskView(desk);
+  const { view } = useDeskView();
 
   const navigate = useNavigate();
 
@@ -77,9 +62,17 @@ export const CommandMenu = ({
 
   const [query, setQuery] = useState("");
 
-  const [active, setActive] = useState(0);
+  const [active, setActive] = useState<string>();
 
   const listRef = useRef<HTMLDivElement>(null);
+
+  const all = useStableOrder(
+    [...rows.values()]
+      .filter((row) => !Ui.guards.deleted(row.ui))
+      .toSorted((a, b) => b.updated - a.updated),
+    (row) => row.id,
+    "last",
+  );
 
   const commands = useMemo(() => {
     const go = (run: () => Promise<void> | void) => () => {
@@ -106,7 +99,7 @@ export const CommandMenu = ({
     const attention: Array<Command> =
       needle === ""
         ? []
-        : feedOf(rows, view).map((item) => {
+        : feedOf(rows, view, [], blockers).map((item) => {
             const row = item.kind === "brief" ? rows.get(item.brief.session) : item.row;
 
             return {
@@ -162,47 +155,36 @@ export const CommandMenu = ({
       },
     ];
 
-    const all = [...rows.values()]
-      .filter((row) => !Ui.guards.deleted(row.ui))
-      .toSorted((a, b) => b.updated - a.updated);
-
-    const openCaptains = new Set(captainsOf(rows).map((row) => row.id));
-
-    const captains: Array<Command> = [];
-
-    const matching: Array<Command> = [];
-
-    const running: Array<Command> = [];
+    const sections: Record<"Open Captains" | "Running" | "Sessions", Array<Command>> = {
+      "Open Captains": [],
+      Running: [],
+      Sessions: [],
+    };
 
     for (const row of all) {
       const title = displayName(row);
 
-      const haystack = `${title} ${row.repo} ${row.prompt}`.toLowerCase();
+      const haystack = `${title} ${row.repo ?? "No project"} ${row.prompt}`.toLowerCase();
 
       if (needle !== "" && !haystack.includes(needle)) {
         continue;
       }
 
-      const item: Command = {
-        id: row.id,
-        label: title,
-        detail: `${row.repo} · ${formatAgo(row.updated)}`,
-        section: openCaptains.has(row.id)
+      const section =
+        row.kind === "captain" && !row.settled
           ? "Open Captains"
           : isWorking(row.ui)
             ? "Running"
-            : "Sessions",
+            : "Sessions";
+
+      sections[section].push({
+        id: row.id,
+        label: title,
+        detail: `${row.repo ?? "No project"} · ${formatAgo(row.updated)}`,
+        section,
         mark: renderMark(row.id),
         run: go(() => navigate({ to: "/s/$sessionId", params: { sessionId: row.id } })),
-      };
-
-      if (openCaptains.has(row.id)) {
-        captains.push(item);
-      } else if (isWorking(row.ui)) {
-        running.push(item);
-      } else {
-        matching.push(item);
-      }
+      });
     }
 
     const repos: Array<Command> = [];
@@ -241,14 +223,16 @@ export const CommandMenu = ({
     return [
       ...destinations.filter(matches),
       ...attention.filter(matches),
-      ...captains,
+      ...sections["Open Captains"],
       ...actions.filter(matches),
-      ...running,
+      ...sections.Running,
       ...shared,
       ...repos,
-      ...matching,
+      ...sections.Sessions,
     ];
   }, [
+    all,
+    blockers,
     rows,
     boxes,
     projects,
@@ -263,7 +247,16 @@ export const CommandMenu = ({
     formatAgo,
   ]);
 
-  const clamped = commands.length === 0 ? 0 : Math.min(active, commands.length - 1);
+  const clamped = Math.max(
+    0,
+    commands.findIndex((command) => command.id === active),
+  );
+
+  const highlighted = commands[clamped]?.id;
+
+  if (highlighted !== active) {
+    setActive(highlighted);
+  }
 
   const ids = commands.map((command) => command.id).join("\n");
 
@@ -304,15 +297,15 @@ export const CommandMenu = ({
             aria-label="Search destinations, sessions and actions"
             onChange={(event) => {
               setQuery(event.target.value);
-              setActive(0);
+              setActive(undefined);
             }}
             onKeyDown={(event) => {
               if (event.key === "ArrowDown") {
                 event.preventDefault();
-                setActive((index) => Math.min(commands.length - 1, index + 1));
+                setActive(commands[clamped + 1]?.id ?? highlighted);
               } else if (event.key === "ArrowUp") {
                 event.preventDefault();
-                setActive((index) => Math.max(0, index - 1));
+                setActive(commands[clamped - 1]?.id ?? highlighted);
               } else if (event.key === "Enter") {
                 event.preventDefault();
                 commands[clamped]?.run();
@@ -348,7 +341,7 @@ export const CommandMenu = ({
                   role="option"
                   data-index={index}
                   aria-selected={index === clamped}
-                  onMouseMove={() => setActive(index)}
+                  onMouseMove={() => setActive(command.id)}
                   onClick={command.run}
                 >
                   {command.mark}

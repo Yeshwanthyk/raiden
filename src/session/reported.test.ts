@@ -1,7 +1,7 @@
+import { inCheckout, seedCheckout } from "../../tools/sandbox/seed.ts";
 import { evictDurableObject, runInDurableObject, SELF } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { Option } from "effect";
-import fc from "fast-check";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { OWNER } from "../home/object.ts";
 import { decodeFrame } from "../protocol/client.ts";
@@ -9,6 +9,7 @@ import { transcript } from "../protocol/conversation.ts";
 import { reportsIn } from "../protocol/report.ts";
 import { LiveFrame } from "../protocol/session.ts";
 import type { SessionKind } from "../protocol/home.ts";
+import { openWorkspace, ROOT } from "./workspace.ts";
 import { Event, Ui } from "./state.ts";
 
 const ORIGIN = "https://raiden.test";
@@ -17,7 +18,8 @@ const REPO = "acme/seeded";
 
 const HEAD = "0".repeat(40);
 
-const CLONED = Event.cases.cloned.make({ head: HEAD, defaultBranch: "main" });
+const retry = "RAIDEN_REPORT_RETRY" in env && env.RAIDEN_REPORT_RETRY === "1";
+const supervise = "RAIDEN_SUPERVISE" in env && env.RAIDEN_SUPERVISE === "1";
 
 const WAIT = { timeout: 8000 };
 
@@ -44,14 +46,14 @@ const pick = async (session: string) => {
   await chosen.text();
 };
 
-const birth = (session: string) => [
+const birth = (session: string, head = HEAD) => [
   Event.cases.created.make({
     repo: REPO,
     branch: `raiden/${session}`,
     key: "seed",
     prompt: undefined,
   }),
-  CLONED,
+  Event.cases.cloned.make({ head, defaultBranch: "main" }),
 ];
 
 const listed = async (session: string, parent: string | null) => {
@@ -206,6 +208,83 @@ beforeEach(async () => {
 });
 
 describe("each run's answer reaches the parent once", () => {
+  it("publishes acceptance of the current assignment to Home before notifying Desk", async () => {
+    const { parent, child } = await family("crew-follow");
+    const home = env.Home.getByName(OWNER);
+    const operation = "send:current";
+    await runInDurableObject(home, (_, state) => {
+      state.storage.sql.exec(
+        "INSERT INTO creates (id,key,body) VALUES (?, 'spawn:first', 'assignment')",
+        child,
+      );
+    });
+
+    const sent = await env.Session.getByName(child).deliver(
+      `hold crew-report\ncall report ${done("Checked.")}`,
+      operation,
+      "queue",
+      [],
+      { objective: "Check the release", originals: [] },
+    );
+
+    expect(sent.ok).toBe(true);
+    await working(child, 1);
+
+    const evidence = () =>
+      runInDurableObject(
+        home,
+        (_, state) =>
+          state.storage.sql
+            .exec("SELECT operation,accepted FROM crew_evidence WHERE child=?", child)
+            .toArray()[0],
+      );
+
+    await vi.waitFor(
+      async () => expect(await evidence()).toEqual({ operation, accepted: 0 }),
+      WAIT,
+    );
+
+    const saved = await home.automation(
+      parent,
+      {
+        action: "create",
+        target: parent,
+        name: "Review report",
+        prompt: "Review the receipt",
+        when: { crew: [child], reports: true },
+        then: "notify",
+      },
+      "notify-report",
+    );
+
+    expect(saved).not.toHaveProperty("error");
+    await runInDurableObject(home, (instance) => instance.alarm());
+
+    const count = () =>
+      runInDurableObject(
+        home,
+        (_, state) =>
+          state.storage.sql
+            .exec(
+              "SELECT count(*) AS n FROM desk_briefs WHERE session=? AND id LIKE '%:reminder:%'",
+              parent,
+            )
+            .one().n,
+      );
+
+    expect(await count()).toBe(0);
+    await release("crew-report");
+    expect(await states(parent, 1)).toEqual(["done"]);
+    await vi.waitFor(
+      async () => expect(Number((await evidence())?.accepted)).toBeGreaterThan(0),
+      WAIT,
+    );
+    await runInDurableObject(home, (instance) => instance.alarm());
+    await vi.waitFor(async () => expect(await count()).toBe(1), WAIT);
+    await runInDurableObject(home, (instance) => instance.alarm());
+    expect(await count()).toBe(1);
+  });
+
   it("reports the answer of a run that ends normally, and its queued successor's", async () => {
     const { parent, child } = await family("queued");
 
@@ -539,15 +618,282 @@ const tool = async (session: string) => {
   return lines.find(({ role }) => role === "tool");
 };
 
-const reach = async (kind: SessionKind) => {
-  const child = `reach-${kind}`;
+const start = async (
+  id: string,
+  text: string,
+  kind: SessionKind = "session",
+  repo?: string | null,
+) =>
+  SELF.fetch(`${ORIGIN}/api/sessions`, {
+    method: "POST",
+    headers: { "idempotency-key": id },
+    body: JSON.stringify({
+      id,
+      text,
+      repo,
+      kind,
+      model: { provider: "anthropic", model: "claude-haiku-4-5" },
+    }),
+  });
 
-  await begun(child, `reach-${kind}-parent`, kind);
-  await send(child, "1", "call subagent_status {}");
-  await settled(child, 1);
+const read = async (id: string) =>
+  runInDurableObject(env.Session.getByName(id), async (_, state) =>
+    openWorkspace(state.storage).fs.readFile(`${ROOT}/notes/plan.txt`, "utf8"),
+  );
 
-  return tool(child);
-};
+describe("project-free crews", () => {
+  it("refuses malformed repositories, paired runners and repository-only endpoints", async () => {
+    expect((await start("bad-repo", "hello", "session", "")).status).toBe(400);
+    const id = "without-project";
+
+    const runner = await SELF.fetch(`${ORIGIN}/api/sessions`, {
+      method: "POST",
+      headers: { "idempotency-key": id },
+      body: JSON.stringify({ id, text: "hello", runner: "laptop" }),
+    });
+
+    expect(runner.status).toBe(400);
+    expect((await start(id, "hello")).status).toBe(202);
+    await settled(id, 1);
+
+    for (const path of ["changes", "pr", "sandbox", "preview-start"]) {
+      const response = await SELF.fetch(`${ORIGIN}/api/sessions/${id}/${path}`, {
+        method: path === "preview-start" ? "POST" : "GET",
+      });
+
+      expect(response.status, path).toBe(409);
+    }
+  });
+
+  it("drains the first prompt once, persists files across eviction and copies them into an independent fork", async () => {
+    const id = "local-root";
+    const text = 'call write {"path":"notes/plan.txt","content":"first"}';
+    const created = await start(id, text);
+    expect(await created.json()).toMatchObject({ accepted: true });
+    await settled(id, 1);
+    expect((await tool(id))?.tool).toMatchObject({ failed: false });
+    await evictDurableObject(env.Session.getByName(id));
+    expect(await read(id)).toBe("first");
+    expect(await (await start(id, text, "session", null)).json()).toMatchObject({
+      accepted: false,
+    });
+    expect((await start(id, text, "session", REPO)).status).toBe(409);
+    await settled(id, 1);
+    await runInDurableObject(env.Session.getByName(id), async (_, state) => {
+      const { fs } = openWorkspace(state.storage);
+      await fs.mkdir(`${ROOT}/empty`);
+
+      for (let i = 0; i < 130; i += 1) {
+        await fs.writeFile(`${ROOT}/notes/${i}.txt`, String(i), { mode: 0o755 });
+      }
+
+      await fs.writeFile(`${ROOT}/notes/large`, new Uint8Array(1024 * 1024 + 1).fill(42));
+    });
+    const fork = "local-fork";
+
+    const response = await SELF.fetch(`${ORIGIN}/api/sessions/fork`, {
+      method: "POST",
+      headers: { "idempotency-key": "copy" },
+      body: JSON.stringify({ id: fork, from: id }),
+    });
+
+    expect(await response.json()).toMatchObject({ accepted: true });
+    expect(await read(fork)).toBe("first");
+    await runInDurableObject(env.Session.getByName(fork), async (_, state) => {
+      const { fs } = openWorkspace(state.storage);
+      expect((await fs.stat(`${ROOT}/empty`)).isDirectory).toBe(true);
+      expect(await fs.find(`${ROOT}/notes`)).toHaveLength(132);
+      expect((await fs.stat(`${ROOT}/notes/129.txt`)).mode & 0o777).toBe(0o755);
+      expect((await fs.stat(`${ROOT}/notes/large`)).size).toBe(1024 * 1024 + 1);
+    });
+    await pick(fork);
+    await send(fork, "next", 'call write {"path":"notes/plan.txt","content":"second"}');
+    await settled(fork, 2);
+    expect(await read(fork)).toBe("second");
+    expect(await read(id)).toBe("first");
+  });
+
+  it("runs a Captain, Thread and Subagent without creating a project or sharing the Captain's workspace", async () => {
+    const id = "local-captain";
+    const home = env.Home.getByName(OWNER);
+    const task = { title: "Plan", kind: "thread", prompt: "Make a plan", words: 0 };
+    const started = await start(id, `call subagent_spawn ${JSON.stringify(task)}`, "captain", null);
+    expect(started.status).toBe(202);
+
+    const mixed = await SELF.fetch(`${ORIGIN}/api/sessions`, {
+      method: "POST",
+      headers: { "idempotency-key": "mixed" },
+      body: JSON.stringify({ id: "mixed", parent: id, repo: REPO, text: "hello" }),
+    });
+
+    expect(mixed.status).toBe(400);
+
+    const thread = await vi.waitFor(async () => {
+      const crew = await home.crew(id);
+      expect(crew).toMatchObject([{ repo: null, kind: "session", parent: id }]);
+
+      return crew[0]?.id ?? "";
+    }, WAIT);
+
+    await settled(thread, retry ? 2 : 1);
+    await settled(id, 2);
+    await evictDurableObject(env.Session.getByName(thread));
+    await send(thread, "spawn", 'call subagent_spawn {"title":"Notes","prompt":"Summarize"}');
+    await vi.waitFor(async () => {
+      expect(await home.crew(thread)).toMatchObject([
+        { repo: null, parent: thread, kind: "subagent" },
+      ]);
+    }, WAIT);
+    await settled(thread, retry ? 4 : 3);
+    const file = "c".repeat(32);
+    await env.FILES.put(`sessions/${thread}/${file}`, "proof", {
+      httpMetadata: { contentType: "video/mp4" },
+      customMetadata: { name: "proof.mp4" },
+    });
+    await send(thread, "proof", `call report ${done("Ready.", file)}`);
+    await vi.waitFor(async () => {
+      expect(await env.FILES.head(`sessions/${id}/${file}`)).not.toBeNull();
+    }, WAIT);
+    await settled(thread, retry ? 5 : 4);
+    const listing = await SELF.fetch(`${ORIGIN}/api/sessions`);
+    expect(await listing.json()).toMatchObject({
+      projects: [],
+      sessions: expect.arrayContaining([
+        expect.objectContaining({ id, title: "Captain", repo: null }),
+      ]),
+    });
+    await runInDurableObject(env.Session.getByName(id), async (_, state) => {
+      await openWorkspace(state.storage).fs.writeFile(`${ROOT}/private.txt`, "captain");
+    });
+
+    for (const child of await home.crew(id)) {
+      const found = await runInDurableObject(env.Session.getByName(child.id), async (_, state) =>
+        openWorkspace(state.storage).fs.find(ROOT, "private.txt"),
+      );
+
+      expect(found).toEqual([]);
+    }
+
+    expect(await home.settleCrew(id, thread, true)).toMatchObject({ ok: true });
+  });
+
+  it("lets a crew discover and share a delegated watch while refusing subagent task scheduling", async () => {
+    const captain = "guide-captain";
+    const guide = 'call skill {"name":"automations"}';
+    const home = env.Home.getByName(OWNER);
+    expect((await start(captain, guide, "captain", null)).status).toBe(202);
+    await settled(captain, 1);
+
+    const spawn = async (parent: string, kind: string) => {
+      await send(
+        parent,
+        "spawn",
+        "call subagent_spawn " + JSON.stringify({ kind, title: "Guide", prompt: guide, words: 0 }),
+      );
+
+      return vi.waitFor(async () => {
+        const [child] = await home.crew(parent);
+        expect.assert(child);
+        await settled(child.id, retry ? 2 : 1);
+
+        return child.id;
+      }, WAIT);
+    };
+
+    const thread = await spawn(captain, "thread");
+    const worker = await spawn(thread, "subagent");
+
+    for (const id of [captain, thread, worker]) {
+      const lines = (await look(id)).lines;
+      expect(lines.some((line) => line.tool?.output?.includes("wakeAgent"))).toBe(true);
+    }
+
+    const connected = await SELF.fetch(ORIGIN + "/api/mcp/servers", {
+      method: "POST",
+      body: JSON.stringify({ name: "guide", url: "https://mcp.raiden.test/mcp?suite=feed-guide" }),
+    });
+
+    expect(connected.status, await connected.text()).toBe(200);
+
+    const read = (await home.watchSources(worker, "guide")).find(
+      (tool) => tool.readable && tool.name === "read",
+    );
+
+    expect.assert(read);
+
+    await send(worker, "sources", 'call watch_sources {"server":"guide"}');
+    await settled(worker, retry ? 3 : 2);
+    expect(
+      (await look(worker)).lines.some((line) => line.tool?.output?.includes(read.revision)),
+    ).toBe(true);
+
+    const settings = {
+      action: "create",
+      name: "Check for changes",
+      prompt: "Summarize changes",
+      time: "10:30",
+      zone: "UTC",
+      model: "anthropic/claude-haiku-4-5",
+    };
+
+    await send(
+      worker,
+      "watch",
+      "call automation " +
+        JSON.stringify({
+          ...settings,
+          mode: "feed",
+          feed: { server: "guide", read: "read", revision: read.revision, args: "{}" },
+        }),
+    );
+    await settled(worker, retry ? 4 : 3);
+
+    for (const actor of [captain, thread, worker]) {
+      expect(await home.automation(actor, { action: "list" }, null)).toMatchObject({
+        entries: [
+          {
+            rule: { creator: worker, target: thread, mode: "feed", feed: { audience: "subagent" } },
+          },
+        ],
+      });
+    }
+
+    await send(
+      worker,
+      "attempt",
+      "call automation " + JSON.stringify({ ...settings, mode: "task" }),
+    );
+    await settled(worker, retry ? 5 : 4);
+    expect(
+      (await look(worker)).lines.some((line) =>
+        line.tool?.output?.includes("No such automation in this scope"),
+      ),
+    ).toBe(true);
+  });
+
+  it.each(["link_pr", "container", "serve", "box_list", "subagent_diff", "skill"])(
+    "gates %s on the first turn and after reopening",
+    async (name) => {
+      const id = `local-${name}`;
+      const call = `call ${name} {"name":"repo-setup"}`;
+      expect((await start(id, call)).status).toBe(202);
+      await settled(id, 1);
+      await evictDurableObject(env.Session.getByName(id));
+      await send(id, "again", call);
+      await settled(id, 2);
+
+      const results = (await look(id)).lines
+        .filter((line) => line.role === "tool")
+        .map((line) => line.tool?.output);
+
+      const blocked = expect.stringContaining(
+        name === "skill" ? "requires a project" : "not available",
+      );
+
+      expect(results).toEqual([blocked, blocked]);
+    },
+  );
+});
 
 describe("a Captain with a Thread's Subagent", () => {
   it("lists, refuses to settle while it works, and settles it when it is done", async () => {
@@ -587,6 +933,23 @@ describe("a Captain with a Thread's Subagent", () => {
     await home.publish(worker, { rev: 901, ui: Ui.cases.settled.make({}) });
     expect(await asked("3", settle)).toMatchObject([{ tool: { failed: false } }]);
     expect(await home.resting(worker)).toBe(true);
+
+    const batch = `call subagent_settle {"ids":["${thread}","${worker}","${thread}"]}`;
+    await home.publish(thread, { rev: 902, ui: Ui.cases.settled.make({}) });
+    expect(await asked("4", batch)).toMatchObject([
+      {
+        tool: {
+          failed: false,
+          output: expect.stringContaining(`Settled ${thread}.\nSettled ${worker}.`),
+        },
+      },
+    ]);
+    expect(await home.resting(thread)).toBe(true);
+    expect(
+      await asked("5", `call subagent_settle {"ids":["${worker}"],"settled":false}`),
+    ).toMatchObject([{ tool: { failed: false } }]);
+    expect(await home.resting(thread)).toBe(false);
+    expect(await home.resting(worker)).toBe(false);
   });
 });
 
@@ -602,14 +965,33 @@ describe("a child that has just begun", () => {
     expect(await states(parent, 1)).toStrictEqual(["done"]);
   });
 
-  it("has the spawn tools as a Thread and none of them as a Subagent", async () => {
-    expect(await reach("session")).toMatchObject({ tool: { failed: false } });
+  const tools = {
+    subagent_status: {},
+    subagent_diff: { id: "missing" },
+    subagent_read: { id: "missing" },
+    subagent_decide: { id: "missing", call: "q", action: "escalate" },
+  };
 
-    const refused = await reach("subagent");
+  it.each(Object.entries(tools))(
+    "exposes %s only to Threads before and after eviction",
+    async (name, args) => {
+      for (const n of [0, 1, 2, 3]) {
+        const leaf = n % 2 === 1;
+        const child = `reach-${name}-${n}`;
+        await begun(child, `${child}-parent`, leaf ? "subagent" : "session");
 
-    expect(refused).toMatchObject({ tool: { failed: true } });
-    expect(refused?.tool?.output).toContain("not available");
-  });
+        if (n >= 2) {
+          await evictDurableObject(env.Session.getByName(child));
+        }
+
+        await send(child, "1", `call ${name} ${JSON.stringify(args)}`);
+        await settled(child, 1);
+        const result = (await tool(child))?.tool;
+        expect(result?.failed).toBe(leaf || name !== "subagent_status");
+        expect(result?.output.includes("not available")).toBe(leaf);
+      }
+    },
+  );
 });
 
 const ENDINGS = {
@@ -630,64 +1012,303 @@ const ENDINGS = {
   ended: { script: (index: number) => `Child ${index} answered.`, state: "ended without a report" },
 } as const;
 
-const fanOut = fc.array(
-  fc.record({
-    ending: fc.constantFrom("done", "blocked", "failed", "ended"),
-    at: fc.nat({ max: 100 }),
-    evicted: fc.boolean(),
-  }),
-  { minLength: 1, maxLength: 4 },
-);
+const CHILDREN = ["done", "blocked", "failed", "ended"] as const;
+
+const FANS = [
+  { run: "in order", order: [0, 1, 2, 3], evicted: ["blocked", "ended"] },
+  { run: "reversed", order: [3, 2, 1, 0], evicted: ["done", "failed"] },
+];
 
 const byName = (a: string, b: string) => a.localeCompare(b);
 
 describe("a fan-out", () => {
-  const cases = fc
-    .sample(fanOut, { numRuns: 8, seed: 1 })
-    .map((children, run) => ({ children, run }));
+  it.each(FANS)(
+    "brings the parent one report per child, finished $run",
+    async ({ run, order, evicted }) => {
+      const fan = `fan-${run.replace(" ", "-")}`;
 
-  it.each(cases)(
-    "brings the parent one report per child in finish order case $run",
-    async ({ children, run }) => {
-      const parent = `fan-${run}-parent`;
+      const parent = `${fan}-parent`;
 
-      const names = children.map((_, index) => `fan-${run}-child-${index}`);
+      const children = CHILDREN.map((ending, index) => ({ ending, name: `${fan}-child-${index}` }));
 
       await seed(parent, null);
 
-      for (const [index, name] of names.entries()) {
+      for (const [index, { ending, name }] of children.entries()) {
         await seed(name, parent);
-        await send(
-          name,
-          "1",
-          `hold ${name}\n${ENDINGS[children[index]?.ending ?? "ended"].script(index)}`,
-        );
+        await send(name, "1", `hold ${name}\n${ENDINGS[ending].script(index)}`);
         await working(name, 1);
       }
 
-      const order = names
-        .map((name, index) => ({ name, at: children[index]?.at ?? 0, index }))
-        .toSorted((a, b) => a.at - b.at || a.index - b.index);
-
-      for (const { name, index } of order) {
+      for (const { ending, name } of order.flatMap((index) => children.slice(index, index + 1))) {
         await release(name);
 
-        if (children[index]?.evicted === true) {
+        if (evicted.includes(ending)) {
           await evictDurableObject(env.Session.getByName(name));
         }
       }
 
-      const reports = await told(parent, names.length);
+      const reports = await told(parent, children.length);
 
       expect(reports.map(({ child, state }) => `${child} ${state}`).toSorted(byName)).toStrictEqual(
-        names
-          .map((name, index) => `${name} ${ENDINGS[children[index]?.ending ?? "ended"].state}`)
-          .toSorted(byName),
+        children.map(({ ending, name }) => `${name} ${ENDINGS[ending].state}`).toSorted(byName),
       );
 
-      for (const name of names) {
+      for (const { name } of children) {
         await quiet(name);
       }
     },
   );
+});
+
+describe("Captain handoff efficiency", () => {
+  it("only retries prose when enabled and never repeats work", async () => {
+    const { parent, child } = await family("recover-answer");
+    const prompt = `retry call report ${done("Recovered")}\nPlain answer`;
+    await env.Session.getByName(child).deliver(prompt, "send:recover", "steer", [], {
+      objective: "Check",
+      originals: [],
+    });
+    expect(await states(parent, 1)).toStrictEqual([retry ? "done" : "ended without a report"]);
+    expect((await look(child)).users).toHaveLength(retry ? 2 : 1);
+  });
+
+  it.each(["plain answer", "retry call subagent_status {}\nplain answer"])(
+    "falls back once after %s",
+    async (prompt) => {
+      const { parent, child } = await family("retry-" + prompt.length);
+      await env.Session.getByName(child).deliver(prompt, "send:recover", "steer", [], {
+        objective: "Check",
+        originals: [],
+      });
+      const [report] = await told(parent, 1);
+      expect(report?.state).toBe("ended without a report");
+      expect(report?.body).toContain("Answer: plain answer");
+      const view = await look(child);
+      expect(view.users).toHaveLength(retry ? 2 : 1);
+
+      if (retry && prompt.startsWith("retry")) {
+        expect(view.lines.find((line) => line.tool)?.tool?.failed).toBe(true);
+      }
+    },
+  );
+
+  it("can retrieve an abridged report after eviction", async () => {
+    const { parent, child } = await family("abridged");
+    await runInDurableObject(env.Session.getByName(parent), (_, state) => {
+      state.storage.sql.exec(
+        "INSERT OR REPLACE INTO meta (slot, parent, kind) VALUES (0, NULL, 'captain')",
+      );
+    });
+    await evictDurableObject(env.Session.getByName(parent));
+    const full = "Summary." + "x".repeat(750) + "MIDDLE" + "x".repeat(750) + "ENDDETAIL";
+    await send(child, "1", `call report ${done(full)}`);
+    const [report] = await told(parent, 1);
+    expect(report?.body).toContain("report 1");
+    expect(report?.body).not.toContain("MIDDLE");
+    expect(report?.body).toContain("ENDDETAIL");
+    await evictDurableObject(env.Session.getByName(child));
+    const host = env.Session.getByName(parent);
+    expect(await host.childRead(child, { report: 1 })).toMatchObject({
+      ok: true,
+      text: expect.stringContaining(full),
+    });
+    expect(await host.childRead(child, { report: 2 })).toMatchObject({ ok: false });
+  });
+});
+
+describe("terminal tool admission", () => {
+  const nested = `call codemode ${JSON.stringify({ code: `await tools.report(${done("First")}); await tools.report(${done("Second")}); return "continued";` })}`;
+
+  it.each([nested, `with-status\ncall report ${done("Mixed")}`])(
+    "rejects the premature report in %s",
+    async (message) => {
+      const { parent, child } = await family(
+        message.startsWith("with-status") ? "premature-mixed" : "premature-nested",
+      );
+
+      await send(child, "start", message);
+      await settled(child, 1);
+      await quiet(child);
+      expect(await states(parent, 1)).toStrictEqual(["ended without a report"]);
+      expect((await look(child)).lines.find((line) => line.tool)?.tool?.failed).toBe(true);
+    },
+  );
+
+  it("accepts a direct retry after refusing nested reports", async () => {
+    const { parent, child } = await family("retry-report");
+    await send(child, "start", `${nested}\ncall report ${done("Final")}`);
+    await settled(child, 1);
+    await quiet(child);
+    expect((await told(parent, 1)).map((report) => report.body.split("\n")[0])).toStrictEqual([
+      "Final",
+    ]);
+    expect(
+      (await look(child)).lines.some((line) => line.text.includes("Answer: after the call")),
+    ).toBe(false);
+  });
+});
+
+const withCheckout = async (name: string) => {
+  const parent = `${name}-parent`;
+  const child = `${name}-child`;
+  await seed(parent, null);
+  await seed(child, parent, false);
+  const head = await seedCheckout(child);
+  await record(child, birth(child, head));
+
+  return { parent, child };
+};
+
+describe("handoffs under the running harness", () => {
+  it("forwards only the selected original owner excerpt through a second hop", async () => {
+    const { child } = await family("grant");
+    const parent = env.Session.getByName(child);
+
+    const text = 'call subagent_spawn {"prompt":"Review","inherit":1}';
+
+    const originals = ["Excluded", "Granted"].map((value, i) => ({
+      source: `owner:${i}`,
+      text: value,
+      at: i,
+
+      files: [],
+    }));
+
+    await parent.deliver(text, "send:review-task", "steer", [], {
+      objective: "Parent instruction",
+      originals,
+    });
+    const home = env.Home.getByName(OWNER);
+
+    await vi.waitFor(async () => {
+      const [row] = await home.crew(child);
+      expect(row).toBeDefined();
+
+      if (row) {
+        const saved = await runInDurableObject(env.Session.getByName(row.id), (_, state) =>
+          Array.from(state.storage.kv.list({ prefix: "assignment:" }), ([, value]) => value),
+        );
+
+        expect(saved).toMatchObject([{ originals: [originals[1]] }]);
+      }
+    }, WAIT);
+  });
+
+  it("keeps the Captain available with bounded structured reads and refuses script writes", async () => {
+    const captain = "supervisor";
+
+    const response = await start(captain, "Coordinate", "captain", null);
+    expect(response.status).toBe(202);
+
+    await settled(captain, 1);
+
+    await listed("below", captain);
+    await listed("elsewhere", null);
+
+    const ask = async (i: number, code: string) => {
+      await send(captain, String(i), `call codemode ${JSON.stringify({ code })}`);
+      await settled(captain, i);
+
+      return (await look(captain)).lines.findLast((line) => line.tool)?.tool;
+    };
+
+    expect(
+      await ask(2, 'return await tools.subagent_snapshot({ids:["below","elsewhere"]});'),
+    ).toMatchObject({ failed: false, output: expect.stringContaining("unavailable") });
+    expect(await ask(3, "return typeof await tools.subagent_status({});")).toMatchObject({
+      failed: false,
+      output: expect.stringContaining("string"),
+    });
+
+    if (!supervise) {
+      expect(await ask(4, "return typeof tools.subagent_spawn;")).toMatchObject({
+        failed: false,
+        output: expect.stringContaining("function"),
+      });
+
+      return;
+    }
+
+    expect(await ask(4, 'return await tools.subagent_spawn({prompt:"bypass"});')).toMatchObject({
+      failed: true,
+    });
+    expect((await env.Home.getByName(OWNER).crew(captain)).map((row) => row.id)).toStrictEqual([
+      "below",
+    ]);
+    await evictDurableObject(env.Session.getByName(captain));
+    await send(captain, "5", 'call container {"command":"sleep 10"}');
+    await settled(captain, 5);
+    expect((await look(captain)).lines.findLast((line) => line.tool)?.tool?.failed).toBe(true);
+  });
+
+  it("applies the configured Captain policy before and after restart", async () => {
+    const captain = "repo-supervisor";
+    await seed(captain, null, false);
+    const head = await seedCheckout(captain);
+    await record(captain, birth(captain, head));
+    await runInDurableObject(env.Session.getByName(captain), (_, state) => {
+      state.storage.sql.exec(
+        "INSERT OR REPLACE INTO meta (slot, parent, kind) VALUES (0, NULL, 'captain')",
+      );
+    });
+    await evictDurableObject(env.Session.getByName(captain));
+    await send(captain, "1", "Coordinate");
+    await settled(captain, 1);
+    const code = 'for(let i=0;i<9;i++) await tools.subagent_status({}); return "all nine";';
+    await send(captain, "2", `call codemode ${JSON.stringify({ code })}`);
+    await settled(captain, 2);
+    expect((await look(captain)).lines.findLast((line) => line.tool)?.tool).toMatchObject({
+      failed: supervise,
+      output: expect.stringContaining(supervise ? "eight" : "all nine"),
+    });
+    await evictDurableObject(env.Session.getByName(captain));
+    await send(captain, "3", 'call container {"command":"true"}');
+    await settled(captain, 3);
+    expect((await look(captain)).lines.findLast((line) => line.tool)?.tool?.failed).toBe(supervise);
+  });
+
+  it("includes failed direct checks and saved paths when a child ends without reporting", async () => {
+    const { parent, child } = await withCheckout("failed-check");
+    await inCheckout(child, async ({ write }) =>
+      write("/workspace/Makefile", "check:\n\t@false\n"),
+    );
+    await evictDurableObject(env.Session.getByName(child));
+    await env.Session.getByName(child).deliver(
+      'call container {"command":"make check"}',
+      "send:failed",
+      "steer",
+      [],
+      {
+        objective: "Run checks",
+        check: "make check",
+        originals: [],
+      },
+    );
+    const [report] = await told(parent, 1);
+    expect(report?.state).toBe("ended without a report");
+    expect(report?.body).toContain("Host check: failed · make check");
+    expect(report?.body).toContain("Makefile");
+  });
+
+  it("captures a real nested check, returns it automatically and invalidates it on a later edit", async () => {
+    const { parent, child } = await withCheckout("observed");
+    await inCheckout(child, async ({ write }) => {
+      await write("/workspace/Makefile", "check:\n\t@true\n");
+    });
+    await evictDurableObject(env.Session.getByName(child));
+    const text = `call codemode ${JSON.stringify({ code: 'return await tools.container({command:"make check"});' })}\ncall report ${done("Ready")}`;
+    await env.Session.getByName(child).deliver(text, "send:check", "steer", [], {
+      objective: "Check the files",
+      check: "make check",
+      success: "Exit zero",
+      originals: [],
+    });
+    const [report] = await told(parent, 1);
+    expect(report?.body).toContain("Host check: passed · make check");
+    expect(report?.body).toContain("/c1");
+    expect(report?.body).toContain("Success: Exit zero");
+    await evictDurableObject(env.Session.getByName(child));
+    await inCheckout(child, async ({ write }) => write("/workspace/file.bin", "\0new"));
+    expect(await excerpt(child)).toMatch(/^Host check: stale/u);
+  });
 });

@@ -1,22 +1,66 @@
 import { Link } from "@tanstack/react-router";
 import { Option } from "effect";
-import { useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { Endpoint } from "../protocol/client.ts";
-import { setModel } from "../protocol/client.ts";
+import { modelsStatus, setModel } from "../protocol/client.ts";
 import type { View } from "../protocol/session.ts";
 import {
+  Login,
   DEFAULT_MODEL,
   effortFor,
   effortIn,
   effortsOf,
   modelIn,
   OFFER,
+  available,
   unlocked,
 } from "../providers/contract.ts";
-import type { ModelChoice } from "../providers/contract.ts";
+import type { ModelChoice, ModelsStatus } from "../providers/contract.ts";
 import { Icon } from "./icon.tsx";
 import { usePopover } from "./popover.ts";
-import { useModels } from "./settings.tsx";
+import { PAGE } from "./sessions.tsx";
+
+export const useModels = (live: boolean) => {
+  const [status, setStatus] = useState<ModelsStatus>();
+  const [error, setError] = useState<string>();
+  const latest = useRef(0);
+
+  const run = useCallback(async (request: Promise<ModelsStatus>) => {
+    const id = ++latest.current;
+
+    try {
+      const next = await request;
+
+      if (id === latest.current) {
+        setStatus(next);
+        setError(undefined);
+      }
+    } catch (error_) {
+      if (id === latest.current) {
+        setError(String(error_));
+      }
+    }
+  }, []);
+
+  const pending = status !== undefined && Login.guards.pending(status.chatgpt);
+
+  useEffect(() => {
+    if (!live) {
+      return;
+    }
+
+    const refresh = async () => run(modelsStatus(PAGE));
+    void refresh();
+    const timer = pending ? setInterval(() => void refresh(), 2000) : undefined;
+
+    return () => {
+      clearInterval(timer);
+      latest.current += 1;
+    };
+  }, [live, pending, run]);
+
+  return { status, error, run };
+};
 
 export const currentModel = (view: View | undefined) =>
   Option.getOrElse(modelIn(view), () => ({
@@ -70,7 +114,7 @@ const Efforts = ({
 
   const group = OFFER.find((entry) => entry.provider === value.provider);
 
-  if (group === undefined || efforts.length === 0) {
+  if (group === undefined || efforts.length < 2) {
     return null;
   }
 
@@ -117,6 +161,7 @@ export const matchingModels = (query: string) => {
 };
 
 export const ModelMenu = ({
+  status: known,
   value,
   saving,
   label,
@@ -124,6 +169,7 @@ export const ModelMenu = ({
   inherit,
   onChoose,
 }: {
+  status?: ModelsStatus | undefined;
   value: Shown;
   saving: boolean;
   label?: string;
@@ -137,7 +183,8 @@ export const ModelMenu = ({
 
   const effort = effortFor(value.provider, value.model, value.effort);
 
-  const { status } = useModels(open);
+  const { status: fetched } = useModels(open && known === undefined);
+  const status = known ?? fetched;
 
   const menuRef = useRef<HTMLDivElement>(null);
 
@@ -145,7 +192,9 @@ export const ModelMenu = ({
 
   const [query, setQuery] = useState("");
 
-  const groups = matchingModels(query);
+  const groups = matchingModels(query).filter(
+    ({ provider }) => status === undefined || available(status, provider),
+  );
 
   const dismiss = () => {
     setOpen(false);
@@ -182,7 +231,14 @@ export const ModelMenu = ({
     }
   }, [open, room]);
 
-  const caption = inherit?.selected ? "Inherit from parent" : `${short(value.model)} ${effort}`;
+  const local = value.provider === "ollama";
+  const display = local ? "Ollama" : short(value.model);
+
+  const caption = inherit?.selected
+    ? "Inherit from parent"
+    : local
+      ? display
+      : `${display} ${effort}`;
 
   return (
     <div className="model-picker" ref={rootRef}>
@@ -206,10 +262,8 @@ export const ModelMenu = ({
         }}
       >
         <Icon name="sparkles" size={13} />
-        <span className="chip-label">
-          {inherit?.selected ? "Inherit from parent" : short(value.model)}
-        </span>
-        {inherit?.selected ? null : <span className="chip-effort">{effort}</span>}
+        <span className="chip-label">{inherit?.selected ? "Inherit from parent" : display}</span>
+        {inherit?.selected || local ? null : <span className="chip-effort">{effort}</span>}
         <Icon name="chevronDown" size={11} />
       </button>
       {mounted ? (

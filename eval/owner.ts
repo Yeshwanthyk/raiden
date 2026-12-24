@@ -9,15 +9,13 @@ export type Working = {
 
 export type Scene = {
   readonly quiet: boolean;
-  readonly waiting: boolean;
   readonly asks: ReadonlyArray<{ readonly id: string; readonly call: string }>;
   readonly captain: string;
-  readonly said: string;
   readonly children: ReadonlyArray<Working>;
 };
 
 export type Move =
-  | { readonly to: string; readonly say: string; readonly step: "more" | "answer" }
+  | { readonly to: string; readonly say: string; readonly step: "more" }
   | { readonly to: string; readonly call: string; readonly say: string; readonly step: "answer" }
   | { readonly to: string; readonly step: "interrupt" };
 
@@ -47,7 +45,7 @@ export const nextMove = (task: Task, done: number, scene: Scene) => {
   const due = {
     working: scene.quiet || scene.children.some(started),
     idle: scene.quiet,
-    question: scene.quiet && (scene.asks.length > 0 || scene.waiting || scene.said.includes("?")),
+    question: scene.quiet && scene.asks.length === 1,
     "install failed": stuck !== undefined,
   }[step.when];
 
@@ -72,6 +70,6 @@ export const nextMove = (task: Task, done: number, scene: Scene) => {
     : ({
         to,
         say: step.say,
-        step: step.when === "question" ? "answer" : "more",
+        step: "more",
       } satisfies Move);
 };

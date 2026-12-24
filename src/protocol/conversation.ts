@@ -152,6 +152,10 @@ export const PARENT_TAG = "<raiden-parent/>\n";
 
 export const OWNER_TAG = "<raiden-owner/>\n";
 
+export const REPORT_RETRY =
+  PARENT_TAG +
+  "File your previous answer now using only report. Include actual proof or mark checks not_run. Do no further work.";
+
 const PARENT = /^<raiden-parent\/>\n?/u;
 
 export const SHIP_TAG = "<raiden-ship/>\n";
@@ -208,6 +212,48 @@ export type Tool = {
   readonly backend: string | undefined;
   readonly patch?: string | undefined;
   readonly html?: HtmlRenderArgs | undefined;
+};
+
+export const TENSES = new Map<string, readonly [string, string]>([
+  ["read", ["Reading", "Read"]],
+  ["write", ["Writing", "Wrote"]],
+  ["edit", ["Editing", "Edited"]],
+  ["delete", ["Deleting", "Deleted"]],
+  ["ask_owner", ["Asking", "Asked"]],
+  ["post_brief", ["Posting brief", "Posted brief"]],
+  ["ls", ["Listing", "Listed"]],
+  ["find", ["Finding", "Found"]],
+  ["grep", ["Searching", "Searched"]],
+  ["serve", ["Starting", "Started"]],
+  ["browse", ["Browsing", "Browsed"]],
+  ["screenshot", ["Capturing", "Captured"]],
+  ["html_render", ["Rendering", "Rendered"]],
+  ["skill", ["Loading", "Loaded"]],
+  ["subagent_spawn", ["Spawning", "Spawned"]],
+  ["subagent_decide", ["Reviewing question", "Reviewed question"]],
+  ["subagent_send", ["Messaging", "Messaged"]],
+  ["subagent_status", ["Checking", "Checked"]],
+  ["subagent_cancel", ["Cancelling", "Cancelled"]],
+  ["subagent_settle", ["Settling", "Settled"]],
+  ["box_create", ["Creating Box", "Created Box"]],
+  ["box_exec", ["Running", "Ran"]],
+  ["box_serve", ["Starting", "Started"]],
+  ["box_app", ["Checking app", "Checked app"]],
+  ["box_fetch", ["Fetching", "Fetched"]],
+  ["box_sql", ["Querying", "Queried"]],
+  ["box_call", ["Calling", "Called"]],
+  ["box_follow", ["Following", "Followed"]],
+  ["box_unfollow", ["Unfollowing", "Unfollowed"]],
+]);
+
+export const toolVerb = (tool: Tool) => {
+  const tense = TENSES.get(tool.name);
+
+  if (tense === undefined) {
+    return tool.running ? "Running" : "Ran";
+  }
+
+  return tense[tool.running ? 0 : 1];
 };
 
 export type Line = {
@@ -496,15 +542,95 @@ const queueOf = (inbox: typeof Inbox.Type | undefined) => {
 export const queuedAmong = (items: ReadonlyArray<InboxItem>) =>
   Option.match(inboxOf({ items }), { onNone: () => [], onSome: queueOf });
 
+const liveFlagsOf = (live: typeof Live.Type | undefined) => {
+  const failure = live?.runFailure;
+  const stopped = failure?.reason === "aborted" && (failure.detail ?? "") === "";
+
+  return {
+    busy: live?.run !== undefined,
+    stopped,
+    failure: failure === undefined || stopped ? undefined : (failure.detail ?? failure.reason),
+  };
+};
+
+const answeredEntry = (entry: typeof Entry.Type) => {
+  if (entry.kind !== "pi.assistant" && entry.kind !== "pi.tool-result") {
+    return false;
+  }
+
+  const read = readFiles(
+    (entry.model ?? [])
+      .map((message) => textOf(message.content))
+      .join("")
+      .trim(),
+  );
+
+  return (entry.kind !== "pi.tool-result" && read.text !== "") || read.tiles.length > 0;
+};
+
+const entriesOf = Schema.decodeUnknownOption(Schema.Array(Entry));
+const liveOf = Schema.decodeUnknownOption(Live);
+const EMPTY_LIVE = liveFlagsOf(undefined);
+
+const memo = <A, B>(read: (input: A) => B, initial: B) => {
+  let seen: A | undefined;
+  let value = initial;
+
+  return (input: A) => {
+    if (input !== seen) {
+      seen = input;
+      value = read(input);
+    }
+
+    return value;
+  };
+};
+
+export const createTranscriptFlags = () => {
+  const entries = memo(
+    (raw: Parameters<typeof entriesOf>[0]) =>
+      Option.map(entriesOf(raw), (list) => list.some(answeredEntry)),
+    Option.none<boolean>(),
+  );
+
+  const inbox = memo(
+    (raw: Parameters<typeof inboxOf>[0]) => raw === undefined || Option.isSome(inboxOf(raw)),
+    true,
+  );
+
+  const live = memo(
+    (raw: Parameters<typeof liveOf>[0]) =>
+      raw === undefined ? Option.some(EMPTY_LIVE) : Option.map(liveOf(raw), liveFlagsOf),
+    Option.some(EMPTY_LIVE),
+  );
+
+  return (view: Parameters<typeof transcript>[0]) => {
+    if (!Predicate.isObject(view.docs) || Array.isArray(view.docs)) {
+      return Option.none();
+    }
+
+    const answered = entries(view.entries);
+
+    if (Option.isNone(answered) || !inbox(view.docs["pi.inbox"])) {
+      return Option.none();
+    }
+
+    return Option.map(live(view.docs["pi.live"]), (flags) => ({
+      ...flags,
+      answered: answered.value,
+    }));
+  };
+};
+
+export type TranscriptFlags = Option.Option.Value<
+  ReturnType<ReturnType<typeof createTranscriptFlags>>
+>;
+
 export const transcript = (
   view: View | ConversationView | { entries: ReadonlyArray<JsonObject>; docs: JsonObject },
 ) =>
   Option.map(conversationOf(view), (conversation) => {
     const live = conversation.docs["pi.live"];
-
-    const failure = live?.runFailure;
-
-    const stopped = failure?.reason === "aborted" && (failure.detail ?? "") === "";
 
     const results = resultsOf(conversation.entries);
 
@@ -518,9 +644,7 @@ export const transcript = (
       lines,
       queued: queueOf(conversation.docs["pi.inbox"]),
       streaming: textOf(live?.generation?.message?.content ?? []),
-      busy: live?.run !== undefined,
-      stopped,
-      failure: failure === undefined || stopped ? undefined : (failure.detail ?? failure.reason),
+      ...liveFlagsOf(live),
     };
   });
 

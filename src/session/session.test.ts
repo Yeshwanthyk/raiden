@@ -1,3 +1,4 @@
+import { OptMemView } from "../protocol/optmem.ts";
 import { evictDurableObject, runInDurableObject, SELF } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { Option, Schema } from "effect";
@@ -85,15 +86,20 @@ type Seeded = {
   readonly pr?: boolean;
   readonly parent?: string;
   readonly kind?: SessionKind;
+  readonly head?: string;
 };
 
 const seed = async (
   session: string,
-  { pr = false, parent, kind = "session", repo = repoOf(session) }: Seeded = {},
+  {
+    pr = false,
+    parent,
+    kind = "session",
+    repo = repoOf(session),
+    head = "0".repeat(40),
+  }: Seeded = {},
 ) => {
   const stub = env.Session.getByName(session);
-
-  const head = await seedCheckout(session);
 
   const opened = pr
     ? [
@@ -303,7 +309,7 @@ describe("a new session", () => {
 
 describe("a command that ends", () => {
   it("leaves no alarm to wake its Session later", async () => {
-    await seed("quiet");
+    await seed("quiet", { head: await seedCheckout("quiet") });
 
     const [ran] = await asked("quiet", call("container", { command: "echo done" }));
 
@@ -316,9 +322,9 @@ describe("a command that ends", () => {
 
 describe("a command whose sandbox dies", () => {
   it("fails and says so, and the next command has the last save", async () => {
-    await seed("killed");
-    await asked("killed", call("container", { command: "echo kept > kept.txt" }));
-    await say("killed", "owner-2", call("container", { command: "echo > lost.txt; sleep 60" }));
+    await seed("killed", { head: await seedCheckout("killed") });
+    await inCheckout("killed", async ({ write }) => write(`${ROOT}/kept.txt`, "kept\n"));
+    await say("killed", "owner-1", call("container", { command: "echo > lost.txt; sleep 60" }));
     await vi.waitFor(async () => {
       expect(await inCheckout("killed", async ({ run }) => run(`ls ${ROOT}`))).toContain(
         "lost.txt",
@@ -326,13 +332,13 @@ describe("a command whose sandbox dies", () => {
     }, WAIT);
     await inCheckout("killed", async ({ checkout }) => checkout.destroy());
 
-    const [, killed] = await settled("killed", 2);
+    const [killed] = await settled("killed", 1);
 
     expect(killed).toMatchObject({ failed: true });
     expect(killed?.output).toContain("the sandbox restarted from the last save");
-    await say("killed", "owner-3", call("container", { command: "ls" }));
+    await say("killed", "owner-2", call("container", { command: "ls" }));
 
-    const [, , after] = await settled("killed", 3);
+    const [, after] = await settled("killed", 2);
 
     expect(after).toMatchObject({ failed: false });
     expect(after?.output).toContain("[changes made since that save are gone too]");
@@ -347,7 +353,7 @@ describe("a paired session going to sleep", () => {
     async (finish) => {
       const id = `paired-rest-${finish}`;
 
-      await seed(id);
+      await seed(id, { head: await seedCheckout(id) });
       const session = env.Session.getByName(id);
 
       await inCheckout(id, async ({ checkout, run, write }, state) => {
@@ -416,7 +422,7 @@ describe("a paired session going to sleep", () => {
 });
 
 describe("a pull request the agent opened", () => {
-  it("retains legacy and new links across eviction without moving duplicate links", async () => {
+  it("retains linked pull requests across eviction without moving duplicate links", async () => {
     const session = "pr-history";
     const route = `${ORIGIN}/api/sessions/${session}/pr`;
     const listOf = Schema.decodeUnknownSync(Schema.fromJsonString(PrList));
@@ -564,5 +570,324 @@ describe("a pull request the agent opened", () => {
 
     expect(refused).toMatchObject({ failed: true });
     expect(refused?.output).toContain("Not linked");
+  });
+});
+
+const home = () => env.Home.getByName(OWNER);
+
+describe("OptMem", () => {
+  beforeEach(async () => {
+    await runInDurableObject(env.Home.getByName(OWNER), (_, state) => {
+      state.storage.sql.exec("DELETE FROM optmem");
+    });
+  });
+  const route = `${ORIGIN}/api/optmem`;
+
+  const change = async (
+    scope: string,
+    revision: number,
+    action: string,
+    id?: string,
+    text?: string,
+  ) => {
+    const response = await SELF.fetch(route, {
+      method: "POST",
+      body: JSON.stringify({ scope, revision, action, id, text }),
+    });
+
+    await response.text();
+
+    return response;
+  };
+
+  const view = async () =>
+    Schema.decodeUnknownSync(Schema.fromJsonString(OptMemView))(
+      await (await SELF.fetch(route)).text(),
+    );
+
+  const wake = { scope: "personal", action: "wake" } as const;
+  it("denies unregistered, delegated and nested callers, and defaults off", async () => {
+    await listed("root", null, "captain");
+    await listed("direct", "root", "session");
+    await listed("orphan", "gone", "session");
+    await listed("nested", "direct", "subagent");
+    expect(await home().optmem("root", wake)).toContain("disabled");
+
+    expect((await change("personal", 0, "enable")).status).toBe(200);
+
+    for (const id of ["unknown", "direct", "orphan", "nested"]) {
+      expect(await home().optmemScopes(id)).toEqual([]);
+      expect(
+        await home().optmem(id, {
+          scope: "personal",
+          action: "note",
+          entryId: 1,
+          text: "no",
+          revision: 1,
+        }),
+      ).toContain("unavailable");
+    }
+
+    expect((await change("personal", 0, "disable")).status).toBe(409);
+    expect(await home().optmem("root", { ...wake, part: 2 })).toContain("changed");
+    expect(await home().optmem("root", { ...wake, part: 2, revision: 0 })).toContain("changed");
+    expect((await change("personal", 1, "disable")).status).toBe(200);
+  });
+
+  if ("RAIDEN_OPTMEM_TEST" in env && env.RAIDEN_OPTMEM_TEST === "1") {
+    it("shares pinned CLI notes across independent sessions", async () => {
+      await seed("author");
+      await seed("reader", { kind: "captain" });
+      expect((await change("personal", 0, "enable")).status).toBe(200);
+
+      const note = {
+        scope: "personal",
+        action: "note",
+        text: "Synthetic tea",
+        revision: 1,
+      } as const;
+
+      const [saved] = await asked(
+        "author",
+        `Remember Synthetic tea\ncall optmem ${JSON.stringify(note)}`,
+      );
+
+      expect(saved?.output).toContain("Saved as #0");
+      const [read] = await asked("reader", `call optmem ${JSON.stringify(wake)}`);
+      expect(read?.output).toContain("Synthetic tea");
+      expect(await home().optmem("author", { ...note, entryId: 1 })).toContain("changed");
+      const [first] = (await view()).scopes.flatMap((each) => each.notes);
+
+      if (!first) {
+        throw new Error("Missing source");
+      }
+
+      const dispatch = await env.Session.getByName("reader").enclose(
+        "child",
+        "work",
+        0,
+        [],
+        undefined,
+        { memories: [first.id] },
+      );
+
+      expect(dispatch.ok && dispatch.text).toContain("Synthetic tea");
+    });
+    it("keeps projects separate and resolves repository case", async () => {
+      await listed("alpha", null, "session", "Acme/One");
+      await listed("same", null, "captain", "acme/one");
+      await listed("beta", null, "session", "acme/two");
+      await runInDurableObject(home(), (_, state) => {
+        state.storage.sql.exec("INSERT INTO projects VALUES ('Acme/One'),('acme/two')");
+      });
+
+      for (const repo of ["Acme/One", "acme/two"]) {
+        expect((await change(repo, 0, "enable")).status).toBe(200);
+      }
+
+      const project = { scope: "project", action: "wake" } as const;
+      expect(
+        await home().optmem("alpha", {
+          ...project,
+          action: "note",
+          entryId: 1,
+          text: "private to one",
+          revision: 1,
+        }),
+      ).toContain("Saved as #0");
+      expect(await home().optmem("same", project)).toContain("private to one");
+      expect(await home().optmem("beta", project)).not.toContain("private to one");
+    });
+    it("fences retries, restarts and rebuilds after owner edits", async () => {
+      const trace: Array<string> = [];
+
+      const record = async (action?: string) => {
+        const snapshot = await runInDurableObject(
+          home(),
+          (_, state) =>
+            state.storage.sql
+              .exec<{ revision: number; enabled: number; notes: number; tree: number }>(
+                "SELECT json_extract(data,'$.revision') revision,json_extract(data,'$.enabled') enabled,json_array_length(data,'$.notes') notes,json_extract(data,'$.tree') != '{}' tree FROM optmem WHERE scope='personal'",
+              )
+              .toArray()[0],
+        );
+
+        trace.push(
+          JSON.stringify({
+            action,
+            state: {
+              revision: snapshot?.revision ?? 0,
+              enabled: snapshot?.enabled === 1,
+              notes: snapshot?.notes ?? 0,
+              tree: snapshot?.tree === 1,
+            },
+          }),
+        );
+      };
+
+      await record();
+      await listed("writer", null, "session");
+      await listed("captain", null, "captain");
+      expect((await change("personal", 0, "enable")).status).toBe(200);
+
+      await record("Toggle");
+
+      const note = {
+        scope: "personal",
+        action: "note",
+        entryId: 1,
+        text: "Synthetic tea",
+        revision: 1,
+      } as const;
+
+      expect(await home().optmem("writer", note)).toContain("Saved as #0");
+      await record("Note");
+      const other = { ...note, entryId: 2, text: "coffee", revision: 2 };
+
+      const race = await Promise.all([
+        home().optmem("writer", other),
+        home().optmem("captain", other),
+      ]);
+
+      expect(race.filter((value) => value.includes("Saved as #1"))).toHaveLength(1);
+
+      await record("Note");
+      expect(await home().optmem("writer", other)).toContain("changed");
+      await record("Retry");
+      expect(await home().optmem("captain", { ...wake, action: "nap" })).toContain(
+        "Compress memories",
+      );
+      const before = (await view()).scopes.flatMap((each) => each.notes);
+      await record("Prepare");
+
+      const nap = {
+        ...wake,
+        action: "nap",
+        block: "0-1",
+        text: "Synthetic beverages",
+        revision: 3,
+      } as const;
+
+      expect(await home().optmem("captain", nap)).toContain("0-1 saved");
+      expect((await view()).scopes.flatMap((each) => each.notes)).toEqual(before);
+      await record("Nap");
+      await evictDurableObject(home());
+      await record("Restart");
+      expect(await home().optmem("captain", { ...wake, action: "nap" })).toContain("Nothing left");
+      expect(await home().optmem("captain", { ...wake, action: "zoom", block: "0-1" })).toContain(
+        "coffee",
+      );
+
+      const first = (await view()).scopes.find((s) => s.scope === "personal")?.notes[0];
+
+      if (!first) {
+        throw new Error("Missing note");
+      }
+
+      expect(await home().optmemSelection("captain", [first.id])).toEqual([first]);
+      expect(await home().optmemSelection("writer", [first.id])).toBeNull();
+      expect((await change("personal", 4, "correct", first.id, "Synthetic water")).status).toBe(
+        200,
+      );
+      await record("Correct");
+      expect((await change("personal", 4, "correct", first.id, "stale")).status).toBe(409);
+      await evictDurableObject(home());
+      expect(
+        await home().optmem("captain", { ...wake, action: "recall", text: "water" }),
+      ).toContain("Synthetic water");
+      expect(await home().optmem("captain", { ...wake, action: "recall", text: "tea" })).toContain(
+        "No match",
+      );
+      expect(await home().optmemSelection("captain", [first.id])).toBeNull();
+      expect(await home().optmem("captain", nap)).toContain("changed");
+      await record("Nap");
+      const rebuilt = await home().optmem("captain", wake);
+      expect(rebuilt).toContain("Synthetic water");
+      expect(rebuilt).not.toContain("tea");
+      expect(rebuilt).toContain("Compress memories");
+      const corrected = (await view()).scopes.find((s) => s.scope === "personal")?.notes[0];
+
+      if (!corrected) {
+        throw new Error("Missing correction");
+      }
+
+      expect(await home().optmemSelection("captain", [corrected.id])).toMatchObject([
+        {
+          text: "Synthetic water",
+          corrected: true,
+          entryId: first.entryId,
+          session: first.session,
+        },
+      ]);
+      expect((await change("personal", 5, "forget", corrected.id)).status).toBe(200);
+      await record("Forget");
+      await evictDurableObject(home());
+      await record("Restart");
+      expect(await home().optmem("captain", nap)).toContain("changed");
+      await record("Nap");
+
+      for (const text of ["water", "tea", ".*"]) {
+        expect(await home().optmem("captain", { ...wake, action: "recall", text })).toContain(
+          "No match",
+        );
+      }
+
+      for (const args of [wake, { ...wake, action: "zoom", block: "0-1" } as const]) {
+        const output = await home().optmem("writer", args);
+        expect(output).toContain("coffee");
+        expect(output).toContain(before[1]?.id);
+        expect(output).toContain('"index":0');
+        expect(output).not.toMatch(/Synthetic|tea|water|beverages/u);
+      }
+
+      await runInDurableObject(home(), async () => {
+        const response = await fetch("http://memo/trace", {
+          method: "POST",
+          body: trace.join("\n") + "\n",
+        });
+
+        expect(response.ok).toBe(true);
+      });
+    });
+  }
+});
+
+describe("published excerpt and choice prompts", () => {
+  it("sends the final assistant excerpt to Home on settle and publishes choice prompts through answer", async () => {
+    const id = "excerpt-and-choice";
+
+    await seed(id, { kind: "captain" });
+    await say(id, "turn-1", "Final settle text");
+    await settled(id, 1);
+
+    await vi.waitFor(async () => {
+      const homeRow = await runInDurableObject(env.Home.getByName(OWNER), (_, state) =>
+        state.storage.sql.exec("SELECT ui, summary FROM sessions WHERE id = ?", id).one(),
+      );
+
+      expect(Option.getOrThrow(uiOf(homeRow))).toStrictEqual({ ui: Ui.cases.settled.make({}) });
+      expect(homeRow.summary).toBe("Answer: Final settle text");
+    }, WAIT);
+
+    await say(
+      id,
+      "turn-2",
+      'call ask_owner {"question":"Ship it?","options":[{"label":"Yes"},{"label":"No"}]}',
+    );
+
+    const waiting = await vi.waitFor(async () => {
+      const current = await row(id);
+
+      expect(Ui.guards.waiting(current.ui)).toBe(true);
+
+      return current.ui;
+    }, WAIT);
+
+    if (!Ui.guards.waiting(waiting)) {
+      throw new Error("Expected waiting UI.");
+    }
+
+    expect(waiting.question).toBe("Ship it?");
+    expect(waiting.options?.map((option) => option.label)).toStrictEqual(["Yes", "No"]);
   });
 });

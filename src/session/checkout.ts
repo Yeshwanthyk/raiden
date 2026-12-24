@@ -1,3 +1,4 @@
+import { joined } from "../core/bytes.ts";
 import { Option, Schema } from "effect";
 import { serial } from "./exec.ts";
 import type { Old } from "./legacy.ts";
@@ -7,6 +8,8 @@ import type { Sandbox } from "./sandbox.ts";
 import { decodeSparse, encodeSparse, openSaves } from "./save.ts";
 import type { Part, Saved, Saves } from "./save.ts";
 import { MAX_UNTRACKED } from "./tree.ts";
+
+export const MAX_AGENTS_BYTES = 262_144;
 
 const MAX_SAVE_BYTES = 268_435_456;
 
@@ -28,9 +31,10 @@ const KINDS = ["bundle", "patch"] as const;
 const RUNNER_LANDING = "runner-landing";
 
 const HEADER =
-  /^raiden-save (?<head>[0-9a-f]+) (?<base>[0-9a-f]+) (?<changes>[01]) (?<full>[01]) (?<bundle>\d+) (?<patch>\d+) (?<agents>\d+) (?<branch>\S+)$/u;
+  /^raiden-save (?<head>[0-9a-f]+) (?<base>[0-9a-f]+) (?<changes>[01]) (?<full>[01]) (?<bundle>\d+) (?<patch>\d+) (?<agents>\d+) (?<branch>\S+) (?<revision>[0-9a-f]{40,64})$/u;
 
 const Header = Schema.Struct({
+  revision: Schema.String,
   head: Schema.String,
   base: Schema.String,
   changes: Schema.NumberFromString,
@@ -73,19 +77,6 @@ export const persist = async <A>(work: () => Promise<A>, lasting: (reason: strin
       }
     }
   }
-};
-
-export const joined = (chunks: ReadonlyArray<Uint8Array>) => {
-  const out = new Uint8Array(chunks.reduce((total, chunk) => total + chunk.length, 0));
-
-  let at = 0;
-
-  for (const chunk of chunks) {
-    out.set(chunk, at);
-    at += chunk.length;
-  }
-
-  return out;
 };
 
 const streamOf = (parts: Iterator<Uint8Array>) =>
@@ -158,7 +149,8 @@ const receive = async (stdout: ReadableStream<Uint8Array>, saves: Saves) => {
 
   return header.pipe(
     Option.filter((sizes) => sizes.bundle + sizes.patch + sizes.agents === seen),
-    Option.map(({ head, base, branch, changes, full, bundle }) => ({
+    Option.map(({ head, base, branch, changes, full, bundle, revision }) => ({
+      revision,
       head,
       base,
       branch,
@@ -232,6 +224,7 @@ export const openCheckout = (host: CheckoutHost) => {
           host.base() ?? row.base,
           String(MAX_UNTRACKED),
           String(MAX_SAVE_BYTES),
+          String(MAX_AGENTS_BYTES),
         ]),
         async (stdout) => receive(stdout, saves),
       );
@@ -295,6 +288,27 @@ export const openCheckout = (host: CheckoutHost) => {
     lastWake = { at: Date.now(), ms: Date.now() - started, sparse: sparse !== null };
   };
 
+  const saveClone = (
+    repo: string,
+    branch: string,
+    head: string,
+    defaultBranch: string,
+    sparse: string | null,
+    agents: string | null = null,
+  ) =>
+    saves.put({
+      repo,
+      branch,
+      defaultBranch,
+      head,
+      origin: head,
+      base: head,
+      changes: 0,
+      full: 0,
+      agents,
+      sparse,
+    });
+
   const upgrade = async (old: Legacy) => {
     const { repo, branch, base, defaultBranch } = old;
 
@@ -305,18 +319,7 @@ export const openCheckout = (host: CheckoutHost) => {
       await node(sandbox, ["apply", ROOT, "1"], { stdin: await old.old.files() }),
       async (stdout) => new Response(stdout).text(),
     );
-    saves.put({
-      repo,
-      branch,
-      base,
-      defaultBranch,
-      origin: base,
-      head: base,
-      changes: 0,
-      full: 0,
-      agents: null,
-      sparse: null,
-    });
+    saveClone(repo, branch, base, defaultBranch, null);
     touch();
     await save();
   };
@@ -493,18 +496,7 @@ export const openCheckout = (host: CheckoutHost) => {
     ) => {
       const encoded = encodeSparse(sparse);
 
-      saves.put({
-        repo,
-        branch,
-        defaultBranch,
-        head,
-        origin: head,
-        base: head,
-        changes: 0,
-        full: 0,
-        agents: null,
-        sparse: encoded,
-      });
+      saveClone(repo, branch, head, defaultBranch, encoded);
       ready = true;
       epoch += 1;
       lastClone = {
@@ -523,18 +515,7 @@ export const openCheckout = (host: CheckoutHost) => {
       agents: string | null = null,
       sparse?: ReadonlyArray<string> | null,
     ) => {
-      saves.put({
-        repo,
-        branch,
-        defaultBranch,
-        head,
-        origin: head,
-        base: head,
-        changes: 0,
-        full: 0,
-        agents,
-        sparse: encodeSparse(sparse),
-      });
+      saveClone(repo, branch, head, defaultBranch, encodeSparse(sparse), agents);
       lastClone = { at: Date.now(), ms, mode: "lazy", paths: sparse?.length ?? 0 };
     },
     slice: (gen: number, kind: Part, from: number) =>

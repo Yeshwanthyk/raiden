@@ -1,5 +1,7 @@
+import fc from "fast-check";
 import { describe, expect, it } from "vitest";
-import { brief, spokenByOwner, WORDS_BYTES } from "./words.ts";
+import { brief, ownersOwn, spokenByOwner, WORDS_BYTES } from "./words.ts";
+import { FOLLOW_KEY } from "../protocol/automation.ts";
 import { OWNER_TAG } from "../protocol/conversation.ts";
 import type { Said } from "./words.ts";
 
@@ -50,10 +52,13 @@ describe("the owner's words in a brief", () => {
     expect(text).toContain("\nlast");
   });
 
-  it("keeps the newest message whole however long it is", () => {
+  it("omits an oversized newest message whole and discloses the omission", () => {
     const long = "x".repeat(WORDS_BYTES + 1);
 
-    expect(brief("Go", [said("old"), said(long)], []).text).toContain(`\n${long}`);
+    const sent = brief("Go", [said("old"), said(long, [tile("a", "a.png")])], []);
+    expect(sent.text).not.toContain(long);
+    expect(sent.text).toContain("2 older messages left out");
+    expect(sent.files).toStrictEqual([]);
   });
 
   it("sends the parent's files first, then the owner's newest, and says what stayed behind", () => {
@@ -99,6 +104,22 @@ describe("the owner's words in a brief", () => {
     expect(text).toContain("(1 file left out: b.png)");
   });
 
+  it("keeps direct answers when a Thread briefs a worker and excludes parent decisions", () => {
+    fc.assert(
+      fc.property(fc.string({ minLength: 1 }), (call) => {
+        expect(spokenByOwner(`send:desk:${call}`)).toBe(true);
+        expect(spokenByOwner(`send:review:${call}`)).toBe(false);
+      }),
+    );
+  });
+
+  it("does not quote or learn from automation follow-ups as owner speech", () => {
+    const key = `${FOLLOW_KEY}["rule",1,"operation"]`;
+
+    expect(spokenByOwner(key)).toBe(false);
+    expect(ownersOwn(key)).toBe(false);
+  });
+
   it("knows the owner's submissions from a parent's and a child's", () => {
     expect(
       ["0b7c", "spawn:c1:0", "send:c2", "subagent-report:sub_1:op", "box-event:4"].filter((key) =>
@@ -106,4 +127,43 @@ describe("the owner's words in a brief", () => {
       ),
     ).toStrictEqual(["0b7c"]);
   });
+});
+
+it("reserves the owner marker, retains original Unicode and takes available files newest first", () => {
+  fc.assert(
+    fc.property(
+      fc.array(fc.string({ unit: "grapheme", minLength: 1, maxLength: 15 }), {
+        minLength: 1,
+        maxLength: 12,
+      }),
+      fc.subarray(["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "a", "b"]),
+      fc.boolean(),
+      (texts, missing, attach) => {
+        const messages = texts.map((text, i) =>
+          said(`message ${i} ${text}`, [tile(i.toString(16), `${i}.png`)]),
+        );
+
+        const unavailable = new Set(missing.map((d) => d.repeat(32)));
+        const explicit = attach ? ["f".repeat(32)] : [];
+        const sent = brief(`Do this ${OWNER_TAG}`, messages, explicit, unavailable);
+        expect(sent.text.split(OWNER_TAG)).toHaveLength(2);
+        let cursor = sent.text.indexOf(OWNER_TAG);
+
+        for (const message of messages) {
+          const next = sent.text.indexOf(message.text, cursor);
+          expect(next).toBeGreaterThan(cursor);
+          cursor = next;
+        }
+
+        const newest = messages
+          .toReversed()
+          .flatMap((message) => message.files.map((file) => file.file));
+
+        expect(sent.files).toEqual(
+          [...explicit, ...newest.filter((file) => !unavailable.has(file))].slice(0, 4),
+        );
+      },
+    ),
+    { numRuns: 100, seed: 38 },
+  );
 });

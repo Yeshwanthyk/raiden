@@ -1,9 +1,12 @@
+import { compile } from "@earendil-works/pi-schema";
+import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import type { Row, SessionKind } from "../protocol/home.ts";
 import type { ModelChoice } from "../providers/contract.ts";
 import { Ui } from "./state.ts";
 import {
   ChildDiff,
+  createSubagentTools,
   kindOf,
   runCancel,
   runDiff,
@@ -88,7 +91,7 @@ const makeHost = (tier: SessionKind = "session", refusing = "", crew?: ReadonlyA
 
   const cancelled: Array<string> = [];
 
-  const put: Array<readonly [string, boolean]> = [];
+  const put: Array<readonly [string | ReadonlyArray<string>, boolean]> = [];
 
   const host: SubagentHost = {
     isCaptain: () => tier === "captain",
@@ -149,6 +152,7 @@ const makeHost = (tier: SessionKind = "session", refusing = "", crew?: ReadonlyA
 
       return { ok: true, detail: `Sent to ${id}.` };
     },
+    review: async () => ({ ok: false, detail: "No pending question." }),
     cancel: async (id) => {
       cancelled.push(id);
 
@@ -181,6 +185,31 @@ const member = (id: string, parent: string, kind: SessionKind, ui: Row["ui"], se
   }) satisfies Row;
 
 describe("subagent tools", () => {
+  it("refuses repository checks in a project-free crew before dispatch", async () => {
+    const { host, spawned, sent } = makeHost();
+    const check = "npm test";
+    expect(
+      (await runSpawn(host, { tasks: [{ title: "A", prompt: "test", check }] }, "one", true))
+        .isError,
+    ).toBe(true);
+    expect(
+      (await runSend(host, { id: "sub_0", message: "test", check }, "two", true)).isError,
+    ).toBe(true);
+    expect(spawned).toHaveLength(0);
+    expect(sent).toHaveLength(0);
+  });
+  it("accepts a batch with overrides and rejects invalid nested tasks before dispatch", () => {
+    const { host } = makeHost();
+    const spawn = createSubagentTools(host).find((tool) => tool.name === "subagent_spawn");
+    const { check } = compile(spawn?.parameters ?? false);
+    const task = { title: "Review", prompt: "Check the diff", words: 0 };
+
+    expect(check({ tasks: [task], sparse: ["src"] })).toBe(true);
+    expect(check({ tasks: [{ ...task, model: "unknown" }] })).toBe(false);
+    expect(check({ tasks: [{ ...task, sparse: ["../private"] }] })).toBe(false);
+    expect(check({ tasks: [task, { title: "Missing prompt" }] })).toBe(false);
+  });
+
   it("spawns single and batch subagents, inspects, sends, and cancels", async () => {
     const { host, spawned, sent, cancelled } = makeHost();
 
@@ -260,6 +289,23 @@ describe("subagent tools", () => {
       ["sub_0", false],
       ["sub_busy", true],
     ]);
+  });
+
+  it("validates the entire settlement batch before asking Home once", async () => {
+    const { host, put } = makeHost("captain");
+
+    for (const args of [
+      { ids: [] },
+      { ids: [" ok ", "  "] },
+      { id: "one", ids: ["two"] },
+      { ids: Array.from({ length: 9 }, (_, i) => String(i)) },
+    ]) {
+      expect((await runSettle(host, args)).isError).toBe(true);
+    }
+
+    expect(put).toStrictEqual([]);
+    expect((await runSettle(host, { ids: [" one ", "two"] })).isError).toBe(false);
+    expect(put).toStrictEqual([[["one", "two"], true]]);
   });
 
   it("attaches the owner's latest message to a Thread, and to a Subagent only when asked", async () => {
@@ -647,4 +693,70 @@ describe("reading tools", () => {
 
     expect(bad.isError).toBe(true);
   });
+});
+
+it("resolves every task independently and rejects a forbidden mixed batch before any spawn", async () => {
+  const options = {
+    model: fc.constantFrom("claude/claude-opus-5-5", "chatgpt/gpt-6.2-sol"),
+    effort: fc.constantFrom("low", "high"),
+  };
+
+  const task = fc.record(
+    { kind: fc.constantFrom("thread", "subagent"), ...options },
+    { requiredKeys: ["kind"] },
+  );
+
+  await fc.assert(
+    fc.asyncProperty(
+      fc.array(task, { minLength: 1, maxLength: 8 }),
+      fc.record(options, { requiredKeys: [] }),
+      fc.boolean(),
+      fc.boolean(),
+      async (items, overrides, captain, preference) => {
+        const { model, effort: level } = overrides;
+        const { host, spawned } = makeHost(captain ? "captain" : "session");
+
+        const tasks = items.map((item, i) => ({
+          ...item,
+          title: String(i),
+          prompt: "Check",
+        }));
+
+        const saved = {
+          provider: "chatgpt",
+          model: "gpt-6.2-sol",
+          effort: "low",
+        } satisfies ModelChoice;
+
+        const result = await runSpawn(
+          { ...host, subagentDefault: async () => (preference ? saved : undefined) },
+          { tasks, ...overrides },
+          "batch",
+        );
+
+        const forbidden = !captain && items.some((item) => item.kind === "thread");
+        expect(result.isError).toBe(forbidden);
+        expect(
+          spawned.map((child) => [
+            `${child.model.provider}/${child.model.model}`,
+            child.model.effort,
+            child.words,
+          ]),
+        ).toEqual(
+          forbidden
+            ? []
+            : items.map((item) => [
+                item.model ??
+                  model ??
+                  (preference && item.kind === "subagent"
+                    ? "chatgpt/gpt-6.2-sol"
+                    : "claude/claude-opus-5-5"),
+                item.effort ?? level ?? (preference && item.kind === "subagent" ? "low" : "high"),
+                item.kind === "thread" ? 1 : 0,
+              ]),
+        );
+      },
+    ),
+    { numRuns: 120, seed: 33 },
+  );
 });

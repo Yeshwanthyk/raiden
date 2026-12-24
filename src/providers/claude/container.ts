@@ -1,51 +1,14 @@
 import { DurableObject } from "cloudflare:workers";
 import type { FetchFunction } from "@earendil-works/pi-ai";
-import { waitForContainer } from "../readiness.ts";
+import { containerStartup } from "../readiness.ts";
 import { CLAUDE_HEALTH, CLAUDE_PORT, CLAUDE_STREAM } from "./wire.ts";
 
 const IDLE_MS = 10 * 60_000;
 
-const START_TIMEOUT_MS = 30_000;
-
 export class Claude extends DurableObject<Env> {
-  #starting: Promise<void> | undefined;
-
-  async #ensure(container: Container) {
-    if (this.#starting !== undefined) {
-      await this.#starting;
-
-      return;
-    }
-
-    const start = (async () => {
-      if (!container.running) {
-        const image = container.images["app"];
-
-        if (image === undefined) {
-          throw new Error('This deploy has no "app" image for the Claude container.');
-        }
-
-        container.start({ image, enableInternet: true, instance: "standard-2" });
-      }
-
-      await container.setInactivityTimeout(IDLE_MS);
-
-      if (
-        !(await waitForContainer(
-          container.getTcpPort(CLAUDE_PORT),
-          CLAUDE_HEALTH,
-          START_TIMEOUT_MS,
-        ))
-      ) {
-        throw new Error("Claude container did not become ready in time.");
-      }
-    })().finally(() => {
-      this.#starting = undefined;
-    });
-
-    this.#starting = start;
-    await start;
-  }
+  readonly #ensure = containerStartup("Claude", CLAUDE_PORT, CLAUDE_HEALTH, IDLE_MS, {
+    instance: "standard-2",
+  });
 
   override async fetch(request: Request) {
     const container = this.ctx.container;

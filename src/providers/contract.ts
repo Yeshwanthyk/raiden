@@ -7,7 +7,7 @@ export const CHATGPT_BLOCKED = "ChatGPT blocked this request";
 
 export const VERIFICATION_URL = "https://auth.openai.com/codex/device";
 
-export const Vendor = Schema.Literals(["anthropic", "claude", "opencode-go"]);
+export const Vendor = Schema.Literals(["anthropic", "claude", "opencode-go", "bedrock", "ollama"]);
 
 export type Vendor = typeof Vendor.Type;
 
@@ -21,8 +21,17 @@ export type Effort = typeof Effort.Type;
 
 const EVERY = Effort.literals;
 
+export const BedrockKey = Schema.Struct({
+  region: Schema.String.check(Schema.isPattern(/^[a-z]{2}-[a-z]{2,12}-[1-9]$/u)),
+  key: Schema.String.check(Schema.isPattern(/^[!-~]{1,8192}$/u)),
+});
+
+export const bedrockKeyOf = Schema.decodeUnknownOption(Schema.fromJsonString(BedrockKey));
+
 export const OFFER = [
   { provider: WORKERS_AI, name: "Workers AI", models: catalog.cloudflare },
+  { provider: "ollama", name: "Ollama", models: [{ id: "local", efforts: ["medium"] }] },
+  { provider: "bedrock", name: "Amazon Bedrock", models: catalog.bedrock },
   { provider: "chatgpt", name: "ChatGPT", models: catalog.chatgpt },
   { provider: "opencode-go", name: "OpenCode Go", models: catalog.go },
   { provider: "anthropic", name: "Anthropic", models: catalog.anthropic },
@@ -116,13 +125,41 @@ export const ModelsStatus = Schema.Struct({
   anthropic: KeyStatus,
   claude: KeyStatus,
   "opencode-go": KeyStatus,
+  local: Schema.optionalKey(Schema.Boolean),
+  bedrock: Schema.optionalKey(KeyStatus),
+  bedrockRegion: Schema.optionalKey(BedrockKey.fields.region),
+  ollama: Schema.optionalKey(KeyStatus),
+  ollamaModel: Schema.optionalKey(Schema.String),
 });
 
 export type ModelsStatus = typeof ModelsStatus.Type;
 
+export const available = (status: ModelsStatus, provider: Provider) =>
+  status.local ? provider !== WORKERS_AI && provider !== "claude" : provider !== "ollama";
+
 export const unlocked = (status: ModelsStatus, provider: Provider) =>
-  provider === WORKERS_AI ||
-  (provider === "chatgpt" ? Login.guards.active(status.chatgpt) : status[provider] === "active");
+  available(status, provider) &&
+  (provider === WORKERS_AI ||
+    (provider === "chatgpt" ? Login.guards.active(status.chatgpt) : status[provider] === "active"));
+
+export const localDefault = (status: ModelsStatus) => {
+  const choice = MODELS.find(({ provider }) => unlocked(status, provider));
+
+  return choice ?? ({ provider: "ollama", model: "local" } as const);
+};
+
+export const FIRST_MODEL = {
+  provider: DEFAULT_MODEL.provider,
+  model: DEFAULT_MODEL.id,
+  effort: effortFor(DEFAULT_MODEL.provider, DEFAULT_MODEL.id),
+} satisfies ModelChoice;
+
+export const startingModel = (choice: ModelChoice, status: ModelsStatus | undefined) =>
+  status === undefined || unlocked(status, choice.provider)
+    ? choice
+    : status.local
+      ? localDefault(status)
+      : FIRST_MODEL;
 
 export const KeyBody = Schema.Struct({
   key: Schema.String.check(Schema.isTrimmed(), Schema.isNonEmpty(), Schema.isMaxLength(512)),

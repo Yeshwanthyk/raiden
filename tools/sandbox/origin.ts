@@ -1,9 +1,9 @@
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { cpSync, existsSync, mkdtempSync, rmSync } from "node:fs";
 import { createServer } from "node:http";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import { arrayBuffer } from "node:stream/consumers";
 import { Schema } from "effect";
 
@@ -22,8 +22,10 @@ export const DIR = mkdtempSync(join(tmpdir(), "raiden-tests-"));
 
 process.on("exit", () => rmSync(DIR, { recursive: true, force: true }));
 
+const GIT_DIR = spawnSync("git", ["--exec-path"], { encoding: "utf8" }).stdout.trim();
+
 export const GIT_ENV = {
-  PATH: process.env["PATH"],
+  PATH: [GIT_DIR, process.env["PATH"]].join(delimiter),
   HOME: join(DIR, "home"),
   GIT_CONFIG_NOSYSTEM: "1",
   GIT_TERMINAL_PROMPT: "0",
@@ -45,34 +47,39 @@ const git = (args: ReadonlyArray<string>, input = "") => {
 
 const bare = (name: string) => join(DIR, "origin", `${name}.git`);
 
+const built = (at: string, seeded: boolean) => {
+  git(["init", "-q", "--bare", "-b", "main", at]);
+
+  for (const key of [
+    "http.receivepack",
+    "uploadpack.allowFilter",
+    "uploadpack.allowAnySHA1InWant",
+  ]) {
+    git(["-C", at, "config", key, "true"]);
+  }
+
+  if (seeded) {
+    const blob = git(["-C", at, "hash-object", "-w", "--stdin"], "# seeded\n");
+
+    const tree = git(["-C", at, "mktree"], `100644 blob ${blob}\tREADME.md\n`);
+
+    git(["-C", at, "update-ref", "refs/heads/main", git(["-C", at, "commit-tree", tree], "seed")]);
+  }
+};
+
 const repoOf = (name: string) => {
   const at = bare(name);
 
   if (!existsSync(at)) {
-    mkdirSync(at, { recursive: true });
-    git(["init", "-q", "--bare", "-b", "main", at]);
+    const seeded = !name.startsWith(EMPTY);
 
-    for (const key of [
-      "http.receivepack",
-      "uploadpack.allowFilter",
-      "uploadpack.allowAnySHA1InWant",
-    ]) {
-      git(["-C", at, "config", key, "true"]);
+    const template = join(DIR, "template", seeded ? "seeded" : "empty");
+
+    if (!existsSync(template)) {
+      built(template, seeded);
     }
 
-    if (!name.startsWith(EMPTY)) {
-      const blob = git(["-C", at, "hash-object", "-w", "--stdin"], "# seeded\n");
-
-      const tree = git(["-C", at, "mktree"], `100644 blob ${blob}\tREADME.md\n`);
-
-      git([
-        "-C",
-        at,
-        "update-ref",
-        "refs/heads/main",
-        git(["-C", at, "commit-tree", tree], "seed"),
-      ]);
-    }
+    cpSync(template, at, { recursive: true });
   }
 
   return at;

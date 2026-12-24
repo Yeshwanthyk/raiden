@@ -1,12 +1,13 @@
 import { Result, Schema } from "effect";
-import { CreateSession, Listing, SessionId } from "../protocol/home.ts";
+import { sha256 } from "../core/sha256.ts";
+import { CreateSession, homeApi, Listing, SessionId } from "../protocol/home.ts";
 import type { Row } from "../protocol/home.ts";
 import { MCP_VERSION, MCP_VERSIONS } from "../protocol/mcp.ts";
 import type { SessionTool } from "../protocol/mcp.ts";
 import { IdempotencyKey, Snapshot } from "../protocol/session.ts";
 import { MCP } from "../session/words.ts";
 import type { McpCall } from "./client.ts";
-import { CODE_TIMEOUT_MS, codemodeFor } from "./codemode.ts";
+import { codeLimits, codemodeFor } from "./codemode.ts";
 
 export type Inner = (request: Request) => Promise<Response>;
 
@@ -79,13 +80,7 @@ const matches = (row: Row, search: string | undefined) => {
   );
 };
 
-export const sessionIdFor = async (key: string) => {
-  const hash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(key));
-
-  return `mcp-${Array.from(new Uint8Array(hash), (byte) => byte.toString(16).padStart(2, "0"))
-    .join("")
-    .slice(0, 32)}`;
-};
+export const sessionIdFor = async (key: string) => `mcp-${(await sha256(key)).slice(0, 32)}`;
 
 const tool = <S extends Schema.ConstraintDecoder<unknown>>(
   name: string,
@@ -127,8 +122,8 @@ export const mcp = async (
   const { origin } = new URL(request.url);
 
   const api = async (
-    method: string,
     path: string,
+    method: string,
     body: Schema.Json | undefined,
     key: string | undefined,
   ) => {
@@ -154,12 +149,12 @@ export const mcp = async (
   };
 
   const passThrough = async (
-    method: string,
     path: string,
+    method: string,
     body: Schema.Json | undefined,
     key: string | undefined,
   ) => {
-    const reply = await api(method, path, body, key);
+    const reply = await api(path, method, body, key);
 
     return reply.ok ? text(reply.text) : failure(reply.text);
   };
@@ -171,7 +166,7 @@ export const mcp = async (
       Schema.Struct({ search: Schema.optionalKey(Schema.String) }),
       true,
       async ({ search }) => {
-        const reply = await api("GET", "/api/sessions", undefined, undefined);
+        const reply = await api(...homeApi.sessions, undefined, undefined);
 
         if (!reply.ok) {
           return failure(reply.text);
@@ -193,13 +188,17 @@ export const mcp = async (
     ),
     tool(
       "create_session",
-      "Start a raiden coding session on a GitHub repository (owner/repo) with a prompt. Follow it with read_session.",
+      "Start a raiden session with a prompt. Omit repo for a private workspace or pass owner/repo for a GitHub project. Follow it with read_session.",
       Schema.Struct({ repo: CreateSession.fields.repo, text: Text, key: Key }),
       false,
       async ({ repo, text: prompt, key }) => {
         const id = key === undefined ? `mcp-${crypto.randomUUID()}` : await sessionIdFor(key);
 
-        return passThrough("POST", "/api/sessions", { id, repo, text: prompt }, keyed(key ?? id));
+        return passThrough(
+          ...homeApi.create,
+          { id, repo: repo ?? null, text: prompt },
+          keyed(key ?? id),
+        );
       },
     ),
     tool(
@@ -215,7 +214,7 @@ export const mcp = async (
       }),
       true,
       async ({ id, last }) => {
-        const reply = await api("GET", `/api/sessions/${id}/snapshot`, undefined, undefined);
+        const reply = await api(`/api/sessions/${id}/snapshot`, "GET", undefined, undefined);
 
         if (!reply.ok) {
           return failure(reply.text);
@@ -240,8 +239,8 @@ export const mcp = async (
       false,
       async ({ id, text: message, key }) =>
         passThrough(
-          "POST",
           `/api/sessions/${id}/messages`,
+          "POST",
           { text: message },
           keyed(key ?? crypto.randomUUID()),
         ),
@@ -251,7 +250,7 @@ export const mcp = async (
       "Read the session's uncommitted and committed changes as a unified diff.",
       Schema.Struct({ id: SessionId }),
       true,
-      async ({ id }) => passThrough("GET", `/api/sessions/${id}/changes`, undefined, undefined),
+      async ({ id }) => passThrough(`/api/sessions/${id}/changes`, "GET", undefined, undefined),
     ),
   ];
 
@@ -260,7 +259,7 @@ export const mcp = async (
 
     return tool(
       RUN_CODE,
-      `Run a JavaScript script in a sandbox that calls the owner's MCP server tools. Fan calls out with Promise.all, filter and join their results in the script, and return only what you need. The script has no network or timers and ends after ${CODE_TIMEOUT_MS / 1000} seconds. Its tools:\n\n${code.declarations}`,
+      `Run a JavaScript script in a sandbox that calls the owner's MCP server tools. Fan calls out with Promise.all, filter and join their results in the script, and return only what you need. The script has no network or timers and is limited to ${codeLimits}. Its tools:\n\n${code.declarations}`,
       Schema.Struct({ code: Code }),
       false,
       async (args) => {

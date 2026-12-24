@@ -67,7 +67,7 @@ export type Spend = typeof Spend.Type;
 
 export const Row = Schema.Struct({
   id: Schema.String,
-  repo: Schema.String,
+  repo: Schema.NullOr(Schema.String),
   prompt: Schema.String,
   title: Schema.NullOr(Schema.String),
   activity: Schema.optional(Schema.NullOr(Schema.String)),
@@ -87,6 +87,7 @@ export const Row = Schema.Struct({
 export type Row = typeof Row.Type;
 
 export const Listing = Schema.Struct({
+  reviews: Schema.optionalKey(Schema.Int),
   projects: Schema.Array(Schema.String),
   sessions: Schema.Array(Row),
   boxes: Schema.optional(Schema.Array(BoxRow)),
@@ -99,14 +100,15 @@ export const ListFrame = Schema.TaggedUnion({
   removed: { id: Schema.String },
   box: { box: BoxRow },
   boxRemoved: { id: Schema.String },
-  desk: {},
+  desk: { reviews: Schema.optionalKey(Schema.Int) },
+  mcp: {},
 });
 
 export type ListFrame = typeof ListFrame.Type;
 
 export const CreateSession = Schema.Struct({
   id: SessionId,
-  repo: Repo,
+  repo: Schema.optionalKey(Schema.NullOr(Repo)),
   text: SubmitBody.fields.text.check(Schema.isNonEmpty()),
   files: SubmitBody.fields.files,
   kind: Schema.optional(Schema.Literals(["session", "captain"])),
@@ -124,7 +126,36 @@ export const ForkSession = Schema.Struct({
 
 export type ForkSession = typeof ForkSession.Type;
 
-export const FORK_PATH = "/api/sessions/fork";
+export const homeApi = {
+  optmem: ["/api/optmem", "GET"],
+  editOptmem: ["/api/optmem", "POST"],
+  vault: ["/api/vault", "GET"],
+  storeGithub: ["/api/vault/github", "PUT"],
+  repos: ["/api/repos", "GET"],
+  models: ["/api/models", "GET"],
+  beginChatgpt: ["/api/models/chatgpt", "POST"],
+  forgetChatgpt: ["/api/models/chatgpt", "DELETE"],
+  skills: ["/api/skills", "GET"],
+  syncSkills: ["/api/skills/sync", "POST"],
+  instructions: ["/api/instructions", "GET"],
+  saveInstructions: ["/api/instructions", "PUT"],
+  sessions: ["/api/sessions", "GET"],
+  create: ["/api/sessions", "POST"],
+  fork: ["/api/sessions/fork", "POST"],
+  automation: ["/api/automations", "POST"],
+  feed: ["/api/desk/feed", "GET"],
+  review: ["/api/desk/feed", "POST"],
+  feedOriginal: ["/api/desk/original", "POST"],
+  feedTools: ["/api/desk/tools", "GET"],
+  desk: ["/api/desk", "GET"],
+  feedback: ["/api/desk/feedback", "POST"],
+  snooze: ["/api/desk/snooze", "POST"],
+  dismiss: ["/api/desk/dismiss", "POST"],
+  preferences: ["/api/preferences", "GET"],
+  savePreferences: ["/api/preferences", "PUT"],
+  boxes: ["/api/boxes", "GET"],
+  createBox: ["/api/boxes", "POST"],
+} as const;
 
 export const Created = Schema.Struct({ id: Schema.String, accepted: Schema.Boolean });
 
