@@ -227,4 +227,19 @@ describe("Markdown", () => {
     expect(out).toContain('data-language="ts"');
     expect(out).toContain("const ");
   });
+
+  it("loads no images or diagrams when images are off", async () => {
+    await loadMarkdownPlugins();
+
+    const remote = "https://example.com/pixel.png";
+    const diagram = `\`\`\`mermaid\nflowchart LR\n  A@{ img: "${remote}" } --> B\n\`\`\``;
+
+    const out = renderToStaticMarkup(
+      <Markdown text={`Before ![pixel](${remote}) after\n\n${diagram}`} images={false} />,
+    );
+
+    expect(out).toContain("Before");
+    expect(out).toContain('data-language="mermaid"');
+    expect(out).not.toMatch(/<img|<image|<svg/u);
+  });
 });

@@ -153,22 +153,35 @@ const COMPONENTS: Components = {
   a: enhanceLink,
 };
 
+const TEXT_ONLY: Components = {
+  a: enhanceLink,
+  img: () => "",
+};
+
 const CONTROLS: ControlsConfig = {
   code: { copy: true, download: false },
 };
 
-export const Markdown = ({ text, streaming = false }: { text: string; streaming?: boolean }) => {
+export const Markdown = ({
+  text,
+  streaming = false,
+  images = true,
+}: {
+  text: string;
+  streaming?: boolean;
+  images?: boolean;
+}) => {
   const content = useMemo(() => fenceDiffs(text), [text]);
   const code = useLazyPlugin(codeLoader, needsCodeHighlight(content));
-  const mermaid = useLazyPlugin(mermaidLoader, needsMermaid(content));
+  const mermaid = useLazyPlugin(mermaidLoader, images && needsMermaid(content));
 
   return (
     <WordsMarkdown
       mode={streaming ? "streaming" : "static"}
       isAnimating={streaming}
       animated={streaming}
-      plugins={pluginsFor(code, mermaid)}
-      components={COMPONENTS}
+      plugins={pluginsFor(code, images ? mermaid : undefined)}
+      components={images ? COMPONENTS : TEXT_ONLY}
       controls={CONTROLS}
       lineNumbers
     >

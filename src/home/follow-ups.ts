@@ -1,5 +1,6 @@
 import { Predicate } from "effect";
 import type { Automation, Run } from "../protocol/automation.ts";
+import { fallbackBlocks } from "../protocol/feed.ts";
 import { deskItemId } from "../protocol/desk.ts";
 import { Ui } from "../session/state.ts";
 import { collectionChanges } from "./collection.ts";
@@ -580,26 +581,29 @@ export const openFollowUps = (
       initial: boolean,
     ) =>
       storage.transactionSync(() => {
-        let first: string | undefined;
-
         for (const item of changes) {
-          const call = "reminder:item:" + id + ":" + item.key;
-          host.post(rule.target, call, {
+          const detail = (item.title + "\n\n" + rule.prompt).slice(0, 4000);
+
+          host.feed.post(rule, run, {
+            kind: "reminder",
+            id: "reminder:item:" + id + ":" + item.key,
+            fingerprint: item.key,
             title: rule.name,
-            body: (item.title + "\n\n" + rule.prompt).slice(0, 4000),
-            tone: "review",
+            detail,
+            blocks: fallbackBlocks("reminder", detail),
+            session: rule.target,
+            cta: "Mark done",
           });
-          first ??= deskItemId(rule.target, call);
         }
 
         return complete(
-          first ? "posted" : "quiet",
-          first
+          changes.length ? "posted" : "quiet",
+          changes.length
             ? changes.length + " new or changed items."
             : initial
               ? "Established collection baseline."
               : "No changed items.",
-          { checkpoint, ...(first && { brief: first }) },
+          { checkpoint },
         );
       });
 
@@ -936,30 +940,36 @@ export const openFollowUps = (
 
         return storage.transactionSync(() => {
           if (answer.status === "posted" && answer.title) {
-            host.feed.post(
-              rule,
-              run,
-              feed,
-              observed.original,
-              observed.fingerprint,
-              answer.title,
-              answer.detail,
-            );
+            host.feed.post(rule, run, {
+              kind: "watch",
+              source: feed,
+              original: observed.original,
+              fingerprint: observed.fingerprint,
+              title: answer.title,
+              detail: answer.detail,
+              blocks: answer.blocks,
+              cta: answer.cta,
+            });
           }
 
           return complete(answer.status, answer.detail, { end, ...checkpoint, answer });
         });
       }
 
-      const call = "reminder:" + operation;
-      host.post(rule.target, call, { title: rule.name, body: rule.prompt, tone: "review" });
-      const brief = deskItemId(rule.target, call);
-      host.resurface?.(brief);
+      host.feed.post(rule, run, {
+        kind: "reminder",
+        fingerprint: observed?.fingerprint ?? run.id,
+        title: rule.name,
+        detail: rule.prompt,
+        blocks: fallbackBlocks("reminder", rule.prompt),
+        session: rule.target,
+        cta: "Mark done",
+      });
 
       return complete(
         "posted",
         at && Date.now() > at + minute ? "Delivered late." : "Reminder delivered.",
-        { end, ...checkpoint, brief },
+        { end, ...checkpoint },
       );
     } catch {
       fail();

@@ -4,11 +4,13 @@ export const VISUAL_CHARS = 12_000;
 
 const UNSAFE = /<\/script|<!--/iu;
 
+export const escapesChart = (source: string) => UNSAFE.test(source);
+
 export const VisualSource = Schema.String.check(
   Schema.isMaxLength(VISUAL_CHARS),
   Schema.isPattern(/^== [a-z]+/mu),
   Schema.makeFilter(
-    (source: string) => !UNSAFE.test(source) || "A visual can't contain </script or <!--.",
+    (source: string) => !escapesChart(source) || "A visual can't contain </script or <!--.",
   ),
 );
 

@@ -8,6 +8,8 @@ const CLEAR: Bool;
 
 type Ui = | Watching | Open | Snoozed | Done | Stale | Checking | Sending | Applied | Unknown | Gone
 type Status = | NoCard | OpenCard | DoneCard | StaleCard | UnknownCard | AppliedCard
+// TaskCard, CheckCard and ReminderCard are non-watch cards.
+type Kind = | WatchCard | TaskCard | CheckCard | ReminderCard
 type Phase = | Idle | Reading | ManualReading | Thinking | Expired
 type Pending = | NoPending | Rechecking | Syncing | Invoking
 
@@ -36,6 +38,8 @@ struct State {
     badFresh: Bool,
     badTerminal: Bool,
     lateEffect: Bool,
+    kind: Kind,
+    inboxBriefs: Int,
 }
 
 impl State {
@@ -45,7 +49,7 @@ impl State {
                 draft: 0, snooze: false, wake: false, expired: false, pending: NoPending,
                 pendingVersion: 0, persisted: false, sends: 0, recheckSource: 0,
                 badInfer: false, badRecheck: false, badFresh: false, badTerminal: false,
-                lateEffect: false }
+                lateEffect: false, kind: WatchCard, inboxBriefs: 0 }
     }
 
     fn openUi(self) -> Bool {
@@ -57,35 +61,35 @@ impl State {
     }
 
     action sourceChange(self) -> State {
-        require self.ui != Gone;
+        require self.kind == WatchCard && self.ui != Gone;
         Self { ..self, source: 3 - self.source }
     }
 
     action age(self) -> State {
-        require self.status != NoCard && !self.expired;
+        require self.kind == WatchCard && self.status != NoCard && !self.expired;
         Self { ..self, expired: true }
     }
 
     action startScheduled(self) -> State {
-        require self.run == Idle && !self.paused && self.pending == NoPending;
+        require self.kind == WatchCard && self.run == Idle && !self.paused && self.pending == NoPending;
         require self.ui == Watching || self.ui == Open || self.ui == Snoozed || self.ui == Done || self.ui == Stale;
         Self { ..self, run: Reading }
     }
 
     action startManual(self) -> State {
-        require self.run == Idle && !self.paused && self.pending == NoPending;
+        require self.kind == WatchCard && self.run == Idle && !self.paused && self.pending == NoPending;
         require self.ui == Watching || self.ui == Open || self.ui == Snoozed || self.ui == Done || self.ui == Stale;
         Self { ..self, run: ManualReading }
     }
 
     action quiet(self) -> State {
-        require (self.run == Reading || self.run == ManualReading) && SKIP
+        require self.kind == WatchCard && (self.run == Reading || self.run == ManualReading) && SKIP
             && self.checkpoint == self.source && (self.run == Reading || !self.refreshable());
         Self { ..self, observed: self.source, run: Idle, failures: 0 }
     }
 
     action infer(self) -> State {
-        require (self.run == Reading || self.run == ManualReading)
+        require self.kind == WatchCard && (self.run == Reading || self.run == ManualReading)
             && (self.checkpoint != self.source
                 || (self.run == ManualReading && self.refreshable()) || !SKIP);
         Self { ..self, observed: self.source, run: Thinking,
@@ -94,10 +98,10 @@ impl State {
                    || (self.run == ManualReading && self.checkpoint == self.source && !self.refreshable()) }
     }
 
-    action post(self) -> State {
-        require self.run == Thinking;
+    action post(self, kind: Kind) -> State {
+        require self.kind == WatchCard && self.run == Thinking;
         let kept = self.status == OpenCard && self.snooze;
-        Self { ..self, checkpoint: self.observed, cardSource: self.observed, status: OpenCard,
+        Self { ..self, checkpoint: self.observed, cardSource: self.observed, status: OpenCard, kind: kind,
                snooze: kept, ui: if kept { Snoozed } else { Open },
                wake: if CLEAR { kept } else { self.wake || kept },
                version: 1, draft: 0, sends: 0, expired: false, run: Idle, failures: 0,
@@ -106,7 +110,7 @@ impl State {
 
     action retire(self) -> State {
         let open = self.status == OpenCard || self.status == DoneCard;
-        require self.run == Thinking && (!open || self.version < 6);
+        require (self.kind != WatchCard || self.run == Thinking) && (!open || self.version < 6);
         Self { ..self, checkpoint: self.observed,
                status: if open { StaleCard } else { self.status },
                ui: if open { Stale } else { self.ui },
@@ -119,7 +123,7 @@ impl State {
         let active = self.run == Reading || self.run == ManualReading || self.run == Thinking;
         let third = self.failures + 1 >= 3;
         let retired = third && (self.status == OpenCard || self.status == DoneCard);
-        require active && self.failures < 3 && (!retired || self.version < 6);
+        require self.kind == WatchCard && active && self.failures < 3 && (!retired || self.version < 6);
         Self { ..self, run: Idle, failures: self.failures + 1, paused: third,
                checkpoint: if third { 0 } else { self.checkpoint },
                status: if retired { StaleCard } else { self.status },
@@ -132,7 +136,7 @@ impl State {
         let active = self.run == Reading || self.run == ManualReading || self.run == Thinking;
         let third = self.failures + 1 >= 3;
         let retired = third && (self.status == OpenCard || self.status == DoneCard);
-        require active && self.failures < 3 && (!retired || self.version < 6);
+        require self.kind == WatchCard && active && self.failures < 3 && (!retired || self.version < 6);
         Self { ..self, run: Expired, failures: self.failures + 1, paused: third,
                checkpoint: if third { 0 } else { self.checkpoint },
                status: if retired { StaleCard } else { self.status },
@@ -142,18 +146,18 @@ impl State {
     }
 
     action late(self) -> State {
-        require self.run == Expired;
+        require self.kind == WatchCard && self.run == Expired;
         Self { ..self, run: Idle, lateEffect: self.lateEffect || !EXPIRE }
     }
 
     action staleEdit(self) -> State {
-        require !FENCE && (self.ui == Open || self.ui == Snoozed)
+        require self.kind == WatchCard && !FENCE && (self.ui == Open || self.ui == Snoozed)
             && self.pending == NoPending && self.version > 0 && self.version < 6;
         Self { ..self, version: self.version + 1, draft: 1 - self.draft, badFresh: true }
     }
 
     action saveEdit(self) -> State {
-        require self.openUi() && self.version > 0 && self.version < 6;
+        require self.kind == WatchCard && self.openUi() && self.version > 0 && self.version < 6;
         Self { ..self, version: self.version + 1, draft: 1 - self.draft,
                ui: if self.snooze { Snoozed } else { Open } }
     }
@@ -181,26 +185,26 @@ impl State {
     }
 
     action restoreTerminal(self) -> State {
-        require !TERMINAL && (self.ui == Applied || self.ui == Unknown) && self.version < 6;
+        require self.kind == WatchCard && !TERMINAL && (self.ui == Applied || self.ui == Unknown) && self.version < 6;
         Self { ..self, badTerminal: true, version: self.version + 1, status: OpenCard,
                ui: Open, snooze: false, wake: false, pending: NoPending,
                pendingVersion: 0, persisted: false }
     }
 
     action applyStart(self) -> State {
-        require self.ui == Open && self.pending == NoPending && self.run == Idle
+        require self.kind == WatchCard && self.ui == Open && self.pending == NoPending && self.run == Idle
             && !self.paused && !self.snooze && !self.expired && self.version > 0 && self.version < 6;
         Self { ..self, ui: Checking, pending: Rechecking, pendingVersion: self.version }
     }
 
     action rejectRecheck(self) -> State {
-        require self.pending == Rechecking;
+        require self.kind == WatchCard && self.pending == Rechecking;
         Self { ..self, pending: NoPending, pendingVersion: 0,
                ui: if self.ui == Checking { if self.snooze { Snoozed } else { Open } } else { self.ui } }
     }
 
     action staleApply(self) -> State {
-        require self.pending == Rechecking && self.ui == Checking && self.status == OpenCard
+        require self.kind == WatchCard && self.pending == Rechecking && self.ui == Checking && self.status == OpenCard
             && self.version == self.pendingVersion && self.version < 6 && RECHECK && !self.paused
             && self.source != self.cardSource;
         Self { ..self, pending: NoPending, pendingVersion: 0, ui: Stale, status: StaleCard,
@@ -208,7 +212,7 @@ impl State {
     }
 
     action attempt(self) -> State {
-        require self.pending == Rechecking && self.ui == Checking && self.status == OpenCard
+        require self.kind == WatchCard && self.pending == Rechecking && self.ui == Checking && self.status == OpenCard
             && self.version == self.pendingVersion && self.version < 6 && !self.expired && !self.paused
             && (!RECHECK || self.source == self.cardSource);
         Self { ..self, recheckSource: self.source, persisted: PERSIST, pending: Syncing,
@@ -218,14 +222,14 @@ impl State {
     }
 
     action applyAbort(self) -> State {
-        require self.pending == Rechecking
+        require self.kind == WatchCard && self.pending == Rechecking
             && (self.status != OpenCard || self.version != self.pendingVersion || self.expired || self.paused);
         Self { ..self, pending: NoPending, pendingVersion: 0,
                ui: if self.ui == Checking { if self.snooze { Snoozed } else { Open } } else { self.ui } }
     }
 
     action abortStale(self) -> State {
-        require self.pending == Syncing && (self.expired || self.paused) && self.version < 6;
+        require self.kind == WatchCard && self.pending == Syncing && (self.expired || self.paused) && self.version < 6;
         Self { ..self, pending: NoPending, pendingVersion: 0, persisted: false,
                status: StaleCard, ui: Stale, version: self.version + 1,
                wake: if CLEAR { false } else { self.wake } }
@@ -233,19 +237,19 @@ impl State {
 
     action dispatch(self) -> State {
         let attempted = if self.persisted { self.pendingVersion + 1 } else { self.pendingVersion };
-        require self.pending == Syncing && !self.expired && !self.paused && self.version == attempted && self.sends < 2;
+        require self.kind == WatchCard && self.pending == Syncing && !self.expired && !self.paused && self.version == attempted && self.sends < 2;
         Self { ..self, sends: self.sends + 1, pending: Invoking,
                badRecheck: self.badRecheck || (self.recheckSource != self.cardSource) }
     }
 
     action restartCheck(self) -> State {
-        require self.ui == Checking && self.pending == Rechecking;
+        require self.kind == WatchCard && self.ui == Checking && self.pending == Rechecking;
         Self { ..self, ui: if self.snooze { Snoozed } else { Open },
                pending: NoPending, pendingVersion: 0 }
     }
 
     action restartSend(self) -> State {
-        require self.ui == Sending && (self.pending == Syncing || self.pending == Invoking);
+        require self.kind == WatchCard && self.ui == Sending && (self.pending == Syncing || self.pending == Invoking);
         Self { ..self, ui: if self.persisted { Unknown } else { if self.snooze { Snoozed } else { Open } },
                status: if self.persisted { UnknownCard } else { OpenCard },
                pending: NoPending, pendingVersion: 0, persisted: false }
@@ -253,7 +257,7 @@ impl State {
 
     action applied(self) -> State {
         let attempted = if self.persisted { self.pendingVersion + 1 } else { self.pendingVersion };
-        require self.pending == Invoking && self.version == attempted && self.version < 6;
+        require self.kind == WatchCard && self.pending == Invoking && self.version == attempted && self.version < 6;
         Self { ..self, pending: NoPending, pendingVersion: 0, persisted: false,
                status: AppliedCard, ui: Applied, version: self.version + 1,
                wake: if CLEAR { false } else { self.wake } }
@@ -261,7 +265,7 @@ impl State {
 
     action unconfirmed(self) -> State {
         let attempted = if self.persisted { self.pendingVersion + 1 } else { self.pendingVersion };
-        require self.pending == Invoking && self.version == attempted && self.version < 6;
+        require self.kind == WatchCard && self.pending == Invoking && self.version == attempted && self.version < 6;
         Self { ..self, pending: NoPending, pendingVersion: 0, persisted: false,
                status: UnknownCard, ui: Unknown, version: self.version + 1,
                wake: if CLEAR { false } else { self.wake } }
@@ -286,7 +290,7 @@ impl State {
 
     action next(self) -> State {
         any { self.sourceChange(), self.age(), self.startScheduled(), self.startManual(),
-              self.quiet(), self.infer(), self.post(), self.retire(), self.fail(),
+              self.quiet(), self.infer(), any k: Kind { self.post(k) }, self.retire(), self.fail(),
               self.timeout(), self.late(), self.staleEdit(), self.saveEdit(), self.snooze(),
               self.alarm(), self.doneCard(), self.restore(), self.restoreTerminal(),
               self.applyStart(), self.rejectRecheck(), self.staleApply(), self.attempt(),
@@ -309,6 +313,20 @@ impl State {
     fn wakeArmed(self) -> Bool {
         (self.wake && self.status == OpenCard && self.snooze)
             || (!self.wake && !(self.status == OpenCard && self.snooze))
+    }
+    fn noInboxAutomation(self) -> Bool { self.inboxBriefs == 0 }
+    fn watchOnlyActionAuthority(self) -> Bool {
+        self.kind == WatchCard
+            || (self.pending == NoPending && self.sends == 0
+                && (self.status == NoCard || self.status == OpenCard
+                    || self.status == DoneCard || self.status == StaleCard)
+                && (self.ui == Watching || self.ui == Open || self.ui == Snoozed
+                    || self.ui == Done || self.ui == Stale || self.ui == Gone))
+    }
+    fn nonWatchLifecycle(self) -> Bool {
+        self.kind == WatchCard
+            || self.status == NoCard || self.status == OpenCard
+            || self.status == DoneCard || self.status == StaleCard
     }
     fn shape(self) -> Bool {
         let mapped =
@@ -337,7 +355,14 @@ impl State {
             || ((self.ui == Unknown || self.ui == Sending) && self.sends <= 1)
             || (self.ui != Applied && self.ui != Unknown && self.ui != Sending && self.sends == 0);
         let durable = self.ui == Sending || !self.persisted;
-        mapped && idle && rechecking && syncing && invoking && cleared && sending && unsent && durable
+        let kinded = self.kind == WatchCard
+            || (self.pending == NoPending && self.sends == 0
+                && (self.status == NoCard || self.status == OpenCard
+                    || self.status == DoneCard || self.status == StaleCard)
+                && (self.ui == Watching || self.ui == Open || self.ui == Snoozed
+                    || self.ui == Done || self.ui == Stale || self.ui == Gone));
+        let inbox = self.inboxBriefs == 0;
+        mapped && idle && rechecking && syncing && invoking && cleared && sending && unsent && durable && kinded && inbox
     }
 }
 
@@ -352,7 +377,9 @@ model fixed {
     init = State::init;
     next = State::next;
     invariants = [State::noInference, State::rechecked, State::fresh, State::oneDispatch,
-                  State::terminalReceipt, State::noLateEffect, State::wakeArmed];
+                  State::terminalReceipt, State::noLateEffect, State::wakeArmed,
+                  State::noInboxAutomation, State::watchOnlyActionAuthority,
+                  State::nonWatchLifecycle];
     terminal = State::terminal;
 }
 model skip { ..fixed; const SKIP = false; }
@@ -375,6 +402,8 @@ model safety {
     invariants = [State::noInference, State::rechecked, State::fresh, State::oneDispatch,
                   State::terminalReceipt, State::noLateEffect, State::wakeArmed];
     inductive = [State::noInference, State::rechecked, State::fresh, State::oneDispatch,
-                 State::terminalReceipt, State::noLateEffect, State::wakeArmed, State::shape];
+                 State::terminalReceipt, State::noLateEffect, State::wakeArmed,
+                 State::noInboxAutomation, State::watchOnlyActionAuthority,
+                 State::nonWatchLifecycle, State::shape];
     deadlock = false;
 }

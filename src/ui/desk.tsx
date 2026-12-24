@@ -113,7 +113,7 @@ export const Desk = ({ item }: { item: string | undefined }) => {
         sessions.loaded &&
         !dismissal.undo &&
         waiting === 0 &&
-        (count > 0 || (!snoozed.size && !!data.view?.cards.length)));
+        (count > 0 || (data.view?.cards.length ?? 0) > 0));
 
   const target = item?.startsWith("row:") ? item.slice(4) : undefined;
 
@@ -2328,13 +2328,7 @@ const BriefPost = ({
         rows={rows}
         session={brief.session}
         call={callOf(brief)}
-        label={
-          brief.id.includes(":reminder:")
-            ? "Reminder"
-            : callOf(brief).startsWith("automation:")
-              ? "Automation"
-              : BRIEF_LABEL[brief.tone]
-        }
+        label={callOf(brief).startsWith("reminder:") ? "Reminder" : BRIEF_LABEL[brief.tone]}
         at={brief.at}
         now={now}
       >
@@ -2343,16 +2337,6 @@ const BriefPost = ({
           {brief.title}
         </h3>
         <BriefContent brief={brief} />
-        {callOf(brief).startsWith("automation:") ? (
-          <Link
-            className="check-link"
-            to="/automations"
-            search={{ id: callOf(brief).split(":")[1], run: callOf(brief).split(":")[2] }}
-          >
-            <Icon name="bolt" size={14} />{" "}
-            {callOf(brief).split(":")[2] ? "View automation run" : "Review automation"}
-          </Link>
-        ) : null}
         <PostActions
           id={brief.id}
           rows={rows}
