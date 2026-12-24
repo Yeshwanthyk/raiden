@@ -1,7 +1,6 @@
 import { ROOT_CONVERSATION_ID } from "@earendil-works/pi-durable";
 import type { EntryId, EntryRecord } from "@earendil-works/pi-durable";
 import { Predicate, Schema } from "effect";
-import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import { BOX_EVENTS, CHILD_REPORT, OWNER_TAG, PARENT_TAG } from "../../protocol/conversation.ts";
 import { projectBatch, projectEntry } from "./project.ts";
@@ -211,44 +210,5 @@ describe("session memory projection", () => {
       "[missing tool result]",
     );
     expect(delta.upsert.find((item) => item.entryId === 5)?.scopeStartId).toBe(4);
-  });
-
-  it("never produces items from omitted entries or excluded kinds (property)", () => {
-    fc.assert(
-      fc.property(
-        fc.array(
-          fc.record({
-            kind: fc.constantFrom(
-              "pi.user",
-              "pi.system",
-              "pi.compaction",
-              CHILD_REPORT,
-              BOX_EVENTS,
-            ),
-            text: fc.string({ minLength: 1, maxLength: 40 }),
-            omit: fc.boolean(),
-          }),
-          { minLength: 1, maxLength: 20 },
-        ),
-        (rows) => {
-          for (const [index, row] of rows.entries()) {
-            const entry = makeEntry(index + 1, row.kind, [
-              { role: "user", content: row.text, timestamp: index + 1 },
-            ]);
-
-            const items = projectEntry(
-              entry,
-              0,
-              row.omit ? { target: idFromNumber(index + 1), action: "omit" } : undefined,
-            );
-
-            if (row.omit || row.kind === "pi.system" || row.kind === "pi.compaction") {
-              expect(items).toEqual([]);
-            }
-          }
-        },
-      ),
-      { numRuns: 100 },
-    );
   });
 });

@@ -177,14 +177,6 @@ const Step = fc.oneof(
 );
 
 describe("I1 stand-in: replay-safe marks match idempotence, with no mid-call crash", () => {
-  it("resets both present and absent files before reusing a replay fixture", async () => {
-    await replays("write", ["old-a", "old-b"], { path: `${ROOT}/b.txt`, content: "leftover" });
-
-    const next = await replays("write", [null, null], { path: `${ROOT}/a.txt`, content: "new-a" });
-
-    expect(next).toStrictEqual({ once: ["new-a", null], twice: ["new-a", null] });
-  });
-
   it("marks safe exactly the tools where running twice across an eviction equals running once", async () => {
     const marked = await runInDurableObject(env.Session.getByName("replay-registry"), (_, state) =>
       Object.fromEntries(

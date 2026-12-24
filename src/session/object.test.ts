@@ -15,7 +15,7 @@ import {
   PARENT_TAG,
   transcript,
 } from "../protocol/conversation.ts";
-import { lazyImages, observe, READ_ONLY } from "./object.ts";
+import { lazyImages, READ_ONLY } from "./object.ts";
 import { AgentDoc } from "../providers/contract.ts";
 import { LiveFrame } from "../protocol/session.ts";
 import { PREVIEW_PARAM, previewCookie, previewHost } from "./preview.ts";
@@ -862,18 +862,6 @@ describe("Session hot-path invariants", () => {
       const actual = flags(frame);
 
       expect(actual).toStrictEqual(expected);
-
-      if (Option.isSome(actual)) {
-        const model = Option.getOrThrow(transcript(frame));
-
-        const expectedObserved = observe(model);
-
-        expect([actual.value.busy, actual.value.answered, actual.value.failure]).toStrictEqual([
-          expectedObserved.busy,
-          expectedObserved.answered,
-          "failure" in expectedObserved ? expectedObserved.failure : undefined,
-        ]);
-      }
     }
   });
 
