@@ -91,6 +91,14 @@ Simulator debug builds also accept the loopback address printed by `pnpm local`,
 test reads `RAIDEN_TEST_SERVER` from the test process. For command-line runs, prefix
 `xcodebuild test` with `TEST_RUNNER_RAIDEN_TEST_SERVER=http://127.0.0.1:5173`.
 
+## Connect from Android
+
+The [Android app](android) needs Android 15 or later. Connect a device with USB debugging on
+and run `./android/install.sh`. It needs the Android SDK and JDK 17, creates a signing key in
+`~/.android` on first use, then builds, installs and opens the app. Enter your server's HTTPS
+address and sign in with Cloudflare Access. Each server keeps a separate WebView profile, and
+text or images shared from other apps open in a new Thread draft.
+
 ## Explore a seeded workspace
 
 Run `RAIDEN_DEMO_TURNS=180 pnpm demo` and wait for **Ready**. Open
@@ -154,7 +162,13 @@ pnpm install --frozen-lockfile
 pnpm local
 ```
 
-Open the loopback URL printed by Vite. In **Settings → Model providers**, connect a provider.
+`pnpm local` rebuilds the Worker when the source is newer than `dist` and serves the prebuilt Worker
+with `workerd`, without Vite or a resident Node server. Use `pnpm local:dev` for Vite development with
+hot reload. Both bind `127.0.0.1` on port 5173, accept `--port <port>`, and refuse to start if the port
+is busy or another process has files open under the state directory. Page screenshots need
+`pnpm local:dev`.
+
+Open the loopback URL printed by `pnpm local` (or `pnpm local:dev`). In **Settings → Model providers**, connect a provider.
 Choose a model under **Default models** or in the composer, then start a **No project** Thread
 or Captain. No Cloudflare account, deployment, AWS profile or GitHub checkout is required.
 
@@ -174,8 +188,9 @@ and web UI with local Cloudflare emulation. Keep the server on loopback. It uses
 without Access login and stores sessions, files and provider secrets under
 `~/.local/share/raiden` in the local emulator's SQLite and file storage. Protect this directory.
 Stop with Ctrl+C and rerun the same command to resume. Set `RAIDEN_LOCAL_STATE` to an absolute
-directory for an isolated instance. Local and deployed data are separate. GitHub, MCP servers
-and other network tools still contact their configured services when used.
+directory for an isolated instance. Two local servers cannot share one state directory. Local and
+deployed data are separate. GitHub, MCP servers and other network tools still contact their configured
+services when used.
 
 ## Connect MCP servers
 

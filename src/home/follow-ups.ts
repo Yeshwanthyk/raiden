@@ -255,7 +255,8 @@ export const openFollowUps = (
 
     for (const item of sql
       .exec(
-        "SELECT id FROM automations WHERE due IS NOT NULL AND (json_extract(data,'$.when.crew') IS NOT NULL OR (target=? AND json_extract(data,'$.when.call') IS NOT NULL))",
+        "SELECT id FROM automations WHERE due IS NOT NULL AND (EXISTS (SELECT 1 FROM json_each(data,'$.when.crew') WHERE value=?) OR (target=? AND json_extract(data,'$.when.call') IS NOT NULL))",
+        id,
         id,
       )
       .toArray()) {

@@ -42,7 +42,7 @@ fi
 mkdir -p "$dir"
 cat > "$dir/raiden" <<EOF
 #!/bin/sh
-exec node --experimental-strip-types --no-warnings "$home/cli/main.ts" "\$@"
+exec node --experimental-strip-types --no-warnings "$home/cli/launch.ts" "\$@"
 EOF
 chmod 755 "$dir/raiden"
 

@@ -846,3 +846,43 @@ describe("OptMem", () => {
     });
   }
 });
+
+describe("published excerpt and choice prompts", () => {
+  it("sends the final assistant excerpt to Home on settle and publishes choice prompts through answer", async () => {
+    const id = "excerpt-and-choice";
+
+    await seed(id, { kind: "captain" });
+    await say(id, "turn-1", "Final settle text");
+    await settled(id, 1);
+
+    await vi.waitFor(async () => {
+      const homeRow = await runInDurableObject(env.Home.getByName(OWNER), (_, state) =>
+        state.storage.sql.exec("SELECT ui, summary FROM sessions WHERE id = ?", id).one(),
+      );
+
+      expect(Option.getOrThrow(uiOf(homeRow))).toStrictEqual({ ui: Ui.cases.settled.make({}) });
+      expect(homeRow.summary).toBe("Answer: Final settle text");
+    }, WAIT);
+
+    await say(
+      id,
+      "turn-2",
+      'call ask_owner {"question":"Ship it?","options":[{"label":"Yes"},{"label":"No"}]}',
+    );
+
+    const waiting = await vi.waitFor(async () => {
+      const current = await row(id);
+
+      expect(Ui.guards.waiting(current.ui)).toBe(true);
+
+      return current.ui;
+    }, WAIT);
+
+    if (!Ui.guards.waiting(waiting)) {
+      throw new Error("Expected waiting UI.");
+    }
+
+    expect(waiting.question).toBe("Ship it?");
+    expect(waiting.options?.map((option) => option.label)).toStrictEqual(["Yes", "No"]);
+  });
+});

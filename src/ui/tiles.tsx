@@ -667,10 +667,13 @@ export const Strip = ({
 
 const RECORDING_TYPES = ["video/webm", "video/mp4"];
 
-const captureStream = async () =>
-  navigator.mediaDevices
-    .getDisplayMedia({ video: true, audio: false })
-    .catch(async () => navigator.mediaDevices.getUserMedia({ video: true, audio: true }));
+const captureStream = async () => {
+  try {
+    return await navigator.mediaDevices.getDisplayMedia({ video: true, audio: false });
+  } catch {
+    return navigator.mediaDevices.getUserMedia({ video: true, audio: true });
+  }
+};
 
 export const useRecorder = (onClip: (picked: Picked) => void) => {
   const [recorder, setRecorder] = useState<MediaRecorder>();
