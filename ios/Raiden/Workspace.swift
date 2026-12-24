@@ -215,7 +215,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKScriptM
   func webView(_ webView: WKWebView, decidePolicyFor navigation: WKNavigationResponse) async
     -> WKNavigationResponsePolicy
   {
-    guard navigation.isMainFrame, let response = navigation.response as? HTTPURLResponse,
+    guard navigation.isForMainFrame, let response = navigation.response as? HTTPURLResponse,
       let url = response.url
     else { return .allow }
     // A refusal or a new sign-in must not leave readable private copies behind.

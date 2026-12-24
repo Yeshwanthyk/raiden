@@ -5,7 +5,7 @@ import XCTest
 @testable import Raiden
 
 final class OfflineTests: XCTestCase {
-  private let now = Date(timeIntervalSince1970: 1_700_000_000)
+  private let now = Date(timeIntervalSince1970: Date().timeIntervalSince1970.rounded(.down))
   private let server = Server("raiden.example.com", id: UUID())!
 
   private func item(
@@ -200,6 +200,7 @@ final class OfflineTests: XCTestCase {
     XCTAssertFalse(server.isAccess(try XCTUnwrap(URL(string: "https://other.example.com/x"))))
   }
 
+  @MainActor
   func testForgetAndSettingsClearTheCopy() async throws {
     let suite = UUID().uuidString
     let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))

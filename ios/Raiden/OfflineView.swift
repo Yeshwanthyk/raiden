@@ -129,7 +129,16 @@ private struct OfflineText: UIViewRepresentable {
       self.onScroll = onScroll
     }
 
-    func scrollViewDidScroll(_ scrollView: UIScrollView) {
+    // Each position is written to disk, so wait for the scroll to settle.
+    func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate: Bool) {
+      if !willDecelerate { settled(scrollView) }
+    }
+
+    func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) { settled(scrollView) }
+
+    func scrollViewDidScrollToTop(_ scrollView: UIScrollView) { settled(scrollView) }
+
+    private func settled(_ scrollView: UIScrollView) {
       let range = scrollView.contentSize.height - scrollView.bounds.height
       guard range > 1 else { return }
       onScroll(min(max(scrollView.contentOffset.y / range, 0), 1))

@@ -264,7 +264,7 @@ struct OfflineStore: Sendable {
     #if canImport(Darwin)
       // Encrypted at rest, and readable after the first unlock so a cold launch can
       // show the copy. `complete` would fail exactly when the app is starting.
-      return [.atomic, .completeUntilFirstUserAuthenticationFileProtection]
+      return [.atomic, .completeFileProtectionUntilFirstUserAuthentication]
     #else
       return [.atomic]
     #endif
