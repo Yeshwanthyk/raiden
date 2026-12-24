@@ -126,6 +126,14 @@ const PREVIEW = { suffix: ".preview.raiden.test", secret: "raiden-test-preview-s
 
 const PAGE = "<!doctype html><title>Notes</title><script src=/app.js></script>";
 
+const BRIDGE = /data-raiden-box-snapshot/gu;
+
+const appPage = (body: string) => {
+  expect(body.startsWith(PAGE)).toBe(true);
+  expect(body.match(BRIDGE)).toHaveLength(1);
+  expect(body).toContain('data-raiden-parent="https://raiden.test"');
+};
+
 const SECRET = "outside-the-app";
 
 const NO_CONTAINERS = '{"error":"This stage has no containers."}';
@@ -303,11 +311,25 @@ describe("Box app", () => {
     const page = await visit(`${at.origin}/`, at.cookie);
 
     expect(page.status).toBe(200);
-    expect(page.body).toBe(PAGE);
+    appPage(page.body);
     expect(page.headers.get("Content-Type")).toBe("text/html; charset=utf-8");
     expect(page.headers.get("X-Content-Type-Options")).toBe("nosniff");
     expect(page.headers.get("Cache-Control")).toBe("no-store");
     expect((await stub.status()).running).toBe(false);
+
+    expect((await visit(`${at.origin}/index.html`, at.cookie)).body).toContain(
+      'data-raiden-box-snapshot="1"',
+    );
+    expect((await visit(`${at.origin}/`, at.cookie, { method: "HEAD" })).body).toBe("");
+    expect((await visit(`${at.origin}/sub/`, at.cookie)).body).not.toContain("raiden-box-snapshot");
+
+    const sub = await visit(`${at.origin}/sub/`, at.cookie, {
+      headers: { "Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "iframe" },
+    });
+
+    expect(sub.body.startsWith("<p>sub</p>")).toBe(true);
+    expect(sub.body.match(BRIDGE)).toHaveLength(1);
+    expect(sub.body).toContain('data-raiden-parent="https://raiden.test"');
 
     const served: Record<string, string> = {};
 
@@ -675,7 +697,7 @@ describe("Box app", () => {
     ).toMatchObject({ status: 503, body: STOPPED });
     expect((await visit(`${link.origin}/`, at.cookie)).status).toBe(403);
     expect((await visit(`${at.origin}/`, port)).status).toBe(403);
-    expect((await visit(`${at.origin}/`, at.cookie)).body).toBe(PAGE);
+    appPage((await visit(`${at.origin}/`, at.cookie)).body);
   });
 });
 
@@ -707,7 +729,7 @@ describe("Box idle stop", () => {
 
     const at = await openApp(created.id);
 
-    expect((await visit(`${at.origin}/`, at.cookie, NAVIGATE)).body).toBe(PAGE);
+    appPage((await visit(`${at.origin}/`, at.cookie, NAVIGATE)).body);
     expect((await query(at, "SELECT 1 AS one")).status).toBe(200);
     expect((await stub.querySql("SELECT 1 AS one")).ok).toBe(true);
     expect((await SELF.fetch(`${ORIGIN}/api/boxes/${created.id}/status`)).status).toBe(200);
@@ -787,7 +809,7 @@ describe("Box idle stop", () => {
 
     const at = await openApp(created.id);
 
-    expect((await visit(`${at.origin}/`, at.cookie)).body).toBe(PAGE);
+    appPage((await visit(`${at.origin}/`, at.cookie)).body);
   });
 
   it("comes back instead of stopping when it fires beside a command", async () => {

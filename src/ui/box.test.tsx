@@ -28,6 +28,7 @@ import {
 } from "./box-panels.tsx";
 import type { BoxEdits, BoxPanel } from "./box-panels.tsx";
 import {
+  appFailure,
   appPrompt,
   BoxesPanel,
   BoxMenu,
@@ -273,6 +274,17 @@ describe("Box page without an app", () => {
 
     expect(page).toContain('<p role="alert">Preview link unavailable.</p>');
     expect(page).toContain("Try again");
+  });
+
+  it("names an offline device instead of blaming the app", () => {
+    expect(appFailure(false, "Failed to fetch")).toStrictEqual({
+      title: "You’re offline",
+      text: "This Box app needs a connection to load. Connect to the network and try again.",
+    });
+    expect(appFailure(true, "Failed to fetch")).toStrictEqual({
+      title: "Couldn’t load this app",
+      text: "Failed to fetch",
+    });
   });
 });
 
