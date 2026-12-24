@@ -1,10 +1,12 @@
-import { pierreDark, pierreLight } from "@pierre/highlights";
-import { createHighlightsPlugin } from "@pierre/words/highlights";
-import { createMermaidPlugin } from "@pierre/words/mermaid";
 import { Markdown as WordsMarkdown } from "@pierre/words/react";
-import type { Components, ControlsConfig, PluginConfig } from "@pierre/words/react";
-import { render } from "pele";
-import { useMemo } from "react";
+import type {
+  CodeHighlighterPlugin,
+  Components,
+  ControlsConfig,
+  MermaidPlugin,
+  PluginConfig,
+} from "@pierre/words/react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { fenceDiffs } from "../protocol/markdown.ts";
 
 const GITHUB_LINK =
@@ -66,12 +68,92 @@ const enhanceLink = (html: string) => {
   return `<a${rawAttrs}${titleAttr}${externalAttr}>${short ?? inner}</a>`;
 };
 
-const PLUGINS: PluginConfig = {
-  code: createHighlightsPlugin({
-    themes: { light: pierreLight, dark: pierreDark },
-    defaultColor: "light-dark()",
-  }),
-  mermaid: createMermaidPlugin({ render }),
+const CODE_FENCE = /(?:`{3,}|~{3,})[ \t]*(?!mermaid(?:\s|$))[^\s`~]/u;
+const MERMAID_FENCE = /(?:`{3,}|~{3,})[ \t]*mermaid(?:\s|$)/u;
+
+export const needsCodeHighlight = (content: string) => CODE_FENCE.test(content);
+export const needsMermaid = (content: string) => MERMAID_FENCE.test(content);
+
+export const createPluginLoader = <T,>(load: () => Promise<T>) => {
+  let value: T | undefined;
+  let pending: Promise<T | undefined> | undefined;
+
+  return {
+    current: () => value,
+    load: () =>
+      value !== undefined
+        ? Promise.resolve(value)
+        : (pending ??= load()
+            .then((loaded) => (value = loaded))
+            .catch(() => undefined)
+            .finally(() => {
+              pending = undefined;
+            })),
+  };
+};
+
+const codeLoader = createPluginLoader(async () => (await import("./markdown-code.ts")).codePlugin);
+
+const mermaidLoader = createPluginLoader(
+  async () => (await import("./markdown-mermaid.ts")).mermaidPlugin,
+);
+
+export const loadMarkdownPlugins = () => Promise.all([codeLoader.load(), mermaidLoader.load()]);
+
+const EMPTY_PLUGINS: PluginConfig = {};
+let codePlugins: PluginConfig | undefined;
+let mermaidPlugins: PluginConfig | undefined;
+let allPlugins: PluginConfig | undefined;
+
+const pluginsFor = (
+  code: CodeHighlighterPlugin | undefined,
+  mermaid: MermaidPlugin | undefined,
+) => {
+  if (code !== undefined && mermaid !== undefined) {
+    return (allPlugins ??= { code, mermaid });
+  }
+
+  if (code !== undefined) {
+    return (codePlugins ??= { code });
+  }
+
+  if (mermaid !== undefined) {
+    return (mermaidPlugins ??= { mermaid });
+  }
+
+  return EMPTY_PLUGINS;
+};
+
+const useLazyPlugin = <T,>(loader: ReturnType<typeof createPluginLoader<T>>, needed: boolean) => {
+  const [plugin, setPlugin] = useState(loader.current);
+  const failed = useRef(false);
+  const resolved = plugin ?? (needed ? loader.current() : undefined);
+
+  useEffect(() => {
+    if (!needed || resolved !== undefined || failed.current) {
+      return;
+    }
+
+    let active = true;
+
+    void loader.load().then((loaded) => {
+      if (!active) {
+        return;
+      }
+
+      if (loaded === undefined) {
+        failed.current = true;
+      } else {
+        setPlugin(loaded);
+      }
+    });
+
+    return () => {
+      active = false;
+    };
+  }, [loader, needed, resolved]);
+
+  return resolved;
 };
 
 const COMPONENTS: Components = {
@@ -84,13 +166,15 @@ const CONTROLS: ControlsConfig = {
 
 export const Markdown = ({ text, streaming = false }: { text: string; streaming?: boolean }) => {
   const content = useMemo(() => fenceDiffs(text), [text]);
+  const code = useLazyPlugin(codeLoader, needsCodeHighlight(content));
+  const mermaid = useLazyPlugin(mermaidLoader, needsMermaid(content));
 
   return (
     <WordsMarkdown
       mode={streaming ? "streaming" : "static"}
       isAnimating={streaming}
       animated={streaming}
-      plugins={PLUGINS}
+      plugins={pluginsFor(code, mermaid)}
       components={COMPONENTS}
       controls={CONTROLS}
       lineNumbers
