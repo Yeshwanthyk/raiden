@@ -9,8 +9,11 @@
 /* Begin PBXBuildFile section */
 		08ADAD7D67483823E5C5D713 /* Servers.swift in Sources */ = {isa = PBXBuildFile; fileRef = 47B719635B5D28D8B2837830 /* Servers.swift */; };
 		43AC4BCA0B3CCCDB42FABC32 /* RaidenApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = BE0EF44879EA081EABE7F188 /* RaidenApp.swift */; };
+		4C2D3E4F5061728394A5B6C7 /* Offline.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3A1B2C3D4E5F60718293A4B5 /* Offline.swift */; };
 		5E2ABB748B24D6A55CFD7012 /* apple-touch-icon.png in Resources */ = {isa = PBXBuildFile; fileRef = DE4B596AA86CF57DC611F511 /* apple-touch-icon.png */; };
+		6E4F5061728394A5B6C7D8E9 /* OfflineView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5D3E4F5061728394A5B6C7D8 /* OfflineView.swift */; };
 		76B932BE2D0D8BFF06BAB4F3 /* ServerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 866AB23FE4E959DB7A4BCB20 /* ServerTests.swift */; };
+		805061728394A5B6C7D8E9F1 /* OfflineTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7F5061728394A5B6C7D8E9F0 /* OfflineTests.swift */; };
 		8D6A7A0B656CA415BA1B5BCD /* Workspace.swift in Sources */ = {isa = PBXBuildFile; fileRef = F9C451712CA448F24E07E221 /* Workspace.swift */; };
 		8FC685EC2233B684A89B0677 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 8D095B0CDAA99C65971D23F9 /* Assets.xcassets */; };
 /* End PBXBuildFile section */
@@ -26,8 +29,11 @@
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXFileReference section */
+		3A1B2C3D4E5F60718293A4B5 /* Offline.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Offline.swift; sourceTree = "<group>"; };
 		47B719635B5D28D8B2837830 /* Servers.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Servers.swift; sourceTree = "<group>"; };
 		56377B1EBA3A5290E3CDE4BE /* Raiden.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = Raiden.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		5D3E4F5061728394A5B6C7D8 /* OfflineView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OfflineView.swift; sourceTree = "<group>"; };
+		7F5061728394A5B6C7D8E9F0 /* OfflineTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OfflineTests.swift; sourceTree = "<group>"; };
 		866AB23FE4E959DB7A4BCB20 /* ServerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ServerTests.swift; sourceTree = "<group>"; };
 		8D095B0CDAA99C65971D23F9 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		A3C723C7AC3A5D5F44D609D3 /* RaidenTests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = RaidenTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -40,6 +46,7 @@
 		1CD18AC7426E3BD2C16D21B1 /* RaidenTests */ = {
 			isa = PBXGroup;
 			children = (
+				7F5061728394A5B6C7D8E9F0 /* OfflineTests.swift */,
 				866AB23FE4E959DB7A4BCB20 /* ServerTests.swift */,
 			);
 			path = RaidenTests;
@@ -68,6 +75,8 @@
 			isa = PBXGroup;
 			children = (
 				8D095B0CDAA99C65971D23F9 /* Assets.xcassets */,
+				3A1B2C3D4E5F60718293A4B5 /* Offline.swift */,
+				5D3E4F5061728394A5B6C7D8 /* OfflineView.swift */,
 				BE0EF44879EA081EABE7F188 /* RaidenApp.swift */,
 				47B719635B5D28D8B2837830 /* Servers.swift */,
 				F9C451712CA448F24E07E221 /* Workspace.swift */,
@@ -174,6 +183,8 @@
 				43AC4BCA0B3CCCDB42FABC32 /* RaidenApp.swift in Sources */,
 				08ADAD7D67483823E5C5D713 /* Servers.swift in Sources */,
 				8D6A7A0B656CA415BA1B5BCD /* Workspace.swift in Sources */,
+				4C2D3E4F5061728394A5B6C7 /* Offline.swift in Sources */,
+				6E4F5061728394A5B6C7D8E9 /* OfflineView.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -182,6 +193,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				76B932BE2D0D8BFF06BAB4F3 /* ServerTests.swift in Sources */,
+				805061728394A5B6C7D8E9F1 /* OfflineTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
