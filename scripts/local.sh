@@ -28,6 +28,7 @@ STATE="${RAIDEN_LOCAL_STATE:-$HOME/.local/share/raiden}"
 
 needs_build() {
   [ -f "$ROOT/dist/raiden/index.js" ] && [ -f "$ROOT/dist/raiden/wrangler.json" ] && [ -f "$ROOT/dist/client/index.html" ] || return 0
+  node -e 'process.exit(JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")).name === "raiden" ? 0 : 1)' "$ROOT/dist/raiden/wrangler.json" || return 0
   [ -n "$(find "$ROOT/src" "$ROOT/public" "$ROOT/index.html" "$ROOT/vite.config.ts" "$ROOT/wrangler.jsonc" "$ROOT/package.json" "$ROOT/pnpm-lock.yaml" -newer "$ROOT/dist/raiden/index.js" -print -quit 2>/dev/null)" ]
 }
 

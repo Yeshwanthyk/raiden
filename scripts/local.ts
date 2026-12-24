@@ -25,7 +25,9 @@ const WranglerConfig = Schema.Struct({
   durable_objects: Schema.Struct({
     bindings: Schema.Array(Schema.Struct({ name: Schema.String, class_name: Schema.String })),
   }),
-  r2_buckets: Schema.optional(Schema.Array(Schema.Struct({ binding: Schema.String }))),
+  r2_buckets: Schema.optional(
+    Schema.Array(Schema.Struct({ binding: Schema.String, bucket_name: Schema.String })),
+  ),
   worker_loaders: Schema.optional(Schema.Array(Schema.Struct({ binding: Schema.String }))),
   ai: Schema.optional(Schema.Struct({ binding: Schema.String })),
   browser: Schema.optional(Schema.Struct({ binding: Schema.String })),
@@ -39,6 +41,9 @@ const WranglerConfig = Schema.Struct({
     run_worker_first: Schema.optional(Schema.Boolean),
   }),
 });
+
+export const r2Buckets = (buckets: (typeof WranglerConfig.Type)["r2_buckets"]) =>
+  Object.fromEntries((buckets ?? []).map((bucket) => [bucket.binding, bucket.bucket_name]));
 
 export const parseEnv = (text: string) => {
   const vars: Record<string, string> = {};
@@ -178,7 +183,7 @@ const generate = async (base: string, state: string, priv: string, check: () => 
         { className: binding.class_name, useSQLite: true },
       ]),
     ),
-    r2Buckets: (config.r2_buckets ?? []).map((bucket) => bucket.binding),
+    r2Buckets: r2Buckets(config.r2_buckets),
     workerLoaders: Object.fromEntries(
       (config.worker_loaders ?? []).map((loader) => [loader.binding, {}]),
     ),
