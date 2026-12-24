@@ -10,6 +10,7 @@ import { Option, Schema } from "effect";
 import { foldList, initialList } from "./list.ts";
 import type { SessionList } from "./list.ts";
 import type { EntryLoader } from "@earendil-works/pi-durable";
+import type { Fetch } from "../providers/chatgpt.ts";
 import { HistoryPage, historyEntryOf } from "./conversation.ts";
 import { ModelChoice, ModelsStatus } from "../providers/contract.ts";
 import type { Vendor } from "../providers/contract.ts";
@@ -437,6 +438,61 @@ export const forkSession = (origin: Origin, request: ForkSession, key: string) =
 
 export const listSessions = (origin: Origin) =>
   read(origin, homeApi.sessions[0], json(Listing), "List");
+
+export type Reach =
+  | { readonly kind: "online"; readonly principal: string | undefined }
+  | { readonly kind: "denied"; readonly status: number }
+  | { readonly kind: "failing"; readonly status: number }
+  | { readonly kind: "uncertain"; readonly status: number }
+  | { readonly kind: "unreachable" };
+
+const Health = Schema.Struct({
+  name: Schema.String,
+  principal: Schema.optionalKey(Schema.String),
+});
+
+const healthOf = json(Health);
+
+const refusedStatus = (status: number) =>
+  status === 0 || status === 401 || status === 403 || (status >= 300 && status < 400);
+
+const loginUrl = (response: Response) => {
+  try {
+    return new URL(response.url).host.endsWith("cloudflareaccess.com");
+  } catch {
+    return false;
+  }
+};
+
+export const reachOf = async (origin: Origin, send: Fetch = fetch) => {
+  try {
+    const response = await send(new URL("/api/health", origin.base).toString(), {
+      redirect: "manual",
+      headers: { ...origin.headers, accept: "application/json" },
+      ...requestOptions,
+    });
+
+    if (
+      response.type === "opaqueredirect" ||
+      refusedStatus(response.status) ||
+      loginUrl(response)
+    ) {
+      return { kind: "denied", status: response.status } satisfies Reach;
+    }
+
+    if (response.status >= 500) {
+      return { kind: "failing", status: response.status } satisfies Reach;
+    }
+
+    const health = response.ok ? healthOf(await response.text()) : Option.none();
+
+    return Option.isSome(health)
+      ? ({ kind: "online", principal: health.value.principal } satisfies Reach)
+      : ({ kind: "uncertain", status: response.status } satisfies Reach);
+  } catch {
+    return { kind: "unreachable" } satisfies Reach;
+  }
+};
 
 export const followList = async (
   origin: Origin,

@@ -25,6 +25,7 @@ const unitSources = [
   "src/skills/frontmatter.test.ts",
   "src/ui/box-snapshot.test.ts",
   "src/ui/share.test.ts",
+  "src/ui/offline.test.ts",
 ];
 
 export default defineConfig({
@@ -47,6 +48,7 @@ export default defineConfig({
             "deploy/**/*.test.ts",
             "cli/*.test.ts",
             "eval/*.test.ts",
+            "scripts/*.test.ts",
           ],
         },
       },

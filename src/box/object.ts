@@ -61,7 +61,7 @@ import { APP_INDEX, appFile, appResponse, BOX_CALL_PATH, BOX_SQL_PATH } from "./
 import { CALL_DEADLINE, listCalls, readApi, runCall } from "./calls.ts";
 import { openFollowers } from "./followers.ts";
 import { arm, comeBack, IDLE_MS, losesFiles, navigates, shared } from "./idle.ts";
-import { bootLinuxVm } from "./linux.ts";
+import { linuxVm } from "./linux-vm.ts";
 import { appDocument, shellOrigin, withBoxSnapshotBridge } from "./snapshot.ts";
 
 export { IDLE_MS };
@@ -193,9 +193,37 @@ export class Box extends withWorkspaceContainer(class extends DurableObject<Env>
 
   #restarting = new Map<number, Promise<BoxServeResult>>();
 
-  #linux: Awaited<ReturnType<typeof bootLinuxVm>> | undefined;
+  readonly #linux = linuxVm({
+    boot: async () => {
+      const { bootLinuxVm } = await import("./linux.ts");
 
-  #bootingLinux: Promise<Awaited<ReturnType<typeof bootLinuxVm>>> | undefined;
+      return bootLinuxVm({
+        storage: this.ctx.storage,
+        files: this.env.FILES,
+        querySql: (sql) => this.querySql(sql),
+        emit: async (event, data) => {
+          if (this.#followers.record([{ event, data }], null, Date.now())) {
+            await arm(this.ctx.storage, Date.now() + HAND_AGAIN);
+            this.ctx.waitUntil(this.#hand());
+          }
+        },
+      });
+    },
+    booted: (booted) => {
+      this.#linuxGeneration += 1;
+      this.#linuxInstanceId = booted.instanceId;
+      this.#linuxBootedAt = booted.bootedAt;
+      void booted.vm.exited.then((result) => {
+        this.#recordLinuxExit(result);
+        this.#linux.forget(booted);
+      });
+    },
+    stopped: ({ flush, exit }) => {
+      this.#recordLinuxFlush(flush);
+      this.#recordLinuxExit(exit);
+    },
+    refused: () => (this.#gone() ? DELETED : undefined),
+  });
 
   #boxKind: BoxKind | undefined;
 
@@ -294,71 +322,8 @@ export class Box extends withWorkspaceContainer(class extends DurableObject<Env>
     } satisfies BoxLinuxStatus;
   }
 
-  async #ensureLinux() {
-    if (this.#linux !== undefined) {
-      return this.#linux;
-    }
-
-    if (this.#bootingLinux !== undefined) {
-      return this.#bootingLinux;
-    }
-
-    this.#bootingLinux = bootLinuxVm({
-      storage: this.ctx.storage,
-      files: this.env.FILES,
-      querySql: (sql) => this.querySql(sql),
-      emit: async (event, data) => {
-        if (this.#followers.record([{ event, data }], null, Date.now())) {
-          await arm(this.ctx.storage, Date.now() + HAND_AGAIN);
-          this.ctx.waitUntil(this.#hand());
-        }
-      },
-    });
-
-    try {
-      const booted = await this.#bootingLinux;
-
-      this.#linux = booted;
-      this.#linuxGeneration += 1;
-      this.#linuxInstanceId = booted.instanceId;
-      this.#linuxBootedAt = booted.bootedAt;
-      void booted.vm.exited.then((result) => {
-        this.#linuxLastExit = {
-          code: result.code,
-          kind: result.kind,
-          reason: result.reason,
-          at: Date.now(),
-        };
-
-        if (this.#linux === booted) {
-          this.#linux = undefined;
-        }
-      });
-
-      return booted;
-    } finally {
-      this.#bootingLinux = undefined;
-    }
-  }
-
-  async #stopLinux() {
-    const running = this.#linux;
-
-    this.#linux = undefined;
-
-    if (running !== undefined) {
-      const stopped = await running.stop().catch(() => undefined);
-
-      if (stopped !== undefined) {
-        this.#recordLinuxFlush(stopped.flush);
-        this.#linuxLastExit = {
-          code: stopped.exit.code,
-          kind: stopped.exit.kind,
-          reason: stopped.exit.reason,
-          at: Date.now(),
-        };
-      }
-    }
+  #recordLinuxExit({ code, kind, reason }: Omit<BoxLinuxExit, "at">) {
+    this.#linuxLastExit = { code, kind, reason, at: Date.now() };
   }
 
   #gone() {
@@ -585,7 +550,7 @@ export class Box extends withWorkspaceContainer(class extends DurableObject<Env>
 
     return {
       id: this.ctx.id.name ?? "",
-      running: this.#linux !== undefined || (this.ctx.container?.running ?? false),
+      running: this.#linux.running() || (this.ctx.container?.running ?? false),
       servers: this.#servers(),
       tables: this.#tables(),
       unsavedFilesLost: this.#filesLost() || undefined,
@@ -726,14 +691,16 @@ export class Box extends withWorkspaceContainer(class extends DurableObject<Env>
         }
 
         try {
-          const linux = await this.#ensureLinux();
+          const linux = await this.#linux.ensure();
 
           const outcome = await linux.exec(command, cwd, deadline);
 
           this.#recordLinuxFlush(outcome.flush);
 
-          if (outcome.reset && this.#linux === linux) {
-            this.#linux = undefined;
+          if (outcome.vm === "stopped") {
+            this.#linux.forget(linux);
+          } else if (outcome.vm === "unresponsive") {
+            await this.#linux.replace(linux);
           }
 
           if (this.#gone()) {
@@ -1176,7 +1143,7 @@ export class Box extends withWorkspaceContainer(class extends DurableObject<Env>
     const container = this.ctx.container;
 
     this.#killServers();
-    await this.#stopLinux();
+    await this.#linux.stop();
 
     if (container?.running === true) {
       await container.destroy();
@@ -1220,7 +1187,7 @@ export class Box extends withWorkspaceContainer(class extends DurableObject<Env>
       this.#stopped(port, server.run.id);
     }
 
-    await this.#stopLinux();
+    await this.#linux.stop();
     await this.ctx.container?.destroy().catch(() => undefined);
 
     return this.status();
@@ -1573,7 +1540,21 @@ export class Box extends withWorkspaceContainer(class extends DurableObject<Env>
         return refuse("Interactive /tty is only available on linux Boxes.", 409);
       }
 
-      const linux = await this.#ensureLinux();
+      if (this.#gone()) {
+        return refuse(DELETED, DELETED_STATUS);
+      }
+
+      const [ready] = await Promise.allSettled([this.#linux.ensure()]);
+
+      if (this.#gone()) {
+        return refuse(DELETED, DELETED_STATUS);
+      }
+
+      if (ready.status === "rejected") {
+        throw ready.reason;
+      }
+
+      const linux = ready.value;
 
       const pair = new WebSocketPair();
 

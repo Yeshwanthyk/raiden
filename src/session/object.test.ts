@@ -5,15 +5,21 @@ import { openPiSessionStore } from "agents/harness/pi";
 import { evictDurableObject, runInDurableObject, SELF } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { Option, Schema } from "effect";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { OWNER } from "../home/object.ts";
 import { decodeFrame } from "../protocol/client.ts";
-import { HistoryPage, historyWindow, PARENT_TAG, transcript } from "../protocol/conversation.ts";
-import { READ_ONLY } from "./object.ts";
+import {
+  createTranscriptFlags,
+  HistoryPage,
+  historyWindow,
+  PARENT_TAG,
+  transcript,
+} from "../protocol/conversation.ts";
+import { lazyImages, observe, READ_ONLY } from "./object.ts";
 import { AgentDoc } from "../providers/contract.ts";
 import { LiveFrame } from "../protocol/session.ts";
 import { PREVIEW_PARAM, previewCookie, previewHost } from "./preview.ts";
-import { Event } from "./state.ts";
+import { Event, Ui } from "./state.ts";
 import { ROOT } from "./root.ts";
 import { inCheckout, seedCheckout } from "../../tools/sandbox/seed.ts";
 
@@ -712,5 +718,389 @@ describe("Session PR routes", () => {
       status: 200,
       body: { pr: null },
     });
+  });
+});
+
+const releaseGate = async (name: string) =>
+  runInDurableObject(env.Session.getByName("release"), async () => {
+    await fetch(`https://model.raiden.test/release/${name}`, { method: "POST" });
+  });
+
+describe("Session hot-path invariants", () => {
+  it("keeps createTranscriptFlags identical to transcript() across streaming, tools, inbox, failures, aborts, turn end, and invalid payloads", () => {
+    const flags = createTranscriptFlags();
+
+    const user = {
+      id: 1,
+      kind: "pi.user",
+      model: [{ role: "user", content: [{ type: "text", text: "Run tests" }], timestamp: 1 }],
+    };
+
+    const toolCall = {
+      id: 2,
+      kind: "pi.assistant",
+      model: [
+        {
+          role: "assistant",
+          content: [{ type: "toolCall", id: "c1", name: "read", arguments: { path: "a.ts" } }],
+          timestamp: 2,
+        },
+      ],
+    };
+
+    const plainToolResult = {
+      id: 3,
+      kind: "pi.tool-result",
+      model: [{ role: "toolResult", toolCallId: "c1", content: "ok", timestamp: 3 }],
+    };
+
+    const tiledToolResult = {
+      id: 4,
+      kind: "pi.tool-result",
+      model: [
+        {
+          role: "toolResult",
+          toolCallId: "c2",
+          content: `<raiden-file file="${"a".repeat(32)}" name="shot.png" type="image/png" kind="screenshot"/>`,
+          timestamp: 4,
+        },
+      ],
+    };
+
+    const assistant = {
+      id: 5,
+      kind: "pi.assistant",
+      model: [{ role: "assistant", content: [{ type: "text", text: "All green." }], timestamp: 5 }],
+    };
+
+    const userEntries = [user];
+    const callEntries = [user, toolCall];
+    const plainResultEntries = [user, toolCall, plainToolResult];
+    const tiledResultEntries = [user, toolCall, plainToolResult, tiledToolResult];
+    const answeredEntries = [user, toolCall, plainToolResult, assistant];
+
+    const frames: ReadonlyArray<Parameters<typeof transcript>[0]> = [
+      { entries: [], docs: {} },
+      { entries: userEntries, docs: { "pi.live": { run: { id: 1 } } } },
+      {
+        entries: userEntries,
+        docs: {
+          "pi.live": {
+            run: { id: 1 },
+            generation: { message: { content: [{ type: "text", text: "Thinking" }] } },
+          },
+        },
+      },
+      {
+        entries: userEntries,
+        docs: {
+          "pi.live": {
+            run: { id: 1 },
+            generation: { message: { content: [{ type: "text", text: "Thinking more..." }] } },
+          },
+        },
+      },
+      {
+        entries: callEntries,
+        docs: {
+          "pi.live": {
+            run: { id: 1 },
+            tools: [{ callId: "c1", status: "running", output: "chunk 1" }],
+          },
+        },
+      },
+      {
+        entries: callEntries,
+        docs: {
+          "pi.live": {
+            run: { id: 1 },
+            tools: [{ callId: "c1", status: "running", output: "chunk 1\nchunk 2" }],
+          },
+          "pi.inbox": {
+            items: [
+              { id: 1, mode: "steer", content: "hurry" },
+              { id: 2, mode: "followUp", content: "next" },
+              { mode: "write" },
+            ],
+          },
+        },
+      },
+      { entries: plainResultEntries, docs: { "pi.live": { run: { id: 1 } } } },
+      { entries: tiledResultEntries, docs: { "pi.live": { run: { id: 1 } } } },
+      { entries: answeredEntries, docs: { "pi.live": { run: { id: 1 } } } },
+      { entries: answeredEntries, docs: { "pi.live": {} } },
+      {
+        entries: answeredEntries,
+        docs: { "pi.live": { runFailure: { reason: "rate_limit", detail: "slow down" } } },
+      },
+      {
+        entries: answeredEntries,
+        docs: { "pi.live": { runFailure: { reason: "overloaded" } } },
+      },
+      {
+        entries: answeredEntries,
+        docs: { "pi.live": { runFailure: { reason: "aborted", detail: "" } } },
+      },
+      {
+        entries: answeredEntries,
+        docs: { "pi.live": { runFailure: { reason: "aborted", detail: "cancelled by owner" } } },
+      },
+      { entries: [{ id: "bad", kind: "pi.user" }], docs: { "pi.live": { run: { id: 1 } } } },
+      { entries: answeredEntries, docs: { "pi.live": { runFailure: { reason: 123 } } } },
+      { entries: answeredEntries, docs: { "pi.inbox": { items: [{ mode: "unknown" }] } } },
+      { entries: answeredEntries, docs: { "pi.live": {} } },
+    ];
+
+    for (const frame of frames) {
+      const expected = Option.map(transcript(frame), (model) => ({
+        busy: model.busy,
+        stopped: model.stopped,
+        failure: model.failure,
+        answered: model.lines.some((line) => line.role === "assistant"),
+      }));
+
+      const actual = flags(frame);
+
+      expect(actual).toStrictEqual(expected);
+
+      if (Option.isSome(actual)) {
+        const model = Option.getOrThrow(transcript(frame));
+
+        const expectedObserved = observe(model);
+
+        expect([actual.value.busy, actual.value.answered, actual.value.failure]).toStrictEqual([
+          expectedObserved.busy,
+          expectedObserved.answered,
+          "failure" in expectedObserved ? expectedObserved.failure : undefined,
+        ]);
+      }
+    }
+  });
+
+  it("defers image processor creation, shares one instance, and retries after a failed creation", async () => {
+    let creates = 0;
+    let prepares = 0;
+
+    const processor = {
+      prepare: async () => {
+        prepares += 1;
+
+        return { data: "ok", mimeType: "image/png" };
+      },
+    };
+
+    const lazy = lazyImages(() => {
+      creates += 1;
+
+      if (creates === 1) {
+        throw new Error("wasm init failed");
+      }
+
+      return processor;
+    });
+
+    const limits = { maxBytes: 100, maxWidth: 100, maxHeight: 100 };
+
+    expect(creates).toBe(0);
+    await expect(lazy.prepare(new Uint8Array([1]), "image/png", limits)).rejects.toThrow(
+      "wasm init failed",
+    );
+    expect(creates).toBe(1);
+
+    const first = await lazy.prepare(new Uint8Array([1]), "image/png", limits);
+    const second = await lazy.prepare(new Uint8Array([2]), "image/png", limits);
+
+    expect(first).toStrictEqual({ data: "ok", mimeType: "image/png" });
+    expect(second).toStrictEqual({ data: "ok", mimeType: "image/png" });
+    expect(creates).toBe(2);
+    expect(prepares).toBe(2);
+  });
+
+  it("skips queuing a memory job on empty or up-to-date wakes and queues one when entries are unindexed", async () => {
+    const emptyId = "memory-skip-empty";
+
+    expect(await ping(emptyId)).toStrictEqual({ type: "pong", session: emptyId, pings: 1 });
+
+    const emptyJobs = await runInDurableObject(env.Session.getByName(emptyId), (_, state) =>
+      state.storage.sql.exec("SELECT id FROM cf_agents_jobs WHERE id = 'memory'").toArray(),
+    );
+
+    expect(emptyJobs).toStrictEqual([]);
+
+    const caughtUpId = "memory-skip-caught-up";
+    const stub = env.Session.getByName(caughtUpId);
+
+    const latestId = await runInDurableObject(stub, async (_, state) => {
+      const store = await openPiSessionStore(state.storage);
+
+      const harness = await Harness.open(
+        store,
+        { models: createModels(), registry: createRegistry() },
+        BACKGROUND_CONTEXT,
+      );
+
+      const conversation = await harness.root(BACKGROUND_CONTEXT, {
+        agent: { model: { provider: "anthropic", modelId: "claude-haiku-4-5" } },
+      });
+
+      const entryId = await conversation.commit(async (tx) => {
+        const entry = await tx.appendEntry(UserEntry, conversation.id, {
+          model: [{ role: "user", content: "indexed prompt", timestamp: 1 }],
+        });
+
+        return Number(entry.id);
+      }, BACKGROUND_CONTEXT);
+
+      await harness.close(BACKGROUND_CONTEXT);
+
+      state.storage.sql.exec(
+        "UPDATE memory_state SET cursor_entry_id = ?, retries = 0 WHERE slot = 0",
+        entryId,
+      );
+
+      return entryId;
+    });
+
+    expect(latestId).toBeGreaterThan(0);
+    await evictDurableObject(stub);
+    expect(await ping(caughtUpId)).toStrictEqual({ type: "pong", session: caughtUpId, pings: 1 });
+
+    const caughtUpJobs = await runInDurableObject(stub, (_, state) =>
+      state.storage.sql.exec("SELECT id FROM cf_agents_jobs WHERE id = 'memory'").toArray(),
+    );
+
+    expect(caughtUpJobs).toStrictEqual([]);
+
+    await runInDurableObject(stub, (_, state) => {
+      state.storage.sql.exec("UPDATE memory_state SET cursor_entry_id = 0 WHERE slot = 0");
+    });
+    await evictDurableObject(stub);
+    expect(await ping(caughtUpId)).toStrictEqual({ type: "pong", session: caughtUpId, pings: 2 });
+
+    await vi.waitFor(async () => {
+      const cursor = await runInDurableObject(stub, (_, state) =>
+        Number(
+          state.storage.sql.exec("SELECT cursor_entry_id FROM memory_state WHERE slot = 0").one()
+            .cursor_entry_id,
+        ),
+      );
+
+      expect(cursor).toBe(latestId);
+    });
+  });
+
+  it("keeps a newer publish unacked during an in-flight push, converges to it, and reloads unacked rows after eviction", async () => {
+    const id = "publish-inflight";
+    const home = env.Home.getByName(OWNER);
+
+    await runInDurableObject(home, (_, state) => {
+      state.storage.sql.exec(
+        "INSERT INTO sessions (id, repo, prompt, title, rev, ui, updated, parent, kind) VALUES (?, ?, 'Seeded', 'Title', 0, ?, 0, NULL, 'session')",
+        id,
+        `scripted/${id}`,
+        JSON.stringify(Ui.cases.new.make({})),
+      );
+    });
+    await ready(id);
+
+    const stub = env.Session.getByName(id);
+
+    await ping(id);
+
+    await vi.waitFor(async () => {
+      const initialRow = await runInDurableObject(stub, (_, state) =>
+        state.storage.sql.exec("SELECT rev, acked FROM published WHERE slot = 0").one(),
+      );
+
+      expect({ rev: Number(initialRow.rev), acked: Number(initialRow.acked) }).toStrictEqual({
+        rev: 1,
+        acked: 1,
+      });
+    });
+
+    const held = runInDurableObject(home, async (_, state) =>
+      state.blockConcurrencyWhile(async () => {
+        const response = await fetch("https://api.anthropic.com/v1/messages", {
+          method: "POST",
+          body: JSON.stringify({ messages: [{ role: "user", content: "hold publish-gate" }] }),
+        });
+
+        await response.text();
+      }),
+    );
+
+    try {
+      const failed = await post(id, { "Idempotency-Key": "inflight-1" }, "not-json");
+
+      expect(failed.status).toBe(400);
+      await failed.text();
+
+      const midRow = await runInDurableObject(stub, (_, state) =>
+        state.storage.sql.exec("SELECT rev, acked FROM published WHERE slot = 0").one(),
+      );
+
+      expect({ rev: Number(midRow.rev), acked: Number(midRow.acked) }).toStrictEqual({
+        rev: 3,
+        acked: 0,
+      });
+
+      await releaseGate("publish-gate");
+      await held;
+
+      await vi.waitFor(async () => {
+        const homeRow = await runInDurableObject(home, (_, state) =>
+          state.storage.sql.exec("SELECT rev, ui FROM sessions WHERE id = ?", id).one(),
+        );
+
+        const sessionRow = await runInDurableObject(stub, (_, state) =>
+          state.storage.sql.exec("SELECT rev, acked FROM published WHERE slot = 0").one(),
+        );
+
+        expect({
+          homeRev: Number(homeRow.rev),
+          homeUi: String(homeRow.ui),
+          sessionRev: Number(sessionRow.rev),
+          acked: Number(sessionRow.acked),
+        }).toStrictEqual({
+          homeRev: 3,
+          homeUi: JSON.stringify(Ui.cases.ready.make({})),
+          sessionRev: 3,
+          acked: 1,
+        });
+      });
+
+      await runInDurableObject(stub, (_, state) => {
+        state.storage.sql.exec("UPDATE published SET acked = 0 WHERE slot = 0");
+      });
+      await runInDurableObject(home, (_, state) => {
+        state.storage.sql.exec("UPDATE sessions SET rev = 0 WHERE id = ?", id);
+      });
+      await evictDurableObject(stub);
+
+      await ping(id);
+
+      await vi.waitFor(async () => {
+        const homeRow = await runInDurableObject(home, (_, state) =>
+          state.storage.sql.exec("SELECT rev FROM sessions WHERE id = ?", id).one(),
+        );
+
+        const sessionRow = await runInDurableObject(stub, (_, state) =>
+          state.storage.sql.exec("SELECT rev, acked FROM published WHERE slot = 0").one(),
+        );
+
+        expect({
+          homeRev: Number(homeRow.rev),
+          sessionRev: Number(sessionRow.rev),
+          acked: Number(sessionRow.acked),
+        }).toStrictEqual({
+          homeRev: 3,
+          sessionRev: 3,
+          acked: 1,
+        });
+      });
+    } finally {
+      await releaseGate("publish-gate").catch(() => undefined);
+      await held.catch(() => undefined);
+    }
   });
 });

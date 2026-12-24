@@ -41,7 +41,7 @@ cat >"$app/Contents/Info.plist" <<PLIST
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleExecutable</key><string>Raiden</string>
 <key>CFBundleIconFile</key><string>Raiden.icns</string>
-<key>CFBundleVersion</key><string>1</string>
+<key>CFBundleVersion</key><string>2</string>
 <key>CFBundleShortVersionString</key><string>$(awk -F'"' '/^version = /{print $2;exit}' desktop/Cargo.toml)</string>
 <key>NSHighResolutionCapable</key><true/>
 </dict></plist>
