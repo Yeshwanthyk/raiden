@@ -1,4 +1,5 @@
 import { env } from "cloudflare:workers";
+import { Option, Schema } from "effect";
 import { SELF } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import raiden from "./worker.ts";
@@ -22,6 +23,15 @@ const PATHS = [
   ["/api/sessions/a/pr", "POST"],
   ["/api/sessions/a/live", "GET"],
 ] as const;
+
+const principalOf = async (email: string) => {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(email));
+
+  return [...new Uint8Array(digest)]
+    .slice(0, 8)
+    .map((byte) => byte.toString(16).padStart(2, "0"))
+    .join("");
+};
 
 const fetchWith = async (vars: Record<string, string>, path: string, init: RequestInit = {}) => {
   const response = await raiden.fetch(new Request(`${ORIGIN}${path}`, init), {
@@ -108,7 +118,21 @@ describe("Access", () => {
     expect(await response.json()).toStrictEqual({
       name: "raiden",
       version: { id: version.id, tag: version.tag, timestamp: version.timestamp },
+      principal: await principalOf(OWNER),
     });
+  });
+
+  it("names the signed-in account on health so saved copies bind to it", async () => {
+    const dev = await fetchWith(
+      { RAIDEN_DEV: "1", RAIDEN_DEV_EMAIL: OWNER, ACCESS_EMAILS: OWNER },
+      "/api/health",
+    );
+
+    const health = Schema.decodeUnknownOption(
+      Schema.fromJsonString(Schema.Struct({ principal: Schema.optionalKey(Schema.String) })),
+    )(dev.body);
+
+    expect(Option.getOrUndefined(health)?.principal).toBe(await principalOf(OWNER));
   });
 
   it("refuses any API request a page on another origin or site sends", async () => {

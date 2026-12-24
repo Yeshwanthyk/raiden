@@ -7,6 +7,7 @@ import type { Endpoint } from "../protocol/client.ts";
 import { followSession, historyLoader, liveUrl } from "../protocol/client.ts";
 import { historyWindow } from "../protocol/conversation.ts";
 import type { View } from "../protocol/session.ts";
+import { noteNetworkTrouble } from "./offline.ts";
 
 export type Connection = "connecting" | "open" | "reconnecting";
 
@@ -318,7 +319,13 @@ export const useLive = (endpoint: Endpoint) => {
   const { view, history } = useSyncExternalStore(subscribe, entry.snapshot, entry.snapshot);
   const [connection, setConnection] = useState<Connection>("connecting");
   useEffect(() => {
-    const close = openLive(endpoint, entry.merge, setConnection);
+    const close = openLive(endpoint, entry.merge, (state) => {
+      setConnection(state);
+
+      if (state === "reconnecting") {
+        noteNetworkTrouble(endpoint);
+      }
+    });
 
     return () => {
       close();
