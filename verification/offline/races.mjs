@@ -132,6 +132,9 @@ const main = async () => {
 
     const seeded = await page.evaluate(async () => {
       const module = await import("/src/ui/offline.ts");
+
+      await module.refreshReach({ base: window.location.origin, headers: {} });
+
       const now = Date.now();
 
       await module.saveChatSnapshot({
@@ -262,6 +265,12 @@ const main = async () => {
       () => (document.querySelector("#root")?.childElementCount ?? 0) > 0,
     );
 
+    await other.evaluate(async () => {
+      const module = await import("/src/ui/offline.ts");
+
+      await module.refreshReach({ base: window.location.origin, headers: {} });
+    });
+
     const twoTabs = await page.evaluate(async () => {
       const module = await import("/src/ui/offline.ts");
 
@@ -332,6 +341,41 @@ const main = async () => {
       crossTab >= 1 && afterOtherClear.length === 0 && staleInFirstTab === 0,
       { crossTab, afterOtherClear: afterOtherClear.length, staleInFirstTab },
     );
+
+    const waiting = await context.newPage();
+    const release = Promise.withResolvers();
+
+    await waiting.route("**/api/health", async (route) => {
+      await release.promise;
+      await route.continue();
+    });
+    await waiting.goto(`${base}/`, { waitUntil: "domcontentloaded" });
+    await waiting.evaluate(async () => {
+      const module = await import("/src/ui/offline.ts");
+
+      await module.saveBoxSnapshot({
+        id: "box_wait",
+        title: "W",
+        text: "Queued before the clear.",
+      });
+    });
+    await page.evaluate(async () => {
+      const module = await import("/src/ui/offline.ts");
+
+      await module.clearSaved();
+    });
+    await pause(50);
+    release.resolve();
+    await waiting.evaluate(async () => {
+      const module = await import("/src/ui/offline.ts");
+
+      await module.refreshReach({ base: window.location.origin, headers: {} });
+    });
+
+    const afterWaiting = await saved(page);
+
+    await waiting.close();
+    record("queued-save-does-not-outlive-a-clear", afterWaiting.length === 0, { afterWaiting });
 
     const disable = await page.evaluate(async () => {
       const module = await import("/src/ui/offline.ts");
@@ -494,6 +538,8 @@ const main = async () => {
 
     const fallbackRace = await fallbackPage.evaluate(async () => {
       const module = await import("/src/ui/offline.ts");
+
+      await module.refreshReach({ base: window.location.origin, headers: {} });
 
       await module.saveBoxSnapshot({ id: "box_f", title: "F", text: "one" });
       await Promise.all([

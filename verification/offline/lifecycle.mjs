@@ -42,7 +42,7 @@ const ASSETS = {
 };
 
 const start = async (port) => {
-  const state = { shell: "app-one.js" };
+  const state = { shell: "app-one.js", denied: false };
 
   const server = createServer((request, response) => {
     const url = new URL(request.url, `http://127.0.0.1:${port}`);
@@ -54,9 +54,23 @@ const start = async (port) => {
       return;
     }
 
+    if (state.denied) {
+      response.writeHead(401, { "content-type": "text/html" });
+      response.end('<h1 id="marker">sign in</h1>');
+
+      return;
+    }
+
     if (url.pathname === "/" || url.pathname === "/index.html") {
       response.writeHead(200, { "content-type": "text/html", "cache-control": "no-store" });
       response.end(SHELL(state.shell));
+
+      return;
+    }
+
+    if (url.pathname === "/picture.svg") {
+      response.writeHead(200, { "content-type": "image/svg+xml", "cache-control": "no-store" });
+      response.end('<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"/>');
 
       return;
     }
@@ -202,6 +216,61 @@ const run = async (engine, base, steps, shots) => {
 
     await page.screenshot({ path: join(shots, `${engine.name()}-lifecycle-v2.png`) });
 
+    await context.setOffline(false);
+    await page.goto(`${base}/picture.svg`, { waitUntil: "load" });
+    await pause(1500);
+    await context.setOffline(true);
+
+    const afterFile = await page.goto(`${base}/`, { waitUntil: "load" });
+
+    record(
+      "opening-a-file-keeps-the-shell",
+      afterFile.fromServiceWorker() === true && (await marker(page)) === "app-two.js",
+      { fromServiceWorker: afterFile.fromServiceWorker(), marker: await marker(page) },
+    );
+
+    await context.setOffline(false);
+
+    const holder = await context.newPage();
+
+    await holder.goto(`${base}/`, { waitUntil: "load" });
+    await holder.evaluate(
+      () =>
+        new Promise((resolve) => {
+          const request = indexedDB.open("raiden-offline");
+
+          request.onupgradeneeded = () => request.result.createObjectStore("items");
+          request.onsuccess = () => {
+            window.held = request.result;
+            resolve();
+          };
+        }),
+    );
+
+    steps.deny();
+
+    const asked = Date.now();
+
+    const refusal = await page
+      .goto(`${base}/`, { waitUntil: "load", timeout: 10_000 })
+      .then((response) => response.status())
+      .catch(() => 0);
+
+    const waited = Date.now() - asked;
+
+    await holder.evaluate(() => window.held.close());
+    await pause(1000);
+
+    const saved = await holder.evaluate(async () =>
+      (await indexedDB.databases()).map((database) => database.name),
+    );
+
+    record(
+      "refusal-shows-at-once-while-another-tab-holds-the-copies",
+      refusal === 401 && waited < 5000 && !saved.includes("raiden-offline"),
+      { refusal, waited, saved },
+    );
+
     await context.close();
   } finally {
     await browser.close();
@@ -224,6 +293,10 @@ const main = async () => {
   const steps = {
     reset: () => {
       server.state.shell = "app-one.js";
+      server.state.denied = false;
+    },
+    deny: () => {
+      server.state.denied = true;
     },
     interrupt: () => {
       server.state.shell = "app-missing.js";

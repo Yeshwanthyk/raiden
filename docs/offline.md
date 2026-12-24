@@ -15,7 +15,8 @@ In this browser's IndexedDB database `raiden-offline`:
 
 Bounds: at most 20 items and 1.5 MB of text, 300 sidebar rows, 100 Box rows. Unpinned copies
 expire after 7 days; pinned copies stay until you clear them. Text is capped at 20 000 characters
-per item.
+per item: a chat keeps its newest text, a Box keeps its start, and the reader says when text was cut.
+The sidebar list is saved only while online, so reading offline does not extend its expiry.
 
 Never stored: tokens, cookies, JWTs, raw API bodies, Box HTML, or anything executable. The
 service worker never caches `/api/` responses, so every API call and the Access check stay
@@ -31,7 +32,12 @@ One probe of `/api/health` separates the cases a failed request cannot:
 | `offline`     | This device has no network                 | Saved copies, "This device is offline"     |
 | `unreachable` | Device online, server not answering        | Saved copies, "The server isn't answering" |
 | `failing`     | Server answered 5xx (including key outage) | Saved copies kept, "answered <status>"     |
+| `uncertain`   | Any other answer, such as a 404            | Saved copies kept but locked               |
 | `denied`      | 401/403 or an Access login redirect        | Saved copies removed here and on iOS       |
+
+One failed probe does not replace the live app. When the reader was online, a second probe 1.5 s
+later must also fail; a refusal or a device with no network takes effect at once. Visible tabs probe
+every 30 s while online and every 5 s while away.
 
 A refusal is never treated as offline: the probe treats 401, 403, an opaque redirect and a
 redirect to `*.cloudflareaccess.com` as `denied`, clears the database and posts `{type:"clear"}`
@@ -48,13 +54,15 @@ and current.
 - A navigation that answers with different HTML promotes that build only after all of its assets
   are cached, then points at it and drops the older cache. An interrupted deploy therefore leaves
   the previous offline build intact.
-- Navigations are never runtime-cached, so a served page cannot become the offline shell.
+- Only an HTML navigation can promote a build, so opening an image or a file never replaces the
+  offline shell. An asset that answers with HTML counts as missing.
 - `/api/`, `/mcp`, `/hooks/`, `/cdn-cgi/` and the pointer are skipped; API auth stays network-only.
 - A 5xx navigation falls back to the cached shell, so an outage still shows saved copies.
 - A refused response (401, 403, opaque redirect or an Access login page) is returned as-is, never
   served from cache, and clears the saved database: the service worker messages open clients
-  (`raiden:offline-cleared`) first so they close their connection, then deletes the database with
-  bounded retries. This covers the case where Access answers the page request and the app itself
+  (`raiden:offline-cleared`) so they close their connection, and deletes the database in the
+  background. The sign-in page never waits for that: one delete request stays queued until the last
+  tab lets go. This covers the case where Access answers the page request and the app itself
   never boots, and it works with another tab open.
 
 ## Races

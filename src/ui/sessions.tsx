@@ -72,7 +72,7 @@ export const SessionsProvider = ({ children }: { children: ReactNode }) => {
   useEffect(() => openList(setSessions), []);
 
   useEffect(() => {
-    if (!sessions.loaded) {
+    if (!sessions.loaded || reach.kind !== "online") {
       return;
     }
 
@@ -85,7 +85,7 @@ export const SessionsProvider = ({ children }: { children: ReactNode }) => {
     }, 500);
 
     return () => clearTimeout(timer);
-  }, [sessions.loaded, sessions.rows, sessions.boxes, sessions.projects]);
+  }, [reach.kind, sessions.loaded, sessions.rows, sessions.boxes, sessions.projects]);
 
   useEffect(() => {
     if (sessions.loaded || reach.kind === "online" || reach.kind === "denied") {

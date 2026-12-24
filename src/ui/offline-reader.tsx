@@ -292,7 +292,8 @@ export const OfflineHome = () => {
       <main className="offline" data-scroll>
         <div className="offline-inner">
           <OfflineNotice reach={reach} />
-          {mayReadSaved(reach) ? null : <SignedOut />}
+          {reach.kind === "uncertain" ? <Locked reach={reach} /> : null}
+          {reach.kind === "denied" ? <SignedOut /> : null}
           {!enabled ? (
             <div className="offline-empty">
               <Icon name="globe" size={18} />

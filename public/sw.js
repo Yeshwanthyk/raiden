@@ -23,6 +23,8 @@ const shellAssets = (html) =>
     cacheable(new URL(match[1], self.location.origin)) ? [match[1]] : [],
   );
 
+const isHtml = (response) => (response.headers.get("content-type") ?? "").includes("text/html");
+
 const versionOf = async (text) => {
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
 
@@ -72,7 +74,7 @@ const promote = async (html) => {
     paths.map((path) => fetch(path, { cache: "reload", credentials: "same-origin" })),
   );
 
-  if (answers.some((answer) => !answer.ok)) {
+  if (answers.some((answer) => !answer.ok || isHtml(answer))) {
     return undefined;
   }
 
@@ -153,26 +155,17 @@ const erase = () =>
     try {
       const request = indexedDB.deleteDatabase(SAVED_DB);
 
-      request.onsuccess = () => resolve(true);
-      request.onerror = () => resolve(true);
-      request.onblocked = () => resolve(false);
+      request.onsuccess = () => resolve();
+      request.onerror = () => resolve();
+      request.onblocked = () => void tellClients();
     } catch {
-      resolve(true);
+      resolve();
     }
   });
 
 const forgetSaved = async () => {
   await tellClients();
-
-  for (let attempt = 0; attempt < 6; attempt += 1) {
-    if (await erase()) {
-      return;
-    }
-
-    await new Promise((resolve) => {
-      setTimeout(resolve, 300);
-    });
-  }
+  await erase();
 };
 
 const fallback = async (store, request) => {
@@ -197,15 +190,17 @@ const respond = async (event) => {
     const response = await fetch(event.request);
 
     if (refused(response)) {
-      await forgetSaved();
+      event.waitUntil(forgetSaved().catch(() => undefined));
 
       return response;
     }
 
-    if (event.request.mode === "navigate" && response.ok) {
-      event.waitUntil(refreshFrom(response.clone()).catch(() => undefined));
-    } else if (response.ok && response.type === "basic") {
-      await store.put(event.request, response.clone()).catch(() => undefined);
+    if (event.request.mode === "navigate") {
+      if (response.ok && isHtml(response)) {
+        event.waitUntil(refreshFrom(response.clone()).catch(() => undefined));
+      }
+    } else if (response.ok && response.type === "basic" && !isHtml(response)) {
+      event.waitUntil(store.put(event.request, response.clone()).catch(() => undefined));
     }
 
     if (response.status >= 500) {

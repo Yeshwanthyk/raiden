@@ -143,6 +143,9 @@ const present = (text: string) => text.replaceAll("\u0000", "");
 
 export const cleanText = (text: string) => present(text).slice(0, MAX_TEXT);
 
+export const keptText = (kind: OfflineKind, text: string) =>
+  kind === "chat" ? present(text).slice(-MAX_TEXT) : cleanText(text);
+
 export const wasTruncated = (text: string) => present(text).length > MAX_TEXT;
 
 export const cleanTitle = (title: string) => {
@@ -199,15 +202,13 @@ export const expiresAt = (items: ReadonlyArray<SavedItem>, now: number) => {
 export const chatTextOf = (
   lines: ReadonlyArray<{ readonly role: string; readonly text: string }>,
 ) =>
-  cleanText(
-    lines
-      .flatMap((line) =>
-        (line.role === "user" || line.role === "assistant") && line.text.trim() !== ""
-          ? [`${line.role === "user" ? "You" : "Raiden"}\n${line.text.trim()}`]
-          : [],
-      )
-      .join("\n\n"),
-  );
+  lines
+    .flatMap((line) =>
+      (line.role === "user" || line.role === "assistant") && line.text.trim() !== ""
+        ? [`${line.role === "user" ? "You" : "Raiden"}\n${line.text.trim()}`]
+        : [],
+    )
+    .join("\n\n");
 
 let database: Promise<IDBDatabase | undefined> | undefined;
 
@@ -627,13 +628,13 @@ export const saveSnapshot = async (input: {
 
   if (boundPrincipal === undefined) {
     if (deferred.length < 5) {
-      deferred.push(input);
+      deferred.push({ ...input, fresh: input.fresh ?? Date.now() });
     }
 
     return;
   }
 
-  const text = cleanText(input.text);
+  const text = keptText(input.kind, input.text);
 
   if (text.trim() === "") {
     return;
@@ -914,6 +915,28 @@ export const noteNetworkTrouble = (origin: Origin) => {
   void refreshReach(origin);
 };
 
+export const CONFIRM_MS = 1500;
+
+const AWAY_POLL_MS = 5000;
+
+const HOME_POLL_MS = 30_000;
+
+let reached = false;
+
+export const confirmedReach = async (probe: () => Promise<Reach>, live: boolean) => {
+  const first = await probe();
+
+  if (!live || first.kind === "online" || first.kind === "denied" || deviceOffline()) {
+    return first;
+  }
+
+  await new Promise((resolve) => {
+    setTimeout(resolve, CONFIRM_MS);
+  });
+
+  return probe();
+};
+
 let probing: Promise<Reach> | undefined;
 
 export const refreshReach = async (origin: Origin) => {
@@ -922,8 +945,9 @@ export const refreshReach = async (origin: Origin) => {
   }
 
   probing = (async () => {
-    const next = await reachOf(origin);
+    const next = await confirmedReach(() => reachOf(origin), reached);
 
+    reached = next.kind === "online";
     await apply(next, origin);
 
     return next;
@@ -1011,14 +1035,31 @@ export const startOffline = (origin: Origin) => {
   window.addEventListener("storage", followStorage);
   document.addEventListener("visibilitychange", visible);
 
-  const timer = setInterval(refresh, 30_000);
+  let timer: ReturnType<typeof setTimeout> | undefined;
 
+  const poll = () => {
+    clearTimeout(timer);
+
+    const away = reach.kind !== "online" && reach.kind !== "denied";
+
+    timer = setTimeout(
+      () => {
+        visible();
+        poll();
+      },
+      away ? AWAY_POLL_MS : HOME_POLL_MS,
+    );
+  };
+
+  reachListeners.add(poll);
+  poll();
   refresh();
 
   return () => {
     stopBoxes();
     stopShell();
-    clearInterval(timer);
+    reachListeners.delete(poll);
+    clearTimeout(timer);
     window.removeEventListener("online", refresh);
     window.removeEventListener("offline", noteOffline);
     window.removeEventListener("storage", followStorage);

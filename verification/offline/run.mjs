@@ -726,12 +726,16 @@ const engineRun = async (engine, base, shots, servers) => {
 
     await refusal.page.screenshot({ path: join(shots, `${engine.name()}-denied.png`) });
 
-    record("denial-clears-cache", clearedItems.length === 0 && /sign in/iu.test(refusalBody), {
-      savedForRefusal: savedForRefusal.length,
-      clearedItems: clearedItems.length,
-      refusalBody,
-      refusedStatus,
-    });
+    record(
+      "denial-clears-cache",
+      refusedStatus === 401 && clearedItems.length === 0 && /sign in/iu.test(refusalBody),
+      {
+        savedForRefusal: savedForRefusal.length,
+        clearedItems: clearedItems.length,
+        refusalBody,
+        refusedStatus,
+      },
+    );
 
     say(`server allowed answered ${await servers.switchTo("allowed", true)}`);
 

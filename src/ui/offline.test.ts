@@ -1,5 +1,5 @@
 import { Option } from "effect";
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { reachOf } from "../protocol/client.ts";
 import type { Fetch } from "../providers/chatgpt.ts";
 import type { Reach, SavedItem } from "./offline.ts";
@@ -11,8 +11,11 @@ import {
   cleanText,
   cleanTitle,
   clampPosition,
+  CONFIRM_MS,
+  confirmedReach,
   EXPIRY_MS,
   expiresAt,
+  keptText,
   MAX_BYTES,
   MAX_ITEMS,
   MAX_TEXT,
@@ -73,6 +76,26 @@ describe("saved reading text", () => {
     ]);
 
     expect(text).toBe("You\nwhat is left\n\nRaiden\nThree things.");
+  });
+
+  it("keeps the newest messages of a long chat and says it was cut", () => {
+    const text = chatTextOf(
+      Array.from({ length: 40 }, (_, index) => ({
+        role: "assistant",
+        text: `message ${index} ${"x".repeat(1000)}`,
+      })),
+    );
+
+    const kept = keptText("chat", text);
+
+    expect(kept).toHaveLength(MAX_TEXT);
+    expect(kept).toContain("message 39 ");
+    expect(kept).not.toContain("message 0 ");
+    expect(wasTruncated(text)).toBe(true);
+  });
+
+  it("keeps the start of a long Box text", () => {
+    expect(keptText("box", `first ${"x".repeat(MAX_TEXT)} last`)).toMatch(/^first /u);
   });
 
   it("sizes text in bytes", () => {
@@ -279,5 +302,40 @@ describe("reach", () => {
     for (const [reach, expected] of notices) {
       expect(reachNotice(reach)).toContain(expected);
     }
+  });
+});
+
+const ONLINE: Reach = { kind: "online", principal: "a1b2c3d4e5f60718" };
+
+const FAILING: Reach = { kind: "failing", status: 503 };
+
+const settledAfter = async (live: boolean, answers: ReadonlyArray<Reach>) => {
+  const left = [...answers];
+  const settling = confirmedReach(async () => left.shift() ?? ONLINE, live);
+
+  await vi.advanceTimersByTimeAsync(CONFIRM_MS);
+
+  return { kind: (await settling).kind, unused: left.length };
+};
+
+describe("leaving the live app", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("stays live through one failed check and leaves after two", async () => {
+    expect(await settledAfter(true, [FAILING, ONLINE])).toEqual({ kind: "online", unused: 0 });
+    expect(await settledAfter(true, [FAILING, FAILING])).toEqual({ kind: "failing", unused: 0 });
+  });
+
+  it("acts at once on a refusal, or when it was not live", async () => {
+    const denied: Reach = { kind: "denied", status: 401 };
+
+    expect(await settledAfter(true, [denied, ONLINE])).toEqual({ kind: "denied", unused: 1 });
+    expect(await settledAfter(false, [FAILING, ONLINE])).toEqual({ kind: "failing", unused: 1 });
   });
 });

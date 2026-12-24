@@ -1508,7 +1508,9 @@ export const Chat = ({
 
   const savedAt = useRef(0);
 
-  const pending = useRef<{ readonly text: string; readonly fresh: number } | undefined>(undefined);
+  const pending = useRef<
+    { readonly lines: Parameters<typeof chatTextOf>[0]; readonly fresh: number } | undefined
+  >(undefined);
 
   const savedFor = useRef<string>(undefined);
 
@@ -1517,15 +1519,6 @@ export const Chat = ({
   const model = useMemo(
     () => (history === undefined ? Option.none() : historyTranscript(history)),
     [history],
-  );
-
-  const savedText = useMemo(
-    () =>
-      Option.match(model, {
-        onNone: () => ({ text: "", fresh: 0 }),
-        onSome: (value) => ({ text: chatTextOf(value.lines), fresh: Date.now() }),
-      }),
-    [model],
   );
 
   const hasTranscript = Option.isSome(model);
@@ -1715,16 +1708,22 @@ export const Chat = ({
       return;
     }
 
-    savedFor.current = session;
-    void saveChatSnapshot({ id: session, title, text: next.text, fresh: next.fresh });
-  }, [session, title]);
+    const text = chatTextOf(next.lines);
 
-  useLayoutEffect(() => {
-    if (savedText.text === "") {
+    if (text === "") {
       return;
     }
 
-    pending.current = savedText;
+    savedFor.current = session;
+    void saveChatSnapshot({ id: session, title, text, fresh: next.fresh });
+  }, [session, title]);
+
+  useLayoutEffect(() => {
+    if (Option.isNone(model)) {
+      return;
+    }
+
+    pending.current = { lines: model.value.lines, fresh: Date.now() };
 
     if (savedFor.current !== session) {
       flush();
@@ -1733,7 +1732,7 @@ export const Chat = ({
     }
 
     flushTimer.current ??= setTimeout(flush, 1200);
-  }, [session, savedText, flush]);
+  }, [session, model, flush]);
 
   useEffect(() => {
     return () => {
