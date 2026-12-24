@@ -8,6 +8,7 @@ import { env } from "cloudflare:workers";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Automation, AutomationArgs, AutomationView, Run } from "../protocol/automation.ts";
 import type { HistoryPage } from "../protocol/conversation.ts";
+import type { FeedCard, FeedView } from "../protocol/feed.ts";
 import { feedOf, pending } from "../protocol/desk.ts";
 import type { AnswerBody, DeskView } from "../protocol/desk.ts";
 import type { CreateSession, Listing, Row } from "../protocol/home.ts";
@@ -65,6 +66,9 @@ const command = async (args: AutomationArgs, key?: string) =>
 
 const inspect = (id: string) => command({ action: "inspect", id });
 const desk = async () => json<DeskView>(await fetchApi("/desk"));
+const feed = async () => json<FeedView>(await fetchApi("/desk/feed"));
+const feedCards = async () => (await feed()).cards;
+
 const listing = async () => json<Listing>(await fetchApi("/sessions"));
 
 const history = async (id: string) =>
@@ -184,6 +188,8 @@ describe("follow-ups through Worker, Home and Session", () => {
         DELETE FROM desk_events;
         DELETE FROM desk_briefs;
         DELETE FROM desk_attention;
+        DELETE FROM feed_cards;
+        DELETE FROM feed_intents;
         DELETE FROM automation_calls;
         DELETE FROM automation_requests;
         DELETE FROM automation_runs;
@@ -217,15 +223,27 @@ describe("follow-ups through Worker, Home and Session", () => {
       const first = await reaches(rule.id, "posted");
       expect(first.runs).toHaveLength(1);
       const run = first.runs[0];
-      expect.assert(run?.brief);
-      expect(run).toMatchObject({ trigger: "scheduled", actual: null, spend: null });
+      expect.assert(run);
+      expect(run).toMatchObject({ trigger: "scheduled", actual: null, spend: null, brief: null });
       expect(ruleOf(first)).toMatchObject({ ended: true, next: null });
-      expect((await desk()).briefs).toMatchObject([
-        { id: run.brief, session: "release", title: request.name, body: request.prompt },
+      expect((await desk()).briefs).toEqual([]);
+      expect((await desk()).resurfaced).toEqual([]);
+      expect((await feedCards()).filter((card) => card.rule === rule.id)).toMatchObject([
+        {
+          id: run.id,
+          kind: "reminder",
+          app: "raiden",
+          title: request.name,
+          blocks: [{ kind: "summary", text: request.prompt }],
+          draft: "",
+          args: "",
+          session: "release",
+          cta: "Mark done",
+        },
       ]);
       await tick();
       expect((await inspect(rule.id)).runs).toEqual(first.runs);
-      expect(await attention()).toEqual([run.brief]);
+      expect(await attention()).toEqual([]);
       expect(await alarm()).toBeNull();
       expect(await calls()).toBe(0);
     });
@@ -358,8 +376,12 @@ describe("follow-ups through Worker, Home and Session", () => {
     await atTime(due, async () => {
       expect(await runDurableObjectAlarm(home())).toBe(true);
       const run = (await reaches(rule.id, "posted")).runs[0];
-      expect.assert(run?.brief);
-      expect((await attention()).toSorted()).toEqual([id, run.brief].toSorted());
+      expect.assert(run);
+      expect(run.brief).toBeNull();
+      expect(await attention()).toEqual([id]);
+      expect(
+        (await feedCards()).some((card) => card.id === run.id && card.kind === "reminder"),
+      ).toBe(true);
       expect(await alarm()).toBeNull();
     });
   });
@@ -394,7 +416,10 @@ describe("follow-ups through Worker, Home and Session", () => {
       const result = await reaches(a.id, "posted");
 
       expect(result.runs).toHaveLength(1);
-      expect((await desk()).briefs.map(({ title }) => title)).toEqual([a.name]);
+      expect((await desk()).briefs).toEqual([]);
+      expect((await feedCards()).filter((card) => card.rule === a.id)).toMatchObject([
+        { kind: "reminder", title: a.name, cta: "Mark done" },
+      ]);
       expect((await inspect(b.id)).runs).toEqual([]);
     });
   });
@@ -418,7 +443,10 @@ describe("follow-ups through Worker, Home and Session", () => {
     await tick();
     const posted = (await inspect(rule.id)).runs.filter((run) => run.status === "posted");
     expect(posted).toHaveLength(1);
-    expect(await attention()).toEqual([posted[0]?.brief]);
+    expect(await attention()).toEqual([]);
+    expect((await feedCards()).filter((card) => card.rule === rule.id)).toMatchObject([
+      { kind: "reminder", title: rule.name, cta: "Mark done" },
+    ]);
   });
 
   it("requires owner approval for an agent's continuation and records one real non-owner turn", async () => {
@@ -514,6 +542,7 @@ type Fixture = {
   next: () => number | undefined;
   reopen: () => void;
   publish: (rule: Automation, id: string) => boolean;
+  cards: () => ReadonlyArray<FeedCard>;
   settle: () => void;
   setSnapshot: (value: number) => void;
   setHistory: (through: number, reply?: boolean) => void;
@@ -704,6 +733,7 @@ const runFixture = async (name: string, check: (h: Fixture) => Promise<void>) =>
         publish: (rule, id) =>
           scheduler.signal(rule.id, rule.revision, { kind: "event", id, name: EVENT_NAME }),
         notices,
+        cards: () => feed.view().cards,
         setHistory: (through, reply = false) => {
           history = JSON.stringify({
             complete: true,
@@ -778,11 +808,12 @@ describe("follow-up recovery against the real scheduler", () => {
         h.setHistory(deadline - 1);
         await h.tick(deadline);
         expect(h.notices).toEqual([]);
+        expect(h.cards()).toEqual([]);
         expect(h.next()).toBeGreaterThan(deadline);
         h.reopen();
         h.setHistory(deadline, reply);
         await h.tick(h.next());
-        expect(h.notices).toHaveLength(reply ? 0 : 1);
+        expect(h.cards().filter((card) => card.kind === "reminder")).toHaveLength(reply ? 0 : 1);
         expect((await h.inspect(rule.id))?.rule).toMatchObject({ ended: true, next: null });
       });
     },

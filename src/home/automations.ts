@@ -2,7 +2,7 @@ import { openFollowUps } from "./follow-ups.ts";
 import type { openMcpEvents } from "./mcp-events.ts";
 import type { openReceiver } from "./event-receiver.ts";
 
-import { WatchInput, objectArgs } from "../protocol/feed.ts";
+import { fallbackBlocks, WatchInput, objectArgs } from "../protocol/feed.ts";
 import { Option, Schema } from "effect";
 import { Automation, Run, nextCheck, taskSettings } from "../protocol/automation.ts";
 import type { AutomationArgs, AutomationView } from "../protocol/automation.ts";
@@ -501,8 +501,9 @@ export const openAutomations = (storage: DurableObjectStorage, host: AutomationH
   };
 
   const retireWatch = (rule: Automation) => {
+    host.feed.retire(rule.id, false);
+
     if (rule.feed) {
-      host.feed.retire(rule.id, false);
       sql.exec("UPDATE automations SET checkpoint=NULL WHERE id=?", rule.id);
     }
   };
@@ -888,13 +889,28 @@ export const openAutomations = (storage: DurableObjectStorage, host: AutomationH
       return;
     }
 
-    const posted = host.post(rule.target, call, {
-      title: `${label} · ${rule.name}`.slice(0, 80),
-      body: `[Open run Thread](/s/${row.id})`,
-      tone: failed ? "risk" : "review",
-    });
+    if (failed) {
+      const posted = host.post(rule.target, call, {
+        title: `${label} · ${rule.name}`.slice(0, 80),
+        body: `[Open run Thread](/s/${row.id})`,
+        tone: "risk",
+      });
 
-    finish(receipt, status, detail, undefined, posted ? deskItemId(rule.target, call) : null);
+      finish(receipt, status, detail, undefined, posted ? deskItemId(rule.target, call) : null);
+
+      return;
+    }
+
+    host.feed.post(rule, receipt, {
+      kind: "task",
+      fingerprint: run.id,
+      title: `${label} · ${rule.name}`.slice(0, 80),
+      detail,
+      blocks: fallbackBlocks("task", detail),
+      session: row.id,
+      cta: "Open Thread",
+    });
+    finish(receipt, status, detail);
   };
 
   const watch = async (rule: Automation, run: Run, signal: AbortSignal) => {
@@ -966,7 +982,16 @@ export const openAutomations = (storage: DurableObjectStorage, host: AutomationH
       }
 
       if (answer.status === "posted" && answer.title) {
-        host.feed.post(rule, run, source, original, fingerprint, answer.title, answer.detail);
+        host.feed.post(rule, run, {
+          kind: "watch",
+          source,
+          original,
+          fingerprint,
+          title: answer.title,
+          detail: answer.detail,
+          blocks: answer.blocks,
+          cta: answer.cta,
+        });
       } else {
         host.feed.retire(rule.id, false);
       }
@@ -1052,9 +1077,6 @@ export const openAutomations = (storage: DurableObjectStorage, host: AutomationH
             return;
           }
 
-          const call = `automation:${rule.id}:${run.id}`;
-          const body = `${answer.detail}\n\n[Open source](/s/${answer.source}) · Checked ${new Date(run.started).toUTCString()}`;
-
           const [previous] = sql
             .exec(
               "SELECT data FROM automation_runs WHERE rule=? AND json_extract(data,'$.status')='posted' ORDER BY seq DESC LIMIT 1",
@@ -1067,15 +1089,9 @@ export const openAutomations = (storage: DurableObjectStorage, host: AutomationH
           if (
             prior?.source === answer.source &&
             prior.detail === answer.title + "\n" + answer.detail &&
-            host.desk().briefs.some((b) => b.id === prior.brief)
+            host.feed.view().cards.some((card) => card.id === prior.id && card.status === "open")
           ) {
-            finish(
-              { ...run, source: answer.source },
-              "quiet",
-              "Already covered on Desk.",
-              answer,
-              prior.brief,
-            );
+            finish({ ...run, source: answer.source }, "quiet", "Already covered on Desk.", answer);
 
             if (latest.revision === rule.revision) {
               sql.exec("UPDATE automations SET checkpoint=? WHERE id=?", fingerprint, rule.id);
@@ -1084,18 +1100,21 @@ export const openAutomations = (storage: DurableObjectStorage, host: AutomationH
             return;
           }
 
-          if (!host.post(rule.target, call, { title: answer.title, body, tone: "review" })) {
-            finish(run, "failed", "Desk declined the brief.", answer);
-
-            return;
-          }
+          host.feed.post(rule, run, {
+            kind: "check",
+            fingerprint,
+            title: answer.title,
+            detail: answer.detail,
+            blocks: answer.blocks?.length ? answer.blocks : fallbackBlocks("check", answer.detail),
+            session: answer.source,
+            cta: answer.cta ?? "Mark done",
+          });
 
           finish(
             { ...run, source: answer.source },
             "posted",
             `${answer.title}\n${answer.detail}`,
             answer,
-            deskItemId(rule.target, call),
           );
         } else {
           finish(run, "quiet", answer.detail, answer);
@@ -1397,7 +1416,7 @@ export const openAutomations = (storage: DurableObjectStorage, host: AutomationH
         } satisfies AutomationView;
       }
 
-      if (old?.feed) {
+      if (old) {
         retireWatch(old);
       }
 
@@ -1466,10 +1485,7 @@ export const openAutomations = (storage: DurableObjectStorage, host: AutomationH
       } else {
         stop(old);
         follow.stop(old, false, action === "pause");
-
-        if (old.feed) {
-          host.feed.retire(old.id, false);
-        }
+        host.feed.retire(old.id, false);
       }
 
       save(updated);

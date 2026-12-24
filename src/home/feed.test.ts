@@ -71,14 +71,8 @@ type Feed = ReturnType<typeof openFeed>;
 
 type Host = Parameters<typeof openFeed>[1];
 
-const post = async (
-  feed: Feed,
-  id: string,
-  saved = rule,
-  from: FeedSource = source,
-  detail = "All checks passed",
-) => {
-  const run: Run = {
+const runFor = (saved: Automation, id: string, detail = "All checks passed") =>
+  ({
     id,
     automation: saved.id,
     revision: saved.revision,
@@ -92,9 +86,25 @@ const post = async (
     actual: null,
     spend: null,
     brief: null,
-  };
+  }) satisfies Run;
 
-  feed.post(saved, run, from, original, await sha256(original), "Checks passed", run.detail);
+const post = async (
+  feed: Feed,
+  id: string,
+  saved = rule,
+  from: FeedSource = source,
+  detail = "All checks passed",
+) => {
+  const run = runFor(saved, id, detail);
+
+  feed.post(saved, run, {
+    kind: "watch",
+    source: from,
+    original,
+    fingerprint: await sha256(original),
+    title: "Checks passed",
+    detail: run.detail,
+  });
 };
 
 const apply = (feed: Feed, id: string, destination?: string) => {
@@ -390,3 +400,295 @@ it.each(["pause", "replacement"])(
     });
   },
 );
+
+it("builds watch cards with source blocks, draft field and action-derived CTA", async () => {
+  await runInDurableObject(fixture("watch-shape"), async (_, { storage }) => {
+    const { host } = boundary();
+    const feed = openFeed(storage, host);
+    await post(feed, "watch-1");
+    const card = feed.view().cards.find(({ id }) => id === "watch-1");
+    expect.assert(card);
+    expect(card).toMatchObject({
+      kind: "watch",
+      app: "github",
+      source,
+      title: "Checks passed",
+      draft: "All checks passed",
+      args: '{"issueId":"R-12"}',
+      fingerprint: await sha256(original),
+      cta: "Apply changes",
+      blocks: [
+        {
+          kind: "draft",
+          field: "description",
+          text: "All checks passed",
+          status: "Draft, not posted",
+        },
+      ],
+    });
+    expect(card).not.toHaveProperty("body");
+
+    const sendSource = {
+      ...source,
+      action: { ...source.action, tool: "send_reply" },
+    } satisfies FeedSource;
+
+    const customBlocks = [{ kind: "summary", text: "Custom summary" }] as const;
+    await post(feed, "watch-2", { ...rule, id: "watch-send" }, sendSource, "Detail text");
+    feed.post({ ...rule, id: "watch-send" }, runFor(rule, "watch-3", "Detail text"), {
+      kind: "watch",
+      source: sendSource,
+      original,
+      fingerprint: await sha256(original),
+      title: "Custom",
+      detail: "Detail text",
+      blocks: customBlocks,
+      cta: "Send it",
+    });
+    const second = feed.view().cards.find(({ id }) => id === "watch-2");
+    expect(second?.cta).toBe("Send");
+    const third = feed.view().cards.find(({ id }) => id === "watch-3");
+    expect(third).toMatchObject({ blocks: customBlocks, cta: "Send it" });
+  });
+});
+
+it("builds non-watch cards without a source and routes them to Raiden", async () => {
+  await runInDurableObject(fixture("card-shape"), async (_, { storage }) => {
+    const { host } = boundary();
+    const feed = openFeed(storage, host);
+
+    feed.post(rule, runFor(rule, "task-card", "Done"), {
+      kind: "task",
+      fingerprint: "task-fp",
+      title: "Task finished",
+      detail: "Done",
+      session: "release",
+      cta: "Open Thread",
+    });
+    feed.post(rule, runFor(rule, "check-card", "Checked"), {
+      kind: "check",
+      fingerprint: "check-fp",
+      title: "Check result",
+      detail: "Checked",
+      blocks: [{ kind: "list", items: [{ title: "Item" }] }],
+    });
+    feed.post(rule, runFor(rule, "reminder-card", "Remind"), {
+      kind: "reminder",
+      fingerprint: "reminder-fp",
+      title: "Reminder",
+      detail: "Remind",
+      session: "release",
+    });
+
+    const taskCard = feed.view().cards.find(({ id }) => id === "task-card");
+    expect.assert(taskCard);
+    expect(taskCard).toMatchObject({
+      kind: "task",
+      app: "raiden",
+      blocks: [{ kind: "summary", text: "Done" }],
+      draft: "",
+      args: "",
+      fingerprint: "task-fp",
+      session: "release",
+      cta: "Open Thread",
+    });
+    expect(taskCard).not.toHaveProperty("source");
+
+    const checkCard = feed.view().cards.find(({ id }) => id === "check-card");
+    expect.assert(checkCard);
+    expect(checkCard).toMatchObject({
+      kind: "check",
+      app: "raiden",
+      blocks: [{ kind: "list", items: [{ title: "Item" }] }],
+      draft: "",
+      args: "",
+      fingerprint: "check-fp",
+    });
+    expect(checkCard).not.toHaveProperty("source");
+    expect(checkCard).not.toHaveProperty("session");
+
+    const reminderCard = feed.view().cards.find(({ id }) => id === "reminder-card");
+    expect.assert(reminderCard);
+    expect(reminderCard).toMatchObject({
+      kind: "reminder",
+      app: "raiden",
+      blocks: [{ kind: "summary", text: "Remind" }],
+      session: "release",
+    });
+    expect(reminderCard).not.toHaveProperty("source");
+    expect(reminderCard).not.toHaveProperty("cta");
+  });
+});
+
+it.each(["apply", "save", "resolve"] as const)(
+  "rejects %s on non-watch cards without invoking MCP or creating intents",
+  async (action) => {
+    await runInDurableObject(fixture("nonwatch-" + action), async (_, { storage }) => {
+      const { host, calls } = boundary();
+      const feed = openFeed(storage, host);
+
+      feed.post(rule, runFor(rule, "task-card"), {
+        kind: "task",
+        fingerprint: "task-fp",
+        title: "Task",
+        detail: "Finished",
+        session: "release",
+        cta: "Open Thread",
+      });
+
+      const response = await feed.review(
+        new Request("https://raiden.test/api/desk/feed", {
+          method: "POST",
+          body: JSON.stringify({
+            id: "task-card",
+            version: 1,
+            action,
+            ...(action === "apply" && { destination: "linear" }),
+            ...(action === "save" && { draft: "Edited", args: "{}" }),
+            ...(action === "resolve" && { destination: "linear", delivered: true }),
+          }),
+        }),
+      );
+
+      expect(response.status).toBe(409);
+      expect(await response.json()).toEqual({ error: "Only watch cards support this action." });
+      expect(calls).toHaveLength(0);
+      expect(storage.sql.exec("SELECT count(*) AS n FROM feed_intents").one().n).toBe(0);
+      expect(feed.view().cards.find(({ id }) => id === "task-card")).toMatchObject({
+        status: "open",
+        version: 1,
+      });
+    });
+  },
+);
+
+it("updates the first draft block when saving a watch draft", async () => {
+  await runInDurableObject(fixture("save-blocks"), async (_, { storage }) => {
+    const { host } = boundary();
+    const feed = openFeed(storage, host);
+
+    feed.post(rule, runFor(rule, "custom-blocks"), {
+      kind: "watch",
+      source,
+      original,
+      fingerprint: await sha256(original),
+      title: "Custom",
+      detail: "All checks passed",
+      blocks: [
+        { kind: "summary", text: "Summary" },
+        { kind: "draft", field: "description", text: "All checks passed", status: "Draft" },
+        { kind: "draft", text: "Second draft" },
+      ],
+    });
+
+    const response = await feed.review(
+      new Request("https://raiden.test/api/desk/feed", {
+        method: "POST",
+        body: JSON.stringify({
+          id: "custom-blocks",
+          version: 1,
+          action: "save",
+          draft: "Edited draft",
+          args: '{"issueId":"R-12"}',
+        }),
+      }),
+    );
+
+    expect(response.status).toBe(200);
+    const card = feed.view().cards.find(({ id }) => id === "custom-blocks");
+    expect(card).toMatchObject({
+      draft: "Edited draft",
+      args: '{"issueId":"R-12"}',
+      blocks: [
+        { kind: "summary", text: "Summary" },
+        { kind: "draft", field: "description", text: "Edited draft", status: "Draft" },
+        { kind: "draft", text: "Second draft" },
+      ],
+    });
+  });
+});
+
+it("retires open cards as stale, clears wake and deletes on removal", async () => {
+  await runInDurableObject(fixture("retire-wake"), async (_, { storage }) => {
+    const { host } = boundary();
+    const feed = openFeed(storage, host);
+    await post(feed, "retire-1");
+    const until = Date.now() + 60_000;
+    expect(
+      (
+        await feed.review(
+          new Request("https://raiden.test/api/desk/feed", {
+            method: "POST",
+            body: JSON.stringify({ id: "retire-1", version: 1, action: "later", until }),
+          }),
+        )
+      ).status,
+    ).toBe(200);
+    expect(
+      Number(storage.sql.exec("SELECT wake FROM feed_cards WHERE id='retire-1'").one().wake),
+    ).toBe(until);
+
+    feed.retire(rule.id, false);
+    expect(feed.view().cards.find(({ id }) => id === "retire-1")).toMatchObject({
+      status: "stale",
+      version: 3,
+    });
+    expect(
+      storage.sql.exec("SELECT wake FROM feed_cards WHERE id='retire-1'").one().wake,
+    ).toBeNull();
+
+    await post(feed, "retire-2");
+    feed.retire(rule.id, true);
+    expect(feed.view().cards).toHaveLength(0);
+  });
+});
+
+it("reads, saves and retires a card stored before blocks existed", async () => {
+  const seen = await runInDurableObject(fixture("legacy"), (_, state) => {
+    const feed = openFeed(state.storage, {
+      tools: () => catalog,
+      invoke: () => Promise.resolve(ok),
+      active: () => true,
+      changed: () => undefined,
+    });
+
+    const legacy = {
+      id: "old",
+      target: "release",
+      rule: rule.id,
+      revision: 1,
+      version: 1,
+      run: "old",
+      at: 1,
+      until: 0,
+      title: "Checks passed",
+      body: "All checks passed",
+      draft: "Edited draft",
+      args: "{}",
+      fingerprint: "f",
+      status: "open",
+      result: "",
+      rating: null,
+      source,
+    };
+
+    state.storage.sql.exec(
+      "INSERT INTO feed_cards VALUES('old',?,1,?,NULL,'open',?)",
+      rule.id,
+      JSON.stringify(legacy),
+      original,
+    );
+
+    const before = feed.view().cards[0];
+    feed.retire(rule.id, false);
+
+    return { before, after: feed.view().cards[0]?.status };
+  });
+
+  expect(seen.before).toMatchObject({
+    kind: "watch",
+    app: "github",
+    blocks: [{ kind: "draft", text: "Edited draft", field: "description" }],
+  });
+  expect(seen.after).toBe("stale");
+});

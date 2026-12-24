@@ -82,6 +82,20 @@ const emit = (message: Schema.Json) => process.stdout.write(JSON.stringify(messa
 const problem = (message: string) => emit({ type: "problem", message });
 const DAY_MS = 24 * 60 * 60 * 1000;
 
+const previewOf = (card: FeedView["cards"][number]) => {
+  for (const block of card.blocks) {
+    if (block.kind === "draft" || block.kind === "summary" || block.kind === "quote") {
+      return block.text;
+    }
+
+    if (block.kind === "context") {
+      return block.label;
+    }
+  }
+
+  return card.draft || card.title;
+};
+
 const pendingFeed = (view: FeedView, now: number) =>
   view.cards.flatMap((card) =>
     card.status === "open" && card.until <= now
@@ -90,8 +104,8 @@ const pendingFeed = (view: FeedView, now: number) =>
             id: card.id,
             version: card.version,
             title: card.title,
-            body: card.body,
-            action: card.source.action !== undefined,
+            body: previewOf(card),
+            action: card.source?.action !== undefined,
             age: ago(card.at, now),
           },
         ]

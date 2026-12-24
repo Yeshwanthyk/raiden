@@ -653,7 +653,7 @@ describe("scheduled tasks", () => {
       actual: task.model,
       source: first.id,
       detail: "Answer: after the call",
-      brief: "release:automation:" + id + ":" + first.id,
+      brief: null,
     });
     expect(first.spend?.tokens).toBeGreaterThan(0);
     await evictDurableObject(env.Session.getByName(first.id));
@@ -664,7 +664,22 @@ describe("scheduled tasks", () => {
       );
     });
     const desk: DeskView = await (await SELF.fetch(ORIGIN + "/api/desk")).json();
-    expect(desk.briefs.find((b) => b.id === first.brief)?.body).toContain(first.id);
+    expect(desk.briefs).toEqual([]);
+    const cards = (await feed()).cards.filter((card) => card.rule === id);
+    expect(cards).toMatchObject([
+      {
+        id: first.id,
+        kind: "task",
+        app: "raiden",
+        title: "Finished · " + create.name,
+        blocks: [{ kind: "summary", text: first.detail }],
+        draft: "",
+        args: "",
+        session: first.id,
+        cta: "Open Thread",
+      },
+    ]);
+    expect(cards[0]).not.toHaveProperty("source");
     await fire(id, 4000);
     const next = await finished(id, "completed");
     expect(next.runs).toHaveLength(2);
@@ -811,7 +826,7 @@ describe("scheduled checks", () => {
     ).toBe(Date.parse("2026-03-09T03:30Z"));
     expect(nextCheck({ ...rule, zone: "Invalid/Zone" }, 0)).toBeNull();
   });
-  it("calls the saved provider, links one brief, and preserves the receipt across retries and edits", async () => {
+  it("calls the saved provider, posts one check card, and preserves the receipt across retries and edits", async () => {
     await seed();
     const rule = ruleOf(await command(create, "create"));
     expect(ruleOf(await command(create, "create"))).toEqual(rule);
@@ -826,10 +841,23 @@ describe("scheduled checks", () => {
       id: receipt,
       choice: { effort: "high" },
       actual: create.model,
-      brief: "release:automation:" + id + ":" + receipt,
+      brief: null,
     });
     const desk: DeskView = await (await SELF.fetch(ORIGIN + "/api/desk")).json();
-    expect(desk.briefs.map((b) => b.id)).toEqual([data.runs[0]?.brief]);
+    expect(desk.briefs).toEqual([]);
+    const cards = (await feed()).cards.filter((card) => card.rule === id);
+    expect(cards).toMatchObject([
+      {
+        id: receipt,
+        kind: "check",
+        app: "raiden",
+        draft: "",
+        args: "",
+        cta: "Mark done",
+      },
+    ]);
+    expect(cards[0]).not.toHaveProperty("source");
+    expect(cards[0]?.blocks.length).toBeGreaterThan(0);
     const replay = await command(request, "run");
     expect(replay.runs).toEqual(data.runs);
     expect(ruleOf(replay).next).toBe(rule.next);
@@ -837,8 +865,9 @@ describe("scheduled checks", () => {
     const repeat = await finished(id, "quiet");
     expect(repeat.runs[0]).toMatchObject({
       detail: "Already covered on Desk.",
-      brief: data.runs[0]?.brief,
+      brief: null,
     });
+    expect((await feed()).cards.filter((card) => card.rule === id)).toEqual(cards);
     await fire(id);
     const unchanged = await finished(id, "quiet");
     expect(unchanged.runs[0]).toMatchObject({

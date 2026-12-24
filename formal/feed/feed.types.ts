@@ -33,6 +33,8 @@ export interface State {
   badFresh: boolean;
   badTerminal: boolean;
   lateEffect: boolean;
+  kind: "check" | "reminder" | "task" | "watch";
+  inboxBriefs: number;
 }
 
 export type Step =

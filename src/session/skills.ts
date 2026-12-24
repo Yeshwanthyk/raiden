@@ -55,7 +55,7 @@ const BUILT_IN = [
   {
     name: AUTOMATIONS,
     description:
-      "Schedule recurring work, set up an MCP watch for Desk, choose a gate or model, or investigate a run.",
+      "Schedule recurring work, set up an MCP Watch, choose a gate or model, or investigate a run. Automations and Watches land in Desk → Feed with rich blocks.",
     manual: AUTOMATION_MANUAL,
   },
 ];
