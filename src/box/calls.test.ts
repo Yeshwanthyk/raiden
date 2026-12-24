@@ -327,7 +327,7 @@ describe("a Box call", () => {
           description: "Write after the deadline.",
           run: async (_, { sql }) => {
             await sql("CREATE TABLE notes (body TEXT)");
-            await scheduler.wait(1000);
+            await scheduler.wait(300);
             late = await sql("INSERT INTO notes VALUES ('late')").then(() => "wrote", (error) => error.message);
           },
         },
@@ -335,7 +335,7 @@ describe("a Box call", () => {
       };
     `);
 
-    expect(await stub.call({ call: "slow" }, CAPTAIN, 500)).toStrictEqual({
+    expect(await stub.call({ call: "slow" }, CAPTAIN, 100)).toStrictEqual({
       ok: false,
       error: "The call took too long.",
     });

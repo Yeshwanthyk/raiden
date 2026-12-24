@@ -18,7 +18,7 @@ const Failed = Schema.Struct({
 
 const failedOf = Schema.decodeUnknownSync(Schema.fromJsonString(Failed));
 
-const SILENCE_MS = 2000;
+const SILENCE_MS = 1000;
 
 const Heard = Schema.Struct({
   type: Schema.String,
@@ -157,7 +157,7 @@ describe("Claude silence", () => {
         ...Array.from({ length: 18 }, () => '{"type":"system","subtype":"thinking_tokens"}'),
         '{"type":"result","subtype":"success","is_error":false,"result":"answered late"}',
       ],
-      250,
+      120,
     ),
   ]);
 
@@ -178,7 +178,7 @@ describe("Claude silence", () => {
     const [silenced] = await opened;
 
     expect(silenced.reason).toBe(
-      "Claude went silent: nothing arrived for 2 seconds, so raiden stopped this request. Retry, or switch models.",
+      "Claude went silent: nothing arrived for 1 seconds, so raiden stopped this request. Retry, or switch models.",
     );
     expect(silenced.beats).toBeGreaterThan(0);
     await expect.poll(() => alive(silenced.pid)).toBe(false);

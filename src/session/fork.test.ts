@@ -40,10 +40,8 @@ const seedEvents = async (session: string, events: ReadonlyArray<Event>) => {
   });
 };
 
-const parent = async (session: string, more: ReadonlyArray<Event> = []) => {
+const seeded = async (session: string, head: string, more: ReadonlyArray<Event> = []) => {
   const stub = env.Session.getByName(session);
-
-  const head = await checkout(session);
 
   await seedEvents(session, [
     Event.cases.created.make({
@@ -63,9 +61,17 @@ const parent = async (session: string, more: ReadonlyArray<Event> = []) => {
     );
   });
   await evictDurableObject(stub);
+};
+
+const parent = async (session: string) => {
+  const head = await checkout(session);
+
+  await seeded(session, head);
 
   return head;
 };
+
+const NO_CHECKOUT = "0".repeat(40);
 
 const post = (session: string, key: string) =>
   SELF.fetch(`${ORIGIN}/api/sessions/${session}/messages`, {
@@ -215,8 +221,10 @@ describe("Session forking", () => {
   });
 
   it("refuses to fork while a command runs or the session is pulled, and leaves no row", async () => {
-    await parent("fork-d", [Event.cases.exec_started.make({ exec: "x1", command: "npm test" })]);
-    await parent("fork-e", [
+    await seeded("fork-d", NO_CHECKOUT, [
+      Event.cases.exec_started.make({ exec: "x1", command: "npm test" }),
+    ]);
+    await seeded("fork-e", NO_CHECKOUT, [
       Event.cases.ship_started.make({ key: "s1", machine: "laptop" }),
       Event.cases.ship_committed.make({ key: "s1", head: "f".repeat(40) }),
       Event.cases.pulled.make({ key: "s1", head: "f".repeat(40) }),
@@ -297,7 +305,7 @@ describe("Session forking", () => {
   });
 
   it("refuses to fork a subagent", async () => {
-    await parent("fork-h");
+    await seeded("fork-h", NO_CHECKOUT);
     await runInDurableObject(env.Home.getByName(OWNER), (_, state) => {
       state.storage.sql.exec("UPDATE sessions SET kind = 'subagent' WHERE id = 'fork-h'");
     });
