@@ -32,6 +32,8 @@ const MAX_OUTPUT = 64_000;
 
 export const SYNC_TIMEOUT = 5000;
 
+const DOWNLOAD_TIMEOUT = 30_000;
+
 export const DEFAULT_EXEC_TIMEOUT = 600_000;
 
 export const CANCEL_GRACE = 1000;
@@ -284,7 +286,7 @@ export const loadAlpine = async (files: R2Bucket) => {
     return bytes;
   }
 
-  const response = await fetch(ALPINE_URL);
+  const response = await fetch(ALPINE_URL, { signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT) });
 
   if (!response.ok) {
     throw new Error(`Failed to fetch Alpine rootfs (${response.status}).`);
@@ -327,12 +329,13 @@ export type LinuxExecOutcome =
       readonly ok: true;
       readonly result: BoxExecResult;
       readonly flush: BoxLinuxFlush;
+      readonly vm: "usable";
     }
   | {
       readonly ok: false;
       readonly error: string;
       readonly flush: BoxLinuxFlush;
-      readonly reset: boolean;
+      readonly vm: "usable" | "stopped" | "unresponsive";
     };
 
 export const flushVm = async (vm: Pick<KernelInstance, "sync">, timeoutMs = SYNC_TIMEOUT) => {
@@ -355,8 +358,12 @@ export const flushVm = async (vm: Pick<KernelInstance, "sync">, timeoutMs = SYNC
   }
 };
 
-const runLinuxExec = async (
-  vm: KernelInstance,
+const isNoTerminal = Schema.is(
+  Schema.Struct({ name: Schema.Literal("PtyError"), code: Schema.Literal("ETIMEDOUT") }),
+);
+
+export const runLinuxExec = async (
+  vm: Pick<KernelInstance, "exec" | "stop" | "sync">,
   command: string,
   cwd?: string,
   timeoutMs = DEFAULT_EXEC_TIMEOUT,
@@ -372,7 +379,7 @@ const runLinuxExec = async (
       ok: false,
       error: `Command timed out after ${timeoutMs} ms; guest process was killed and Linux VM was reset. Previously saved files survive; unflushed writes from this command may be lost.`,
       flush: { outcome: "skipped", at: Date.now(), detail: "exec timed out" },
-      reset: true,
+      vm: "stopped",
     } satisfies LinuxExecOutcome;
   };
 
@@ -411,7 +418,7 @@ const runLinuxExec = async (
         ok: false,
         error: `Command finished (exit ${exit}), but disk save was not confirmed (${flush.detail}); side effects may have occurred and changes may not survive a VM restart. Do not assume rollback.${tail}`,
         flush,
-        reset: false,
+        vm: "usable",
       } satisfies LinuxExecOutcome;
     }
 
@@ -419,6 +426,7 @@ const runLinuxExec = async (
       ok: true,
       result: { exit, output } satisfies BoxExecResult,
       flush,
+      vm: "usable",
     } satisfies LinuxExecOutcome;
   } catch (error) {
     if (signal.aborted) {
@@ -431,7 +439,7 @@ const runLinuxExec = async (
       ok: false,
       error: detail,
       flush: { outcome: "skipped", at: Date.now(), detail },
-      reset: false,
+      vm: isNoTerminal(error) ? "unresponsive" : "usable",
     } satisfies LinuxExecOutcome;
   } finally {
     clearTimeout(timer);

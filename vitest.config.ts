@@ -46,6 +46,7 @@ export default defineConfig({
             "deploy/**/*.test.ts",
             "cli/*.test.ts",
             "eval/*.test.ts",
+            "scripts/*.test.ts",
           ],
         },
       },
