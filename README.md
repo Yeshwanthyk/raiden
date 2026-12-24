@@ -145,7 +145,13 @@ pnpm install --frozen-lockfile
 pnpm local
 ```
 
-Open the loopback URL printed by Vite. In **Settings → Model providers**, connect a provider.
+`pnpm local` rebuilds the Worker when the source is newer than `dist` and serves the prebuilt Worker
+with `workerd`, without Vite or a resident Node server. Use `pnpm local:dev` for Vite development with
+hot reload. Both bind `127.0.0.1` on port 5173, accept `--port <port>`, and refuse to start if the port
+is busy or another process has files open under the state directory. Page screenshots need
+`pnpm local:dev`.
+
+Open the loopback URL printed by `pnpm local` (or `pnpm local:dev`). In **Settings → Model providers**, connect a provider.
 Choose a model under **Default models** or in the composer, then start a **No project** Thread
 or Captain. No Cloudflare account, deployment, AWS profile or GitHub checkout is required.
 
@@ -165,8 +171,9 @@ and web UI with local Cloudflare emulation. Keep the server on loopback. It uses
 without Access login and stores sessions, files and provider secrets under
 `~/.local/share/raiden` in the local emulator's SQLite and file storage. Protect this directory.
 Stop with Ctrl+C and rerun the same command to resume. Set `RAIDEN_LOCAL_STATE` to an absolute
-directory for an isolated instance. Local and deployed data are separate. GitHub, MCP servers
-and other network tools still contact their configured services when used.
+directory for an isolated instance. Two local servers cannot share one state directory. Local and
+deployed data are separate. GitHub, MCP servers and other network tools still contact their configured
+services when used.
 
 ## Connect MCP servers
 
