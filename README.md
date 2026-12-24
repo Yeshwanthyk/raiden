@@ -82,6 +82,14 @@ Simulator debug builds also accept the loopback address printed by `pnpm local`,
 test reads `RAIDEN_TEST_SERVER` from the test process. For command-line runs, prefix
 `xcodebuild test` with `TEST_RUNNER_RAIDEN_TEST_SERVER=http://127.0.0.1:5173`.
 
+## Connect from Android
+
+The [Android app](android) needs Android 15 or later. Connect a device with USB debugging on
+and run `./android/install.sh`. It needs the Android SDK and JDK 17, creates a signing key in
+`~/.android` on first use, then builds, installs and opens the app. Enter your server's HTTPS
+address and sign in with Cloudflare Access. Each server keeps a separate WebView profile, and
+text or images shared from other apps open in a new Thread draft.
+
 ## Explore a seeded workspace
 
 Run `RAIDEN_DEMO_TURNS=180 pnpm demo` and wait for **Ready**. Open
