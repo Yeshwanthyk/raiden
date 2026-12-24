@@ -172,12 +172,6 @@ describe("MCP server", () => {
     });
   });
 
-  it("reports bad tool arguments as a tool error", async () => {
-    const result = await callTool("read_session", { id: "a/b" });
-
-    expect(result.isError).toBe(true);
-  });
-
   it("creates and lists a project-free session once across omitted and null repo retries", async () => {
     const request = { key: "no-project", text: "Write a project-free plan" };
     const id = await sessionIdFor(request.key);

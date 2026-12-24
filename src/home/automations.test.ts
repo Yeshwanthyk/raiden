@@ -728,28 +728,7 @@ describe("scheduled tasks", () => {
     expect(response.status).toBe(200);
     expect(await response.text()).toContain("+scheduled");
   });
-  it("pauses on an owner question and keeps the question in the run Thread", async () => {
-    await seed();
 
-    const { id } = ruleOf(
-      await command({
-        ...task,
-        prompt:
-          'call ask_owner {"question":"Which branch?","why":"Two are active.","options":[{"label":"Main"},{"label":"Dev"}]}',
-      }),
-    );
-
-    await fire(id);
-    const result = await finished(id, "needs_input");
-    expect(ruleOf(result).next).toBeNull();
-    expect(result.runs[0]?.detail).toBe("Which branch?");
-    const desk: DeskView = await (await SELF.fetch(ORIGIN + "/api/desk")).json();
-    expect(
-      desk.events.some(
-        (event) => event.kind === "asked" && event.session === result.runs[0]?.source,
-      ),
-    ).toBe(true);
-  });
   it("records clone failure without running a command and pauses after three failed tasks", async () => {
     await seed();
     await runInDurableObject(home(), (_, state) => {

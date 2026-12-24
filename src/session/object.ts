@@ -320,13 +320,6 @@ const observeFlags = ({ busy, answered, failure }: Omit<TranscriptFlags, "stoppe
   return failure === undefined ? seen : ({ ...seen, failure } satisfies Observed);
 };
 
-export const observe = (model: Transcript) =>
-  observeFlags({
-    busy: model.busy,
-    failure: model.failure,
-    answered: model.lines.some((line) => line.role === "assistant"),
-  });
-
 const fromParent = (text: string) => (text.startsWith(PARENT_TAG) ? text : `${PARENT_TAG}${text}`);
 
 const clip = (text: string) =>

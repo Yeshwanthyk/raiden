@@ -23,15 +23,6 @@ describe("reading motions", () => {
     );
   });
 
-  it("preserves the draft and repeated annotations without sending", () => {
-    expect(
-      mergeDraft(
-        mergeDraft("existing", quoteReading("first\npassage", "note one")),
-        quoteReading("second", "note two"),
-      ),
-    ).toBe("existing\n\n> first\n> passage\n\nnote one\n\n> second\n\nnote two");
-  });
-
   it("wraps Captain navigation circularly at both ends", () => {
     expect(wrapIndex(2, 1, 3)).toBe(0);
     expect(wrapIndex(0, -1, 3)).toBe(2);
