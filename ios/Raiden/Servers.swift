@@ -7,19 +7,25 @@ struct Server: Identifiable, Hashable {
   let origin: URL
   let name: String
 
+  func isOrigin(_ url: URL?) -> Bool {
+    OfflineTrust.isOrigin(origin, url)
+  }
+
+  /// Cloudflare Access pages, or the callback that starts a new sign-in.
+  func isAccess(_ url: URL?) -> Bool {
+    guard let url, let host = url.host?.lowercased() else { return false }
+    return host == "cloudflareaccess.com" || host.hasSuffix(".cloudflareaccess.com")
+      || (isOrigin(url) && url.path.hasPrefix("/cdn-cgi/access/"))
+  }
+
   func hasWorkspaceNavigation(_ url: URL?) -> Bool {
-    guard let url, url.scheme == origin.scheme, url.host == origin.host, url.port == origin.port
-    else {
-      return false
-    }
+    guard isOrigin(url), let url else { return false }
     return ["/desk", "/automations", "/settings", "/new", "/b/new"].contains(url.path)
       || url.path.hasPrefix("/s/") || url.path.hasPrefix("/b/")
   }
 
   func pageError(_ url: URL, status: Int) -> String? {
-    guard (500...599).contains(status),
-      url.scheme == origin.scheme, url.host == origin.host, url.port == origin.port,
-      !url.path.hasPrefix("/cdn-cgi/")
+    guard (500...599).contains(status), isOrigin(url), !url.path.hasPrefix("/cdn-cgi/")
     else { return nil }
     return "Server error (HTTP \(status)). Try again in a moment."
   }
@@ -58,10 +64,12 @@ struct Server: Identifiable, Hashable {
 @MainActor @Observable
 final class Servers {
   private let defaults: UserDefaults
+  private let offlineStore: OfflineStore
   private(set) var saved: [Server] = []
 
-  init(defaults: UserDefaults = .standard) {
+  init(defaults: UserDefaults = .standard, offline: OfflineStore = .shared) {
     self.defaults = defaults
+    self.offlineStore = offline
     for (key, value) in defaults.dictionary(forKey: "servers") ?? [:] {
       guard let id = UUID(uuidString: key), let address = value as? String,
         let server = Server(address, id: id),
@@ -85,8 +93,27 @@ final class Servers {
     // Opening a store first is enough, even on a cold launch with no web view.
     _ = WKWebsiteDataStore.default()
     try await WKWebsiteDataStore.remove(forIdentifier: server.id)
+    offlineStore.remove(for: server.id)
+    OfflineSettings(defaults: defaults).setEnabled(true, for: server.id)
     saved.removeAll { $0.id == server.id }
     persist()
+  }
+
+  func offlineEnabled(for server: Server) -> Bool {
+    OfflineSettings(defaults: defaults).enabled(for: server.id)
+  }
+
+  func setOffline(_ enabled: Bool, for server: Server) {
+    OfflineSettings(defaults: defaults).setEnabled(enabled, for: server.id)
+    if !enabled { offlineStore.remove(for: server.id) }
+  }
+
+  func clearOffline(for server: Server) {
+    offlineStore.remove(for: server.id)
+  }
+
+  func hasOfflineCopy(for server: Server) -> Bool {
+    offlineStore.contains(server.id)
   }
 
   private func sort() {
