@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:enabled="true"
+        android:shortcutId="new_session"
+        android:shortcutLongLabel="@string/shortcut_new_session_long"
+        android:shortcutShortLabel="@string/shortcut_new_session_short">
+        <intent
+            android:action="dev.raiden.client.action.SHORTCUT"
+            android:targetClass="dev.raiden.client.MainActivity"
+            android:targetPackage="dev.raiden.client">
+            <extra
+                android:name="dev.raiden.client.EXTRA_ACTION"
+                android:value="new" />
+        </intent>
+        <categories android:name="android.shortcut.conversation" />
+    </shortcut>
+
+    <shortcut
+        android:enabled="true"
+        android:shortcutId="open_desk"
+        android:shortcutLongLabel="@string/shortcut_open_desk_long"
+        android:shortcutShortLabel="@string/shortcut_open_desk_short">
+        <intent
+            android:action="dev.raiden.client.action.SHORTCUT"
+            android:targetClass="dev.raiden.client.MainActivity"
+            android:targetPackage="dev.raiden.client">
+            <extra
+                android:name="dev.raiden.client.EXTRA_ACTION"
+                android:value="desk" />
+        </intent>
+        <categories android:name="android.shortcut.conversation" />
+    </shortcut>
+
+    <shortcut
+        android:enabled="true"
+        android:shortcutId="servers"
+        android:shortcutLongLabel="@string/shortcut_servers_long"
+        android:shortcutShortLabel="@string/shortcut_servers_short">
+        <intent
+            android:action="dev.raiden.client.action.SHORTCUT"
+            android:targetClass="dev.raiden.client.MainActivity"
+            android:targetPackage="dev.raiden.client">
+            <extra
+                android:name="dev.raiden.client.EXTRA_ACTION"
+                android:value="servers" />
+        </intent>
+        <categories android:name="android.shortcut.conversation" />
+    </shortcut>
+</shortcuts>
