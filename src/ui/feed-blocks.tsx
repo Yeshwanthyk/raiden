@@ -20,7 +20,7 @@ export type DraftBinding = {
 
 const LINK_URL = /^(?:https?:|mailto:)/iu;
 
-const AVATAR_URL = /^(?:https?:\/\/|\/(?!\/)|data:image\/(?:png|jpe?g|gif|webp);)/iu;
+const AVATAR_URL = /^(?:\/(?![/\\])|data:image\/(?:png|jpe?g|gif|webp);)/iu;
 
 const STATUS_LABEL = {
   open: "Open",

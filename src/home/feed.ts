@@ -7,11 +7,12 @@ import {
   fallbackBlocks,
   FeedCard,
   FeedRequest,
+  FeedSource,
   objectArgs,
   payload,
   validSource,
 } from "../protocol/feed.ts";
-import type { FeedBlock, FeedKind, FeedSource, FeedTools, FeedView } from "../protocol/feed.ts";
+import type { FeedBlock, FeedKind, FeedTools, FeedView } from "../protocol/feed.ts";
 import type { McpCalled } from "../mcp/client.ts";
 
 type Host = {
@@ -29,7 +30,29 @@ type Host = {
   changed: () => void;
 };
 
-const cardOf = Schema.decodeUnknownSync(Schema.fromJsonString(FeedCard));
+const { kind: _kind, app: _app, blocks: _blocks, ...shared } = FeedCard.fields;
+
+const LegacyCard = Schema.Struct({ ...shared, source: FeedSource });
+
+const storedOf = Schema.decodeUnknownSync(
+  Schema.fromJsonString(Schema.Union([FeedCard, LegacyCard])),
+);
+
+const cardOf = (data: SqlStorageValue | undefined) => {
+  const card = storedOf(data);
+
+  if ("blocks" in card) {
+    return card;
+  }
+
+  return {
+    ...card,
+    kind: "watch",
+    app: card.source.server,
+    blocks: fallbackBlocks("watch", card.draft, card.source.action?.field),
+  } satisfies FeedCard;
+};
+
 const requestOf = Schema.decodeUnknownOption(Schema.fromJsonString(FeedRequest));
 
 const canonical: (value: Schema.Json) => Schema.Json = (value) => {

@@ -642,3 +642,53 @@ it("retires open cards as stale, clears wake and deletes on removal", async () =
     expect(feed.view().cards).toHaveLength(0);
   });
 });
+
+it("reads, saves and retires a card stored before blocks existed", async () => {
+  const seen = await runInDurableObject(fixture("legacy"), (_, state) => {
+    const feed = openFeed(state.storage, {
+      tools: () => catalog,
+      invoke: () => Promise.resolve(ok),
+      active: () => true,
+      changed: () => undefined,
+    });
+
+    const legacy = {
+      id: "old",
+      target: "release",
+      rule: rule.id,
+      revision: 1,
+      version: 1,
+      run: "old",
+      at: 1,
+      until: 0,
+      title: "Checks passed",
+      body: "All checks passed",
+      draft: "Edited draft",
+      args: "{}",
+      fingerprint: "f",
+      status: "open",
+      result: "",
+      rating: null,
+      source,
+    };
+
+    state.storage.sql.exec(
+      "INSERT INTO feed_cards VALUES('old',?,1,?,NULL,'open',?)",
+      rule.id,
+      JSON.stringify(legacy),
+      original,
+    );
+
+    const before = feed.view().cards[0];
+    feed.retire(rule.id, false);
+
+    return { before, after: feed.view().cards[0]?.status };
+  });
+
+  expect(seen.before).toMatchObject({
+    kind: "watch",
+    app: "github",
+    blocks: [{ kind: "draft", text: "Edited draft", field: "description" }],
+  });
+  expect(seen.after).toBe("stale");
+});
