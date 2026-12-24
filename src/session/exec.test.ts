@@ -902,12 +902,16 @@ describe("serve", () => {
   });
 
   it("says a server that is not up yet is starting, with its last output", async () => {
-    const at = world({ port: "silent", ready: 500 });
+    const at = world({ port: "silent", ready: 60_000 });
 
-    const serving = at.sandbox.serve({ command: "npx vite" });
+    const stop = new AbortController();
+
+    const serving = at.sandbox.serve({ command: "npx vite" }, { signal: stop.signal });
 
     await drained();
     at.runs[0]?.say("Optimizing dependencies\n");
+    await drained();
+    stop.abort();
 
     const result = text(await serving);
 
