@@ -23,7 +23,9 @@ const unitSources = [
   "src/session/words.test.ts",
   "src/skills/collect.test.ts",
   "src/skills/frontmatter.test.ts",
+  "src/ui/box-snapshot.test.ts",
   "src/ui/share.test.ts",
+  "src/ui/offline.test.ts",
 ];
 
 export default defineConfig({
@@ -46,6 +48,7 @@ export default defineConfig({
             "deploy/**/*.test.ts",
             "cli/*.test.ts",
             "eval/*.test.ts",
+            "scripts/*.test.ts",
           ],
         },
       },
@@ -77,6 +80,7 @@ export default defineConfig({
                 RAIDEN_PROBE_GO: process.env.RAIDEN_PROBE_GO ?? "0",
                 RAIDEN_DEV_EMAIL: OWNER,
                 ACCESS_EMAILS: OWNER,
+                APP_ORIGIN: "https://raiden.test",
                 PREVIEW_SUFFIX: ".preview.raiden.test",
                 PREVIEW_SECRET: "raiden-test-preview-secret",
               },

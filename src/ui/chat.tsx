@@ -43,6 +43,7 @@ import { markOf, SidebarButton, StatusMark, useAnswer, useNow, useQuestionId } f
 import { useLive } from "./live.ts";
 import type { HistoryGap } from "./live.ts";
 import { Reading, UserMessage } from "./reading.tsx";
+import { chatTextOf, saveChatSnapshot, savePosition } from "./offline.ts";
 import { Markdown } from "./markdown.tsx";
 import { LostLogin, ModelPicker } from "./model-picker.tsx";
 import { glide, Reveal, still, usePresence } from "./motion.tsx";
@@ -1505,6 +1506,16 @@ export const Chat = ({
 
   const thread = useRef<HTMLDivElement>(null);
 
+  const savedAt = useRef(0);
+
+  const pending = useRef<
+    { readonly lines: Parameters<typeof chatTextOf>[0]; readonly fresh: number } | undefined
+  >(undefined);
+
+  const savedFor = useRef<string>(undefined);
+
+  const flushTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+
   const model = useMemo(
     () => (history === undefined ? Option.none() : historyTranscript(history)),
     [history],
@@ -1652,6 +1663,15 @@ export const Chat = ({
     pinned.current = !readingActive.current && below < 120;
     rememberReading({ top: element.scrollTop, pinned: pinned.current });
     setAway(below > 160);
+
+    const now = Date.now();
+
+    if (now - savedAt.current > 1500) {
+      savedAt.current = now;
+      const range = element.scrollHeight - element.clientHeight;
+
+      void savePosition(session, range <= 0 ? 0 : element.scrollTop / range);
+    }
   };
 
   const stopGliding = () => {
@@ -1676,6 +1696,53 @@ export const Chat = ({
   };
 
   const title = row === undefined ? session : displayName(row);
+
+  const flush = useCallback(() => {
+    flushTimer.current = undefined;
+
+    const next = pending.current;
+
+    pending.current = undefined;
+
+    if (next === undefined) {
+      return;
+    }
+
+    const text = chatTextOf(next.lines);
+
+    if (text === "") {
+      return;
+    }
+
+    savedFor.current = session;
+    void saveChatSnapshot({ id: session, title, text, fresh: next.fresh });
+  }, [session, title]);
+
+  useLayoutEffect(() => {
+    if (Option.isNone(model)) {
+      return;
+    }
+
+    pending.current = { lines: model.value.lines, fresh: Date.now() };
+
+    if (savedFor.current !== session) {
+      flush();
+
+      return;
+    }
+
+    flushTimer.current ??= setTimeout(flush, 1200);
+  }, [session, model, flush]);
+
+  useEffect(() => {
+    return () => {
+      if (flushTimer.current !== undefined) {
+        clearTimeout(flushTimer.current);
+      }
+
+      flush();
+    };
+  }, [flush]);
 
   const openPanel = (next: Panel | undefined) => {
     const update = () => {

@@ -15,6 +15,7 @@ import {
   SettingsPanel,
 } from "./box-panels.tsx";
 import type { BoxEdits, BoxPanel } from "./box-panels.tsx";
+import { useBoxSnapshots } from "./box-snapshot.ts";
 import { Icon, Spinner } from "./icon.tsx";
 import { shortRepo, SidebarButton } from "./layout.tsx";
 import { usePopover } from "./popover.ts";
@@ -381,11 +382,23 @@ const useBoxApp = (boxId: string) => {
   return { app, retry };
 };
 
+const online = () => (typeof navigator === "undefined" ? true : navigator.onLine !== false);
+
+export const appFailure = (reachable: boolean, message: string) =>
+  reachable
+    ? { title: "Couldn’t load this app", text: message }
+    : {
+        title: "You’re offline",
+        text: "This Box app needs a connection to load. Connect to the network and try again.",
+      };
+
 const BoxMain = ({
   boxId,
   box,
   app,
   hidden,
+  frameRef,
+  onLoad,
   onPanel,
   onRetry,
 }: {
@@ -393,17 +406,21 @@ const BoxMain = ({
   box: BoxRow | undefined;
   app: BoxApp;
   hidden: boolean;
+  frameRef: RefObject<HTMLIFrameElement | null>;
+  onLoad: () => void;
   onPanel: (panel: BoxPanel) => void;
   onRetry: () => void;
 }) => {
   if (app.state === "ready") {
     return (
       <iframe
+        ref={frameRef}
         className="box-app-frame"
         src={app.frame}
         sandbox={SANDBOX}
         title={box?.name ?? "Box app"}
         hidden={hidden}
+        onLoad={onLoad}
       />
     );
   }
@@ -421,10 +438,12 @@ const BoxMain = ({
   }
 
   if (app.state === "failed") {
+    const failure = appFailure(online(), app.message);
+
     return (
       <div className="box-empty">
-        <h2>Couldn’t load this app</h2>
-        <p role="alert">{app.message}</p>
+        <h2>{failure.title}</h2>
+        <p role="alert">{failure.text}</p>
         <button type="button" className="button pressable" onClick={onRetry}>
           <Icon name="refresh" size={13} />
           <span>Try again</span>
@@ -509,6 +528,16 @@ export const BoxScreen = ({
 
   const triggerRef = useRef<HTMLButtonElement>(null);
 
+  const frameRef = useRef<HTMLIFrameElement>(null);
+
+  const onFrameLoad = useBoxSnapshots(boxId, app, frameRef);
+
+  useEffect(() => {
+    if (panel === undefined) {
+      onFrameLoad();
+    }
+  }, [panel, onFrameLoad]);
+
   const held = useRef(false);
 
   useEffect(() => {
@@ -564,6 +593,8 @@ export const BoxScreen = ({
         box={box}
         app={app}
         hidden={panel !== undefined}
+        frameRef={frameRef}
+        onLoad={onFrameLoad}
         onPanel={onPanel}
         onRetry={onRetry}
       />

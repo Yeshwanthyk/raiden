@@ -15,6 +15,8 @@ import { Automations } from "./automations.tsx";
 import { Desk } from "./desk.tsx";
 import { Layout } from "./layout.tsx";
 import { pageTravel, watchHandoff } from "./motion.tsx";
+import { OfflineBox, OfflineChat, OfflineHome } from "./offline-reader.tsx";
+import { startOffline, useReach } from "./offline.ts";
 import { NewSession } from "./new-session.tsx";
 import { Settings } from "./settings.tsx";
 import { StartScreen, startSearchOf } from "./start.tsx";
@@ -26,7 +28,11 @@ const searchOf = Schema.decodeUnknownOption(
 
 const root = createRootRoute({ component: Layout });
 
-const HomePage = () => <NewSession key="" preset={undefined} />;
+const HomePage = () => {
+  const reach = useReach();
+
+  return reach.kind === "online" ? <NewSession key="" preset={undefined} /> : <OfflineHome />;
+};
 
 const home = createRoute({
   getParentRoute: () => root,
@@ -81,6 +87,11 @@ const deskSearchOf = Schema.decodeUnknownOption(
 const ChatPage = () => {
   const { sessionId } = chat.useParams();
   const { call, panel } = chat.useSearch();
+  const reach = useReach();
+
+  if (reach.kind !== "online") {
+    return <OfflineChat session={sessionId} />;
+  }
 
   return (
     <Chat
@@ -115,6 +126,11 @@ const newBox = createRoute({
 
 const BoxRoutePage = () => {
   const { boxId } = boxRoute.useParams();
+  const reach = useReach();
+
+  if (reach.kind !== "online") {
+    return <OfflineBox boxId={boxId} />;
+  }
 
   return <BoxPage key={boxId} boxId={boxId} />;
 };
@@ -194,6 +210,24 @@ declare module "@tanstack/react-router" {
 }
 
 const element = document.querySelector("#root");
+
+const registerShell = async () => {
+  try {
+    await navigator.serviceWorker.register("/sw.js");
+  } catch {
+    return;
+  }
+};
+
+const startShell = () => {
+  if ("serviceWorker" in navigator) {
+    void registerShell();
+  }
+};
+
+startShell();
+
+startOffline({ base: window.location.origin, headers: {} });
 
 if (element) {
   createRoot(element).render(

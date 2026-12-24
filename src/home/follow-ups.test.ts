@@ -975,3 +975,191 @@ describe("follow-up recovery against the real scheduler", () => {
     });
   });
 });
+
+const makeTestRule = (
+  id: string,
+  target: string,
+  next: number | null,
+  when?: Automation["when"],
+) => {
+  const base = {
+    id,
+    revision: 1,
+    target,
+    name: id,
+    prompt: "Check",
+    days: "daily" as const,
+    weekday: 1,
+    time: "09:00",
+    zone: "UTC",
+    choice: {
+      provider: "bedrock" as const,
+      model: "global.anthropic.claude-sonnet-5",
+      effort: "high" as const,
+    },
+    creator: null,
+    editor: null,
+    private: false,
+    next,
+    failures: 0,
+  };
+
+  return (
+    when === undefined ? base : { ...base, when, then: "notify" as const }
+  ) satisfies Automation;
+};
+
+describe("published watch filtering", () => {
+  it("rejects creating a rule with both call and crew triggers", async () => {
+    await runFixture("reject-both", async (h) => {
+      await expect(
+        h.command(
+          {
+            action: "create",
+            target: "thread",
+            name: "Both triggers",
+            prompt: "Check both",
+            when: { call: "ask-1", crew: ["child-1"], afterMinutes: 5 },
+            then: "notify",
+          },
+          "both-1",
+        ),
+      ).rejects.toThrow("An unanswered question needs a notification deadline.");
+    });
+  });
+
+  it("matches the old published query across crew-only, call-only, both, neither, paused, and unrelated ids without loading non-matching crew rules", async () => {
+    const stub = env.Home.getByName("published-equiv");
+    const future = EPOCH + 60 * MINUTE;
+
+    await runInDurableObject(stub, (_, { storage }) => {
+      const { sql } = storage;
+      const spy = vi.spyOn(sql, "exec");
+
+      try {
+        const feed = openFeed(storage, {
+          tools: () => [],
+          invoke: async () => ({ ok: true, text: "{}", isError: false }) as const,
+          active: () => true,
+          changed: () => {},
+        });
+
+        const host: AutomationHost = {
+          feed,
+          row: () => undefined,
+          crew: () => [],
+          resting: () => false,
+          desk: () => ({ briefs: [], tracks: [], events: [] }),
+          models: () => ({
+            chatgpt: Login.cases.signed_out.make({}),
+            anthropic: "signed_out",
+            claude: "signed_out",
+            "opencode-go": "signed_out",
+          }),
+          githubToken: () => null,
+          startTask: async () => {},
+          stopTask: async () => {},
+          evaluate: async () => {
+            throw new Error("unexpected evaluate");
+          },
+          post: () => true,
+          changed: () => {},
+          later: () => {},
+        };
+
+        const checks = openAutomations(storage, host);
+
+        const rules: ReadonlyArray<Automation> = [
+          makeTestRule("crew-a", "cap-1", future, { crew: ["m1", "m2"] }),
+          makeTestRule("call-t1", "t1", future, { call: "q1", at: "2026-01-01T01:00:00Z" }),
+          makeTestRule("both-r", "t2", future, {
+            crew: ["m1"],
+            call: "q2",
+            at: "2026-01-01T01:00:00Z",
+          }),
+          makeTestRule("neither-at", "m1", future, { at: "2026-01-01T01:00:00Z" }),
+          makeTestRule("neither-plain", "m1", future),
+          makeTestRule("paused-crew", "cap-1", null, { crew: ["m1"] }),
+          makeTestRule("paused-call", "t1", null, { call: "q3", at: "2026-01-01T01:00:00Z" }),
+          makeTestRule("crew-b", "cap-2", future, { crew: ["m2", "m3"] }),
+          makeTestRule("crew-c", "cap-3", future, { crew: ["m1"] }),
+        ];
+
+        for (const rule of rules) {
+          sql.exec(
+            "INSERT INTO automations(id,target,due,data) VALUES(?,?,?,?)",
+            rule.id,
+            rule.target,
+            rule.next,
+            JSON.stringify(rule),
+          );
+        }
+
+        const oldMatches = (id: string) =>
+          sql
+            .exec<{ id: string }>(
+              "SELECT id FROM automations WHERE due IS NOT NULL AND (json_extract(data,'$.when.crew') IS NOT NULL OR (target=? AND json_extract(data,'$.when.call') IS NOT NULL))",
+              id,
+            )
+            .toArray()
+            .map((row) => row.id)
+            .filter((ruleId) => {
+              const rule = rules.find((entry) => entry.id === ruleId);
+
+              return (
+                rule !== undefined &&
+                (Boolean(rule.when?.crew?.includes(id)) ||
+                  (rule.target === id && Boolean(rule.when?.call)))
+              );
+            });
+
+        const resetDue = () => {
+          for (const rule of rules) {
+            sql.exec(
+              "UPDATE automations SET due=?, data=? WHERE id=?",
+              rule.next,
+              JSON.stringify(rule),
+              rule.id,
+            );
+          }
+        };
+
+        const expectedByProbe: ReadonlyArray<readonly [string, ReadonlyArray<string>]> = [
+          ["m1", ["crew-a", "both-r", "crew-c"]],
+          ["m2", ["crew-a", "crew-b"]],
+          ["m3", ["crew-b"]],
+          ["t1", ["call-t1"]],
+          ["t2", ["both-r"]],
+          ["cap-1", []],
+          ["unrelated", []],
+        ];
+
+        for (const [probe, expected] of expectedByProbe) {
+          resetDue();
+          spy.mockClear();
+
+          const changed = checks.published(probe);
+
+          const reads = spy.mock.calls
+            .filter(([query]) => query === "SELECT data FROM automations WHERE id=?")
+            .map(([, id]) => String(id));
+
+          const updated = sql
+            .exec<{ id: string }>(
+              "SELECT id FROM automations WHERE due IS NOT NULL AND due <> ? ORDER BY rowid",
+              future,
+            )
+            .toArray()
+            .map((row) => row.id);
+
+          expect(oldMatches(probe)).toStrictEqual(expected);
+          expect(updated).toStrictEqual(expected);
+          expect(changed).toBe(expected.length > 0);
+          expect(reads).toStrictEqual(expected);
+        }
+      } finally {
+        spy.mockRestore();
+      }
+    });
+  });
+});

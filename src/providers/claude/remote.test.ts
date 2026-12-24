@@ -4,7 +4,7 @@ import { isRetryableAssistantError } from "@earendil-works/pi-ai";
 import { ANTHROPIC_MODELS } from "@earendil-works/pi-ai/providers/anthropic.models";
 import { normalizeContext } from "@earendil-works/pi-ai/utils/transcript";
 import { Effect, Layer, Result } from "effect";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { openEdge } from "../../core/edge.ts";
 import { bridgesOf } from "../bridges.ts";
 import { testCall } from "../catalog.ts";
@@ -93,6 +93,10 @@ const outcome = async (bridge: FetchFunction) => {
 };
 
 describe("Claude bridge", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
   it("streams a text answer, building the partial itself", async () => {
     const requests: Array<Request> = [];
 
@@ -310,6 +314,8 @@ describe("Claude bridge", () => {
   });
 
   it("leaves a live answer alone however long it takes", async () => {
+    vi.useFakeTimers();
+
     const started = Date.now();
 
     const sent = [
@@ -339,7 +345,7 @@ describe("Claude bridge", () => {
                 return;
               }
 
-              await scheduler.wait(40);
+              await vi.advanceTimersByTimeAsync(300);
               controller.enqueue(next);
             },
           }),
