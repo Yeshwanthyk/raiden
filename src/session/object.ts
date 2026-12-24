@@ -46,6 +46,7 @@ import { sha256 } from "../core/sha256.ts";
 import {
   BOX_EVENTS,
   CHILD_REPORT,
+  createTranscriptFlags,
   fromOwner,
   HistoryQuery,
   PARENT_TAG,
@@ -54,7 +55,7 @@ import {
   transcript,
 } from "../protocol/conversation.ts";
 import { FOLLOW_KEY, TASK_KEY } from "../protocol/automation.ts";
-import type { Transcript } from "../protocol/conversation.ts";
+import type { Transcript, TranscriptFlags } from "../protocol/conversation.ts";
 import { SessionId, SessionKind, Spend } from "../protocol/home.ts";
 import {
   AttachRequest,
@@ -313,17 +314,18 @@ export const retryAt = (job: LifecycleJob, now: number) =>
 
 const IDLE = { busy: false, answered: false, changes: false, ahead: false } satisfies Observed;
 
-export const observe = (model: Transcript) => {
-  const seen = {
-    ...IDLE,
-    busy: model.busy,
-    answered: model.lines.some((line) => line.role === "assistant"),
-  } satisfies Observed;
+const observeFlags = ({ busy, answered, failure }: Omit<TranscriptFlags, "stopped">) => {
+  const seen = { ...IDLE, busy, answered } satisfies Observed;
 
-  return model.failure === undefined
-    ? seen
-    : ({ ...seen, failure: model.failure } satisfies Observed);
+  return failure === undefined ? seen : ({ ...seen, failure } satisfies Observed);
 };
+
+export const observe = (model: Transcript) =>
+  observeFlags({
+    busy: model.busy,
+    failure: model.failure,
+    answered: model.lines.some((line) => line.role === "assistant"),
+  });
 
 const fromParent = (text: string) => (text.startsWith(PARENT_TAG) ? text : `${PARENT_TAG}${text}`);
 
@@ -502,18 +504,42 @@ const OUTPUT_CLIP = 2000;
 
 const REV_CHARS = 12;
 
+type ImageProcessor = ReturnType<typeof createCloudflarePhotonImages>;
+
+export const lazyImages = (create: () => ImageProcessor) => {
+  let instance: ImageProcessor | undefined;
+
+  return {
+    prepare: async (bytes, mimeType, limits) => {
+      instance ??= create();
+
+      return instance.prepare(bytes, mimeType, limits);
+    },
+  } satisfies ImageProcessor;
+};
+
+const sharedImages = lazyImages(createCloudflarePhotonImages);
+
 export class Session extends DurableObject<Env> {
   #ai = createAI({ binding: this.env.AI });
 
   #registry = createRegistry();
 
-  #images = createCloudflarePhotonImages();
+  #images = sharedImages;
 
   #views = new Map<WebSocket, Live>();
 
   #mirror: ConversationWatch | undefined;
 
-  #model: Transcript | undefined;
+  #flagsOf = createTranscriptFlags();
+
+  #flags: TranscriptFlags | undefined;
+
+  #transcriptFor: ConversationWatch["value"] | undefined;
+
+  #transcriptCache: Transcript | undefined;
+
+  #publishedRow: Option.Option.Value<ReturnType<typeof publishedOf>> | null | undefined;
 
   #git = { changes: false, ahead: false };
 
@@ -1040,10 +1066,10 @@ export class Session extends DurableObject<Env> {
     const mirror = await this.#harness.session().watch();
 
     this.#mirror = mirror;
-    this.#model = Option.getOrUndefined(transcript(mirror.value));
+    this.#flags = Option.getOrUndefined(this.#flagsOf(mirror.value));
     this.#choice = choiceIn(mirror.value);
 
-    const woke = Event.cases.woke.make({ busy: this.#model?.busy ?? false });
+    const woke = Event.cases.woke.make({ busy: this.#flags?.busy ?? false });
 
     if (fold(this.#log.state(), woke) !== this.#log.state()) {
       this.#log.append([woke], "session");
@@ -1072,7 +1098,22 @@ export class Session extends DurableObject<Env> {
     await this.#kick();
     await this.#hand();
     await this.#heed();
-    await this.#indexMemory();
+    await this.#indexMemory(Number(mirror.value.entries.at(-1)?.id ?? 0));
+  }
+
+  #transcript() {
+    const value = this.#mirror?.value;
+
+    if (value === undefined) {
+      return undefined;
+    }
+
+    if (this.#transcriptFor !== value) {
+      this.#transcriptFor = value;
+      this.#transcriptCache = Option.getOrUndefined(transcript(value));
+    }
+
+    return this.#transcriptCache;
   }
 
   async #adopt() {
@@ -1082,8 +1123,7 @@ export class Session extends DurableObject<Env> {
       id === undefined ||
       this.#origin() !== undefined ||
       !Phase.guards.new(this.#log.state().phase) ||
-      this.#model === undefined ||
-      this.#model.lines.length === 0
+      (this.#transcript()?.lines.length ?? 0) === 0
     ) {
       return;
     }
@@ -1099,7 +1139,7 @@ export class Session extends DurableObject<Env> {
   }
 
   #observed() {
-    const seen = this.#model === undefined ? IDLE : observe(this.#model);
+    const seen = this.#flags === undefined ? IDLE : observeFlags(this.#flags);
 
     return { ...seen, ...this.#git } satisfies Observed;
   }
@@ -1653,7 +1693,7 @@ export class Session extends DurableObject<Env> {
       BACKGROUND_CONTEXT,
     );
     this.#memory.resetForFork();
-    await this.#indexMemory();
+    await this.#indexMemory(entries.length === 0 ? 0 : undefined);
 
     const forked = Event.cases.forked.make({
       ...forking,
@@ -1990,7 +2030,7 @@ export class Session extends DurableObject<Env> {
 
     const last = this.#reports.last();
     const current = this.#facts(last?.report.facts?.operation, []);
-    const excerpt = standing(last, this.#model?.lines ?? []);
+    const excerpt = standing(last, this.#transcript()?.lines ?? []);
 
     const cloud =
       !this.#projectFree() && Option.isSome(this.#execs.container) ? "cloud" : "unavailable";
@@ -2094,7 +2134,7 @@ export class Session extends DurableObject<Env> {
 
     const state = view(this.#log.state(), this.#observed())._tag;
 
-    const failure = this.#model?.failure;
+    const failure = this.#flags?.failure;
 
     if (report !== undefined) {
       const found = this.#reports.find(report);
@@ -3131,7 +3171,17 @@ export class Session extends DurableObject<Env> {
     this.#publish();
   }
 
-  async #indexMemory() {
+  async #indexMemory(latest?: number) {
+    if (latest === 0) {
+      return;
+    }
+
+    const { cursorEntryId, retries } = this.#memory.state();
+
+    if (retries >= MEMORY_MAX_RETRIES || (latest !== undefined && latest <= cursorEntryId)) {
+      return;
+    }
+
     await this.#lifecycle.jobs.push({
       id: MEMORY,
       fn: MEMORY,
@@ -3162,12 +3212,14 @@ export class Session extends DurableObject<Env> {
   }
 
   #seen(value: ConversationWatch["value"]) {
-    const was = this.#model?.busy ?? false;
+    const was = this.#flags?.busy ?? false;
 
-    this.#model = Option.getOrUndefined(transcript(value));
+    this.#flags = Option.getOrUndefined(this.#flagsOf(value));
+    this.#transcriptFor = undefined;
+    this.#transcriptCache = undefined;
     this.#choice = choiceIn(value);
 
-    if (was && this.#model?.busy === false) {
+    if (was && this.#flags?.busy === false) {
       void this.#inspect().then(() => this.#publish());
 
       return;
@@ -3177,7 +3229,7 @@ export class Session extends DurableObject<Env> {
   }
 
   #title(text: string) {
-    const first = this.#model?.lines.find((line) => line.role === "user")?.text;
+    const first = this.#transcript()?.lines.find((line) => line.role === "user")?.text;
 
     return clip(first?.split("\n")[0]?.trim() || text);
   }
@@ -3457,10 +3509,16 @@ export class Session extends DurableObject<Env> {
   }
 
   #published() {
+    if (this.#publishedRow !== undefined) {
+      return this.#publishedRow ?? undefined;
+    }
+
     const [row] = this.ctx.storage.sql
       .exec("SELECT rev, ui, acked, spend FROM published WHERE slot = 0")
       .toArray()
       .flatMap((raw) => Option.toArray(publishedOf(raw)));
+
+    this.#publishedRow = row ?? null;
 
     return row;
   }
@@ -3482,13 +3540,20 @@ export class Session extends DurableObject<Env> {
       onSome: spendOf,
     });
 
-    if (next !== last || changed || !sameSpend(spend, last.spend)) {
+    const dirty = next !== last || changed || !sameSpend(spend, last.spend);
+
+    if (dirty) {
+      const rev = (last?.rev ?? 0) + 1;
+
       this.ctx.storage.sql.exec(
         "INSERT OR REPLACE INTO published (slot, rev, ui, acked, spend) VALUES (0, ?, ?, 0, ?)",
-        (last?.rev ?? 0) + 1,
+        rev,
         JSON.stringify(next.ui),
         spend === null ? null : JSON.stringify(spend),
       );
+      this.#publishedRow = { rev, ui: next.ui, acked: 0, spend };
+    } else if (last === undefined || last.acked === 1) {
+      return;
     }
 
     this.#pushes = this.#pushes
@@ -3571,8 +3636,8 @@ export class Session extends DurableObject<Env> {
 
     const excerpt =
       Ui.guards.settled(row.ui) || (task && Ui.guards.pr_open(row.ui))
-        ? this.#model?.lines
-            .findLast((line) => line.role === "assistant")
+        ? this.#transcript()
+            ?.lines.findLast((line) => line.role === "assistant")
             ?.text.trim()
             .slice(0, task ? 2000 : 120)
         : undefined;
@@ -3587,6 +3652,10 @@ export class Session extends DurableObject<Env> {
     );
 
     this.ctx.storage.sql.exec("UPDATE published SET acked = 1 WHERE rev = ?", row.rev);
+
+    if (this.#publishedRow?.rev === row.rev) {
+      this.#publishedRow = { ...this.#publishedRow, acked: 1 };
+    }
 
     if (ack.resting) {
       this.ctx.waitUntil(this.rest().catch(() => undefined));
@@ -3603,7 +3672,7 @@ export class Session extends DurableObject<Env> {
   }
 
   async #name(id: string) {
-    const first = this.#model?.lines.find((line) => line.role === "user")?.text;
+    const first = this.#transcript()?.lines.find((line) => line.role === "user")?.text;
 
     if (first === undefined || first === "" || this.#titling) {
       return;
@@ -4643,7 +4712,7 @@ export class Session extends DurableObject<Env> {
 
   async #snapshot() {
     const model =
-      this.#model ??
+      this.#transcript() ??
       (await (async () => {
         const watch = await this.#harness.session().watch();
 

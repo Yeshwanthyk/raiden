@@ -3,6 +3,7 @@ import { env } from "cloudflare:workers";
 import { Option, Schema } from "effect";
 import fc from "fast-check";
 import { describe, expect, it, vi } from "vitest";
+import { seedCheckout } from "../../tools/sandbox/seed.ts";
 import { decodeListFrame } from "../protocol/client.ts";
 import { BoxRow } from "../protocol/box.ts";
 import { ListFrame } from "../protocol/home.ts";
@@ -10,7 +11,7 @@ import type { Listing, Refused, Row, ScanAnswer } from "../protocol/home.ts";
 import { DEFAULT_MODEL } from "../providers/contract.ts";
 import { Event, Ui } from "../session/state.ts";
 import { captainName } from "../protocol/list.ts";
-import { digest, LIST_READ_ONLY, OWNER, writeActivity } from "./object.ts";
+import { digest, LIST_READ_ONLY, OWNER, respell, writeActivity } from "./object.ts";
 
 const ORIGIN = "https://raiden.test";
 
@@ -1969,5 +1970,183 @@ it("never reuses stale crew access or card content across same-revision changes"
       ),
       { numRuns: 50, seed: 501 },
     );
+  });
+});
+
+describe("respell gate", () => {
+  it("migrates mixed-case duplicates and own-repo links once, skips scans on second wake, and retries after partial failure", async () => {
+    const stub = env.Home.getByName("respell-migration");
+
+    await runInDurableObject(stub, (_, state) => {
+      const { sql } = state.storage;
+      sql.exec("DROP INDEX IF EXISTS projects_repo");
+      sql.exec("DELETE FROM box_projects");
+      sql.exec("DELETE FROM boxes");
+      sql.exec("DELETE FROM sessions");
+      sql.exec("DELETE FROM projects");
+      sql.exec("INSERT INTO projects (repo) VALUES ('Acme/App'), ('acme/app'), ('Acme/Other')");
+      sql.exec(
+        "INSERT INTO sessions (id, repo, prompt, rev, ui, updated) VALUES ('s1', 'Acme/App', 'p', 1, ?, 1), ('s2', 'acme/app', 'p', 1, ?, 2)",
+        JSON.stringify(Ui.cases.ready.make({})),
+        JSON.stringify(Ui.cases.ready.make({})),
+      );
+      sql.exec(
+        "INSERT INTO boxes (id, repo, name, description, setup, command, port, updated) VALUES ('box_1', 'acme/app', 'b1', '', '', '', 5173, 1), ('box_2', 'Acme/Other', 'b2', '', '', '', 5173, 2)",
+      );
+      sql.exec(
+        "INSERT INTO box_projects (box_id, repo) VALUES ('box_2', 'acme/app'), ('box_2', 'ACME/OTHER')",
+      );
+    });
+
+    await evictDurableObject(stub);
+
+    const snapshot = () =>
+      runInDurableObject(stub, (_, state) => {
+        const { sql } = state.storage;
+
+        return {
+          hasIndex: sql.exec("PRAGMA index_info(projects_repo)").toArray().length > 0,
+          projects: sql.exec("SELECT repo FROM projects ORDER BY repo").toArray(),
+          sessions: sql.exec("SELECT id, repo FROM sessions ORDER BY id").toArray(),
+          boxes: sql.exec("SELECT id, repo FROM boxes ORDER BY id").toArray(),
+          boxProjects: sql
+            .exec("SELECT box_id, repo FROM box_projects ORDER BY box_id, repo")
+            .toArray(),
+        };
+      });
+
+    const first = await snapshot();
+
+    expect(first).toStrictEqual({
+      hasIndex: true,
+      projects: [{ repo: "Acme/App" }, { repo: "Acme/Other" }],
+      sessions: [
+        { id: "s1", repo: "Acme/App" },
+        { id: "s2", repo: "Acme/App" },
+      ],
+      boxes: [
+        { id: "box_1", repo: "Acme/App" },
+        { id: "box_2", repo: "Acme/Other" },
+      ],
+      boxProjects: [{ box_id: "box_2", repo: "Acme/App" }],
+    });
+
+    await evictDurableObject(stub);
+    expect(await snapshot()).toStrictEqual(first);
+
+    await runInDurableObject(stub, (_, state) => {
+      const { sql } = state.storage;
+      const spy = vi.spyOn(sql, "exec");
+
+      try {
+        respell(sql);
+        expect(spy.mock.calls.map(([query]) => query)).toStrictEqual([
+          "PRAGMA index_info(projects_repo)",
+        ]);
+      } finally {
+        spy.mockRestore();
+      }
+
+      sql.exec("DROP INDEX projects_repo");
+      sql.exec("INSERT INTO projects (repo) VALUES ('ACME/APP')");
+      sql.exec("INSERT INTO box_projects (box_id, repo) VALUES ('box_2', 'acme/other')");
+      sql.exec(
+        "CREATE TRIGGER fail_respell BEFORE DELETE ON projects BEGIN SELECT RAISE(ABORT, 'partial failure'); END",
+      );
+
+      expect(() => respell(sql)).toThrow("partial failure");
+      sql.exec("DROP TRIGGER fail_respell");
+      expect(sql.exec("PRAGMA index_info(projects_repo)").toArray()).toHaveLength(0);
+
+      respell(sql);
+      expect(sql.exec("PRAGMA index_info(projects_repo)").toArray()).toHaveLength(1);
+      expect(sql.exec("SELECT repo FROM projects ORDER BY repo").toArray()).toStrictEqual([
+        { repo: "Acme/App" },
+        { repo: "Acme/Other" },
+      ]);
+      expect(
+        sql.exec("SELECT box_id, repo FROM box_projects ORDER BY box_id, repo").toArray(),
+      ).toStrictEqual([{ box_id: "box_2", repo: "Acme/App" }]);
+    });
+  });
+
+  it("keeps one repo spelling and no own-repo link across create, fork, spawn and updateBox after the gate is active", async () => {
+    await runInDurableObject(home(), (_, state) => {
+      respell(state.storage.sql);
+    });
+
+    expect(
+      (await place("gate-cap", { kind: "captain", repo: "Acme/Gate-One" }, "gate-cap")).status,
+    ).toBe(202);
+    expect((await place("gate-dup", { repo: "acme/gate-one" }, "gate-dup")).status).toBe(202);
+    expect(await rowIn("gate-dup")).toMatchObject({ repo: "Acme/Gate-One" });
+
+    const head = await seedCheckout("gate-dup");
+
+    await runInDurableObject(env.Session.getByName("gate-dup"), (_, state) => {
+      state.storage.sql.exec("DELETE FROM events");
+
+      for (const event of [
+        Event.cases.created.make({
+          repo: "Acme/Gate-One",
+          branch: "raiden/gate-dup",
+          key: "gate-dup",
+        }),
+        Event.cases.cloned.make({ head, defaultBranch: "main" }),
+      ]) {
+        state.storage.sql.exec(
+          "INSERT INTO events (at, src, kind, op, data) VALUES (?, 'seed', ?, NULL, ?)",
+          Date.now(),
+          event._tag,
+          JSON.stringify(event),
+        );
+      }
+    });
+    await evictDurableObject(env.Session.getByName("gate-dup"));
+
+    const forked = await SELF.fetch(`${ORIGIN}/api/sessions/fork`, {
+      method: "POST",
+      headers: { "idempotency-key": "gate-fork" },
+      body: JSON.stringify({ id: "gate-fork", from: "gate-dup" }),
+    });
+
+    expect(forked.status).toBe(202);
+    expect(await rowIn("gate-fork")).toMatchObject({ repo: "Acme/Gate-One" });
+
+    expect(await spawn("gate-cap", "gate-child", "subagent", "gate-child")).toMatchObject({
+      ok: true,
+    });
+    expect(await rowIn("gate-child")).toMatchObject({ repo: "Acme/Gate-One" });
+
+    const boxOne = await madeBox("ACME/GATE-ONE", "gate-box-one");
+
+    expect(boxOne.repo).toBe("Acme/Gate-One");
+
+    const boxTwo = await madeBox("Acme/Gate-Two", "gate-box-two");
+
+    expect(
+      (
+        await patchBox(boxTwo.id, {
+          projects: ["acme/GATE-one", "ACME/gate-one", "ACME/GATE-TWO"],
+        })
+      ).status,
+    ).toBe(200);
+    expect(await sharesOf(boxTwo.id)).toStrictEqual([{ repo: "Acme/Gate-One" }]);
+
+    const { projects } = await listing();
+
+    expect(projects.filter((repo) => repo.toLowerCase() === "acme/gate-one")).toStrictEqual([
+      "Acme/Gate-One",
+    ]);
+
+    const ownLinks = await runInDurableObject(home(), (_, state) =>
+      state.storage.sql
+        .exec(
+          "SELECT box_id, repo FROM box_projects WHERE EXISTS (SELECT 1 FROM boxes WHERE boxes.id = box_id AND boxes.repo = box_projects.repo COLLATE NOCASE)",
+        )
+        .toArray(),
+    );
+
+    expect(ownLinks).toStrictEqual([]);
   });
 });
