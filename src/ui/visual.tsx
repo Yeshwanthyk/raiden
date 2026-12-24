@@ -78,12 +78,14 @@ export const Frame = ({
   artifact,
   frame,
   title,
+  scripts = true,
   onHeight,
   onError,
 }: {
   artifact: Artifact;
   frame: VisualFrame;
   title: string;
+  scripts?: boolean;
   onHeight: (height: number) => void;
   onError: (error: string) => void;
 }) => {
@@ -121,7 +123,7 @@ export const Frame = ({
       ref={ref}
       className={html ? "html-render-frame" : "visual-frame"}
       title={title}
-      sandbox="allow-scripts"
+      sandbox={scripts ? "allow-scripts" : ""}
       referrerPolicy="no-referrer"
       srcDoc={doc}
     />
@@ -131,11 +133,13 @@ export const Frame = ({
 export const Viewer = ({
   title,
   artifact,
+  scripts = true,
   actions,
   onClose,
 }: {
   title: string;
   artifact: Artifact;
+  scripts?: boolean;
   actions?: ReactNode;
   onClose: () => void;
 }) => {
@@ -211,6 +215,7 @@ export const Viewer = ({
             artifact={artifact}
             frame="full"
             title={title}
+            scripts={scripts}
             onHeight={setHeight}
             onError={setError}
           />

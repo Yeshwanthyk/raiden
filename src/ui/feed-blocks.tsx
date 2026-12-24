@@ -2,6 +2,7 @@ import { Link } from "@tanstack/react-router";
 import { useEffect, useId, useMemo, useState } from "react";
 import type { ComponentProps, ReactNode } from "react";
 import type { FeedBlock } from "../protocol/feed.ts";
+import { escapesChart } from "../protocol/visual.ts";
 import { Icon, Spinner } from "./icon.tsx";
 import { Markdown } from "./markdown.tsx";
 import { useTheme } from "./theme.ts";
@@ -385,7 +386,7 @@ const DraftBlock = ({
 
 const SummaryBlock = ({ block }: { block: BlockOf<"summary"> }) => (
   <div className="feed-summary">
-    <Markdown text={block.text} streaming={false} />
+    <Markdown text={block.text} images={false} />
   </div>
 );
 
@@ -393,7 +394,7 @@ const VisualBlock = ({ block }: { block: BlockOf<"visual"> }) => {
   const { resolved } = useTheme();
   const [script, setScript] = useState<string>();
   const [failed, setFailed] = useState<string>();
-  const [height, setHeight] = useState(block.format === "html" ? 160 : 0);
+  const [height, setHeight] = useState(block.format === "html" ? 240 : 0);
   const [error, setError] = useState<string>();
   const [open, setOpen] = useState(false);
 
@@ -431,7 +432,9 @@ const VisualBlock = ({ block }: { block: BlockOf<"visual"> }) => {
     [block.format, block.source, resolved, script],
   );
 
-  const ready = block.format === "html" || script !== undefined;
+  const html = block.format === "html";
+  const unsafe = !html && escapesChart(block.source);
+  const ready = html || (script !== undefined && !unsafe);
 
   return (
     <figure className="feed-visual">
@@ -453,7 +456,8 @@ const VisualBlock = ({ block }: { block: BlockOf<"visual"> }) => {
         <VisualError error={`Couldn’t load the chart renderer: ${failed}`} chart />
       )}
       {error === undefined ? null : <VisualError error={error} chart={block.format === "chart"} />}
-      {!ready && failed === undefined ? (
+      {unsafe ? <VisualError error="This chart contains unsafe markup." chart /> : null}
+      {!ready && !unsafe && failed === undefined ? (
         <div className="feed-visual-loading">
           <Spinner size={12} />
           <span>Loading chart…</span>
@@ -465,13 +469,19 @@ const VisualBlock = ({ block }: { block: BlockOf<"visual"> }) => {
             artifact={artifact}
             frame="card"
             title={block.title}
+            scripts={!html}
             onHeight={setHeight}
             onError={setError}
           />
         </div>
       ) : null}
       {open && ready ? (
-        <Viewer title={block.title} artifact={artifact} onClose={() => setOpen(false)} />
+        <Viewer
+          title={block.title}
+          artifact={artifact}
+          scripts={!html}
+          onClose={() => setOpen(false)}
+        />
       ) : null}
     </figure>
   );

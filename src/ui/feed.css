@@ -469,7 +469,7 @@
 
 .feed-list-item {
   display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto auto;
+  grid-template-columns: auto minmax(0, 1fr) fit-content(42%) auto;
   align-items: flex-start;
   column-gap: 10px;
   padding: 9px 8px 9px 12px;
@@ -536,7 +536,6 @@
 }
 
 .feed-list-meta {
-  max-width: 42%;
   padding-top: 1px;
   color: var(--quiet);
   font-size: 12px;
