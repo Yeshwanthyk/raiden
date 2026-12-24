@@ -5,6 +5,8 @@ import { ListFrame } from "./home.ts";
 import type { Listing, Row, Spend } from "./home.ts";
 import { sameRepo } from "./repo.ts";
 
+import { subtitleText } from "./subtitle.ts";
+
 export type Rows = ReadonlyMap<string, Row>;
 
 export type Boxes = ReadonlyMap<string, BoxRow>;
@@ -341,7 +343,7 @@ const topicOf = (text: string) =>
     .trim();
 
 export const captainSubtitle = (row: Row, crew: ReadonlyArray<Row>) => {
-  const summary = row.activity?.trim() || row.summary?.trim() || "";
+  const summary = subtitleText(row.activity) || subtitleText(row.summary);
 
   if (summary !== "") {
     return summary.replace(/^\*\*([^*]+)\*\*(?=\s|$)/u, "$1");
@@ -358,7 +360,7 @@ export const captainSubtitle = (row: Row, crew: ReadonlyArray<Row>) => {
     )
     .toSorted(newest);
 
-  return thread?.title?.trim() ?? topicOf(row.prompt);
+  return subtitleText(thread?.title) || subtitleText(topicOf(row.prompt));
 };
 
 export const ORPHANED_AFTER = 60_000;

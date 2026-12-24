@@ -1,4 +1,5 @@
 import { Ui } from "../session/state.ts";
+import { subtitleText } from "./subtitle.ts";
 import { ago, captainSubtitle, displayName, orphaned } from "./list.ts";
 import type { Row } from "./home.ts";
 
@@ -51,11 +52,11 @@ export const subtitleOf = (
   latest: Row | undefined,
 ) => {
   const current =
-    row.activity?.trim() ||
+    subtitleText(row.activity) ||
     (latest === undefined
       ? undefined
-      : latest.activity?.trim() ||
-        (latest.id === row.id ? undefined : displayName(latest)) ||
+      : subtitleText(latest.activity) ||
+        (latest.id === row.id ? undefined : subtitleText(displayName(latest))) ||
         "Working");
 
   const topic = current || captainSubtitle(row, crew) || "No messages yet";
