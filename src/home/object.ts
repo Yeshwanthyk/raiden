@@ -229,7 +229,11 @@ export const writeActivity = (
     generation,
   ).rowsWritten > 0;
 
-const respell = (sql: SqlStorage) => {
+export const respell = (sql: SqlStorage) => {
+  if (sql.exec("PRAGMA index_info(projects_repo)").toArray().length > 0) {
+    return;
+  }
+
   for (const table of ["sessions", "boxes", "box_projects"]) {
     sql.exec(
       `UPDATE OR IGNORE ${table} SET repo = (SELECT first.repo FROM projects first WHERE first.repo = ${table}.repo COLLATE NOCASE ORDER BY first.rowid LIMIT 1) WHERE repo IN (${RESPELLED})`,
