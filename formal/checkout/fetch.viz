@@ -1,0 +1,11 @@
+== graph Fetching one checkout
+view: states
+[*] -> fetching
+fetching: Commit list and files download together
+usable: Files checked out, tools run
+filled: Older file lists downloaded too
+fetching -> usable: files placed, or Git fetches them on demand
+usable -> filled: background download placed
+usable -> fetching: cloned again
+filled -> fetching: cloned again
+usual: fetching > usable => filled | Clone | Tools never wait for the older history.

@@ -81,47 +81,46 @@ export const parseHead = (body: string) => {
   return undefined;
 };
 
-export const probeHead = async (
-  proxy: { readonly fetch: (request: Request) => Promise<Response> },
-  repo: string,
-) => {
+type Proxy = { readonly fetch: (request: Request) => Promise<Response> };
+
+const MISSING = 404;
+
+const probeAgents = async (proxy: Proxy, repo: string) => {
+  try {
+    const file = await proxy.fetch(
+      new Request(`https://${API_HOST}/repos/${repo}/contents/AGENTS.md`, {
+        headers: { accept: "application/vnd.github.raw+json", "user-agent": "raiden" },
+      }),
+    );
+
+    if (file.ok) {
+      return new TextDecoder().decode((await file.arrayBuffer()).slice(0, MAX_AGENTS_BYTES));
+    }
+
+    await file.body?.cancel();
+
+    return file.status === MISSING ? null : undefined;
+  } catch {
+    return undefined;
+  }
+};
+
+const probeRefs = async (proxy: Proxy, repo: string) => {
   try {
     const refs = await proxy.fetch(
       new Request(`http://${GIT_HOST}/${repo}.git/info/refs?service=git-upload-pack`),
     );
 
-    if (!refs.ok) {
-      return undefined;
-    }
-
-    const parsed = parseHead(await refs.text());
-
-    if (parsed === undefined) {
-      return undefined;
-    }
-
-    let agents: string | null = null;
-
-    try {
-      const file = await proxy.fetch(
-        new Request(`https://${API_HOST}/repos/${repo}/contents/AGENTS.md`, {
-          headers: { accept: "application/vnd.github.raw+json", "user-agent": "raiden" },
-        }),
-      );
-
-      if (file.ok) {
-        const bytes = await file.arrayBuffer();
-
-        agents = new TextDecoder().decode(bytes.slice(0, MAX_AGENTS_BYTES));
-      }
-    } catch {
-      agents = null;
-    }
-
-    return { ...parsed, agents } as const;
+    return refs.ok ? parseHead(await refs.text()) : undefined;
   } catch {
     return undefined;
   }
+};
+
+export const probeHead = async (proxy: Proxy, repo: string) => {
+  const [refs, agents] = await Promise.all([probeRefs(proxy, repo), probeAgents(proxy, repo)]);
+
+  return refs === undefined ? undefined : { ...refs, agents };
 };
 
 export const clone = async (

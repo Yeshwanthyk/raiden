@@ -11,7 +11,7 @@ const ZERO = "0".repeat(40);
 const decoder = new TextDecoder("latin1");
 
 const Staged = Schema.Struct({
-  hold: Schema.optionalKey(Schema.Literals(["create", "status"])),
+  hold: Schema.optionalKey(Schema.Literals(["create", "status", "clone"])),
   failPushes: Schema.optionalKey(Schema.Number),
   open: Schema.optionalKey(Schema.Struct({ branch: Schema.String, head: Schema.String })),
   node: Schema.optionalKey(
@@ -180,7 +180,12 @@ const held = async (repo: Repo, what: NonNullable<Staged["hold"]>) => {
   if (repo.hold === what) {
     repo.calls.push(`${what} held`);
     await new Promise<void>((resolve) => {
-      repo.release = resolve;
+      const others = repo.release;
+
+      repo.release = () => {
+        others();
+        resolve();
+      };
     });
   }
 };
@@ -228,6 +233,7 @@ const control = (name: string, method: string, text: string) => {
 };
 
 export const pushes = {
+  cloning: async (name: string) => held(repoOf(name), "clone"),
   fails: (name: string) => {
     const repo = repoOf(name);
 
@@ -362,17 +368,53 @@ const status = async (text: string) => {
   });
 };
 
-type Call = { readonly url: string; readonly method: string; readonly body: ArrayBuffer };
+type Call = {
+  readonly url: string;
+  readonly method: string;
+  readonly headers: Iterable<readonly [string, string]>;
+  readonly body: ArrayBuffer;
+};
 
 const PULLS = /^\/repos\/(?<name>scripted\/[^/]+)\/pulls(?<route>.*)$/u;
 
-export const github = async ({ url: from, method, body }: Call) => {
+const REFS = /^\/(?<name>scripted\/[^/]+?)\.git\/info\/refs$/u;
+
+const AGENTS = /^\/repos\/(?<name>scripted\/[^/]+)\/contents\/AGENTS\.md$/u;
+
+const packet = (line: string) => `${(line.length + 4).toString(16).padStart(4, "0")}${line}`;
+
+const advertised = (head: string) =>
+  new Response(
+    `${packet("# service=git-upload-pack\n")}0000${packet(`${head} HEAD\0symref=HEAD:refs/heads/main\n`)}0000`,
+  );
+
+export const github = async ({ url: from, method, headers, body }: Call) => {
   const url = new URL(from);
 
   const text = decoder.decode(body);
 
   if (url.host === CONTROL_HOST) {
     return control(url.pathname.slice(1), method, text);
+  }
+
+  const repo = REFS.exec(url.pathname)?.groups?.["name"];
+
+  if (url.host === "github.com" && repo !== undefined) {
+    const head = refsOf(repo).find(({ ref }) => ref === "refs/heads/main")?.oid;
+
+    return head === undefined ? refused(404, "Not Found") : advertised(head);
+  }
+
+  const seeded = AGENTS.exec(url.pathname)?.groups?.["name"];
+
+  if (seeded !== undefined) {
+    if (![...headers].some(([header]) => header.toLowerCase() === "user-agent")) {
+      return refused(403, "Please make sure your request has a User-Agent header");
+    }
+
+    return seeded.includes("agents-down")
+      ? refused(503, "Unavailable")
+      : new Response(`Instructions of ${seeded}\n`);
   }
 
   const { name = "", route = "" } = PULLS.exec(url.pathname)?.groups ?? {};

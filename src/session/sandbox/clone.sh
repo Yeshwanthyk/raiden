@@ -1,14 +1,9 @@
-set -eo pipefail
 root=$1 repo=$2 branch=$3
 shift 3
 mkdir -p "$root"
 cd "$root"
 find . -mindepth 1 -maxdepth 1 -exec rm -rf {} +
-remote="https://github.com/$repo.git"
-git clone -q --filter=blob:none --single-branch --no-tags --no-checkout \
-  -c url."http://github.internal/$repo.git".insteadOf="$remote" \
-  -c user.name=raiden -c user.email=raiden@users.noreply.github.com \
-  "$remote" . 2> >(grep -v 'appear to have cloned an empty repository' >&2)
+obtain "$repo" HEAD "${1:+--filter=blob:none}"
 if ! head=$(git rev-parse -q --verify 'HEAD^{commit}'); then
   echo "$repo has no default branch to start from." >&2
   exit 3
@@ -25,4 +20,5 @@ fi
 git checkout -q -b "$branch"
 mkdir -p .git/raiden/run
 : > .git/raiden/ready
+fill "$root" "$repo"
 printf '%s %s\n' "$head" "$default"

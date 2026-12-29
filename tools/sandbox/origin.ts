@@ -122,6 +122,7 @@ const backend = async (request: IncomingMessage, url: URL, name: string, route: 
 };
 
 export type Origin = {
+  readonly cloning: (name: string) => Promise<void>;
   readonly fails: (name: string) => boolean;
   readonly landed: (name: string) => void;
 };
@@ -138,6 +139,10 @@ const answer = async (origin: Origin, request: IncomingMessage, response: Server
   }
 
   repoOf(name);
+
+  if (route === "info/refs" && url.searchParams.get("service") === "git-upload-pack") {
+    await origin.cloning(name);
+  }
 
   if (route === "git-receive-pack" && origin.fails(name)) {
     response.writeHead(BROKEN).end();
