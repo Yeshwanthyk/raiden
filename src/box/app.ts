@@ -13,6 +13,8 @@ export const BOX_CALL_PATH = "/_box/call";
 
 export const BOX_LIVE_PATH = "/_box/live";
 
+export const BOX_ERROR_PATH = "/_box/error";
+
 const TYPES = new Map([
   ["html", "text/html; charset=utf-8"],
   ["js", "text/javascript; charset=utf-8"],

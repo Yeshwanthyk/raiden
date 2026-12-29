@@ -128,8 +128,11 @@ const PAGE = "<!doctype html><title>Notes</title><script src=/app.js></script>";
 
 const BRIDGE = /data-raiden-box-snapshot/gu;
 
+const ERRORS = /<script data-raiden-box-errors="1">.*?<\/script>/gu;
+
 const appPage = (body: string) => {
-  expect(body.startsWith(PAGE)).toBe(true);
+  expect(body.replaceAll(ERRORS, "").startsWith(PAGE)).toBe(true);
+  expect(body.match(ERRORS)).toHaveLength(1);
   expect(body.match(BRIDGE)).toHaveLength(1);
   expect(body).toContain('data-raiden-parent="https://raiden.test"');
 };
@@ -327,7 +330,7 @@ describe("Box app", () => {
       headers: { "Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "iframe" },
     });
 
-    expect(sub.body.startsWith("<p>sub</p>")).toBe(true);
+    expect(sub.body.replaceAll(ERRORS, "").startsWith("<p>sub</p>")).toBe(true);
     expect(sub.body.match(BRIDGE)).toHaveLength(1);
     expect(sub.body).toContain('data-raiden-parent="https://raiden.test"');
 
@@ -877,6 +880,55 @@ describe("Box live", () => {
     await env.Box.getByName(id).remove();
     expect(await page.closed).toBe(4410);
     expect((await follow(url, { Origin: at.origin, Cookie: at.cookie })).status).toBe(410);
+  });
+});
+
+describe("Box page errors", () => {
+  it("shows what open pages report to every session, until the app changes", async () => {
+    const repo = "acme/page-errors";
+    const { id, name } = await createBox(repo, "errors");
+    const host = createBoxesHost(() => repo, env, callerOf, ignore);
+    const tools = createBoxTools(host);
+    const check = async () => (await read(tools[9].execute({ box: name }))).text;
+    const section = async () => (await createBoxesSection(host).render()) ?? "";
+
+    await seedApp(id);
+
+    const at = await openApp(id);
+
+    const report = async (message: string, version: string, Origin = at.origin) =>
+      visit(`${at.origin}/_box/error`, at.cookie, {
+        method: "POST",
+        headers: { Origin },
+        body: JSON.stringify({ version, message }),
+      });
+
+    expect(await check()).toContain("No page has it open now");
+
+    const page = await opened(`${at.origin}/_box/live`, { Origin: at.origin, Cookie: at.cookie });
+    const version = page.notices[0]?.split('"').at(-2) ?? "";
+
+    expect(await check()).toContain("Open pages reported no errors on this version.");
+    expect((await report("TypeError: broken", "older")).status).toBe(204);
+    expect((await report("TypeError: broken", version, ORIGIN)).status).toBe(403);
+    expect((await report("", version)).status).toBe(400);
+    expect(await section()).not.toContain("page errors in the last hour");
+
+    expect((await report("TypeError: broken", version)).status).toBe(204);
+    expect((await report("TypeError: broken", version)).status).toBe(204);
+    expect((await report("one\ntwo", version)).status).toBe(204);
+    page.socket.close();
+    await evictDurableObject(env.Box.getByName(id));
+
+    expect(await check()).toContain("reported on this version:\nTypeError: broken\none\ntwo");
+    expect(await section()).toContain(
+      "\n    page errors in the last hour:\n    TypeError: broken\n    one\n    two",
+    );
+    expect(await alarmOf(env.Box.getByName(id))).toBeNull();
+
+    await seedFiles(id, { [`${ROOT}/app/app.js`]: "export const one = 1000;" });
+    expect(await check()).not.toContain("TypeError");
+    expect(await section()).not.toContain("page errors in the last hour");
   });
 });
 
