@@ -3,10 +3,10 @@ set -euo pipefail
 cd "$(dirname "$0")"
 out=../../work/formal/box
 mkdir -p "$out"
-chart="${TLA_CHART:-$HOME/.codex/skills/invariants/scripts/tla_chart.py}"
-spock="${SPOCK:-$(python3 "$chart" engine --spock)}"
+chart="${TLA_CHART:-$HOME/.codex/skills/invariants/scripts/tla-chart}"
+spock="${SPOCK:-$("$chart" engine --spock)}"
 run() {
-  python3 "$chart" run Wake.tla --require-rule Probed --require-rule Owned --require-rule Shared --require-rule Protected --require-rule Settles "$@"
+  "$chart" run Wake.tla --require-rule Probed --require-rule Owned --require-rule Shared --require-rule Protected --require-rule Settles "$@"
 }
 run --config Early.cfg --fix Wake.cfg --viz chart.viz -o "$out/chart.checked.viz" | tee "$out/check.log"
 grep -q 'Probed: broken' "$out/check.log"

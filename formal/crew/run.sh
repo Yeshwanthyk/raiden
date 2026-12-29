@@ -3,10 +3,10 @@ set -euo pipefail
 cd "$(dirname "$0")"
 out=../../work/formal/crew
 mkdir -p "$out"
-chart="${TLA_CHART:-$HOME/.codex/skills/invariants/scripts/tla_chart.py}"
-spock="${SPOCK:-$(python3 "$chart" engine --spock)}"
+chart="${TLA_CHART:-$HOME/.codex/skills/invariants/scripts/tla-chart}"
+spock="${SPOCK:-$("$chart" engine --spock)}"
 run() {
-  python3 "$chart" run Review.tla --config "$1" --require-rule Screened --require-rule Explicit --require-rule Once "${@:2}"
+  "$chart" run Review.tla --config "$1" --require-rule Screened --require-rule Explicit --require-rule Once "${@:2}"
 }
 run Review.before.cfg --fix Review.cfg --viz chart.viz -o "$out/chart.checked.viz" | tee "$out/before.log"
 grep -q 'Screened: broken' "$out/before.log"

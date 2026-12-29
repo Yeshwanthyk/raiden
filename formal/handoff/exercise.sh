@@ -8,9 +8,9 @@ npm install --prefix "$out" --no-audit --no-fund --save-exact @hegeldev/hegel@0.
 cp formal/handoff/{properties,fuzz,trace}.mjs "$out/"
 cd "$out"
 node properties.mjs
-chart="${TLA_CHART:-$HOME/.codex/skills/invariants/scripts/tla_chart.py}"
+chart="${TLA_CHART:-$HOME/.codex/skills/invariants/scripts/tla-chart}"
 conform() {
-  python3 "$chart" conform "$1" ../../formal/handoff/Handoff.tla --config ../../formal/handoff/Handoff.cfg
+  "$chart" conform "$1" ../../formal/handoff/Handoff.tla --config ../../formal/handoff/Handoff.cfg
 }
 for example in same edit; do
   node trace.mjs "$example" > "$example.jsonl"
