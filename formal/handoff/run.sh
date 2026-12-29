@@ -3,11 +3,11 @@ set -euo pipefail
 cd "$(dirname "$0")"
 out=../../work/formal/handoff
 mkdir -p "$out"
-chart="${TLA_CHART:-$HOME/.codex/skills/invariants/scripts/tla_chart.py}"
-spock="${SPOCK:-$(python3 "$chart" engine --spock)}"
+chart="${TLA_CHART:-$HOME/.codex/skills/invariants/scripts/tla-chart}"
+spock="${SPOCK:-$("$chart" engine --spock)}"
 rules=(Stable Direct Current Once Available Bounded)
 run() {
-  python3 "$chart" run Handoff.tla --config "$1" --require-rule Stable --require-rule Direct --require-rule Current --require-rule Once --require-rule Available --require-rule Bounded --require-rule Returns "${@:2}"
+  "$chart" run Handoff.tla --config "$1" --require-rule Stable --require-rule Direct --require-rule Current --require-rule Once --require-rule Available --require-rule Bounded --require-rule Returns "${@:2}"
 }
 run Handoff.before.cfg --fix Handoff.cfg --viz chart.viz -o "$out/chart.checked.viz" | tee "$out/check.log"
 for rule in "${rules[@]}"; do
