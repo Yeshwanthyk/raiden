@@ -1,5 +1,7 @@
+import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import { inCheckout, seedCheckout } from "../../tools/sandbox/seed.ts";
+import { clone } from "./git.ts";
 import { ROOT } from "./root.ts";
 
 describe("a session's checkout", () => {
@@ -160,4 +162,178 @@ describe("a session's checkout after trouble", () => {
     expect(seen.kept).toBe("saved\n");
     expect(seen.unsaved).not.toContain("MB");
   });
+});
+
+describe("a checkout that wakes while something else happens", () => {
+  it("makes every parallel tool wait for the same clone after the sandbox died", async () => {
+    await seedCheckout("parallel-wake");
+
+    const seen = await inCheckout("parallel-wake", async ({ checkout, read }) => {
+      await checkout.wake();
+      await checkout.sandbox.destroy();
+
+      const before = checkout.epoch();
+
+      const texts = await Promise.all([read("README.md"), read("README.md"), read("README.md")]);
+
+      return { texts, wakes: checkout.epoch() - before };
+    });
+
+    expect(seen).toStrictEqual({ texts: ["# seeded\n", "# seeded\n", "# seeded\n"], wakes: 1 });
+  });
+
+  it("starts again after a stop cut the first clone short", async () => {
+    const head = await seedCheckout("cut-short");
+
+    const seen = await inCheckout("cut-short", async ({ checkout, run }) => {
+      await checkout.destroy();
+
+      const before = checkout.epoch();
+
+      const first = checkout.wake().then(
+        () => "ready",
+        () => "stopped",
+      );
+
+      await checkout.destroy();
+
+      const second = await run("git -C /workspace rev-parse HEAD");
+
+      return { first: await first, second, wakes: checkout.epoch() - before };
+    });
+
+    expect(seen).toStrictEqual({ first: "stopped", second: head, wakes: 1 });
+  });
+
+  it("does not reopen a sandbox that was stopped during its clone", async () => {
+    await seedCheckout("stays-stopped");
+
+    const running = await inCheckout("stays-stopped", async ({ checkout }) => {
+      await checkout.destroy();
+
+      const waking = checkout.wake().catch(() => undefined);
+
+      await checkout.destroy();
+      await waking;
+
+      return checkout.sandbox.running();
+    });
+
+    expect(running).toBe(false);
+  });
+});
+
+const publish = async (id: string, texts: ReadonlyArray<string>) => {
+  await inCheckout(id, async ({ run }) =>
+    run(
+      `cd ${ROOT} && mkdir -p docs && for text in ${texts.join(" ")}; do echo "$text" > docs/notes.txt && git add -A && git commit -qm "$text"; done && git push -q origin HEAD:main`,
+    ),
+  );
+};
+
+const HISTORY = `cd ${ROOT} && git log --format=%s && echo -- && git log --format=%s -- docs && echo -- && git show HEAD~1:docs/notes.txt && git status --porcelain && git rev-parse --is-shallow-repository && git fsck --connectivity-only 2>&1 | grep -c missing`;
+
+describe("a checkout of a repository with history", () => {
+  it("has every commit and old file at once, and again after its sandbox is lost", async () => {
+    await seedCheckout("history-author");
+    await publish("history-author", ["one", "two", "three"]);
+
+    const head = await seedCheckout("history-reader", "scripted/history-author");
+
+    const first = await inCheckout("history-reader", async ({ run }) => run(HISTORY));
+
+    await publish("history-author", ["four"]);
+
+    const again = await inCheckout("history-reader", async ({ checkout, run }) => {
+      await checkout.destroy();
+
+      return { head: await run(`git -C ${ROOT} rev-parse HEAD`), said: await run(HISTORY) };
+    });
+
+    const whole = "three\ntwo\none\nseed\n--\nthree\ntwo\none\n--\ntwo\nfalse\n0";
+
+    expect(first).toBe(whole);
+    expect(again).toStrictEqual({ head, said: whole });
+  });
+
+  it("checks out only the asked folders and still knows the whole history", async () => {
+    await seedCheckout("sparse-author");
+    await publish("sparse-author", ["one", "two"]);
+
+    const seen = await inCheckout("sparse-reader", async ({ checkout, run }) => {
+      const cloned = await clone(checkout, "scripted/sparse-author", "raiden/sparse-reader", ["."]);
+
+      return {
+        ok: cloned.ok,
+        said: await run(
+          `cd ${ROOT} && ls && git log --format=%s -- docs && git show HEAD:docs/notes.txt`,
+        ),
+      };
+    });
+
+    expect(seen).toStrictEqual({ ok: true, said: "README.md\ntwo\none\ntwo" });
+  });
+});
+
+const storms = fc.array(
+  fc.record({
+    kind: fc.constantFrom("read", "read", "read", "die", "stop"),
+    pause: fc.constantFrom(0, 0, 5, 40),
+  }),
+  { minLength: 2, maxLength: 8 },
+);
+
+describe("a checkout in any order of tools, deaths and stops", () => {
+  it.each([1229, 77, 402])(
+    "gives every later tool the repository through at most one more clone (seed %i)",
+    async (seed) => {
+      await seedCheckout(`storms-${seed}`);
+
+      await inCheckout(`storms-${seed}`, async ({ checkout, read }) =>
+        fc.assert(
+          fc.asyncProperty(storms, async (storm) => {
+            const early: Array<Promise<string>> = [];
+
+            for (const { kind, pause } of storm) {
+              if (kind === "read") {
+                early.push(read("README.md").catch(() => "interrupted"));
+              } else {
+                await (kind === "die" ? checkout.sandbox.destroy() : checkout.destroy());
+              }
+
+              if (pause > 0) {
+                await scheduler.wait(pause);
+              }
+            }
+
+            const before = checkout.epoch();
+
+            const late = await Promise.all([read("README.md"), read("README.md")]);
+
+            expect(late).toStrictEqual(["# seeded\n", "# seeded\n"]);
+            expect(checkout.epoch() - before).toBeLessThanOrEqual(1);
+
+            for (const text of await Promise.all(early)) {
+              expect(["# seeded\n", "interrupted"]).toContain(text);
+            }
+
+            expect(checkout.epoch() - before).toBeLessThanOrEqual(1);
+          }),
+          {
+            numRuns: 4,
+            seed,
+            examples: [
+              [
+                [
+                  { kind: "die", pause: 0 },
+                  { kind: "read", pause: 5 },
+                  { kind: "die", pause: 0 },
+                ],
+              ],
+            ],
+          },
+        ),
+      );
+    },
+  );
 });

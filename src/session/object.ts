@@ -442,6 +442,12 @@ const PREVIEW_STOP = /\/preview-stop\/(\d{1,5})$/u;
 
 const SERVED = "served";
 
+const WITHDRAWN = "prompt-withdrawn";
+
+const withdrawnOf = Schema.decodeUnknownOption(Schema.Literals(["quiet", "told"]));
+
+const PROBE_MS = 3000;
+
 const setupOf = Schema.decodeUnknownOption(Setup);
 
 const servedOf = Schema.decodeUnknownOption(ServeArgs);
@@ -762,9 +768,7 @@ export class Session extends DurableObject<Env> {
           spawn: async (callId, tasks) => {
             const parentId = this.ctx.id.name ?? "";
 
-            const results: Array<Spawned> = [];
-
-            for (const [index, task] of tasks.entries()) {
+            const start = async (task: (typeof tasks)[number], index: number) => {
               const childId = await childIdOf(parentId, callId, index);
 
               const key = `${SPAWN}${callId}:${index}`;
@@ -780,8 +784,7 @@ export class Session extends DurableObject<Env> {
               );
 
               if (!sent.ok) {
-                results.push({ ok: false, title: task.title, reason: sent.detail });
-                continue;
+                return { ok: false, title: task.title, reason: sent.detail } satisfies Spawned;
               }
 
               const answer = await env.Home.getByName(OWNER).spawnChild(
@@ -796,17 +799,29 @@ export class Session extends DurableObject<Env> {
                 task.sparse,
               );
 
-              results.push({
+              return {
                 ...answer,
                 title: task.title,
                 ...(answer.ok
                   ? { backend: projectFree ? "project-free" : this.#backend() }
                   : undefined),
                 ...(sent.model === undefined ? undefined : { model: sent.model }),
-              });
-            }
+              } satisfies Spawned;
+            };
 
-            return results;
+            return Promise.all(
+              tasks.map(async (task, index) =>
+                start(task, index).catch(
+                  () =>
+                    ({
+                      ok: false,
+                      title: task.title,
+                      reason:
+                        "Its start could not be confirmed. Check subagent_status before trying again.",
+                    }) satisfies Spawned,
+                ),
+              ),
+            );
           },
           crew: async () => env.Home.getByName(OWNER).crew(this.ctx.id.name ?? ""),
           inspect: async (childId) => {
@@ -2459,8 +2474,22 @@ export class Session extends DurableObject<Env> {
     }
   }
 
+  #withdrawn() {
+    const { kv } = this.ctx.storage;
+
+    return this.#task() && kv.get("task-stopped") === true
+      ? "quiet"
+      : Option.getOrUndefined(withdrawnOf(kv.get(WITHDRAWN)));
+  }
+
   async cancelChild(stopper: string) {
     await this.#lifecycle.start();
+
+    const { phase } = this.#log.state();
+
+    if (Phase.guards.cloning(phase) || (Phase.guards.ready(phase) && phase.prompt !== undefined)) {
+      this.ctx.storage.kv.put(WITHDRAWN, stopper === this.#parent() ? "quiet" : "told");
+    }
 
     if (stopper === this.#parent()) {
       this.#reports.stop(this.#owing());
@@ -3239,11 +3268,20 @@ export class Session extends DurableObject<Env> {
 
       const started = Date.now();
 
-      const probed = this.#supervising()
-        ? await within(probeHead(this.#proxy(), phase.repo), 3000).catch(() => undefined)
-        : this.#kind() === "captain"
-          ? await probeHead(this.#proxy(), phase.repo)
-          : undefined;
+      const crew = this.#kind() !== "captain";
+
+      if (crew && this.#withdrawn() === undefined) {
+        void this.#checkout.sandbox.start().catch(() => undefined);
+      }
+
+      const probe = probeHead(this.#proxy(), phase.repo);
+
+      const found =
+        crew || this.#supervising()
+          ? await within(probe, PROBE_MS).catch(() => undefined)
+          : await probe;
+
+      const probed = crew && found?.agents === undefined ? undefined : found;
 
       if (probed !== undefined) {
         this.#checkout.deferred(
@@ -3252,13 +3290,17 @@ export class Session extends DurableObject<Env> {
           probed.head,
           probed.defaultBranch,
           Date.now() - started,
-          probed.agents,
+          probed.agents ?? null,
           sparse,
         );
         this.#log.append(
           [Event.cases.cloned.make({ head: probed.head, defaultBranch: probed.defaultBranch })],
           "clone",
         );
+
+        if (crew && this.#withdrawn() === undefined) {
+          this.ctx.waitUntil(this.#checkout.warm().catch(() => undefined));
+        }
       } else if (this.#supervising()) {
         this.#log.append([Event.cases.supervising.make({})], "clone");
       } else {
@@ -3272,6 +3314,10 @@ export class Session extends DurableObject<Env> {
           ],
           "clone",
         );
+
+        if (!cloned.ok) {
+          this.ctx.storage.kv.delete(WITHDRAWN);
+        }
       }
 
       await this.#inspect();
@@ -3287,15 +3333,14 @@ export class Session extends DurableObject<Env> {
 
       const task = operationId === TASK_KEY + id;
 
-      if (
-        task &&
-        (!(await this.env.Home.getByName(OWNER).taskActive(id)) ||
-          this.ctx.storage.kv.get("task-stopped") === true)
-      ) {
+      const stopped = task && !(await this.env.Home.getByName(OWNER).taskActive(id));
+
+      if (stopped || this.#withdrawn() === "quiet") {
         this.#log.append(
           [Event.cases.drained.make({ operationId }), Event.cases.turn_ended.make({ operationId })],
           "cancel",
         );
+        this.ctx.storage.kv.delete(WITHDRAWN);
         this.#publish();
 
         return;
@@ -3305,8 +3350,15 @@ export class Session extends DurableObject<Env> {
       this.#log.append([Event.cases.drained.make({ operationId })], "drain");
       this.#follow(operationId);
 
-      if (task && this.ctx.storage.kv.get("task-stopped") === true) {
+      const withdrawn = this.#withdrawn();
+
+      if (withdrawn !== undefined) {
+        if (withdrawn === "quiet" && !task) {
+          this.#reports.stop(this.#owing());
+        }
+
         await this.#harness.session().abort();
+        this.ctx.storage.kv.delete(WITHDRAWN);
       }
     } else if (
       job === "commit" &&

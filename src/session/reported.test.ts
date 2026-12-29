@@ -1060,6 +1060,51 @@ describe("a fan-out", () => {
   );
 });
 
+const batch = async (id: string, titles: ReadonlyArray<string>) => {
+  const tasks = titles.map((title) => ({ title, kind: "thread", prompt: title, words: 0 }));
+  const text = `call subagent_spawn ${JSON.stringify({ tasks })}`;
+
+  expect((await start(id, text, "captain", null)).status).toBe(202);
+};
+
+const crewTitles = async (id: string) =>
+  (await env.Home.getByName(OWNER).crew(id)).map((row) => row.title ?? "").toSorted(byName);
+
+const inHome = async (statement: string) =>
+  runInDurableObject(env.Home.getByName(OWNER), (_, state) => {
+    state.storage.sql.exec(statement);
+  });
+
+describe("a batch spawn", () => {
+  it("keeps the children that started when another start throws", async () => {
+    const id = "batch-throws";
+
+    await inHome(
+      "CREATE TRIGGER broken_start BEFORE INSERT ON sessions WHEN NEW.title = 'Broken' BEGIN SELECT RAISE(ABORT, 'broken start'); END",
+    );
+    await batch(id, ["One", "Broken", "Three"]);
+    await vi.waitFor(async () => {
+      const read = await env.Session.getByName(id).readTranscript({});
+      const text = read.ok ? read.text : read.detail;
+
+      expect(text).toContain("Spawned 2 threads");
+      expect(text).toContain("Broken: Its start could not be confirmed.");
+    }, WAIT);
+    await inHome("DROP TRIGGER broken_start");
+
+    expect(await crewTitles(id)).toStrictEqual(["One", "Three"]);
+  });
+
+  it("makes one Thread of two tasks with the same title", async () => {
+    const id = "batch-twins";
+
+    await batch(id, ["Same", "Same", "Other"]);
+    await vi.waitFor(async () => {
+      expect(await crewTitles(id)).toStrictEqual(["Other", "Same"]);
+    }, WAIT);
+  });
+});
+
 describe("Captain handoff efficiency", () => {
   it("only retries prose when enabled and never repeats work", async () => {
     const { parent, child } = await family("recover-answer");

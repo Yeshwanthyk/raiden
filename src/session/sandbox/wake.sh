@@ -1,20 +1,11 @@
-set -eo pipefail
 root=$1 repo=$2 branch=$3 base=$4
 shift 4
 mkdir -p "$root"
 cd "$root"
 find . -mindepth 1 -maxdepth 1 -exec rm -rf {} +
-remote="https://github.com/$repo.git"
-git clone -q --filter=blob:none --single-branch --no-tags --no-checkout \
-  -c url."http://github.internal/$repo.git".insteadOf="$remote" \
-  -c user.name=raiden -c user.email=raiden@users.noreply.github.com \
-  "$remote" .
+obtain "$repo" "$base" "${1:+--filter=blob:none}"
 printf '%s\n' node_modules .pnpm-store /.raiden/ >> .git/info/exclude
 mkdir -p .git/raiden/run
-have() {
-  git cat-file -e "$1^{commit}" 2> /dev/null || git fetch -q --depth 1 origin "$1"
-}
-have "$base"
 git update-ref refs/raiden/base "$base"
 bundle=$PWD/.git/raiden/in.bundle
 cat > "$bundle"
@@ -49,3 +40,4 @@ if [ -s "$bundle" ]; then
 fi
 rm -f "$bundle"
 : > .git/raiden/ready
+fill "$root" "$repo"

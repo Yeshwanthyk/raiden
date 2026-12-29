@@ -1,0 +1,167 @@
+const KNOWN: Bool;
+const FRESH: Bool;
+const JOIN: Bool;
+const OWN: Bool;
+const ORDER: Bool;
+const REMEMBER: Bool;
+type Phase = | Probing | Cloning | Warming | Usable | Lost | Stopped
+type Prompt = | Queued | Running | Ended
+type Tool = | Idle | Wait | Orphan | Done | Failed
+
+struct State {
+    ui: Phase,
+    prompt: Prompt,
+    cancelled: Bool,
+    known: Bool,
+    running: Bool,
+    whole: Bool,
+    ready: Bool,
+    attempt: Bool,
+    clones: Int,
+    old: Bool,
+    stopping: Bool,
+    a: Tool,
+    b: Tool,
+    blind: Bool,
+    spoiled: Bool,
+}
+
+fn release(t: Tool, to: Tool) -> Tool { if t == Wait { to } else { t } }
+fn orphaned(t: Tool) -> Tool { if t == Orphan { Failed } else { t } }
+fn over(t: Tool) -> Bool { t == Done || t == Failed }
+
+impl State {
+    action init() -> State {
+        State { ui: Probing, prompt: Queued, cancelled: false, known: false, running: true,
+                whole: false, ready: false, attempt: false, clones: 0, old: false,
+                stopping: false, a: Idle, b: Idle, blind: false, spoiled: false }
+    }
+    fn kept(self) -> Bool { self.cancelled && REMEMBER }
+    fn works(self) -> Bool { self.ui == Warming || self.ui == Usable || self.ui == Lost }
+    fn runs(self) -> Bool { self.ready && self.running && (!FRESH || !self.attempt) }
+    fn called(self) -> Tool { if self.runs() { Done } else { Wait } }
+    action answered(self) -> State {
+        require self.ui == Probing && !self.kept();
+        Self { ..self, ui: Warming, prompt: Running, known: true, running: true, attempt: true, clones: 1 }
+    }
+    action unanswered(self) -> State {
+        require self.ui == Probing && !self.kept();
+        Self { ..self, ui: if KNOWN { Cloning } else { Warming },
+               prompt: if KNOWN { self.prompt } else { Running },
+               running: true, attempt: true, clones: 1 }
+    }
+    action cancel(self) -> State {
+        require (self.ui == Probing || self.ui == Cloning) && !self.cancelled;
+        Self { ..self, cancelled: true, running: false }
+    }
+    action withdraw(self) -> State {
+        require self.ui == Probing && self.kept();
+        Self { ..self, ui: Stopped, prompt: Ended, known: true }
+    }
+    action message(self) -> State {
+        require self.ui == Stopped;
+        Self { ..self, ui: Lost, prompt: Running, cancelled: false }
+    }
+    fn woken(self) -> State {
+        if self.runs() { Self { ..self, blind: self.blind || !self.whole } }
+        else { Self { ..self, attempt: true,
+                      clones: if self.attempt { if JOIN { self.clones } else { 2 } } else { 1 },
+                      ready: self.ready && !FRESH,
+                      running: self.running || !(ORDER && self.stopping),
+                      ui: if self.ui == Lost { Warming } else { self.ui } } }
+    }
+    action call_a(self) -> State {
+        require self.works() && self.a == Idle;
+        Self { ..self.woken(), a: self.called() }
+    }
+    action call_b(self) -> State {
+        require self.works() && self.b == Idle;
+        Self { ..self.woken(), b: self.called() }
+    }
+    action again(self) -> State {
+        require over(self.a) || over(self.b);
+        Self { ..self, a: if over(self.a) { Idle } else { self.a }, b: if over(self.b) { Idle } else { self.b } }
+    }
+    action finish(self) -> State {
+        require self.attempt && !(ORDER && self.stopping) && !(self.ui == Cloning && self.cancelled);
+        Self { ..self, attempt: false, clones: 0, running: true, whole: true, ready: true, ui: Usable,
+               prompt: Running, known: self.known || self.ui == Cloning,
+               a: release(self.a, Done), b: release(self.b, Done) }
+    }
+    action fail(self) -> State {
+        require self.attempt;
+        Self { ..self, attempt: false, clones: 0, running: false, whole: false,
+               ui: if self.ui == Cloning { Stopped } else { Lost },
+               prompt: if self.ui == Cloning { Ended } else { self.prompt },
+               known: self.known || self.ui == Cloning,
+               a: release(self.a, Failed), b: release(self.b, Failed) }
+    }
+    action die(self) -> State {
+        require self.running && (self.ui == Usable || self.ui == Warming) && !self.attempt;
+        Self { ..self, running: false, whole: false, ui: Lost }
+    }
+    action stop(self) -> State {
+        require self.works() && !self.stopping && !self.old;
+        Self { ..self, ui: Stopped, prompt: Ended, stopping: true, running: false, whole: false,
+               ready: false, old: self.attempt, attempt: false, clones: 0,
+               a: release(self.a, Orphan), b: release(self.b, Orphan) }
+    }
+    action stopped(self) -> State {
+        require self.stopping;
+        Self { ..self, stopping: false, spoiled: self.spoiled || (self.attempt && self.running),
+               running: false, whole: false }
+    }
+    action late(self) -> State {
+        require self.old;
+        Self { ..self, old: false, running: self.running || !OWN, ready: self.ready || !OWN,
+               a: orphaned(self.a), b: orphaned(self.b) }
+    }
+    action next(self) -> State {
+        any { self.answered(), self.unanswered(), self.cancel(), self.withdraw(), self.message(),
+              self.call_a(), self.call_b(), self.again(), self.finish(), self.fail(), self.die(),
+              self.stop(), self.stopped(), self.late() }
+    }
+    fn instructed(self) -> Bool { self.prompt != Running || self.known }
+    fn seen(self) -> Bool { !self.blind }
+    fn shared(self) -> Bool { self.clones <= 1 }
+    fn rest(self) -> Bool { self.ui != Stopped || !self.running }
+    fn spared(self) -> Bool { !self.spoiled }
+    fn withdrawn(self) -> Bool { !self.cancelled || self.prompt != Running }
+    fn shape(self) -> Bool {
+        (!(self.ready && self.running) || self.whole)
+        && (self.running || !self.whole)
+        && (!self.stopping || !self.running)
+        && (self.known || self.ui == Probing || self.ui == Cloning)
+        && (!self.cancelled || self.ui == Probing || self.ui == Cloning || self.ui == Stopped)
+        && (self.ui != Stopped || !self.attempt)
+        && (self.ui != Probing || (!self.attempt && !self.ready && self.prompt == Queued))
+        && (self.ui != Cloning || self.prompt == Queued)
+        && ((self.ui != Probing && self.ui != Cloning) || (!self.ready && !self.stopping))
+        && (self.ui != Stopped || self.prompt == Ended)
+        && ((self.ui != Probing && self.ui != Cloning) || !self.whole)
+        && (self.ui != Probing || !self.cancelled || !self.running)
+    }
+}
+model fixed {
+    const KNOWN = true;
+    const FRESH = true;
+    const JOIN = true;
+    const OWN = true;
+    const ORDER = true;
+    const REMEMBER = true;
+    init = State::init;
+    next = State::next;
+    invariants = [State::instructed, State::seen, State::shared, State::rest, State::spared, State::withdrawn];
+}
+model unknown { ..fixed; const KNOWN = false; }
+model stale { ..fixed; const FRESH = false; }
+model double { ..fixed; const JOIN = false; }
+model late { ..fixed; const OWN = false; }
+model overlap { ..fixed; const ORDER = false; }
+model forgot { ..fixed; const REMEMBER = false; }
+model safety {
+    ..fixed;
+    invariants = [State::instructed, State::seen, State::shared, State::rest, State::spared, State::withdrawn, State::shape];
+    inductive = [State::instructed, State::seen, State::shared, State::rest, State::spared, State::withdrawn, State::shape];
+    deadlock = false;
+}

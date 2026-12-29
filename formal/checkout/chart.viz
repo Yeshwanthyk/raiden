@@ -1,0 +1,26 @@
+== graph Starting a child
+view: states
+[*] -> probing
+probing: Reading refs and AGENTS.md
+cloning: Cloning before the model
+warming: Model runs while the clone does
+usable: Finished checkout
+lost: Container gone
+stopped: Stopped on purpose
+probing -> warming: both known
+probing -> cloning: one unknown
+probing -> stopped: withdrawn
+cloning -> usable: cloned
+cloning -> stopped: clone failed
+warming -> usable: cloned
+warming -> lost: clone failed or died
+warming -> stopped: stop
+usable -> lost: died
+usable -> stopped: stop
+lost -> warming: tool wakes it
+lost -> stopped: stop
+stopped -> lost: new message
+usual: probing > warming => usable | Child | The model answers while one clone runs. Tools join it.
+unknown: probing > cloning => usable | Fallback | Missing refs or instructions put the clone first.
+again: usable > lost > warming => usable | Lost container | Every tool waits for the same new clone.
+withdrawn: probing > stopped > lost > warming => usable | Early stop | The first prompt never runs. A later message works.

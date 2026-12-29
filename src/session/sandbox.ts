@@ -3,6 +3,7 @@ import { IDLE_MS } from "../box/idle.ts";
 import { API_HOST, GH_PLACEHOLDER, GIT_HOST } from "./root.ts";
 import CLONE from "./sandbox/clone.sh?raw";
 import COMMIT from "./sandbox/commit.sh?raw";
+import FETCH from "./sandbox/fetch.sh?raw";
 import FILES from "./sandbox/files.mjs?raw";
 import KILL from "./sandbox/kill.sh?raw";
 import PUSH from "./sandbox/push.sh?raw";
@@ -28,14 +29,14 @@ const ENV = {
 } as const;
 
 export const SCRIPTS = {
-  clone: CLONE,
+  clone: FETCH + CLONE,
   commit: COMMIT,
   kill: KILL,
   push: PUSH,
   run: RUN,
   save: SAVE,
   setup: SETUP,
-  wake: WAKE,
+  wake: FETCH + WAKE,
 } as const;
 
 export type Script = keyof typeof SCRIPTS;
@@ -124,9 +125,16 @@ export const containerSandbox = (container: Container, git: () => Fetcher) => {
   return {
     running: () => container.running,
     start: async () => {
-      starting ??= attach().finally(() => {
-        starting = undefined;
-      });
+      if (starting === undefined) {
+        const opening = attach().finally(() => {
+          if (starting === opening) {
+            starting = undefined;
+          }
+        });
+
+        starting = opening;
+      }
+
       await starting;
     },
     exec: async (argv, options = {}) => {
@@ -145,7 +153,11 @@ export const containerSandbox = (container: Container, git: () => Fetcher) => {
         kill: () => process.kill(),
       };
     },
-    destroy: async () => container.destroy().catch(() => undefined),
+    destroy: async () => {
+      starting = undefined;
+      attached = false;
+      await container.destroy().catch(() => undefined);
+    },
     fetchPort: async (port, request) => container.getTcpPort(port).fetch(request),
   } satisfies Sandbox;
 };

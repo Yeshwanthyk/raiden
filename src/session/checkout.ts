@@ -21,6 +21,8 @@ const ATTEMPTS = 3;
 
 const NOT_CLONED = "The repository is not cloned yet.";
 
+const STOPPED = "The sandbox was stopped while the repository was cloning.";
+
 const RESTARTED =
   "[the sandbox was restarted from the last save: ignored files such as node_modules are gone and servers have stopped]";
 
@@ -173,6 +175,10 @@ export const openCheckout = (host: CheckoutHost) => {
 
   let waking: Promise<void> | undefined;
 
+  let stopping: Promise<void> | undefined;
+
+  let life = 0;
+
   let epoch = 0;
 
   let writes = 0;
@@ -267,18 +273,25 @@ export const openCheckout = (host: CheckoutHost) => {
     return (await probe.exitCode) === 0;
   };
 
-  const restore = async (row: Saved) => {
+  const restore = async (row: Saved, current: () => boolean) => {
     const started = Date.now();
 
     const sparse = decodeSparse(row.sparse);
 
     await persist(
-      async () =>
-        said(sandbox, "wake", [ROOT, row.repo, row.branch, row.origin, ...(sparse ?? [])], {
+      async () => {
+        await sandbox.start();
+
+        return said(sandbox, "wake", [ROOT, row.repo, row.branch, row.origin, ...(sparse ?? [])], {
           stdin: streamOf(saves.parts(row.gen, "bundle")),
-        }),
-      () => !sandbox.running(),
+        });
+      },
+      () => !current(),
     );
+
+    if (!current()) {
+      throw new Error(STOPPED);
+    }
 
     if (row.stale === 1 || row.gen > 1) {
       notice = Option.some(row.stale === 1 ? RESTARTED_LATE : RESTARTED);
@@ -324,7 +337,16 @@ export const openCheckout = (host: CheckoutHost) => {
     await save();
   };
 
-  const rouse = async () => {
+  const rouse = async (current: () => boolean) => {
+    const own = () => {
+      if (!current()) {
+        throw new Error(STOPPED);
+      }
+    };
+
+    await stopping?.catch(() => undefined);
+    own();
+
     const row = saves.row();
 
     const old = row === undefined ? host.legacy() : undefined;
@@ -334,17 +356,23 @@ export const openCheckout = (host: CheckoutHost) => {
     }
 
     await sandbox.start();
+    own();
 
-    if (row !== undefined && (await marked())) {
+    const kept = row !== undefined && (await marked());
+
+    own();
+
+    if (kept) {
       ready = true;
 
       return;
     }
 
     if (row !== undefined) {
-      await restore(row);
+      await restore(row, current);
     } else if (old !== undefined) {
       await upgrade(old);
+      own();
     }
 
     epoch += 1;
@@ -352,13 +380,24 @@ export const openCheckout = (host: CheckoutHost) => {
   };
 
   const wake = async () => {
-    if (ready && sandbox.running()) {
-      return;
+    if (waking === undefined) {
+      if (ready && sandbox.running()) {
+        return;
+      }
+
+      ready = false;
+
+      const mine = life;
+
+      const attempt = rouse(() => life === mine).finally(() => {
+        if (waking === attempt) {
+          waking = undefined;
+        }
+      });
+
+      waking = attempt;
     }
 
-    waking ??= rouse().finally(() => {
-      waking = undefined;
-    });
     await waking;
   };
 
@@ -400,7 +439,22 @@ export const openCheckout = (host: CheckoutHost) => {
 
   const destroy = async () => {
     ready = false;
-    await sandbox.destroy();
+    life += 1;
+    waking = undefined;
+
+    const stop = sandbox.destroy();
+
+    stopping = stop;
+    await stop;
+  };
+
+  const warm = async () => {
+    await wake();
+
+    if ((saves.row()?.revision ?? null) === null && host.quiet()) {
+      touch();
+      await save();
+    }
   };
 
   const discard = async (exec: string) => {
@@ -446,6 +500,7 @@ export const openCheckout = (host: CheckoutHost) => {
     },
     timings: () => ({ lastExit, lastSave, lastClone, lastWake }),
     wake,
+    warm,
     touch,
     land,
     discard: async (exec: string) => chain(async () => discard(exec)),

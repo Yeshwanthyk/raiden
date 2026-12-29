@@ -1,0 +1,103 @@
+const LAST: Bool;
+const FULL: Bool;
+const LAZY: Bool;
+type Phase = | Fetching | Usable | Filled
+type Commits = | Unlisted | Tip | All
+type Side = | Off | Loading | Got | Pack | Open | Bare | Done | Failed
+
+struct Fetch {
+    ui: Phase,
+    commits: Commits,
+    files: Side,
+    fill: Side,
+    old: Side,
+    again: Bool,
+}
+
+fn copying() -> Side { if LAST { Pack } else { Open } }
+fn partial(s: Side) -> Bool { s == Pack || s == Open }
+fn over(s: Side) -> Bool { s == Off || s == Done || s == Failed }
+
+impl Fetch {
+    action init() -> Fetch {
+        Fetch { ui: Fetching, commits: Unlisted, files: Loading, fill: Off, old: Off, again: false }
+    }
+    action list(self) -> Fetch {
+        require self.ui == Fetching && self.commits == Unlisted;
+        Self { ..self, commits: if FULL { All } else { Tip } }
+    }
+    action loaded(self) -> Fetch {
+        require self.files == Loading;
+        any { Self { ..self, files: Got }, Self { ..self, files: Failed } }
+    }
+    action place(self) -> Fetch {
+        require self.commits != Unlisted && self.files == Got;
+        Self { ..self, files: copying() }
+    }
+    action placed(self) -> Fetch {
+        require partial(self.files);
+        Self { ..self, files: Done }
+    }
+    action ready(self) -> Fetch {
+        require self.ui == Fetching && self.commits != Unlisted && (self.files == Done || (LAZY && self.files == Failed));
+        Self { ..self, ui: Usable, fill: Loading }
+    }
+    action fill_loaded(self) -> Fetch {
+        require self.fill == Loading;
+        any { Self { ..self, fill: Got }, Self { ..self, fill: Failed } }
+    }
+    action fill_place(self) -> Fetch {
+        require self.fill == Got;
+        Self { ..self, fill: copying() }
+    }
+    action filled(self) -> Fetch {
+        require partial(self.fill);
+        Self { ..self, fill: Done, ui: Filled }
+    }
+    action redo(self) -> Fetch {
+        require self.ui != Fetching && !self.again;
+        Self { ui: Fetching, commits: Unlisted, files: Loading, fill: Off,
+               old: if partial(self.fill) { Bare } else { self.fill }, again: true }
+    }
+    action old_loaded(self) -> Fetch {
+        require self.old == Loading;
+        any { Self { ..self, old: Got }, Self { ..self, old: Failed } }
+    }
+    action old_place(self) -> Fetch {
+        require self.old == Got;
+        Self { ..self, old: if self.ui == Fetching { Failed } else { copying() } }
+    }
+    action old_placed(self) -> Fetch {
+        require partial(self.old) || self.old == Bare;
+        Self { ..self, old: Done }
+    }
+    action rest(self) -> Fetch {
+        require self.again && over(self.old) && (self.ui == Filled || (self.ui == Usable && self.fill == Failed));
+        self
+    }
+    action next(self) -> Fetch {
+        any { self.list(), self.loaded(), self.place(), self.placed(), self.ready(), self.fill_loaded(),
+              self.fill_place(), self.filled(), self.redo(), self.old_loaded(), self.old_place(),
+              self.old_placed(), self.rest() }
+    }
+    fn readable(self) -> Bool { self.files != Open && self.fill != Open && self.old != Open }
+    fn history(self) -> Bool { self.ui == Fetching || self.commits == All }
+    fn shape(self) -> Bool { self.commits != Tip && (self.ui != Fetching || self.fill == Off) }
+}
+model joined {
+    const LAST = true;
+    const FULL = true;
+    const LAZY = true;
+    init = Fetch::init;
+    next = Fetch::next;
+    invariants = [Fetch::readable, Fetch::history];
+}
+model half { ..joined; const LAST = false; }
+model shallow { ..joined; const FULL = false; }
+model stuck { ..joined; const LAZY = false; }
+model fetched {
+    ..joined;
+    invariants = [Fetch::readable, Fetch::history, Fetch::shape];
+    inductive = [Fetch::readable, Fetch::history, Fetch::shape];
+    deadlock = false;
+}
