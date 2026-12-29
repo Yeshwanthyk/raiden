@@ -719,6 +719,167 @@ const openPort = async (id: string, port: number) => {
 
 const NAVIGATE = { headers: { "Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "document" } };
 
+const NoticeText = Schema.decodeUnknownSync(Schema.String);
+
+const follow = async (url: string, headers: Readonly<Record<string, string>>) => {
+  const response = await SELF.fetch(url, { headers: { ...headers, Upgrade: "websocket" } });
+
+  const socket = response.webSocket;
+
+  if (!socket) {
+    return { status: response.status, body: await response.text() } as const;
+  }
+
+  const notices: Array<string> = [];
+
+  const closed = new Promise<number>((resolve) => {
+    socket.addEventListener("close", ({ code }) => resolve(code));
+  });
+
+  const waiting = new Set<{ readonly count: number; readonly resolve: () => void }>();
+
+  const settle = () => {
+    for (const each of waiting) {
+      if (notices.length >= each.count) {
+        waiting.delete(each);
+        each.resolve();
+      }
+    }
+  };
+
+  socket.addEventListener("message", ({ data }) => {
+    notices.push(NoticeText(data));
+    settle();
+  });
+  socket.accept();
+
+  const heard = async (count: number) => {
+    const { promise, resolve } = Promise.withResolvers<void>();
+
+    waiting.add({ count, resolve });
+    settle();
+
+    return promise;
+  };
+
+  await heard(1);
+
+  return { status: response.status, socket, notices, heard, closed } as const;
+};
+
+const opened = async (url: string, headers: Readonly<Record<string, string>>) => {
+  const answer = await follow(url, headers);
+
+  if (answer.socket === undefined) {
+    throw new Error(answer.body);
+  }
+
+  return answer;
+};
+
+const DATA = '{"type":"data"}';
+
+const tick = async () => scheduler.wait(50);
+
+describe("Box live", () => {
+  it("tells every open page once when any session changes the data, and never for reads", async () => {
+    const { id } = await createBox("acme/live", "live");
+    const stub = env.Box.getByName(id);
+
+    await seedApp(id);
+
+    const at = await openApp(id);
+    const page = await opened(`${at.origin}/_box/live`, { Origin: at.origin, Cookie: at.cookie });
+    const shell = await opened(`${ORIGIN}/api/boxes/${id}/live`, { Origin: ORIGIN });
+
+    expect(page.notices).toEqual(shell.notices);
+
+    await stub.querySql("CREATE TABLE IF NOT EXISTS cards (id INTEGER PRIMARY KEY, body TEXT)");
+    await tick();
+
+    const start = page.notices.length;
+
+    await stub.querySql("CREATE TABLE IF NOT EXISTS cards (id INTEGER PRIMARY KEY, body TEXT)");
+    await stub.querySql("SELECT * FROM cards");
+    await stub.querySql("UPDATE cards SET body = 'x' WHERE id = 99");
+    await stub.querySql("SELECT nope FROM cards");
+    await tick();
+    expect(page.notices).toHaveLength(start);
+
+    await stub.querySql("INSERT INTO cards (body) VALUES ('one'); SELECT 1");
+    await page.heard(start + 1);
+    await shell.heard(start + 1);
+    await query(at, "INSERT INTO cards (body) VALUES ('two')");
+    await page.heard(start + 2);
+    await tick();
+
+    expect(page.notices.slice(start)).toEqual([DATA, DATA]);
+    expect(shell.notices.slice(start)).toEqual([DATA, DATA]);
+    expect(await runInDurableObject(stub, async (_, state) => state.storage.getAlarm())).toBeNull();
+  });
+
+  it("stamps the page with the version its socket announces, and changes it with the files", async () => {
+    const { id } = await createBox("acme/live-app", "app");
+
+    const at = await openApp(id);
+    const url = `${at.origin}/_box/live`;
+    const headers = { Origin: at.origin, Cookie: at.cookie };
+
+    const versionNow = async () => {
+      const { notices, socket } = await opened(url, headers);
+
+      socket.close();
+
+      return notices[0] ?? "";
+    };
+
+    expect(await versionNow()).toBe('{"type":"app","version":""}');
+
+    await seedApp(id);
+
+    const first = await versionNow();
+    const version = first.split('"').at(-2) ?? "";
+
+    expect(version).toMatch(/^[0-9a-f]{64}$/u);
+    expect(await versionNow()).toBe(first);
+    expect((await visit(`${at.origin}/`, at.cookie)).body).toContain(
+      `const VERSION = "${version}"`,
+    );
+    expect((await visit(`${at.origin}/app.js`, at.cookie)).body).not.toContain("data-raiden");
+
+    await seedFiles(id, { [`${ROOT}/app/app.js`]: "export const one = 1000;" });
+    expect(await versionNow()).not.toBe(first);
+
+    const second = await versionNow();
+
+    await seedFiles(id, { [`${ROOT}/elsewhere.txt`]: "not the app" });
+    expect(await versionNow()).toBe(second);
+  });
+
+  it("refuses other origins, strangers and plain requests, and closes when the Box is deleted", async () => {
+    const { id } = await createBox("acme/live-gone", "gone");
+
+    await seedApp(id);
+
+    const at = await openApp(id);
+    const url = `${at.origin}/_box/live`;
+
+    expect((await follow(url, { Cookie: at.cookie })).status).toBe(403);
+    expect((await follow(url, { Cookie: at.cookie, Origin: ORIGIN })).status).toBe(403);
+    expect((await follow(url, { Origin: at.origin })).status).toBeGreaterThanOrEqual(400);
+    expect((await follow(`${ORIGIN}/api/boxes/${id}/live`, { Origin: at.origin })).status).toBe(
+      403,
+    );
+    expect((await visit(url, at.cookie, { headers: { Origin: at.origin } })).status).toBe(426);
+
+    const page = await opened(url, { Origin: at.origin, Cookie: at.cookie });
+
+    await env.Box.getByName(id).remove();
+    expect(await page.closed).toBe(4410);
+    expect((await follow(url, { Origin: at.origin, Cookie: at.cookie })).status).toBe(410);
+  });
+});
+
 describe("Box idle stop", () => {
   it("never sets an alarm for the app page, SQL, status, or an app link", async () => {
     const created = await createBox("acme/idle-none", "none");

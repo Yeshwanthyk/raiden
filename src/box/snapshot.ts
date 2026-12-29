@@ -1,4 +1,6 @@
+import { boxLiveTag } from "../protocol/box-live.ts";
 import { boxSnapshotTag, parentOrigin } from "../protocol/box-snapshot.ts";
+import { BOX_LIVE_PATH } from "./app.ts";
 
 export const shellOrigin = (vars: { readonly APP_ORIGIN?: string | undefined }) =>
   parentOrigin(vars.APP_ORIGIN);
@@ -21,12 +23,10 @@ const isHtml = (response: Response) => {
   return response.headers.get("Content-Encoding") === null;
 };
 
-export const withBoxSnapshotBridge = (response: Response, parent: string) => {
+const withTag = (response: Response, tag: string) => {
   if (!isHtml(response)) {
     return response;
   }
-
-  const tag = boxSnapshotTag(parent);
 
   return new HTMLRewriter()
     .onDocument({
@@ -36,6 +36,12 @@ export const withBoxSnapshotBridge = (response: Response, parent: string) => {
     })
     .transform(response);
 };
+
+export const withBoxSnapshotBridge = (response: Response, parent: string) =>
+  withTag(response, boxSnapshotTag(parent));
+
+export const withBoxLive = (response: Response, version: string) =>
+  withTag(response, boxLiveTag(BOX_LIVE_PATH, version));
 
 const navigation = (request: Request) => {
   const mode = request.headers.get("Sec-Fetch-Mode");

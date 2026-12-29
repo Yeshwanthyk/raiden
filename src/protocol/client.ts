@@ -753,6 +753,9 @@ export const boxPreviewLink = (origin: Origin, id: string, port: number) =>
     "{}",
   );
 
+export const boxLiveUrl = (origin: Origin, id: string) =>
+  socketUrl(new URL(boxPath(id, "/live"), origin.base));
+
 export const boxAppLink = (origin: Origin, id: string) =>
   call(origin, boxPath(id, "/app-link"), "POST", json(BoxAppLink), "Box app", "{}");
 
