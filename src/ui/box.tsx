@@ -1,8 +1,10 @@
 import { Link, useNavigate } from "@tanstack/react-router";
+import { Option } from "effect";
 import { Fragment, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import type { RefObject } from "react";
 import type { BoxAppLink, BoxRow } from "../protocol/box.ts";
-import { boxAppLink, deleteBox } from "../protocol/client.ts";
+import { decodeBoxLiveNotice } from "../protocol/box-live.ts";
+import { boxAppLink, boxLiveUrl, deleteBox } from "../protocol/client.ts";
 import { boxesFor } from "../protocol/list.ts";
 import {
   CommandsPanel,
@@ -18,14 +20,15 @@ import type { BoxEdits, BoxPanel } from "./box-panels.tsx";
 import { useBoxSnapshots } from "./box-snapshot.ts";
 import { Icon, Spinner } from "./icon.tsx";
 import { shortRepo, SidebarButton } from "./layout.tsx";
+import { keepOpen } from "./live.ts";
 import { usePopover } from "./popover.ts";
 import { PAGE, useSessions } from "./sessions.tsx";
 
 export const NEW_BOX_PROMPT =
-  "Create a Box for this project with a SQLite schema and a browser app in /workspace/app/index.html that reads and writes via /_box/sql. Give it calls in /workspace/api.js for what agents do with it, and have the page use them via /_box/call. ";
+  "Create a Box for this project with a SQLite schema and a browser app in /workspace/app/index.html that reads and writes via /_box/sql. Give it calls in /workspace/api.js for what agents do with it, and have the page use them via /_box/call. Have the page reread its data on the box-change event of window. ";
 
 export const appPrompt = (name: string) =>
-  `Build an app for the Box "${name}": create /workspace/app/index.html in it, with SQLite tables the page reads and writes via /_box/sql. Put what agents also do with it in calls in /workspace/api.js, and have the page use them via /_box/call. `;
+  `Build an app for the Box "${name}": create /workspace/app/index.html in it, with SQLite tables the page reads and writes via /_box/sql. Put what agents also do with it in calls in /workspace/api.js, and have the page use them via /_box/call. Have the page reread its data on the box-change event of window. `;
 
 export const BoxesPanel = ({ repo }: { repo: string }) => {
   const sessions = useSessions();
@@ -363,12 +366,30 @@ const useBoxApp = (boxId: string) => {
       }
     };
 
+    let version: string | undefined;
+
+    const follow = (event: MessageEvent) => {
+      const notice = Option.getOrUndefined(decodeBoxLiveNotice(event.data));
+
+      if (notice?.type === "app" && notice.version !== version) {
+        version = notice.version;
+        void load();
+      }
+    };
+
+    const unfollow = keepOpen(
+      boxLiveUrl(PAGE, boxId),
+      (socket) => socket.addEventListener("message", follow),
+      () => undefined,
+    );
+
     void load();
     window.addEventListener("focus", refresh);
     document.addEventListener("visibilitychange", refresh);
 
     return () => {
       latest = -1;
+      unfollow();
       window.removeEventListener("focus", refresh);
       document.removeEventListener("visibilitychange", refresh);
     };

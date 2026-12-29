@@ -27,6 +27,8 @@ import type {
   BoxSqlResult,
   BoxStatus,
 } from "../protocol/box.ts";
+import { BOX_DELETED_CODE } from "../protocol/box-live.ts";
+import type { BoxLiveNotice } from "../protocol/box-live.ts";
 import type { Run } from "../session/exec.ts";
 import {
   AUTO_INSTALL,
@@ -57,12 +59,20 @@ import {
 } from "../session/preview.ts";
 import { ROOT } from "../session/root.ts";
 import { openWorkspace, UNSYNCED } from "../session/workspace.ts";
-import { APP_INDEX, appFile, appResponse, BOX_CALL_PATH, BOX_SQL_PATH } from "./app.ts";
+import {
+  APP_INDEX,
+  appFile,
+  appResponse,
+  appVersion,
+  BOX_CALL_PATH,
+  BOX_LIVE_PATH,
+  BOX_SQL_PATH,
+} from "./app.ts";
 import { CALL_DEADLINE, listCalls, readApi, runCall } from "./calls.ts";
 import { openFollowers } from "./followers.ts";
 import { arm, comeBack, IDLE_MS, losesFiles, navigates, shared } from "./idle.ts";
 import { linuxVm } from "./linux-vm.ts";
-import { appDocument, shellOrigin, withBoxSnapshotBridge } from "./snapshot.ts";
+import { appDocument, shellOrigin, withBoxLive, withBoxSnapshotBridge } from "./snapshot.ts";
 
 export { IDLE_MS };
 
@@ -190,6 +200,8 @@ export class Box extends withWorkspaceContainer(class extends DurableObject<Env>
   #asleep = false;
 
   #listed = Option.none<{ readonly source: string; readonly calls: ReadonlyArray<BoxCall> }>();
+
+  #dataChanged = false;
 
   #restarting = new Map<number, Promise<BoxServeResult>>();
 
@@ -425,6 +437,7 @@ export class Box extends withWorkspaceContainer(class extends DurableObject<Env>
 
       if (saved) {
         this.#filesKept();
+        this.ctx.waitUntil(this.#tellApp());
       } else if (losesFiles(retryCount)) {
         this.ctx.storage.kv.put(FILES_LOST, true);
       } else {
@@ -558,6 +571,62 @@ export class Box extends withWorkspaceContainer(class extends DurableObject<Env>
     } satisfies BoxStatus;
   }
 
+  #tell(notice: BoxLiveNotice) {
+    for (const socket of this.ctx.getWebSockets()) {
+      if (socket.readyState === WebSocket.OPEN) {
+        socket.send(JSON.stringify(notice));
+      }
+    }
+  }
+
+  async #tellApp() {
+    if (this.#gone() || this.ctx.getWebSockets().length === 0) {
+      return;
+    }
+
+    const version = await appVersion(this.#workspace.fs);
+
+    if (!this.#gone()) {
+      this.#tell({ type: "app", version });
+    }
+  }
+
+  #tellData() {
+    if (this.#dataChanged) {
+      return;
+    }
+
+    this.#dataChanged = true;
+    queueMicrotask(() => {
+      this.#dataChanged = false;
+      this.#tell({ type: "data" });
+    });
+  }
+
+  #rowChanges() {
+    return this.ctx.storage.sql.exec("SELECT total_changes() AS changes").one()["changes"];
+  }
+
+  async #live(request: Request) {
+    if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") {
+      return refuse("Expected a WebSocket.", 426);
+    }
+
+    const pair = new WebSocketPair();
+
+    this.ctx.acceptWebSocket(pair[1]);
+
+    const version = await appVersion(this.#workspace.fs);
+
+    if (this.#gone()) {
+      return refuse(DELETED, DELETED_STATUS);
+    }
+
+    pair[1].send(JSON.stringify({ type: "app", version } satisfies BoxLiveNotice));
+
+    return new Response(null, { status: 101, webSocket: pair[0] });
+  }
+
   querySql(sql: string, params: ReadonlyArray<string | number | null> = []) {
     if (this.#gone()) {
       return { ok: false, error: DELETED } as const;
@@ -566,6 +635,8 @@ export class Box extends withWorkspaceContainer(class extends DurableObject<Env>
     if (FORBIDDEN_SQL.test(sql)) {
       return { ok: false, error: "Queries cannot access internal _box_ tables." } as const;
     }
+
+    const before = this.#rowChanges();
 
     try {
       const cursor = this.ctx.storage.sql.exec(sql, ...params);
@@ -587,6 +658,10 @@ export class Box extends withWorkspaceContainer(class extends DurableObject<Env>
         ok: false,
         error: error instanceof Error ? error.message : String(error),
       } as const;
+    } finally {
+      if (this.#rowChanges() !== before) {
+        this.#tellData();
+      }
     }
   }
 
@@ -765,6 +840,7 @@ export class Box extends withWorkspaceContainer(class extends DurableObject<Env>
         }
 
         this.#filesKept();
+        this.ctx.waitUntil(this.#tellApp());
 
         return { ok: true, result: result satisfies BoxExecResult } as const;
       } catch (error) {
@@ -1161,6 +1237,10 @@ export class Box extends withWorkspaceContainer(class extends DurableObject<Env>
           "CREATE TABLE IF NOT EXISTS _box_deleted (id INTEGER PRIMARY KEY)",
         );
         this.#deleted = true;
+
+        for (const socket of this.ctx.getWebSockets()) {
+          socket.close(BOX_DELETED_CODE, DELETED);
+        }
       });
     } catch (error) {
       this.#removing = undefined;
@@ -1327,6 +1407,14 @@ export class Box extends withWorkspaceContainer(class extends DurableObject<Env>
         return this.#fromApp(request, url, async () => this.#pageCall(request));
       }
 
+      if (url.pathname === BOX_LIVE_PATH) {
+        return request.headers.get("Origin") === url.origin
+          ? this.#live(request)
+          : refuse("Only this Box's own app can follow it.", 403);
+      }
+
+      const document = appDocument(request, url.pathname);
+      const version = document ? await appVersion(this.#workspace.fs) : "";
       const response = await appResponse(this.#workspace.fs, request.method, url.pathname);
 
       if (this.#gone()) {
@@ -1335,9 +1423,13 @@ export class Box extends withWorkspaceContainer(class extends DurableObject<Env>
 
       const parent = shellOrigin(this.env);
 
-      return parent !== undefined && appDocument(request, url.pathname)
-        ? withBoxSnapshotBridge(response, parent)
-        : response;
+      if (!document) {
+        return response;
+      }
+
+      const live = withBoxLive(response, version);
+
+      return parent === undefined ? live : withBoxSnapshotBridge(live, parent);
     }
 
     const port = admission.target;
@@ -1489,6 +1581,10 @@ export class Box extends withWorkspaceContainer(class extends DurableObject<Env>
 
     if (url.pathname.endsWith("/sql") && request.method === "POST") {
       return this.#sql(request);
+    }
+
+    if (url.pathname.endsWith("/live") && request.method === "GET") {
+      return this.#live(request);
     }
 
     if (url.pathname.endsWith("/app-link") && request.method === "POST") {

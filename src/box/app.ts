@@ -1,5 +1,6 @@
 import type { Workspace } from "@cloudflare/computer";
 import { Option } from "effect";
+import { sha256 } from "../core/sha256.ts";
 import { ROOT } from "../session/root.ts";
 
 export const APP_ROOT = `${ROOT}/app`;
@@ -9,6 +10,8 @@ export const APP_INDEX = ["index.html"];
 export const BOX_SQL_PATH = "/_box/sql";
 
 export const BOX_CALL_PATH = "/_box/call";
+
+export const BOX_LIVE_PATH = "/_box/live";
 
 const TYPES = new Map([
   ["html", "text/html; charset=utf-8"],
@@ -59,6 +62,24 @@ export const appFile = async (files: Files, segments: ReadonlyArray<string>) => 
   }
 
   return Option.some(path);
+};
+
+export const appVersion = async (files: Files & Pick<Workspace["fs"], "find">) => {
+  if (Option.isNone(await appFile(files, APP_INDEX))) {
+    return "";
+  }
+
+  const found = await files.find(APP_ROOT);
+
+  const stamps = await Promise.all(
+    found.map(async ({ path }) => {
+      const stat = await files.lstat(path).catch(() => undefined);
+
+      return stat?.isFile === true ? `${path}\0${stat.size}\0${stat.mtime}` : "";
+    }),
+  );
+
+  return sha256(stamps.join("\n"));
 };
 
 export const appResponse = async (files: Files, method: string, pathname: string) => {
