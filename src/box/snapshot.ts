@@ -1,6 +1,7 @@
+import { boxErrorsTag } from "../protocol/box-errors.ts";
 import { boxLiveTag } from "../protocol/box-live.ts";
 import { boxSnapshotTag, parentOrigin } from "../protocol/box-snapshot.ts";
-import { BOX_LIVE_PATH } from "./app.ts";
+import { BOX_ERROR_PATH, BOX_LIVE_PATH } from "./app.ts";
 
 export const shellOrigin = (vars: { readonly APP_ORIGIN?: string | undefined }) =>
   parentOrigin(vars.APP_ORIGIN);
@@ -42,6 +43,34 @@ export const withBoxSnapshotBridge = (response: Response, parent: string) =>
 
 export const withBoxLive = (response: Response, version: string) =>
   withTag(response, boxLiveTag(BOX_LIVE_PATH, version));
+
+export const withBoxErrors = (response: Response, version: string) => {
+  if (!isHtml(response)) {
+    return response;
+  }
+
+  let placed = false;
+
+  return new HTMLRewriter()
+    .on("*", {
+      element(element) {
+        if (placed || element.tagName === "html") {
+          return;
+        }
+
+        placed = true;
+
+        const tag = boxErrorsTag(BOX_ERROR_PATH, version);
+
+        if (element.tagName === "head") {
+          element.prepend(tag, { html: true });
+        } else {
+          element.before(tag, { html: true });
+        }
+      },
+    })
+    .transform(response);
+};
 
 const navigation = (request: Request) => {
   const mode = request.headers.get("Sec-Fetch-Mode");

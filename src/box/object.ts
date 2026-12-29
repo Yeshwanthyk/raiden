@@ -27,6 +27,7 @@ import type {
   BoxSqlResult,
   BoxStatus,
 } from "../protocol/box.ts";
+import { BoxPageError } from "../protocol/box-errors.ts";
 import { BOX_DELETED_CODE } from "../protocol/box-live.ts";
 import type { BoxLiveNotice } from "../protocol/box-live.ts";
 import type { Run } from "../session/exec.ts";
@@ -65,6 +66,7 @@ import {
   appResponse,
   appVersion,
   BOX_CALL_PATH,
+  BOX_ERROR_PATH,
   BOX_LIVE_PATH,
   BOX_SQL_PATH,
 } from "./app.ts";
@@ -72,7 +74,14 @@ import { CALL_DEADLINE, listCalls, readApi, runCall } from "./calls.ts";
 import { openFollowers } from "./followers.ts";
 import { arm, comeBack, IDLE_MS, losesFiles, navigates, shared } from "./idle.ts";
 import { linuxVm } from "./linux-vm.ts";
-import { appDocument, shellOrigin, withBoxLive, withBoxSnapshotBridge } from "./snapshot.ts";
+import { openPageErrors } from "./page-errors.ts";
+import {
+  appDocument,
+  shellOrigin,
+  withBoxErrors,
+  withBoxLive,
+  withBoxSnapshotBridge,
+} from "./snapshot.ts";
 
 export { IDLE_MS };
 
@@ -125,6 +134,10 @@ const fetchBodyOf = Schema.decodeUnknownOption(Schema.fromJsonString(BoxFetchBod
 const sqlBodyOf = Schema.decodeUnknownOption(Schema.fromJsonString(BoxSqlBody));
 
 const callBodyOf = Schema.decodeUnknownOption(Schema.fromJsonString(BoxCallBody));
+
+const pageErrorOf = Schema.decodeUnknownOption(Schema.fromJsonString(BoxPageError));
+
+const PAGE_SOCKET = "page";
 
 const tableRowOf = Schema.decodeUnknownOption(Schema.Struct({ name: Schema.String }));
 
@@ -186,6 +199,8 @@ export class Box extends withWorkspaceContainer(class extends DurableObject<Env>
   #handing = serial();
 
   #followers = openFollowers(this.ctx.storage.sql);
+
+  #pageErrors = openPageErrors(this.ctx.storage.kv);
 
   #served = new Map<number, BoxStatus["servers"][number] & { readonly run: Run }>();
 
@@ -607,14 +622,14 @@ export class Box extends withWorkspaceContainer(class extends DurableObject<Env>
     return this.ctx.storage.sql.exec("SELECT total_changes() AS changes").one()["changes"];
   }
 
-  async #live(request: Request) {
+  async #live(request: Request, tags: Array<string> = []) {
     if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") {
       return refuse("Expected a WebSocket.", 426);
     }
 
     const pair = new WebSocketPair();
 
-    this.ctx.acceptWebSocket(pair[1]);
+    this.ctx.acceptWebSocket(pair[1], tags);
 
     const version = await appVersion(this.#workspace.fs);
 
@@ -1153,6 +1168,28 @@ export class Box extends withWorkspaceContainer(class extends DurableObject<Env>
     return this.#gone() ? undefined : url;
   }
 
+  async pageErrors() {
+    if (this.#gone()) {
+      return [];
+    }
+
+    const version = await appVersion(this.#workspace.fs);
+
+    return this.#gone() ? [] : this.#pageErrors.list(version, Date.now());
+  }
+
+  async #pageState() {
+    const errors = await this.pageErrors();
+
+    if (errors.length > 0) {
+      return ` Errors open pages reported on this version:\n${errors.join("\n")}`;
+    }
+
+    return this.ctx.getWebSockets(PAGE_SOCKET).length === 0
+      ? " No page has it open now, so page errors would not show here."
+      : " Open pages reported no errors on this version.";
+  }
+
   async checkApp(path: string) {
     if (this.#gone()) {
       return { ok: false, error: DELETED } as const;
@@ -1162,7 +1199,7 @@ export class Box extends withWorkspaceContainer(class extends DurableObject<Env>
       return { ok: false, error: "Preview link unavailable." } as const;
     }
 
-    if (path === BOX_SQL_PATH || path === BOX_CALL_PATH) {
+    if ([BOX_SQL_PATH, BOX_CALL_PATH, BOX_ERROR_PATH].includes(path)) {
       return { ok: false, error: "This app route only accepts POST." } as const;
     }
 
@@ -1177,12 +1214,13 @@ export class Box extends withWorkspaceContainer(class extends DurableObject<Env>
 
     const bytes = new Uint8Array(await response.arrayBuffer());
     const digest = await sha256Bytes(bytes);
+    const state = path === "/" || path === "/index.html" ? await this.#pageState() : "";
 
     return this.#gone()
       ? ({ ok: false, error: DELETED } as const)
       : ({
           ok: true,
-          detail: `Box app GET ${path} returned HTTP 200, ${response.headers.get("Content-Type")}, ${bytes.length} bytes, sha256 ${digest}.`,
+          detail: `Box app GET ${path} returned HTTP 200, ${response.headers.get("Content-Type")}, ${bytes.length} bytes, sha256 ${digest}.${state}`,
         } as const);
   }
 
@@ -1328,6 +1366,25 @@ export class Box extends withWorkspaceContainer(class extends DurableObject<Env>
       : refuse(answer.error, 400);
   }
 
+  async #pageError(request: Request) {
+    const body = pageErrorOf(await request.text());
+    const version = await appVersion(this.#workspace.fs);
+
+    if (this.#gone()) {
+      return refuse(DELETED, DELETED_STATUS);
+    }
+
+    if (Option.isNone(body)) {
+      return refuse("Invalid error body.", 400);
+    }
+
+    if (version !== "" && body.value.version === version) {
+      this.#pageErrors.record(version, body.value.message, Date.now());
+    }
+
+    return new Response(null, { status: 204 });
+  }
+
   async #fromApp(request: Request, url: URL, answer: () => Promise<Response>) {
     if (request.method !== "POST") {
       return refuse("Method not allowed.", 405);
@@ -1407,9 +1464,13 @@ export class Box extends withWorkspaceContainer(class extends DurableObject<Env>
         return this.#fromApp(request, url, async () => this.#pageCall(request));
       }
 
+      if (url.pathname === BOX_ERROR_PATH) {
+        return this.#fromApp(request, url, async () => this.#pageError(request));
+      }
+
       if (url.pathname === BOX_LIVE_PATH) {
         return request.headers.get("Origin") === url.origin
-          ? this.#live(request)
+          ? this.#live(request, [PAGE_SOCKET])
           : refuse("Only this Box's own app can follow it.", 403);
       }
 
@@ -1427,7 +1488,7 @@ export class Box extends withWorkspaceContainer(class extends DurableObject<Env>
         return response;
       }
 
-      const live = withBoxLive(response, version);
+      const live = withBoxLive(withBoxErrors(response, version), version);
 
       return parent === undefined ? live : withBoxSnapshotBridge(live, parent);
     }

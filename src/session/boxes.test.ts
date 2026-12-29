@@ -37,6 +37,7 @@ const listing = (rows: ReadonlyArray<BoxRow>) => ({
   ),
   list: async () => rows,
   calls: async () => ({ ok: true, calls: [] }) as const,
+  pageErrors: async () => [],
 });
 
 const sectionOf = async (rows: ReadonlyArray<BoxRow>) =>
