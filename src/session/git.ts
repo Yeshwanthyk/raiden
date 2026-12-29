@@ -105,7 +105,7 @@ export const probeHead = async (
     try {
       const file = await proxy.fetch(
         new Request(`https://${API_HOST}/repos/${repo}/contents/AGENTS.md`, {
-          headers: { accept: "application/vnd.github.raw+json" },
+          headers: { accept: "application/vnd.github.raw+json", "user-agent": "raiden" },
         }),
       );
 

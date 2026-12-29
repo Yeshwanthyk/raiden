@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { inCheckout, seedCheckout } from "../../tools/sandbox/seed.ts";
 import type { Opened } from "../../tools/sandbox/seed.ts";
 import { Diff } from "./diff.ts";
-import { clone, commit, diff, inspect, parseHead, push, unshipped } from "./git.ts";
+import { clone, commit, diff, inspect, parseHead, probeHead, push, unshipped } from "./git.ts";
 import { filesIn } from "./read.ts";
 import { MAX_UNTRACKED } from "./tree.ts";
 
@@ -80,6 +80,28 @@ describe("a clone", () => {
     expect(parseHead(body)).toStrictEqual({ head: sha, defaultBranch: "main" });
     expect(parseHead(`${pkt("# service=git-upload-pack\n")}00000000`)).toBeUndefined();
     expect(parseHead("not-a-pkt-line")).toBeUndefined();
+  });
+
+  it("names itself when it asks GitHub for AGENTS.md, which GitHub refuses otherwise", async () => {
+    const sha = "a".repeat(40);
+
+    const refs = `${pkt("# service=git-upload-pack\n")}0000${pkt(`${sha} HEAD\0symref=HEAD:refs/heads/main\n`)}0000`;
+
+    const fetch = async (request: Request) => {
+      if (request.url.includes("/info/refs")) {
+        return new Response(refs);
+      }
+
+      return request.headers.has("user-agent")
+        ? new Response("REPO-RULE")
+        : new Response("Please make sure your request has a User-Agent header", { status: 403 });
+    };
+
+    expect(await probeHead({ fetch }, "scripted/repo")).toStrictEqual({
+      head: sha,
+      defaultBranch: "main",
+      agents: "REPO-RULE",
+    });
   });
 
   it("clones sparsely, preserves scope across wake, and records timings", async () => {
