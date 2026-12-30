@@ -42,8 +42,8 @@ const DAY = 1440 * 60_000;
 
 const DAY_RUNS = 100;
 const RULE_RUNS = 12;
-export const DAY_TOKENS = 20_000_000;
-export const TASK_TOKENS = 5_000_000;
+export const DAY_TOKENS = 60_000_000;
+export const TASK_TOKENS = 20_000_000;
 
 export type AutomationHost = {
   events?: ReturnType<typeof openMcpEvents>;

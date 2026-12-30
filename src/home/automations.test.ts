@@ -1500,7 +1500,7 @@ describe("daily limit", () => {
     async (tokens) => {
       const at = minutesAgo(60);
       await used([["earlier", at, tokens]]);
-      const detail = `Daily automation limit reached (20,000,000 tokens in 24 hours). ${returns(at)}`;
+      const detail = `Daily automation limit reached (60,000,000 tokens in 24 hours). ${returns(at)}`;
       const { id, receipt } = await runNow();
       expect((await finished(id, "skipped")).runs[0]).toMatchObject({ trigger: "manual", detail });
       await fire(id);
@@ -1585,7 +1585,7 @@ describe("daily limit", () => {
       await spent(1002, TASK_TOKENS + 1);
       const run = (await finished(id, "failed")).runs[0];
       expect(run).toMatchObject({
-        detail: "Stopped after 5,000,001 tokens. One task may use 5,000,000.",
+        detail: "Stopped after 20,000,001 tokens. One task may use 20,000,000.",
         spend: { tokens: TASK_TOKENS + 1 },
       });
       expect(await charged(receipt)).toEqual([TASK_TOKENS + 1]);

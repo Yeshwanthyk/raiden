@@ -1004,7 +1004,7 @@ describe("follow-up recovery against the real scheduler", () => {
       expect(limited?.last).toMatchObject({
         status: "skipped",
         detail:
-          "Daily automation limit reached (20,000,000 tokens in 24 hours). Capacity returns at 2026-12-19 00:00 UTC.",
+          "Daily automation limit reached (60,000,000 tokens in 24 hours). Capacity returns at 2026-12-19 00:00 UTC.",
       });
       expect(tokens()).toEqual([DAY_TOKENS]);
 
