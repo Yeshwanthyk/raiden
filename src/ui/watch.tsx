@@ -109,6 +109,11 @@ export const useFeed = (rule: Automation | undefined, enabled: boolean) => {
     problem = readArgsError ?? actionArgsError ?? fieldError;
   }
 
+  const kept =
+    rule?.feed?.ignore && readTool?.server === rule.feed.server && readTool.name === rule.feed.read
+      ? { ignore: rule.feed.ignore }
+      : {};
+
   let source: FeedSource | undefined;
 
   if (readTool && readArgsCheck && "json" in readArgsCheck) {
@@ -118,6 +123,7 @@ export const useFeed = (rule: Automation | undefined, enabled: boolean) => {
         revision: readTool.revision,
         read: readTool.name,
         args: readArgsCheck.json,
+        ...kept,
       };
     } else if (actionTool && !fieldError && actionArgsCheck && "json" in actionArgsCheck) {
       const action = {
@@ -134,6 +140,7 @@ export const useFeed = (rule: Automation | undefined, enabled: boolean) => {
         revision: readTool.revision,
         read: readTool.name,
         args: readArgsCheck.json,
+        ...kept,
         action: server === readTool.server ? action : { ...action, server },
       };
     }
