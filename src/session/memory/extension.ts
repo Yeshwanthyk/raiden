@@ -5,9 +5,11 @@ import { Predicate, Schema } from "effect";
 import {
   buildDeterministicCheckpoint,
   checkpointBudget,
+  condenseItem,
   validateCheckpoint,
 } from "./checkpoint.ts";
 import { projectBatch, projectEntry } from "./project.ts";
+import type { MemoryItem } from "./project.ts";
 import type { MemoryStore } from "./store.ts";
 import { createMemoryTools } from "./tools.ts";
 
@@ -168,10 +170,44 @@ const readWindow = async (
   return { entries, omitted };
 };
 
+const PAGE_ROWS = 400;
+
+const condensedItems = (store: MemoryStore, scopeStartId: number, firstKeptId: number) => {
+  const items: Array<MemoryItem> = [];
+
+  let before = firstKeptId;
+
+  for (;;) {
+    const rows = store.itemsInRange(scopeStartId, before, PAGE_ROWS).slice(-PAGE_ROWS);
+
+    const full = rows.length === PAGE_ROWS;
+    const whole = full ? rows.filter((item) => item.entryId !== rows[0]?.entryId) : rows;
+
+    const page = whole.length > 0 ? whole : rows;
+
+    for (const item of page.toReversed()) {
+      const condensed = condenseItem(item);
+
+      if (condensed !== undefined) {
+        items.push(condensed);
+      }
+    }
+
+    const oldest = page[0];
+
+    if (!full || oldest === undefined) {
+      return items.toReversed();
+    }
+
+    before = oldest.entryId;
+  }
+};
+
 export const runBeforeCompact = (
   store: MemoryStore,
   firstKeptId: number,
   now: () => number = Date.now,
+  contextWindow = DEFAULT_CONTEXT_WINDOW,
 ) => {
   const current = store.state();
 
@@ -182,7 +218,7 @@ export const runBeforeCompact = (
   const scopeStartId = current.scopeStartId;
 
   const maxTokens = checkpointBudget({
-    contextWindow: DEFAULT_CONTEXT_WINDOW,
+    contextWindow,
     reserveTokens: DEFAULT_RESERVE_TOKENS,
     keepRecentTokens: DEFAULT_KEEP_RECENT_TOKENS,
   });
@@ -210,7 +246,7 @@ export const runBeforeCompact = (
     }
   }
 
-  const items = store.itemsInRange(scopeStartId, firstKeptId);
+  const items = condensedItems(store, scopeStartId, firstKeptId);
 
   const built = buildDeterministicCheckpoint({
     items,
@@ -257,8 +293,16 @@ export const createMemoryExtension = (host: MemoryExtensionHost) => {
   });
 
   const compactHook = hook(CompactionTask, {
-    beforeCompact: async (compaction) =>
-      runBeforeCompact(host.store, Number(compaction.firstKept), host.now),
+    beforeCompact: async (compaction, api, context) => {
+      const { model } = await api.agent(context);
+
+      const window =
+        model === undefined
+          ? undefined
+          : api.models.getModel(model.provider, model.modelId)?.contextWindow;
+
+      return runBeforeCompact(host.store, Number(compaction.firstKept), host.now, window);
+    },
   });
 
   return {
