@@ -1,7 +1,7 @@
 import { inCheckout, seedCheckout } from "../../tools/sandbox/seed.ts";
 import { evictDurableObject, runInDurableObject, SELF } from "cloudflare:test";
 import { env } from "cloudflare:workers";
-import { Option } from "effect";
+import { Option, Schema } from "effect";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { OWNER } from "../home/object.ts";
 import { decodeFrame } from "../protocol/client.ts";
@@ -9,6 +9,7 @@ import { transcript } from "../protocol/conversation.ts";
 import { reportsIn } from "../protocol/report.ts";
 import { LiveFrame } from "../protocol/session.ts";
 import type { SessionKind } from "../protocol/home.ts";
+import { openReports } from "./report.ts";
 import { openWorkspace, ROOT } from "./workspace.ts";
 import { Event, Ui } from "./state.ts";
 
@@ -127,6 +128,25 @@ const look = async (session: string) => {
     users: (model?.lines ?? []).filter((line) => line.role === "user"),
   };
 };
+
+const systemOf = Schema.decodeUnknownOption(
+  Schema.fromJsonString(
+    Schema.Struct({
+      kind: Schema.Literal("pi.system"),
+      model: Schema.Array(Schema.Struct({ sections: Schema.Struct({ preamble: Schema.String }) })),
+    }),
+  ),
+);
+
+const preambleOf = async (session: string) =>
+  runInDurableObject(env.Session.getByName(session), (_, state) =>
+    state.storage.sql
+      .exec("SELECT record FROM pi_entries ORDER BY id")
+      .toArray()
+      .flatMap(({ record }) => Option.toArray(systemOf(record)))
+      .flatMap(({ model }) => model.map(({ sections }) => sections.preamble))
+      .join("\n"),
+  );
 
 const settled = async (session: string, users: number) =>
   vi.waitFor(async () => {
@@ -1286,6 +1306,46 @@ describe("handoffs under the running harness", () => {
     expect((await look(captain)).lines.findLast((line) => line.tool)?.tool?.failed).toBe(true);
   });
 
+  it("tells a Captain with a project to work alone by default, unless it is supervised", async () => {
+    const captain = "repo-prompt";
+    await seed(captain, null, false);
+    const head = await seedCheckout(captain);
+    await record(captain, birth(captain, head));
+    await runInDurableObject(env.Session.getByName(captain), (_, state) => {
+      state.storage.sql.exec(
+        "INSERT OR REPLACE INTO meta (slot, parent, kind) VALUES (0, NULL, 'captain')",
+      );
+    });
+    await evictDurableObject(env.Session.getByName(captain));
+    await send(captain, "1", "Fix the heading");
+    await settled(captain, 1);
+    const prompt = await preambleOf(captain);
+    const orders = "Give each workstream to a Thread and focused tasks to Subagents";
+    const alone = "Do the work yourself by default, on your own branch";
+    const asked = "If the owner asks for Threads or parallel work, delegate as asked.";
+
+    expect(prompt).toContain("You are this project's Captain.");
+    expect(prompt).toContain("pecify scope, exclusions, examples and proof. Add context");
+    expect(prompt).toContain("subagent_diff to review saved changes before calling work ready");
+    expect(prompt.includes(orders)).toBe(supervise);
+    expect(prompt.includes("Delegate repository work")).toBe(supervise);
+    expect(prompt.includes(alone)).toBe(!supervise);
+    expect(prompt.includes(asked)).toBe(!supervise);
+    expect(prompt.includes("Commit on this branch or a new one.")).toBe(!supervise);
+  });
+
+  it("keeps a Captain without a project delegating", async () => {
+    expect((await start("local-prompt", "Plan", "captain", null)).status).toBe(202);
+    await settled("local-prompt", 1);
+    const prompt = await preambleOf("local-prompt");
+
+    expect(prompt).toContain(
+      "You are a Captain. Delegate workstreams to Threads and focused tasks to Subagents with subagent_spawn.",
+    );
+    expect(prompt).not.toContain("Do the work yourself");
+    expect(prompt.includes("Delegate repository work")).toBe(supervise);
+  });
+
   it("applies the configured Captain policy before and after restart", async () => {
     const captain = "repo-supervisor";
     await seed(captain, null, false);
@@ -1355,5 +1415,202 @@ describe("handoffs under the running harness", () => {
     await evictDurableObject(env.Session.getByName(child));
     await inCheckout(child, async ({ write }) => write("/workspace/file.bin", "\0new"));
     expect(await excerpt(child)).toMatch(/^Host check: stale/u);
+  });
+});
+
+const CHECKED = 'call container {"command":"make check"}';
+
+const EDITED = 'call container {"command":"echo later > later.txt"}';
+
+const assign = async (child: string, key: string, calls: ReadonlyArray<string>) => {
+  const sent = await env.Session.getByName(child).deliver(
+    calls.join("\n"),
+    `send:${key}`,
+    "steer",
+    [],
+    { objective: "Make the check pass", check: "make check", originals: [] },
+  );
+
+  expect(sent.ok).toBe(true);
+};
+
+const making = async (name: string, recipe: string) => {
+  const { parent, child } = await withCheckout(name);
+  await inCheckout(child, async ({ write }) =>
+    write("/workspace/Makefile", `check:\n\t@${recipe}\n`),
+  );
+  await evictDurableObject(env.Session.getByName(child));
+
+  return { parent, child };
+};
+
+const refusals = async (child: string) =>
+  (await look(child)).lines.flatMap(({ tool }) =>
+    tool?.output?.includes("Not reported as done") === true ? [tool.output] : [],
+  );
+
+const claim = (summary: string) => `call report ${done(summary)}`;
+
+const checked = (operation: string, state: "failed" | "passed") => ({
+  operation,
+  objective: "Check",
+  paths: [],
+  state,
+  receipt: {
+    version: 1 as const,
+    operation,
+    call: "exec",
+    command: "make check" as const,
+    backend: "cloud",
+    input: "a",
+    output: "a",
+    exit: state === "failed" ? 2 : 0,
+  },
+});
+
+describe("a done report without a passing check", () => {
+  it("is refused once when the check failed, then accepted as it is", async () => {
+    const { parent, child } = await making("refuse-failed", "false");
+    await assign(child, "1", [CHECKED, claim("First."), claim("It cannot pass.")]);
+    const [report] = await told(parent, 1);
+
+    expect(report?.state).toBe("done");
+    expect(report?.body).toContain("It cannot pass.");
+    expect(report?.body).toContain("Host check: failed · make check");
+    expect(await refusals(child)).toStrictEqual([
+      expect.stringContaining("make check exited 2. Fix what is wrong and rerun make check"),
+    ]);
+  });
+
+  it("is refused once when files changed after the check passed", async () => {
+    const { parent, child } = await making("refuse-stale", "true");
+    await assign(child, "1", [CHECKED, EDITED, claim("First."), claim("Second.")]);
+    const [report] = await told(parent, 1);
+
+    expect(report?.body).toContain("Second.");
+    expect(report?.body).toContain("Host check: stale · make check");
+    expect(await refusals(child)).toStrictEqual([
+      expect.stringContaining("make check exited 0, but files changed after it ran"),
+    ]);
+  });
+
+  it("reaches the parent as passing once the child fixes it and reruns the check", async () => {
+    const { parent, child } = await making("refuse-fixed", "test -f later.txt");
+    await assign(child, "1", [CHECKED, claim("First."), EDITED, CHECKED, claim("Fixed.")]);
+    const [report] = await told(parent, 1);
+
+    expect(report?.body).toContain("Fixed.");
+    expect(report?.body).toContain("Host check: passed · make check");
+    expect(await refusals(child)).toHaveLength(1);
+  });
+
+  it.each([
+    ["unverified", [claim("No check.")], "done"],
+    [
+      "failing",
+      [
+        CHECKED,
+        `call report ${JSON.stringify({ status: "failed", summary: "No.", reason: "Broken." })}`,
+      ],
+      "failed",
+    ],
+    [
+      "asking",
+      [
+        CHECKED,
+        `call report ${JSON.stringify({ status: "blocked", summary: "Stuck.", needs: "parent", question: "Which?" })}`,
+      ],
+      "blocked, needs you",
+    ],
+  ])("does not refuse the report of a child that is %s", async (name, calls, state) => {
+    const { parent, child } = await making(`accept-${name}`, "false");
+    await assign(child, "1", calls);
+
+    expect(await states(parent, 1)).toStrictEqual([state]);
+    expect(await refusals(child)).toStrictEqual([]);
+  });
+
+  it("is not refused again when the child restarts before its second report", async () => {
+    const { parent, child } = await making("refuse-restart", "false");
+
+    const steer = async (key: string, text: string) => {
+      const steered = await env.Session.getByName(child).deliver(text, `steer:${key}`, "steer");
+
+      expect(steered.ok).toBe(true);
+    };
+
+    await assign(child, "1", ["hold restart-check", CHECKED]);
+    await working(child, 1);
+    await steer("first", `hold restart-first\n${claim("First.")}`);
+    await release("restart-check");
+    await working(child, 2);
+    await steer("second", `hold restart-second\n${claim("Second.")}`);
+    await release("restart-first");
+    await working(child, 3);
+    expect(await refusals(child)).toHaveLength(1);
+    await expect(
+      runInDurableObject(env.Session.getByName(child), (_, state) => state.abort("restart")),
+    ).rejects.toThrow("restart");
+    await working(child, 3);
+    await release("restart-second");
+    const [report] = await told(parent, 1);
+
+    expect(report?.body).toContain("Second.");
+    expect(report?.body).toContain("Host check: failed");
+    expect(await refusals(child)).toHaveLength(1);
+  });
+
+  it("gives a replayed call the answer it had", async () => {
+    const { child } = await family("refuse-replay");
+
+    const ask = async (id: string, operation: string, state: "failed" | "passed") => {
+      const detail = await runInDurableObject(env.Session.getByName(child), (_, { storage }) =>
+        openReports(storage.sql).refuse(id, checked(operation, state)),
+      );
+
+      await evictDurableObject(env.Session.getByName(child));
+
+      return detail;
+    };
+
+    const first = await ask("one", "send:1", "failed");
+
+    expect(first).toContain("make check exited 2");
+    expect(await ask("one", "send:1", "passed")).toBe(first);
+    expect(await ask("two", "send:1", "failed")).toBeUndefined();
+    expect(await ask("two", "send:1", "failed")).toBeUndefined();
+
+    await runInDurableObject(env.Session.getByName(child), (_, { storage }) =>
+      openReports(storage.sql).state(
+        "three",
+        { status: "done", summary: "In.", proof: [{ what: "make check", result: "passed" }] },
+        ["send:2"],
+        0,
+      ),
+    );
+    expect(await ask("three", "send:2", "failed")).toBeUndefined();
+  });
+
+  it("still reaches the parent when the child stops after the refusal", async () => {
+    const { parent, child } = await making("refuse-stop", "false");
+    await assign(child, "1", [CHECKED, claim("First.")]);
+    const [report] = await told(parent, 1);
+
+    expect(report?.state).toBe("ended without a report");
+    expect(report?.body).toContain("Answer: after the call");
+    expect(report?.body).toContain("Host check: failed · make check");
+    expect(await refusals(child)).toHaveLength(1);
+    await quiet(child);
+  });
+
+  it("can be refused again for the next assignment", async () => {
+    const { parent, child } = await making("refuse-next", "false");
+    await assign(child, "1", [CHECKED, claim("First."), claim("Second.")]);
+    await told(parent, 1);
+    await assign(child, "2", [CHECKED, claim("Third."), claim("Fourth.")]);
+    const reports = await told(parent, 2);
+
+    expect(reports.map(({ body }) => body.split("\n")[0])).toStrictEqual(["Second.", "Fourth."]);
+    expect(await refusals(child)).toHaveLength(2);
   });
 });

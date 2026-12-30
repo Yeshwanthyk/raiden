@@ -373,6 +373,7 @@ const agentIn = (repo: string, kind: "captain" | "session" | "subagent" = "sessi
     env,
     () => ({ kind, session: `${kind}-of-${repo}` }),
     () => undefined,
+    { get: () => undefined, put: () => undefined },
   );
 
   const [list, , , , , , call] = createBoxTools(host);

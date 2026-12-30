@@ -70,12 +70,16 @@ ApplyReset == /\ phase = "idle"
                          ELSE IF ckpt = "valid" THEN "stale_scope" ELSE ckpt
               /\ UNCHANGED <<phase, entries, cursor, edited, servedBad, cacheBusted, blocked>>
 
-\* CompactionTask enters select -> beforeCompact (bounded read, never declines).
+\* CompactionTask enters select -> beforeCompact, which never declines. On a cache miss
+\* it reads every indexed item in the scope before the cut.
 CompactStart == /\ phase = "idle"
                 /\ phase' = "compacting"
                 /\ UNCHANGED <<entries, cursor, edited, resetDone, ckpt, servedBad, cacheBusted, blocked>>
 
-\* beforeCompact returns cached checkpoint if warm and valid, else undefined (native fallback).
+\* beforeCompact returns the cached checkpoint for this cut if it is valid. Otherwise it rebuilds
+\* one from the source items, never from an earlier checkpoint, or returns undefined (native
+\* fallback) when the index has not reached the cut. A rebuild serves no cached references, so it
+\* leaves ckpt and servedBad alone.
 CompactFinish == /\ phase = "compacting"
                  /\ phase' = "ready"
                  /\ servedBad' = (servedBad \/ ckpt \in {"stale_edit", "stale_scope", "parent_ref"})

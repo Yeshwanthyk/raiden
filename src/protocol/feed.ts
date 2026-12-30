@@ -25,11 +25,19 @@ const bounded: (value: Schema.Json, depth: number) => boolean = (value, depth) =
 export const objectArgs = (text: string) =>
   Option.filter(decodeArgs(text), (value) => bounded(value, 0));
 
+const ignoredPath = Schema.String.check(
+  Schema.isMaxLength(120),
+  Schema.isPattern(/^(?:(?:\*|[^.*\s]+)\.)*[^.*\s]+$/u),
+);
+
 export const WatchInput = Schema.Struct({
   server: McpServerName,
   revision: Schema.String,
   read: tool,
   args: field(8000),
+  ignore: Schema.optionalKey(
+    Schema.Array(ignoredPath).check(Schema.isMinLength(1), Schema.isMaxLength(10)),
+  ),
   action: Schema.optionalKey(
     Schema.Struct({
       tool,

@@ -14,8 +14,9 @@ import type { AnswerBody, DeskView } from "../protocol/desk.ts";
 import type { CreateSession, Listing, Row } from "../protocol/home.ts";
 import { Login } from "../providers/contract.ts";
 import type { ModelsStatus } from "../providers/contract.ts";
-import { openAutomations } from "./automations.ts";
+import { DAY_TOKENS, openAutomations } from "./automations.ts";
 import type { AutomationHost } from "./automations.ts";
+import type { Finding } from "./check.ts";
 import { openFeed } from "./feed.ts";
 import { openLog } from "../session/log.ts";
 import { Ui } from "../session/state.ts";
@@ -554,6 +555,8 @@ type Fixture = {
   lookups: Array<{ operation: string; result: "accepted" | "absent" | "invalid" }>;
   reads: () => number;
   polls: () => number;
+  sql: SqlStorage;
+  setFinding: (value: Finding) => void;
 };
 
 const runFixture = async (name: string, check: (h: Fixture) => Promise<void>) => {
@@ -574,12 +577,14 @@ const runFixture = async (name: string, check: (h: Fixture) => Promise<void>) =>
       let truncated = false;
       let admission: Admission = "accept";
       let now = EPOCH;
+      let finding: Finding | undefined;
 
       const status: ModelsStatus = {
         chatgpt: Login.cases.signed_out.make({}),
         anthropic: "signed_out",
         claude: "signed_out",
         "opencode-go": "signed_out",
+        bedrock: "active",
       };
 
       const feed = openFeed(storage, {
@@ -647,7 +652,11 @@ const runFixture = async (name: string, check: (h: Fixture) => Promise<void>) =>
         },
         stopTask: async () => {},
         evaluate: async () => {
-          throw new Error("unexpected model");
+          if (!finding) {
+            throw new Error("unexpected model");
+          }
+
+          return finding;
         },
         post: (_, call) => {
           notices.push(call);
@@ -759,6 +768,10 @@ const runFixture = async (name: string, check: (h: Fixture) => Promise<void>) =>
         lookups,
         reads: () => reads,
         polls: () => polls,
+        sql: storage.sql,
+        setFinding: (value) => {
+          finding = value;
+        },
       });
       await drain();
     });
@@ -932,6 +945,103 @@ describe("follow-up recovery against the real scheduler", () => {
       expect(h.reads()).toBeGreaterThan(before);
       expect(h.accepted.size).toBe(1);
       expect(h.attempts).toHaveLength(1);
+    });
+  });
+
+  it("shares the token budget between a check and a draft, and resumes when the check ages out", async () => {
+    await runFixture("shared-budget", async (h) => {
+      const model = `${MODEL.provider}/${MODEL.model}`;
+
+      const answer = (tokens: number) =>
+        h.setFinding({
+          actual: model,
+          status: "quiet",
+          detail: "No new finding.",
+          spend: { tokens, dollars: 1, estimated: true },
+        });
+
+      const tokens = () =>
+        h.sql
+          .exec("SELECT tokens FROM automation_calls ORDER BY at")
+          .toArray()
+          .map((row) => row.tokens);
+
+      const check = ruleOf(
+        await h.command({
+          action: "create",
+          target: "thread",
+          mode: "check",
+          name: "Check",
+          prompt: "Check the thread.",
+          time: "12:00",
+          zone: "UTC",
+          model,
+        }),
+      );
+
+      answer(DAY_TOKENS);
+      await h.command({ action: "run", id: check.id, revision: check.revision });
+      expect(tokens()).toEqual([DAY_TOKENS]);
+
+      const draft = ruleOf(
+        await h.command({
+          action: "create",
+          target: "thread",
+          name: "Draft",
+          prompt: "Draft a reply.",
+          then: "draft",
+          model,
+          when: { intervalMinutes: 5 },
+          feed: EVENT_SOURCE,
+        }),
+      );
+
+      answer(7);
+      await h.tick();
+      h.setSnapshot(1);
+      await h.tick(EPOCH + 5 * MINUTE);
+      const limited = await h.inspect(draft.id);
+      expect(limited?.last).toMatchObject({
+        status: "skipped",
+        detail:
+          "Daily automation limit reached (60,000,000 tokens in 24 hours). Capacity returns at 2026-12-19 00:00 UTC.",
+      });
+      expect(tokens()).toEqual([DAY_TOKENS]);
+
+      await h.tick(EPOCH + 1440 * MINUTE);
+      expect((await h.inspect(draft.id))?.last).toMatchObject({
+        status: "quiet",
+        spend: { tokens: 7 },
+      });
+      expect(tokens()).toEqual([7]);
+    });
+  });
+
+  it("keeps the twelve-run allowance of one follow-up and counts a continuation without tokens", async () => {
+    await runFixture("rule-budget", async (h) => {
+      const { rule } = await setupFollow(h, "webhook");
+      await h.tick();
+
+      for (let i = 0; i < 11; i++) {
+        h.sql.exec("INSERT INTO automation_calls(id,at) VALUES(?,?)", rule.id + ":" + i, EPOCH);
+      }
+
+      h.setSnapshot(1);
+      h.publish(rule, "a");
+      await h.tick();
+      expect(h.accepted.size).toBe(1);
+      expect(
+        h.sql.exec("SELECT count(*) AS n FROM automation_calls WHERE tokens IS NULL").one().n,
+      ).toBe(12);
+      h.setSnapshot(2);
+      h.publish(rule, "b");
+      await h.tick();
+      expect((await h.inspect(rule.id))?.last).toMatchObject({
+        status: "skipped",
+        detail:
+          "This follow-up reached its daily limit (12 runs in 24 hours). Capacity returns at 2026-12-19 00:00 UTC.",
+      });
+      expect(h.accepted.size).toBe(1);
     });
   });
 

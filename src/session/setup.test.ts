@@ -22,7 +22,7 @@ const setsUp = ({ checkout }: Opened) => {
     run: async (id: string) => {
       const output: Array<string> = [];
 
-      const code = await drain(await setup.exec(id), { output: (chunk) => output.push(chunk) });
+      const { code } = await drain(await setup.exec(id), { output: (chunk) => output.push(chunk) });
 
       return { code, output: output.join("") };
     },

@@ -123,6 +123,7 @@ const toolsOf = (repo: string, session: string) => {
     env,
     () => ({ kind: "session", session }),
     () => undefined,
+    { get: () => undefined, put: () => undefined },
   );
 
   const [, , , , , , , follow, unfollow] = createBoxTools(host);

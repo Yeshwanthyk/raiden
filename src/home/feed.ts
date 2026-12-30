@@ -55,12 +55,16 @@ const cardOf = (data: SqlStorageValue | undefined) => {
 
 const requestOf = Schema.decodeUnknownOption(Schema.fromJsonString(FeedRequest));
 
+const jsonOf = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Json));
+const isRecord = Schema.is(Schema.Record(Schema.String, Schema.Json));
+const isList = Schema.is(Schema.Array(Schema.Json));
+
 const canonical: (value: Schema.Json) => Schema.Json = (value) => {
   if (Array.isArray(value)) {
     return value.map(canonical);
   }
 
-  if (value !== null && Schema.is(Schema.Record(Schema.String, Schema.Json))(value)) {
+  if (value !== null && isRecord(value)) {
     return Object.fromEntries(
       Object.keys(value)
         .toSorted()
@@ -69,6 +73,39 @@ const canonical: (value: Schema.Json) => Schema.Json = (value) => {
   }
 
   return value;
+};
+
+const without: (value: Schema.Json, path: ReadonlyArray<string>) => Schema.Json = (
+  value,
+  [key, ...rest],
+) => {
+  if (key === undefined) {
+    return value;
+  }
+
+  if (isList(value)) {
+    return key === "*" ? value.map((item) => without(item, rest)) : value;
+  }
+
+  if (value === null || !isRecord(value) || !Object.hasOwn(value, key)) {
+    return value;
+  }
+
+  return Object.fromEntries(
+    Object.entries(value).flatMap(([name, child]) =>
+      name !== key ? [[name, child]] : rest.length ? [[name, without(child, rest)]] : [],
+    ),
+  );
+};
+
+const compared = (original: string, ignore: FeedSource["ignore"]) => {
+  const data = ignore ? jsonOf(original) : Option.none();
+
+  return ignore && Option.isSome(data)
+    ? JSON.stringify(
+        canonical(ignore.reduce<Schema.Json>((v, path) => without(v, path.split(".")), data.value)),
+      )
+    : original;
 };
 
 const maxAge = 7 * 86_400_000;
@@ -251,7 +288,7 @@ export const openFeed = (storage: DurableObjectStorage, host: Host) => {
 
     const original = result.text.trim();
 
-    return { original, fingerprint: await sha256(original) };
+    return { original, fingerprint: await sha256(compared(original, source.ignore)) };
   };
 
   const retire = (id: string, remove: boolean) => {
@@ -554,11 +591,20 @@ export const openFeed = (storage: DurableObjectStorage, host: Host) => {
           return conflict("Review the latest card before acting.");
         }
 
-        if (read.fingerprint !== card.fingerprint) {
+        const same = read.fingerprint === card.fingerprint;
+
+        if (
+          !same ||
+          (source.ignore &&
+            sql.exec("SELECT original FROM feed_cards WHERE id=?", id).one().original !==
+              read.original)
+        ) {
           save({
             ...next,
             status: "stale",
-            result: "Source changed. Run the watch again before acting.",
+            result: same
+              ? "An ignored source field changed. Approval compares the full result. Run the watch again before acting."
+              : "Source changed. Run the watch again before acting.",
           });
 
           return response();

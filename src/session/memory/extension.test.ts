@@ -7,6 +7,7 @@ import type { EntryRecord } from "@earendil-works/pi-durable";
 import { describe, expect, it } from "vitest";
 import { CHILD_REPORT } from "../../protocol/conversation.ts";
 import { importEntries, readEntries } from "../fork.ts";
+import { condenseItem } from "./checkpoint.ts";
 import {
   createMemoryExtension,
   indexMemoryStep,
@@ -14,13 +15,14 @@ import {
   readMemoryEntries,
   runBeforeCompact,
 } from "./extension.ts";
+import type { MemoryItem } from "./project.ts";
 import { openMemoryStore } from "./store.ts";
 import { runMemoryRecall, runMemoryZoom } from "./tools.ts";
 
 const textOf = (result: Awaited<ReturnType<typeof runMemoryZoom>>) =>
   result.output.map((part) => part.text).join("\n");
 
-const compactingModels = () => {
+const compactingModels = (contextWindow = 200_000) => {
   const models = createModels();
 
   models.setProvider(
@@ -37,7 +39,7 @@ const compactingModels = () => {
           baseUrl: "http://127.0.0.1",
           reasoning: false,
           input: ["text"],
-          contextWindow: 200_000,
+          contextWindow,
           maxTokens: 8192,
           cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
         },
@@ -74,6 +76,41 @@ const stepMessage = (step: number) =>
     },
     timestamp: step * 1000,
   }) satisfies AssistantMessage;
+
+const itemOf = (entryId: number, part: number) =>
+  ({
+    entryId,
+    part,
+    scopeStartId: 0,
+    origin: "owner",
+    kind: "user",
+    toolName: null,
+    callId: null,
+    ts: 1000,
+    text: "Original request",
+    truncated: false,
+    attachments: [],
+    revision: 0,
+  }) satisfies MemoryItem;
+
+const toolItem = (
+  entryId: number,
+  part: number,
+  kind: "tool_call" | "tool_result",
+  toolName: string,
+  text: string,
+) =>
+  ({
+    ...itemOf(entryId, part),
+    origin: kind === "tool_call" ? "assistant" : "tool",
+    kind,
+    toolName,
+    callId: `call-${part}`,
+    text,
+  }) satisfies MemoryItem;
+
+const editOf = (part: number, path: string) =>
+  toolItem(2, part, "tool_call", "edit", `edit(path="${path}")`);
 
 describe("session memory extension e2e (DO SQLite + PiHarness)", () => {
   it("proves M1 (zero system patches), M2 (cold fallback + warm checkpoint), M5 (provenance), M6 (compaction recall/zoom), and M7 (fork locality)", async () => {
@@ -322,13 +359,6 @@ describe("session memory extension e2e (DO SQLite + PiHarness)", () => {
         }
       }
 
-      const items = store.itemsInRange(0, Number(placed.last) + 1);
-
-      expect(items.length).toBeLessThanOrEqual(400 + 64);
-      expect(items.some((item) => item.entryId === Number(placed.first))).toBe(true);
-      expect(items.some((item) => item.entryId === Number(placed.last))).toBe(true);
-      expect(items.some((item) => item.entryId === 50)).toBe(false);
-
       const built = runBeforeCompact(store, Number(placed.last) + 1);
 
       expect(built?.kind).toBe("summary");
@@ -347,6 +377,270 @@ describe("session memory extension e2e (DO SQLite + PiHarness)", () => {
 
       expect(rebuilt?.summary ?? "").toContain(`[#${placed.last}]`);
       expect(runBeforeCompact(store, Number(placed.last) + 1)).toEqual(rebuilt);
+
+      await harness.close(BACKGROUND_CONTEXT);
+    });
+  });
+
+  it("reads every part of an entry with more parts than a page", async () => {
+    const stub = env.Session.getByName(`memory-parts-${crypto.randomUUID()}`);
+
+    await runInDurableObject(stub, async (_instance, state) => {
+      const store = openMemoryStore(state.storage.sql);
+
+      store.applyDelta({
+        scopeStartId: 0,
+        cursorEntryId: 2,
+        upsert: [
+          itemOf(1, 0),
+          editOf(0, "src/first.ts"),
+          ...Array.from({ length: 899 }, (_, index) => editOf(index + 1, "src/again.ts")),
+        ],
+        omittedEntryIds: [],
+        replacedEntries: [],
+        edits: [],
+        invalidateFromEntryId: null,
+      });
+
+      const summary = runBeforeCompact(store, 3)?.summary;
+
+      expect(summary).toContain("[#1] (owner) Original request");
+      expect(summary).toContain("src/first.ts");
+      expect(summary).toContain("src/again.ts");
+    });
+  });
+
+  it("pages newest first through every row a checkpoint can use, once", async () => {
+    const stub = env.Session.getByName(`memory-pages-${crypto.randomUUID()}`);
+
+    await runInDurableObject(stub, async (_instance, state) => {
+      const store = openMemoryStore(state.storage.sql);
+
+      const rows = Array.from({ length: 12 }, (_, index) => [
+        itemOf(index + 1, 0),
+        toolItem(index + 1, 1, "tool_call", "edit", "edit()"),
+        toolItem(index + 1, 2, "tool_call", "read", "read()"),
+        toolItem(index + 1, 3, "tool_result", "edit", "Edited."),
+        toolItem(index + 1, 4, "tool_result", "read", "[tool error] no"),
+        toolItem(index + 1, 5, "tool_result", "container", "[exit 0]"),
+      ]).flat();
+
+      store.applyDelta({
+        scopeStartId: 0,
+        cursorEntryId: 12,
+        upsert: rows,
+        omittedEntryIds: [],
+        replacedEntries: [],
+        edits: [],
+        invalidateFromEntryId: null,
+      });
+
+      const paged: Array<MemoryItem> = [];
+
+      let before = { entryId: 12, part: 0 };
+
+      for (;;) {
+        const page = store.checkpointPage(0, before, 3);
+
+        const oldest = page.at(-1);
+
+        if (oldest === undefined) {
+          break;
+        }
+
+        paged.push(...page);
+        before = oldest;
+      }
+
+      expect(paged).toEqual(
+        rows.filter((item) => item.entryId < 12 && condenseItem(item) !== undefined).toReversed(),
+      );
+    });
+  });
+
+  it("keeps the request, early changes and size through three compactions in a row", async () => {
+    const stub = env.Session.getByName(`memory-repeat-${crypto.randomUUID()}`);
+
+    await runInDurableObject(stub, async (_instance, state) => {
+      const store = openMemoryStore(state.storage.sql);
+
+      const registry = createRegistry();
+
+      const harness = await Harness.open(
+        new MemoryStorage(),
+        { models: compactingModels(), registry },
+        BACKGROUND_CONTEXT,
+      );
+
+      const conversation = await harness.root(BACKGROUND_CONTEXT);
+
+      const ext = createMemoryExtension({ store, conversation: async () => conversation });
+
+      registry.install({ name: "memory-test", tools: [...ext.tools], hooks: ext.hooks });
+
+      await conversation.configure(
+        {
+          model: { provider: "memory-test", modelId: "memory-test-model" },
+          compaction: { keepRecentTokens: 1 },
+        },
+        BACKGROUND_CONTEXT,
+      );
+
+      const summaries: Array<string> = [];
+
+      for (const round of [1, 2, 3]) {
+        await conversation.commit(async (tx) => {
+          for (let turn = 1; turn <= 150; turn += 1) {
+            const callId = `call-${round}-${turn}`;
+
+            const change = turn === 1;
+
+            const toolName = change ? "write" : "container";
+
+            await tx.appendEntry(conversation.id, {
+              kind: "pi.user",
+              model: [
+                {
+                  role: "user",
+                  content:
+                    round === 1 && turn === 1
+                      ? "Original request: port the parser"
+                      : `Round ${round} message ${turn} ${"detail ".repeat(60)}`,
+                  timestamp: 1000,
+                },
+              ],
+            });
+            await tx.appendEntry(conversation.id, {
+              kind: "pi.assistant",
+              model: [
+                {
+                  ...stepMessage(turn),
+                  stopReason: "toolUse",
+                  content: [
+                    {
+                      type: "toolCall",
+                      id: callId,
+                      name: toolName,
+                      arguments: change
+                        ? { path: `src/round-${round}.ts`, content: "x".repeat(5000) }
+                        : { command: `pnpm test round-${round}` },
+                    },
+                  ],
+                },
+              ],
+            });
+            await tx.appendEntry(conversation.id, {
+              kind: "pi.tool-result",
+              model: [
+                {
+                  role: "toolResult",
+                  toolCallId: callId,
+                  toolName,
+                  content: [
+                    { type: "text", text: change ? "Wrote." : `${"log ".repeat(500)}\n[exit 0]` },
+                  ],
+                  isError: false,
+                  timestamp: 1000,
+                },
+              ],
+            });
+          }
+
+          await tx.appendEntry(conversation.id, {
+            kind: "pi.user",
+            model: [{ role: "user", content: `Kept turn ${round}`, timestamp: 1000 }],
+          });
+        }, BACKGROUND_CONTEXT);
+
+        while ((await indexMemoryStep(store, conversation)).hasMore) {
+          continue;
+        }
+
+        await conversation.compact(undefined, BACKGROUND_CONTEXT);
+        await conversation.waitForIdle(BACKGROUND_CONTEXT);
+
+        const placed = (await readEntries(conversation)).findLast(
+          (entry) => entry.kind === "pi.compaction",
+        );
+
+        summaries.push(JSON.stringify(placed?.model));
+      }
+
+      expect(new Set(summaries).size).toBe(3);
+
+      for (const [index, summary] of summaries.entries()) {
+        const round = index + 1;
+
+        expect(summary).toContain("Original request: port the parser");
+        expect(summary).toContain(`Round ${round} message 150`);
+        expect(summary).toContain("src/round-1.ts");
+        expect(summary).toContain(`src/round-${round}.ts`);
+        expect(summary).toContain("pnpm test round-1 => exit 0");
+        expect(summary).toContain(`pnpm test round-${round} => exit 0`);
+        expect(summary.length).toBeLessThan(4096 * 4 + 1000);
+        expect(summary.split("Source-linked session checkpoint")).toHaveLength(2);
+      }
+
+      await harness.close(BACKGROUND_CONTEXT);
+    });
+  });
+
+  it("shrinks the checkpoint for a model with a small context window", async () => {
+    const stub = env.Session.getByName(`memory-small-${crypto.randomUUID()}`);
+
+    await runInDurableObject(stub, async (_instance, state) => {
+      const store = openMemoryStore(state.storage.sql);
+
+      const registry = createRegistry();
+
+      const harness = await Harness.open(
+        new MemoryStorage(),
+        { models: compactingModels(32_768), registry },
+        BACKGROUND_CONTEXT,
+      );
+
+      const conversation = await harness.root(BACKGROUND_CONTEXT);
+
+      const ext = createMemoryExtension({ store, conversation: async () => conversation });
+
+      registry.install({ name: "memory-test", tools: [...ext.tools], hooks: ext.hooks });
+
+      await conversation.configure(
+        {
+          model: { provider: "memory-test", modelId: "memory-test-model" },
+          compaction: { keepRecentTokens: 1 },
+        },
+        BACKGROUND_CONTEXT,
+      );
+
+      await conversation.commit(async (tx) => {
+        for (let turn = 1; turn <= 60; turn += 1) {
+          await tx.appendEntry(conversation.id, {
+            kind: "pi.user",
+            model: [
+              {
+                role: "user",
+                content: `Owner message ${turn} ${"detail ".repeat(60)}`,
+                timestamp: 1000,
+              },
+            ],
+          });
+        }
+      }, BACKGROUND_CONTEXT);
+
+      await indexMemoryStep(store, conversation);
+      await conversation.compact(undefined, BACKGROUND_CONTEXT);
+      await conversation.waitForIdle(BACKGROUND_CONTEXT);
+
+      const placed = (await readEntries(conversation)).findLast(
+        (entry) => entry.kind === "pi.compaction",
+      );
+
+      const summary = JSON.stringify(placed?.model);
+
+      expect(summary).toContain("Owner message 1 ");
+      expect(summary).toContain("Owner message 59 ");
+      expect(summary.length).toBeLessThan(1024 * 4 + 1000);
 
       await harness.close(BACKGROUND_CONTEXT);
     });

@@ -1,6 +1,6 @@
 import { evictDurableObject, runInDurableObject, SELF } from "cloudflare:test";
 import { env } from "cloudflare:workers";
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { FeedRequest, FeedView, FeedTools } from "../protocol/feed.ts";
 import { nextCheck } from "../protocol/automation.ts";
 import type { AutomationArgs, AutomationView, Run } from "../protocol/automation.ts";
@@ -8,6 +8,8 @@ import type { DeskView } from "../protocol/desk.ts";
 import { openWorkspace, ROOT } from "../session/workspace.ts";
 import { openLog } from "../session/log.ts";
 import { Ui } from "../session/state.ts";
+import { sha256 } from "../core/sha256.ts";
+import { DAY_TOKENS, TASK_TOKENS } from "./automations.ts";
 import { OWNER } from "./object.ts";
 import { openVault } from "./vault.ts";
 
@@ -499,6 +501,79 @@ describe("MCP Desk", () => {
     await repeat();
     expect((await feed()).suggestions).toHaveLength(0);
   });
+  it("runs a watch for a real change but not for an ignored field, and keeps old checkpoints", async () => {
+    const watch = await sourceFor("volatile");
+    const stub = home();
+    const created = await stub.automation("release", watch, "volatile");
+    expect.assert(!("error" in created));
+    const { id } = ruleOf(created);
+    let { revision } = ruleOf(created);
+
+    const edit = async (feed: NonNullable<AutomationArgs["feed"]>) => {
+      const edited = await stub.automation(
+        "release",
+        { action: "edit", id, revision, feed },
+        crypto.randomUUID(),
+      );
+
+      if (!("error" in edited)) {
+        ({ revision } = ruleOf(edited));
+      }
+
+      return edited;
+    };
+
+    await fire(id);
+    await finished(id, "posted");
+    expect(
+      await runInDurableObject(stub, (_, state) =>
+        state.storage.sql.exec("SELECT checkpoint FROM automations WHERE id=?", id).one(),
+      ),
+    ).toEqual({ checkpoint: await sha256('{"id":42,"revision":0}') });
+
+    expect(await edit({ ...watch.feed, ignore: ["fetchedAt"] })).not.toHaveProperty("error");
+    await fire(id, 2000);
+    await finished(id, "posted");
+    await stub.callMcp("volatile", "add", { a: 3, b: 4 }, "release");
+    await fire(id, 4000);
+    await finished(id, "posted");
+
+    expect(await edit({ ...watch.feed, ignore: ["revision"] })).not.toHaveProperty("error");
+    await fire(id, 6000);
+    await finished(id, "posted");
+    await stub.callMcp("volatile", "add", { a: 3, b: 4 }, "release");
+    const before = await calls();
+    await fire(id, 8000);
+    expect((await finished(id, "quiet")).runs[0]?.detail).toContain("unchanged");
+    expect(await calls()).toEqual(before);
+
+    expect(await edit({ ...watch.feed, args: '{"a":2,"b":2}' })).toHaveProperty("error");
+  });
+  it("tells the owner which fields a proposed source rule ignores and rejects them for collections", async () => {
+    const { feed: pinned } = await sourceFor("ignorereview");
+    const { action: _, ...read } = pinned;
+
+    const rule = {
+      action: "create",
+      name: "Changed",
+      prompt: "Look again",
+      target: "release",
+      when: { intervalMinutes: 15 },
+      feed: { ...read, ignore: ["fetchedAt", "items.*.seen"] },
+    } satisfies AutomationArgs;
+
+    expect(
+      await home().automation(
+        "release",
+        { ...rule, when: { intervalMinutes: 15, collection: true } },
+        "collection",
+      ),
+    ).toHaveProperty("error");
+    expect(await home().automation("release", rule, "snapshot")).not.toHaveProperty("error");
+
+    const desk: DeskView = await (await SELF.fetch(ORIGIN + "/api/desk")).json();
+    expect(desk.briefs[0]?.body).toContain("ignored: fetchedAt, items.*.seen");
+  });
   it("fences changed source content and removes retired cards", async () => {
     const rule = ruleOf(await command(await sourceFor("issues")));
     await fire(rule.id);
@@ -871,6 +946,90 @@ describe("scheduled checks", () => {
       actual: create.model,
     });
   });
+  it("shows the check its last five findings without treating its own post as a change", async () => {
+    await seed();
+    const { id, revision } = ruleOf(await command(create));
+    const spy = vi.spyOn(globalThis, "fetch");
+
+    const requests = async () => {
+      const sent = spy.mock.calls
+        .map(([input, init]) => new Request(input, init))
+        .filter(({ url }) => url.includes("/openai/v1/chat/completions"));
+
+      return Promise.all(sent.map(async (request) => request.text()));
+    };
+
+    let asked: ReadonlyArray<string> = [];
+
+    try {
+      await fire(id);
+      await finished(id, "posted");
+      const [first, ...others] = await requests();
+      expect(others).toEqual([]);
+      expect(first).toContain("Facts: ");
+      expect(first).not.toContain("Recent findings: ");
+
+      await fire(id, 2000);
+      expect((await finished(id, "quiet")).runs[0]).toMatchObject({
+        actual: null,
+        detail: "No change since the last check.",
+      });
+      expect(await requests()).toHaveLength(1);
+
+      await runInDurableObject(home(), (_, state) => {
+        const { sql } = state.storage;
+        const run = sql.exec("SELECT data FROM automation_runs WHERE slot IS NOT NULL LIMIT 1");
+        const data = String(run.one().data);
+
+        for (const [index, card] of [
+          "done",
+          "done",
+          "missing",
+          "open",
+          "stale",
+          "done",
+        ].entries()) {
+          const run = `past-${index}`;
+          sql.exec(
+            "INSERT INTO automation_runs(id,rule,target,started,data) VALUES(?,?,'release',0,json_set(?,'$.id',?,'$.finished',?,'$.detail',?))",
+            run,
+            id,
+            data,
+            run,
+            Date.UTC(2026, 0, index + 1),
+            `Finding ${index}\n${"x".repeat(3600)}END`,
+          );
+
+          if (card !== "missing") {
+            sql.exec(
+              "INSERT INTO feed_cards(id,rule,version,data,state) SELECT ?,rule,1,json_set(data,'$.id',?,'$.status',?),? FROM feed_cards WHERE rule=? LIMIT 1",
+              run,
+              run,
+              card,
+              card,
+              id,
+            );
+          }
+        }
+      });
+      await command({ action: "run", id, revision });
+      await finished(id, "posted");
+      asked = await requests();
+    } finally {
+      spy.mockRestore();
+    }
+
+    expect(asked).toHaveLength(2);
+    const [, sent = ""] = asked;
+    const [facts = "", recent = ""] = sent.split("Recent findings: ");
+    expect(facts).not.toContain("Finding ");
+    expect(recent.match(/Finding \d/gu)).toEqual([5, 4, 3, 2, 1].map((n) => `Finding ${n}`));
+    expect(recent.match(/2026-01-0\d/gu)).toEqual([6, 5, 4, 3, 2].map((n) => `2026-01-0${n}`));
+    expect(recent.match(/open|closed/gu)).toEqual(["closed", "closed", "open", "closed", "closed"]);
+    expect(recent).not.toContain("END");
+    expect(recent.length).toBeLessThan(5 * 850);
+    expect(sent).toContain("report the recurrence");
+  });
   it("keeps the schedule and receipt after Home eviction", async () => {
     const stub = env.Home.getByName("evicted-checks");
     await runInDurableObject(stub, (_, state) => {
@@ -1064,5 +1223,381 @@ describe("scheduled checks", () => {
     expect(await alarm()).toBe(resumed.next);
     await command({ action: "delete", id, revision: resumed.revision });
     expect((await command({ action: "list" })).entries).toEqual([]);
+  });
+});
+
+const holdRun = (id: string, deadline: number | null) =>
+  runInDurableObject(home(), (_, state) => {
+    state.storage.sql.exec("UPDATE automation_runs SET deadline=? WHERE rule=?", deadline, id);
+  });
+
+const addQuiet = async (name: string) =>
+  ruleOf(await command({ ...create, name, prompt: "quiet-check" }));
+
+const fallDue = (ids: ReadonlyArray<string>, at: number) =>
+  runInDurableObject(home(), async (instance, state) => {
+    for (const id of ids) {
+      state.storage.sql.exec(
+        "UPDATE automations SET due=?,data=json_set(data,'$.next',?) WHERE id=?",
+        at,
+        at,
+        id,
+      );
+    }
+
+    await instance.alarm();
+  });
+
+const wakeRule = (id: string, slot?: number) =>
+  runInDurableObject(home(), async (instance, state) => {
+    state.storage.sql.exec(
+      "UPDATE automations SET due=?,data=json_set(data,'$.next',coalesce(?,json_extract(data,'$.next'))) WHERE id=? AND due IS NOT NULL",
+      Date.now(),
+      slot ?? null,
+      id,
+    );
+    await instance.alarm();
+  });
+
+const timing = (id: string) =>
+  runInDurableObject(home(), async (_, state) => ({
+    ...state.storage.sql
+      .exec<{ due: number | null; next: number | null }>(
+        "SELECT due,json_extract(data,'$.next') AS next FROM automations WHERE id=?",
+        id,
+      )
+      .one(),
+    alarm: await state.storage.getAlarm(),
+  }));
+
+const runsOf = async (id: string) => (await command({ action: "inspect", id })).runs;
+
+const expectWaiting = async (id: string, slot: number) => {
+  const { due, next, alarm } = await timing(id);
+  expect(await runsOf(id)).toEqual([]);
+  expect(next).toBe(slot);
+  expect(due).toBeGreaterThan(Date.now() + 10_000);
+  expect(due).toBeLessThanOrEqual(Date.now() + 15_000);
+  expect(alarm).toBeLessThanOrEqual(due ?? 0);
+  expect(alarm).toBeGreaterThan(Date.now());
+};
+
+const contend = async () => {
+  await seed();
+  const first = await addQuiet("First");
+  const second = await addQuiet("Second");
+  const slot = Date.now() - 250;
+  await fallDue([first.id, second.id], slot);
+  await finished(first.id, "quiet");
+  await holdRun(first.id, Date.now() + 180_000);
+  await expectWaiting(second.id, slot);
+
+  return { first, second, slot };
+};
+
+describe("shared targets", () => {
+  it("runs the second of two rules due together after the first", async () => {
+    const { first, second, slot } = await contend();
+
+    await wakeRule(second.id);
+    await expectWaiting(second.id, slot);
+    await holdRun(first.id, null);
+    await wakeRule(second.id);
+    expect((await finished(second.id, "quiet")).runs).toMatchObject([
+      { trigger: "scheduled", due: slot },
+    ]);
+    const { due, next } = await timing(second.id);
+    expect(next).toBe(second.next);
+    expect(due).toBe(next);
+  });
+  it("runs three rules due together one at a time and each slot once", async () => {
+    await seed();
+    const first = await addQuiet("First");
+    const second = await addQuiet("Second");
+    const third = await addQuiet("Third");
+    const ids = [first.id, second.id, third.id];
+    const slot = Date.now() - 250;
+    await fallDue(ids, slot);
+
+    for (const _ of ids) {
+      for (const id of ids) {
+        if ((await runsOf(id)).length) {
+          await finished(id, "quiet");
+        }
+      }
+
+      await runInDurableObject(home(), async (instance, state) => {
+        state.storage.sql.exec("UPDATE automations SET due=? WHERE due<?", Date.now(), first.next);
+        await instance.alarm();
+      });
+    }
+
+    const all = [];
+
+    for (const id of ids) {
+      const { runs: mine } = await finished(id, "quiet");
+      expect(mine).toMatchObject([{ due: slot }]);
+      all.push(...mine);
+    }
+
+    all.sort((a, b) => a.started - b.started);
+
+    for (const [i, run] of all.entries()) {
+      expect(run.started).toBeGreaterThanOrEqual(all[i - 1]?.finished ?? 0);
+    }
+  });
+  it("skips a waiting slot once when the first run outlasts ten minutes", async () => {
+    const { second } = await contend();
+
+    await wakeRule(second.id, Date.now() - 590_000);
+    expect(await runsOf(second.id)).toEqual([]);
+    await wakeRule(second.id, Date.now() - 601_000);
+    await runInDurableObject(home(), (instance) => instance.alarm());
+    expect(await runsOf(second.id)).toMatchObject([
+      {
+        status: "skipped",
+        detail: "Another automation kept this target busy for the ten-minute window.",
+      },
+    ]);
+    expect(await timing(second.id)).toMatchObject({ due: second.next, next: second.next });
+  });
+  it("keeps a waiting slot across a Home restart", async () => {
+    const { first, second, slot } = await contend();
+    await expect(
+      runInDurableObject(home(), async (_, state) => {
+        await state.storage.sync();
+        state.abort("scheduler restarted");
+      }),
+    ).rejects.toThrow("scheduler restarted");
+    await expectWaiting(second.id, slot);
+    await holdRun(first.id, 1);
+    await wakeRule(second.id);
+    expect((await runsOf(first.id))[0]?.status).toBe("unknown");
+    expect((await finished(second.id, "quiet")).runs).toMatchObject([{ due: slot }]);
+  });
+  it("keeps the waiting slot when an edit leaves its time alone and drops it otherwise", async () => {
+    const { first, second, slot } = await contend();
+
+    const renamed = ruleOf(
+      await command({ action: "edit", id: second.id, revision: 1, name: "Renamed" }),
+    );
+
+    expect(renamed.next).toBe(slot);
+    await wakeRule(second.id);
+    await expectWaiting(second.id, slot);
+
+    const time = new Date(Date.now() + 6 * 60 * 60 * 1000).toISOString().slice(11, 16);
+
+    const moved = ruleOf(
+      await command({ action: "edit", id: second.id, revision: renamed.revision, time }),
+    );
+
+    expect(moved.next).toBeGreaterThan(Date.now());
+    await holdRun(first.id, null);
+    await runInDurableObject(home(), (instance) => instance.alarm());
+    expect(await runsOf(second.id)).toEqual([]);
+    expect(await timing(second.id)).toMatchObject({ due: moved.next, next: moved.next });
+  });
+  it("blames the busy target when a rule edited while waiting is skipped", async () => {
+    const { second, slot } = await contend();
+    await command({ action: "edit", id: second.id, revision: 1, name: "Renamed" });
+    await expectWaiting(second.id, slot);
+    await runInDurableObject(home(), async (instance, state) => {
+      state.storage.sql.exec(
+        "UPDATE automations SET due=due-601000,data=json_set(data,'$.next',json_extract(data,'$.next')-601000) WHERE id=?",
+        second.id,
+      );
+      await instance.alarm();
+    });
+    expect(await runsOf(second.id)).toMatchObject([
+      {
+        status: "skipped",
+        detail: "Another automation kept this target busy for the ten-minute window.",
+      },
+    ]);
+  });
+  it("drops the waiting slot on pause and delete, and leaves it alone on Run now", async () => {
+    const { first, second, slot } = await contend();
+    const third = await addQuiet("Third");
+    await fallDue([third.id], slot);
+    await expectWaiting(third.id, slot);
+    const { id } = second;
+    const ran = await command({ action: "run", id, revision: 1 });
+    expect(ran.runs).toMatchObject([
+      {
+        trigger: "manual",
+        status: "skipped",
+        detail: "Another automation is running for this target.",
+      },
+    ]);
+    expect(await timing(id)).toMatchObject({ next: slot });
+    const paused = ruleOf(await command({ action: "pause", id, revision: 1 }));
+    await command({ action: "delete", id: third.id, revision: 1 });
+    await holdRun(first.id, null);
+    await runInDurableObject(home(), (instance) => instance.alarm());
+    expect(await timing(id)).toEqual({ due: null, next: null, alarm: first.next });
+    const resumed = ruleOf(await command({ action: "resume", id, revision: paused.revision }));
+    expect(resumed.next).toBe(second.next);
+    expect(await runsOf(id)).toHaveLength(1);
+  });
+});
+
+const MINUTE = 60_000;
+const DAY = 1440 * MINUTE;
+const minutesAgo = (count: number) => (Math.floor(Date.now() / MINUTE) - count) * MINUTE;
+
+const returns = (at: number) =>
+  "Capacity returns at " +
+  new Date(at + DAY).toISOString().slice(0, 16).replace("T", " ") +
+  " UTC.";
+
+const used = async (rows: ReadonlyArray<readonly [id: string, at: number, tokens: number]>) =>
+  runInDurableObject(home(), (_, state) => {
+    for (const row of rows) {
+      state.storage.sql.exec("INSERT INTO automation_calls(id,at,tokens) VALUES(?,?,?)", ...row);
+    }
+  });
+
+const charged = async (id: string) =>
+  runInDurableObject(home(), (_, state) =>
+    state.storage.sql
+      .exec("SELECT tokens FROM automation_calls WHERE id=?", id)
+      .toArray()
+      .map((row) => row.tokens),
+  );
+
+const runNow = async (args: AutomationArgs = create) => {
+  const { id, revision } = ruleOf(await command(args));
+  const { receipt } = await command({ action: "run", id, revision });
+  expect.assert(receipt !== null);
+
+  return { id, revision, receipt };
+};
+
+const clear = async () =>
+  runInDurableObject(home(), (_, state) => {
+    state.storage.sql.exec("DELETE FROM automation_calls");
+  });
+
+describe("daily limit", () => {
+  beforeEach(async () => {
+    await seed();
+    await clear();
+
+    return clear;
+  });
+
+  it("runs under the token limit and records what the check used, even when its answer is invalid", async () => {
+    await used([["earlier", minutesAgo(60), DAY_TOKENS - 1]]);
+    const { id, receipt } = await runNow({ ...create, model: task.model });
+    const run = (await finished(id, "failed")).runs[0];
+    expect(run?.spend?.tokens).toBeGreaterThan(0);
+    expect(await charged(receipt)).toEqual([run?.spend?.tokens]);
+  });
+
+  it.each([DAY_TOKENS, DAY_TOKENS + 1])(
+    "skips a scheduled run and Run now at %i tokens and says when capacity returns",
+    async (tokens) => {
+      const at = minutesAgo(60);
+      await used([["earlier", at, tokens]]);
+      const detail = `Daily automation limit reached (60,000,000 tokens in 24 hours). ${returns(at)}`;
+      const { id, receipt } = await runNow();
+      expect((await finished(id, "skipped")).runs[0]).toMatchObject({ trigger: "manual", detail });
+      await fire(id);
+      const { runs } = await finished(id, "skipped");
+      expect(runs).toHaveLength(2);
+      expect(runs[0]).toMatchObject({ trigger: "scheduled", detail });
+      expect(await charged(receipt)).toEqual([]);
+    },
+  );
+
+  it("names the run whose expiry frees capacity and forgets runs older than a day", async () => {
+    const large = minutesAgo(20 * 60);
+    await used([
+      ["expired", minutesAgo(1440), DAY_TOKENS],
+      ["large", large, DAY_TOKENS],
+      ["small", minutesAgo(60), 5],
+    ]);
+    const { id, revision } = await runNow();
+    expect((await finished(id, "skipped")).runs[0]?.detail).toContain(returns(large));
+    expect(await charged("expired")).toEqual([]);
+
+    await runInDurableObject(home(), (_, state) => {
+      state.storage.sql.exec(
+        "UPDATE automation_calls SET at=at-? WHERE id='large'",
+        4 * 60 * MINUTE,
+      );
+    });
+    await command({ action: "run", id, revision });
+    await finished(id, "posted");
+  });
+
+  it("adds the column to an old table and still counts its rows as runs", async () => {
+    const at = minutesAgo(60);
+    await runInDurableObject(home(), (_, state) => {
+      state.storage.sql.exec("ALTER TABLE automation_calls DROP COLUMN tokens");
+
+      for (let i = 0; i < 99; i++) {
+        state.storage.sql.exec("INSERT INTO automation_calls(id,at) VALUES(?,?)", "old-" + i, at);
+      }
+    });
+    await expect(
+      runInDurableObject(home(), async (_, state) => {
+        await state.storage.sync();
+        state.abort("Home restarted");
+      }),
+    ).rejects.toThrow("Home restarted");
+    const { id, revision } = await runNow();
+    await finished(id, "posted");
+    expect(await charged("old-0")).toEqual([null]);
+    await command({ action: "run", id, revision });
+    expect((await finished(id, "skipped")).runs[0]?.detail).toBe(
+      `Daily automation limit reached (100 runs in 24 hours). ${returns(at)}`,
+    );
+  });
+
+  it("counts a task's updated spend once and stops the task over its own limit", async () => {
+    const { id, receipt } = await runNow({ ...task, prompt: "hold task-limit\n" + task.prompt });
+    const model = task.model;
+    const ui = Ui.cases.running_turn.make({});
+
+    const spent = async (rev: number, tokens: number) =>
+      home().publish(
+        receipt,
+        { rev, ui },
+        undefined,
+        { tokens, dollars: 1, estimated: true },
+        model,
+      );
+
+    try {
+      await vi.waitFor(
+        async () => {
+          const view = await command({ action: "inspect", id });
+          expect(view.runs[0]?.detail).toContain("Working");
+        },
+        { timeout: 2300 },
+      );
+      await spent(1000, 400);
+      await spent(1001, TASK_TOKENS);
+      expect((await command({ action: "inspect", id })).runs[0]?.status).toBe("running");
+      expect(await charged(receipt)).toEqual([TASK_TOKENS]);
+      await spent(1002, TASK_TOKENS + 1);
+      const run = (await finished(id, "failed")).runs[0];
+      expect(run).toMatchObject({
+        detail: "Stopped after 20,000,001 tokens. One task may use 20,000,000.",
+        spend: { tokens: TASK_TOKENS + 1 },
+      });
+      expect(await charged(receipt)).toEqual([TASK_TOKENS + 1]);
+      await vi.waitFor(async () => {
+        await runInDurableObject(env.Session.getByName(receipt), (_, state) => {
+          expect(state.storage.kv.get("task-stopped")).toBe(true);
+        });
+      });
+    } finally {
+      await runInDurableObject(env.Session.getByName(receipt), async () => {
+        await fetch("https://model.raiden.test/release/task-limit", { method: "POST" });
+      });
+    }
   });
 });

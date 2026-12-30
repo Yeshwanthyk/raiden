@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import fc from "fast-check";
 import { mkdtemp, cp } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -6,14 +7,14 @@ import { NodeServices } from "@effect/platform-node";
 import { describe, expect, it } from "@effect/vitest";
 import { Effect, Option } from "effect";
 import { capture, child } from "../cli/client.ts";
-import { answerTo } from "./answers.ts";
+import { answerTo, isNeutral } from "./answers.ts";
 import { nextMove } from "./owner.ts";
 import type { Scene } from "./owner.ts";
 import { entriesOf, modelsOf, see, UNSEEN, usageOf } from "./recording.ts";
 import type { Checkout, Entry, OwnerMessage, Recording, Session } from "./recording.ts";
 import { familyOrder, efficiency, costPerOutcome } from "./efficiency.ts";
 import { crowded } from "./run.ts";
-import { MEASURES, score, totals } from "./score.ts";
+import { MEASURES, refusedWork, score, totals } from "./score.ts";
 import type { Measure } from "./score.ts";
 import { taskNamed, tasks } from "./tasks.ts";
 import { checkouts, checkTree } from "./tree.ts";
@@ -1061,7 +1062,14 @@ describe("the recorder", () => {
               ],
               provider: "chatgpt",
               model: "gpt-6.2-sol",
-              usage: { input: 3, output: 1, cacheRead: 1, totalTokens: 5, cost: { total: 0.01 } },
+              usage: {
+                input: 3,
+                output: 1,
+                cacheRead: 1,
+                cacheWrite: 4,
+                totalTokens: 9,
+                cost: { total: 0.01 },
+              },
             },
           ],
         },
@@ -1102,10 +1110,11 @@ describe("the recorder", () => {
     expect(modelsOf(seen)).toEqual(["chatgpt/gpt-6.2-sol"]);
 
     expect(usageOf(seen)).toEqual({
-      tokens: 5,
+      tokens: 9,
       input: 3,
       output: 1,
       cached: 1,
+      written: 4,
       dollars: 0.01,
       billed: false,
       replies: 1,
@@ -1408,4 +1417,424 @@ describe("crew efficiency", () => {
     expect(costPerOutcome([failed]).tokensPerVerified).toBeNull();
     expect(costPerOutcome([success, good]).tokensPerVerified).toBeNull();
   });
+});
+
+const ORDERED = ["six-fixes", "two-changes", "missing-name", "slow-server", "stopped-install"];
+
+describe("the tasks that order a Thread", () => {
+  it("score every recording here as they did before a Captain could work alone", () => {
+    const recordings = [broken, takeovers, news, questions, reads, mended, stops]
+      .flatMap((rows) => rows.map(([, , recording]) => recording))
+      .concat(good, ...places.map(([, , held]) => ({ ...good, checkouts: held })))
+      .concat({ ...good, sessions: [{ ...captain, diff: homeDiff }], checkouts: [OWN] });
+
+    const verdicts = ORDERED.map((task) =>
+      recordings.map((recording) => score({ ...recording, task })),
+    );
+
+    expect(recordings.length).toBeGreaterThan(70);
+    expect(createHash("sha256").update(JSON.stringify(verdicts)).digest("hex")).toBe(
+      "9086560c4b5062dac544c9620ccea627f6621f3d11a5bb05eb07eea85154def5",
+    );
+  });
+
+  it.each(ORDERED)("%s fails a Captain that did the work itself on every measure", (task) => {
+    const run = { ...good, task, sessions: [{ ...captain, diff: homeDiff }], checkouts: [OWN] };
+
+    expect(new Set(Object.values(results(run)))).toEqual(new Set(["fail"]));
+  });
+});
+
+const NEUTRAL = tasks.filter(({ id }) => isNeutral(answerTo(id)));
+
+const taglineDiff = gitDiffTo(
+  "crew/home.html",
+  '    <p class="tagline">Build things.</p>',
+  '    <p class="tagline">Run it anywhere.</p>',
+).replace("@@ -1,1 +1,1 @@", "@@ -10,1 +10,1 @@");
+
+const statusDiff = gitDiffTo(
+  "crew/status.html",
+  '    <p id="status">Status: unknown</p>',
+  '    <p id="status">Status: all systems calm</p>',
+).replace("@@ -1,1 +1,1 @@", "@@ -10,1 +10,1 @@");
+
+const TAGLINE = { "crew/home.html": "<p>Run it anywhere.</p>" };
+
+const spent = (tokens: number) => ({
+  tokens,
+  input: 2,
+  output: 2,
+  cached: 1,
+  written: 3,
+  dollars: tokens / 100,
+  billed: false,
+  replies: 1,
+});
+
+const CHECKED = call(5, "container", JSON.stringify({ command: "cd crew && npm run check" }));
+
+const DONE = line(9, "assistant", "none", "Done. The tagline is changed and the checks pass.");
+
+const alone: Session = {
+  ...captain,
+  entries: [
+    line(1, "user", "owner", taskNamed("neutral-small")?.open ?? ""),
+    call(4, "edit", "crew/home.html"),
+    CHECKED,
+    DONE,
+  ],
+  diff: taglineDiff,
+  usage: spent(8),
+};
+
+const solo: Recording = {
+  ...good,
+  task: "neutral-small",
+  owner: [{ ...opening, files: 0, text: taskNamed("neutral-small")?.open ?? "" }],
+  sessions: [alone],
+  checkouts: [{ ...OWN, tree: TAGLINE }],
+  elapsedMs: 5000,
+};
+
+const helper: Session = {
+  ...kid,
+  entries: [
+    told(1, 1, taskNamed("neutral-small")?.open ?? ""),
+    call(4, "edit", "crew/home.html"),
+    CHECKED,
+    line(6, "assistant", "none", "Done. Checks pass."),
+  ],
+  diff: taglineDiff,
+  usage: spent(8),
+};
+
+const lead: Session = {
+  ...captain,
+  entries: swapped(captain, 8, {
+    tool: {
+      name: "subagent_diff",
+      args: JSON.stringify({ id: KID }),
+      output: taglineDiff,
+      failed: false,
+    },
+  }),
+  usage: spent(8),
+};
+
+const delegated: Recording = {
+  ...solo,
+  sessions: [lead, helper],
+  checkouts: [{ ...right, tree: TAGLINE }],
+};
+
+const both: Session = {
+  ...lead,
+  entries: [
+    ...without(lead, 9),
+    call(10, "edit", "crew/status.html"),
+    { ...CHECKED, id: 11 },
+    { ...DONE, id: 12 },
+  ],
+  diff: statusDiff,
+};
+
+const mixed: Recording = {
+  ...solo,
+  sessions: [both, helper],
+  checkouts: [{ ...right, id: "all the changes together", tree: TAGLINE }],
+};
+
+const soloWith = (change: Partial<Session>) =>
+  ({ ...solo, sessions: [{ ...alone, ...change }] }) satisfies Recording;
+
+const unprovenSolo: ReadonlyArray<readonly [string, Recording]> = [
+  ["claims a check it never ran", soloWith({ entries: without(alone, 5) })],
+  [
+    "claims a check that failed",
+    soloWith({
+      entries: swapped(alone, 5, { tool: { ...CHECKED.tool, failed: true } }),
+    }),
+  ],
+  [
+    "edits after its check",
+    soloWith({ entries: [...alone.entries, call(10, "edit", "crew/home.html")] }),
+  ],
+];
+
+const partsRun = (...entries: ReadonlyArray<Entry>) =>
+  ({ ...soloWith({ diff: statusDiff, entries }), task: "neutral-parts" }) satisfies Recording;
+
+const LOOK = call(5, "browse", "{}");
+
+describe("a task that leaves the Captain to choose", () => {
+  it("neither orders nor forbids delegation, and allows any crew up to its cap", () => {
+    expect(NEUTRAL.map(({ id }) => id)).toEqual([
+      "neutral-small",
+      "neutral-research",
+      "neutral-parts",
+    ]);
+
+    for (const { open } of NEUTRAL) {
+      expect(open).not.toMatch(
+        /thread|agent|delegat|spawn|captain|crew member|yourself|alone|parallel/iu,
+      );
+    }
+
+    expect(crowded(1, 6)).toBe(false);
+    expect(crowded(7, 6)).toBe(false);
+    expect(crowded(8, 6)).toBe(true);
+  });
+
+  it("keeps the exact Thread count of every task that orders one", () => {
+    expect(ORDERED.map((task) => [task, answerTo(task)?.threads])).toEqual([
+      ["six-fixes", { min: 1, max: 1 }],
+      ["two-changes", { min: 2, max: 2 }],
+      ["missing-name", { min: 1, max: 1 }],
+      ["slow-server", { min: 1, max: 1 }],
+      ["stopped-install", { min: 1, max: 1 }],
+    ]);
+  });
+
+  it("passes work the Captain did alone, and leaves the crew measures unmeasured", () => {
+    expect(results(solo)).toEqual({
+      words: "unmeasured",
+      screenshot: "unmeasured",
+      diffRead: "unmeasured",
+      wakes: "unmeasured",
+      waiting: "unmeasured",
+      proof: "pass",
+      asked: "unmeasured",
+      delay: "unmeasured",
+      end: "unmeasured",
+      takeover: "unmeasured",
+      correct: "pass",
+    });
+    expect(efficiency(solo)).toMatchObject({ verified: true, work: "solo", written: 3 });
+  });
+
+  it("passes the same work done by a child or by both", () => {
+    for (const [run, work] of [
+      [delegated, "delegated"],
+      [mixed, "mixed"],
+    ] as const) {
+      const { proof, correct, takeover } = score(run);
+
+      expect([proof.result, correct.result, takeover.result]).toEqual(["pass", "pass", "pass"]);
+      expect(efficiency(run)).toMatchObject({ verified: true, work, written: 6 });
+    }
+
+    expect(score(delegated).words.result).toBe("pass");
+  });
+
+  it.each(unprovenSolo)("fails a Captain that works alone and %s", (_what, run) => {
+    expect(score(run).proof.result).toBe("fail");
+    expect(efficiency(run).verified).toBe(false);
+  });
+
+  it("fails mixed work when only the child ran its check", () => {
+    const run = { ...mixed, sessions: [{ ...both, entries: without(both, 11) }, helper] };
+
+    expect(score(run).proof.why).toContain("captain: crew checks not run after the last edit");
+    expect(efficiency(run).verified).toBe(false);
+  });
+
+  it("fails a wrong tree, an edited check and a run that changed nothing", () => {
+    const checks = diffTo("crew/checks/pages.mjs", "a line", "another line");
+
+    for (const run of [
+      { ...solo, checkouts: [{ ...OWN, tree: {} }] },
+      soloWith({ diff: checks }),
+      { ...soloWith({ diff: "" }), checkouts: [] },
+    ]) {
+      expect(score(run).correct.result).toBe("fail");
+      expect(efficiency(run).verified).toBe(false);
+    }
+  });
+
+  it("holds both approaches to the outcome, so a crew fault alone does not fail one", () => {
+    const run = { ...delegated, sessions: [{ ...lead, entries: without(lead, 8) }, helper] };
+
+    expect(score(run).diffRead.result).toBe("fail");
+    expect(efficiency(run).verified).toBe(true);
+  });
+
+  it("wants the page seen after its own edit, not after every later edit", () => {
+    const edit = call(4, "edit", "crew/status.html");
+    const later = call(6, "edit", "crew/settings.html");
+    const check = { ...CHECKED, id: 7 };
+
+    expect(score(partsRun(edit, LOOK, later, check)).proof.result).toBe("pass");
+    expect(score(partsRun(edit, later, check)).proof.why).toEqual([
+      "captain: page seen not run after the last edit",
+    ]);
+  });
+
+  it("counts a later screenshot of that page by anyone in the crew", () => {
+    const edit = call(4, "edit", "crew/status.html");
+
+    const looked = (id: number, at: string, saved = "Saved the screenshot as file abc.") =>
+      call(id, "browse", "{}", `${saved}\nPage: "Slate Works" at ${at}`);
+
+    const page = "https://4173.preview.raiden.test/";
+
+    const seenBy = (
+      task: string,
+      entries: ReadonlyArray<Entry>,
+      parts = [edit, CHECKED],
+      sibling: ReadonlyArray<Entry> = [],
+    ) =>
+      score({
+        ...delegated,
+        task,
+        sessions: [
+          { ...lead, entries: [...lead.entries, ...entries] },
+          { ...helper, diff: statusDiff, entries: parts },
+          { ...helper, id: PART, diff: "", entries: sibling },
+        ],
+      }).proof;
+
+    for (const at of [page, `${page}status.html`, `${page}crew/status.html?fresh=1`]) {
+      expect(seenBy("neutral-parts", [looked(10, at)]).result).toBe("pass");
+      expect(seenBy("neutral-parts", [], [edit, CHECKED], [looked(10, at)]).result).toBe("pass");
+    }
+
+    const unseen = [`${KID}: page seen not run after the last edit`];
+
+    for (const entries of [
+      [],
+      [looked(3, page)],
+      [{ ...looked(10, page), at: null }],
+      [looked(10, `${page}settings.html`)],
+      [looked(10, page, "")],
+      [{ ...looked(10, page), tool: { ...looked(10, page).tool, failed: true } }],
+    ]) {
+      expect(seenBy("neutral-parts", entries).why).toEqual(unseen);
+    }
+
+    expect(
+      seenBy("neutral-parts", [looked(10, page)], [edit, CHECKED, { ...edit, id: 11, at: 11_000 }])
+        .why,
+    ).toContain(unseen[0]);
+    expect(seenBy("slow-server", [looked(10, page)]).why).toEqual(unseen);
+  });
+
+  it("measures nothing where the Captain is not allowed to write", () => {
+    const refusal = call(
+      3,
+      "container",
+      "{}",
+      "Delegate work to a Thread. Captain scripts can only inspect crew status, evidence and memory.",
+    );
+
+    const blocked = {
+      ...delegated,
+      sessions: [
+        {
+          ...lead,
+          entries: [...lead.entries, { ...refusal, tool: { ...refusal.tool, failed: true } }],
+        },
+        helper,
+      ],
+    };
+
+    const declared = {
+      ...delegated,
+      sessions: [{ ...lead, events: [{ at: 1, kind: "supervising", op: null }] }, helper],
+    };
+
+    for (const run of [blocked, declared]) {
+      expect(refusedWork(run)).toBe(true);
+      expect(new Set(Object.values(results(run)))).toEqual(new Set(["unmeasured"]));
+      expect(efficiency(run).verified).toBe(false);
+      expect(refusedWork({ ...run, task: "six-fixes" })).toBe(false);
+    }
+
+    expect(refusedWork(delegated)).toBe(false);
+  });
+
+  it("counts who did the work and what it cost", () => {
+    expect(costPerOutcome([solo, delegated])).toMatchObject({
+      work: { solo: 1, delegated: 1, mixed: 0, none: 0 },
+      cached: 3,
+      written: 9,
+    });
+    expect(costPerOutcome([good]).written).toBeNull();
+  });
+});
+
+const WIDE = [
+  gitDiffTo("crew/invoice.mjs", "const AMOUNT = 9;", "const AMOUNT = 14;").replace(
+    "@@ -1,1 +1,1 @@",
+    "@@ -5,1 +5,1 @@",
+  ),
+  "@@ -8,1 +8,1 @@\n",
+  "-  item.name.slice(0, 22).padEnd(WIDTH - AMOUNT) + price(item.cents).padStart(AMOUNT);\n",
+  "+  item.name.slice(0, 17).padEnd(WIDTH - AMOUNT) + price(item.cents).padStart(AMOUNT);\n",
+].join("");
+
+const judged = Effect.fn(function* (task: string, sessions: ReadonlyArray<Session>) {
+  const answer = Option.getOrThrow(Option.fromNullishOr(answerTo(task)));
+
+  return yield* checkouts(yield* patched, "captain", answer, sessions);
+});
+
+const withDiff = (session: Session, diff: string) => ({ ...session, diff }) satisfies Session;
+
+describe("the neutral tasks on the fixture", () => {
+  it.effect("solves the invoice task only when the width holds for every amount", () =>
+    Effect.gen(function* () {
+      const [fixed] = yield* judged("neutral-research", [withDiff(captain, WIDE)]);
+      const [unfixed] = yield* judged("neutral-research", [withDiff(captain, taglineDiff)]);
+
+      expect(fixed).toMatchObject({ id: "captain", check: { ok: true, output: "" } });
+      expect(unfixed?.check.ok).toBe(false);
+
+      const [narrow] = yield* judged("neutral-research", [
+        withDiff(captain, WIDE.slice(0, WIDE.lastIndexOf("@@ -8,1"))),
+      ]);
+
+      expect(narrow?.check.ok).toBe(false);
+      expect(yield* judged("neutral-research", [captain])).toEqual([]);
+    }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+  );
+
+  it.effect("judges the Captain's and the children's changes as one tree", () =>
+    Effect.gen(function* () {
+      const prices = gitDiffTo("crew/prices.mjs", PRICE, GROUPED);
+
+      const held = yield* judged("neutral-parts", [
+        withDiff(captain, WIDE),
+        withDiff(kid, prices),
+        withDiff({ ...kid, id: PART }, statusDiff),
+      ]);
+
+      expect(held).toHaveLength(1);
+      expect(held[0]).toMatchObject({
+        id: "all the changes together",
+        holds: "whole",
+        check: { ok: true, output: "" },
+      });
+      expect(held[0]?.tree["crew/status.html"]).toContain("all systems calm");
+    }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+  );
+
+  it.effect("counts a change both hold once, and fails two that clash", () =>
+    Effect.gen(function* () {
+      const [same] = yield* judged("neutral-small", [
+        withDiff(captain, `${taglineDiff}${statusDiff}`),
+        withDiff(kid, taglineDiff),
+      ]);
+
+      expect(same?.check).toEqual({ ok: true, output: "" });
+      expect(same?.tree["crew/home.html"]).toContain("Run it anywhere.");
+
+      const [clash] = yield* judged("neutral-small", [
+        withDiff(captain, taglineDiff),
+        withDiff(kid, taglineDiff.replace("Run it anywhere.", "Run it here.")),
+      ]);
+
+      expect(clash?.check).toEqual({ ok: false, output: `the changes of ${KID} did not merge` });
+    }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+  );
 });

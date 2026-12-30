@@ -692,3 +692,64 @@ it("reads, saves and retires a card stored before blocks existed", async () => {
   });
   expect(seen.after).toBe("stale");
 });
+
+const volatile = {
+  ...source,
+  ignore: ["fetchedAt", "items.*.seen", "missing.*.field"],
+} satisfies FeedSource;
+
+it("leaves ignored fields out of the fingerprint and everything else in", async () => {
+  await runInDurableObject(fixture("ignored"), async (_, { storage }) => {
+    let text = "";
+    const feed = openFeed(storage, boundary(async () => ({ ...ok, text })).host);
+
+    const print = async (value: string, from: FeedSource = volatile) => {
+      text = value;
+
+      return (await feed.observe("watch", from)).fingerprint;
+    };
+
+    const base = '{"fetchedAt":1,"items":[{"id":1,"seen":1},{"id":2,"seen":1}]}';
+    const first = await print(base);
+    expect(await print('{"fetchedAt":2,"items":[{"id":1,"seen":5},{"id":2}]}')).toBe(first);
+    expect(await print('{"fetchedAt":1,"items":[{"id":1,"seen":1},{"id":3,"seen":1}]}')).not.toBe(
+      first,
+    );
+    expect(await print('{"fetchedAt":1,"seen":1,"items":[{"id":1},{"id":2}]}')).not.toBe(first);
+    expect(await print("not JSON")).toBe(await sha256("not JSON"));
+    expect(await print(base, source)).toBe(await sha256(base));
+  });
+});
+
+it("approves against the full result even when the changed field is ignored", async () => {
+  await runInDurableObject(fixture("ignored-approval"), async (_, { storage }) => {
+    let text = '{"fetchedAt":1,"state":"open"}';
+    const { host, calls } = boundary(async () => ({ ...ok, text }));
+    const feed = openFeed(storage, host);
+
+    const prepare = async (id: string) =>
+      feed.post(rule, runFor(rule, id), {
+        kind: "watch",
+        source: volatile,
+        ...(await feed.observe(rule.id, volatile)),
+        title: "Checks passed",
+        detail: "All checks passed",
+      });
+
+    const sent = () => calls.filter(([, , name]) => name === "update");
+
+    await prepare("first");
+    text = '{"fetchedAt":2,"state":"open"}';
+    expect((await apply(feed, "first", "linear")).status).toBe(200);
+    expect(feed.view().cards.find(({ id }) => id === "first")).toMatchObject({
+      status: "stale",
+      result: expect.stringContaining("ignored source field changed"),
+    });
+    expect(sent()).toHaveLength(0);
+
+    await prepare("second");
+    expect((await apply(feed, "second", "linear")).status).toBe(200);
+    expect(feed.view().cards.find(({ id }) => id === "second")?.status).toBe("applied");
+    expect(sent()).toHaveLength(1);
+  });
+});

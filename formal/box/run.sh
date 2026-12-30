@@ -3,7 +3,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 out=../../work/formal/box
 mkdir -p "$out"
-chart="${TLA_CHART:-$HOME/.codex/skills/invariants/scripts/tla-chart}"
+chart="${TLA_CHART:-$PWD/../feed/tla_chart.py}"
 spock="${SPOCK:-$("$chart" engine --spock)}"
 run() {
   "$chart" run Wake.tla --require-rule Probed --require-rule Owned --require-rule Shared --require-rule Protected --require-rule Settles "$@"

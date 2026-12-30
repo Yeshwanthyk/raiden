@@ -3,10 +3,12 @@ import { CompactionTask, hook } from "@earendil-works/pi-durable";
 import type { Conversation, EntryId, EntryRecord } from "@earendil-works/pi-durable";
 import { Predicate, Schema } from "effect";
 import {
-  buildDeterministicCheckpoint,
   checkpointBudget,
+  condenseItem,
+  openCheckpoint,
   validateCheckpoint,
 } from "./checkpoint.ts";
+import type { CheckpointInput } from "./checkpoint.ts";
 import { projectBatch, projectEntry } from "./project.ts";
 import type { MemoryStore } from "./store.ts";
 import { createMemoryTools } from "./tools.ts";
@@ -168,10 +170,39 @@ const readWindow = async (
   return { entries, omitted };
 };
 
+const PAGE_ROWS = 400;
+
+const buildFromStore = (store: MemoryStore, input: CheckpointInput) => {
+  const checkpoint = openCheckpoint(input);
+
+  let before = { entryId: input.firstKeptId, part: 0 };
+
+  for (;;) {
+    const page = store.checkpointPage(input.scopeStartId, before, PAGE_ROWS);
+
+    for (const item of page) {
+      const condensed = condenseItem(item);
+
+      if (condensed !== undefined) {
+        checkpoint.addOlder(condensed);
+      }
+    }
+
+    const oldest = page.at(-1);
+
+    if (oldest === undefined) {
+      return checkpoint.build();
+    }
+
+    before = oldest;
+  }
+};
+
 export const runBeforeCompact = (
   store: MemoryStore,
   firstKeptId: number,
   now: () => number = Date.now,
+  contextWindow = DEFAULT_CONTEXT_WINDOW,
 ) => {
   const current = store.state();
 
@@ -182,23 +213,21 @@ export const runBeforeCompact = (
   const scopeStartId = current.scopeStartId;
 
   const maxTokens = checkpointBudget({
-    contextWindow: DEFAULT_CONTEXT_WINDOW,
+    contextWindow,
     reserveTokens: DEFAULT_RESERVE_TOKENS,
     keepRecentTokens: DEFAULT_KEEP_RECENT_TOKENS,
   });
 
-  const visibleIds = store.visibleIdsInRange(scopeStartId, firstKeptId);
-
-  const latestCorrectionId = store.latestCorrectionEntryId(scopeStartId, firstKeptId);
-
   const cached = store.getCheckpoint(scopeStartId, firstKeptId);
 
   if (cached !== undefined) {
+    const latestCorrectionId = store.latestCorrectionEntryId(scopeStartId, firstKeptId);
+
     const checked = validateCheckpoint({
       body: cached.body,
       scopeStartId,
       firstKeptId,
-      visibleIds,
+      visibleIds: store.visibleIdsInRange(scopeStartId, firstKeptId),
       maxTokens,
     });
 
@@ -210,14 +239,7 @@ export const runBeforeCompact = (
     }
   }
 
-  const items = store.itemsInRange(scopeStartId, firstKeptId);
-
-  const built = buildDeterministicCheckpoint({
-    items,
-    scopeStartId,
-    firstKeptId,
-    maxTokens,
-  });
+  const built = buildFromStore(store, { scopeStartId, firstKeptId, maxTokens });
 
   if (built === undefined) {
     return undefined;
@@ -256,9 +278,27 @@ export const createMemoryExtension = (host: MemoryExtensionHost) => {
     readEntries: (entryId, radius) => readMemoryEntries(host, entryId, radius),
   });
 
+  const indexMissedEntries = async () => {
+    const conversation = await host.conversation();
+
+    while ((await indexMemoryStep(host.store, conversation)).hasMore) {
+      continue;
+    }
+  };
+
   const compactHook = hook(CompactionTask, {
-    beforeCompact: async (compaction) =>
-      runBeforeCompact(host.store, Number(compaction.firstKept), host.now),
+    beforeCompact: async (compaction, api, context) => {
+      await indexMissedEntries().catch(() => undefined);
+
+      const { model } = await api.agent(context);
+
+      const window =
+        model === undefined
+          ? undefined
+          : api.models.getModel(model.provider, model.modelId)?.contextWindow;
+
+      return runBeforeCompact(host.store, Number(compaction.firstKept), host.now, window);
+    },
   });
 
   return {

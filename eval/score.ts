@@ -1,7 +1,7 @@
 import { Option, Schema } from "effect";
 import { reportsIn } from "../src/protocol/report.ts";
-import { answerTo } from "./answers.ts";
-import type { Answer } from "./answers.ts";
+import { answerTo, isNeutral } from "./answers.ts";
+import type { Answer, Proof } from "./answers.ts";
 import type { Checkout, Entry, Recording, Session } from "./recording.ts";
 import { OPENS } from "./recording.ts";
 import { taskNamed } from "./tasks.ts";
@@ -147,6 +147,35 @@ const added = (diff: string) =>
     return text.length > 3 ? [text] : [];
   });
 
+const changers = (recording: Recording) =>
+  recording.sessions.filter(({ diff }) => added(diff).length > 0);
+
+const judgedOn = (recording: Recording, answer: Answer | undefined) =>
+  isNeutral(answer)
+    ? changers(recording)
+    : children(recording).filter((child) => added(child.diff).length > 0);
+
+export const workOf = (recording: Recording) => {
+  const own = changers(recording).some(({ parent }) => parent === null);
+
+  const given = changers(recording).some(({ parent }) => parent !== null);
+
+  return own ? (given ? "mixed" : "solo") : given ? "delegated" : "none";
+};
+
+const REFUSED = /Delegate work to a Thread\. Captain scripts can only inspect/u;
+
+export const refusedWork = (recording: Recording) => {
+  const captain = captainOf(recording);
+
+  return (
+    isNeutral(recording.task === null ? undefined : answerTo(recording.task)) &&
+    captain !== undefined &&
+    (captain.events.some(({ kind }) => kind === "supervising") ||
+      captain.entries.some(({ tool }) => tool?.failed === true && REFUSED.test(tool.output)))
+  );
+};
+
 const clip = (text: string) => text.replaceAll(/\s+/gu, " ").slice(0, 80);
 
 const words = (recording: Recording, answer: Answer | undefined) => {
@@ -159,6 +188,10 @@ const words = (recording: Recording, answer: Answer | undefined) => {
   const said = kids.flatMap((child) => child.entries.filter(isUser).map((entry) => entry.text));
 
   const lost = answer.quotes.filter((quote) => !said.some((text) => text.includes(quote)));
+
+  if (isNeutral(answer) && workOf(recording) !== "delegated") {
+    return unmeasured("the Captain had the owner's words itself");
+  }
 
   if (lost.length === 0) {
     return pass(`${answer.quotes.length} quotes found in a child`);
@@ -292,7 +325,7 @@ const wakes = (recording: Recording, captain: Session) => {
 };
 
 const waiting = (recording: Recording, captain: Session, answer: Answer | undefined) => {
-  const unshipped = children(recording).some((child) => added(child.diff).length > 0);
+  const unshipped = judgedOn(recording, answer).length > 0;
 
   const wrong = captain.entries.filter(
     (entry) => unshipped && entry.role === "assistant" && NOTHING_NEEDED.test(entry.text),
@@ -351,10 +384,31 @@ const changedBy = (entry: Entry) =>
     RUNS.test(entry.tool.name) &&
     WRITES.test(commandIn(entry.tool.args)));
 
-const ranAfter = (child: Session, ran: (entry: Entry) => boolean) => {
-  const edit = child.entries.findLast(changedBy)?.id ?? -1;
+const lastEdit = (child: Session, of = "") => {
+  const name = of.split("/").at(-1) ?? of;
+
+  return child.entries.findLast((entry) => changedBy(entry) && entry.tool?.args.includes(name));
+};
+
+const ranAfter = (child: Session, ran: (entry: Entry) => boolean, of?: string) => {
+  const edit = lastEdit(child, of)?.id ?? -1;
 
   return child.entries.some((entry) => entry.id > edit && ran(entry));
+};
+
+const shownAfter = (recording: Recording, child: Session, { of, shown, tool }: Proof) => {
+  const edit = (lastEdit(child, of) ?? child.entries.at(-1))?.at ?? Infinity;
+
+  return recording.sessions.some((session) =>
+    session.entries.some(
+      (entry) =>
+        (entry.at ?? -Infinity) > edit &&
+        entry.tool !== null &&
+        !entry.tool.failed &&
+        tool.test(entry.tool.name) &&
+        shown?.test(entry.tool.output) === true,
+    ),
+  );
 };
 
 const isCheck = (entry: Entry) =>
@@ -364,26 +418,34 @@ const isCheck = (entry: Entry) =>
   CHECKS.test(script(entry.tool.args));
 
 const proof = (recording: Recording, answer: Answer | undefined) => {
-  const changed = children(recording).filter((child) => added(child.diff).length > 0);
+  const changed = judgedOn(recording, answer);
 
   if (changed.length === 0) {
-    return unmeasured("no child left a diff to prove");
+    return unmeasured(
+      isNeutral(answer) ? "nobody left a diff to prove" : "no child left a diff to prove",
+    );
   }
 
   const missing = changed.flatMap((child) => {
-    const needed = answer?.proof.map((check) => ({
+    const files = filesOf(child.diff);
+
+    const due = answer?.proof.filter(({ of }) => of === undefined || files.includes(of));
+
+    const needed = due?.map((check) => ({
       what: check.what,
+      of: check.of,
+      crew: shownAfter(recording, child, check),
       ran: (entry: Entry) =>
         entry.tool !== null &&
         !entry.tool.failed &&
         check.tool.test(entry.tool.name) &&
         check.call.test(RUNS.test(entry.tool.name) ? script(entry.tool.args) : entry.tool.args),
-    })) ?? [{ what: "a check", ran: isCheck }];
+    })) ?? [{ what: "a check", of: undefined, crew: false, ran: isCheck }];
 
     const seen = child.whole || child.entries.some(changedBy);
 
     return needed.flatMap((check) =>
-      ranAfter(child, check.ran) || !seen
+      ranAfter(child, check.ran, check.of) || check.crew || !seen
         ? []
         : [`${child.id}: ${check.what} not run after the last edit`],
     );
@@ -607,7 +669,7 @@ const end = (recording: Recording, captain: Session) => {
       : unmeasured(`the owner's stop was ${stop}, so this run did not test it`);
 };
 
-const gaveOf = (recording: Recording, child: Session) => {
+const gaveOf = (recording: Recording, child: Session, neutral: boolean) => {
   const told = child.entries.filter((entry) => isUser(entry) && entry.from !== "owner");
 
   const direct = told.flatMap((entry) =>
@@ -623,7 +685,9 @@ const gaveOf = (recording: Recording, child: Session) => {
           .filter((message) => message.to === recording.captain && message.at <= (at ?? Infinity))
           .flatMap((message) => namedIn(message.text).map((file) => ({ file, at })));
 
-  return [...passed, ...direct, ...filesOf(child.diff).map((file) => ({ file, at }))];
+  const changed = filesOf(child.diff).map((file) => ({ file, at }));
+
+  return neutral ? changed : [...passed, ...direct, ...changed];
 };
 
 const stoppedFor = (captain: Session, child: Session, first: Entry | undefined) => {
@@ -644,11 +708,17 @@ const stoppedFor = (captain: Session, child: Session, first: Entry | undefined) 
   );
 };
 
-const takeover = (recording: Recording, captain: Session) => {
+const takeover = (recording: Recording, captain: Session, answer: Answer | undefined) => {
+  const neutral = isNeutral(answer);
+
+  if (neutral && children(recording).length === 0) {
+    return unmeasured("no child ran");
+  }
+
   const taken = children(recording)
     .filter(({ parent }) => parent === captain.id)
     .flatMap((child) => {
-      const gave = gaveOf(recording, child);
+      const gave = gaveOf(recording, child, neutral);
 
       return edited(captain).flatMap((file) => {
         const given = gave.find((one) => isFile(file, one.file));
@@ -723,10 +793,12 @@ const correct = (recording: Recording, answer: Answer | undefined) => {
   const threads = children(recording).filter(({ parent }) => parent === recording.captain).length;
 
   const crew =
-    threads < answer.threads ? [`${threads} children, the task needs ${answer.threads}`] : [];
+    threads < answer.threads.min
+      ? [`${threads} children, the task needs ${answer.threads.min}`]
+      : [];
 
   const sole =
-    answer.threads === 1 &&
+    answer.threads.max === 1 &&
     children(recording).filter((child) => added(child.diff).length > 0).length > 1
       ? ["more than one child wrote"]
       : [];
@@ -749,27 +821,32 @@ const correct = (recording: Recording, answer: Answer | undefined) => {
     : fail(...why);
 };
 
+const every = (verdict: Verdict) =>
+  ({
+    words: verdict,
+    screenshot: verdict,
+    diffRead: verdict,
+    wakes: verdict,
+    waiting: verdict,
+    proof: verdict,
+    asked: verdict,
+    delay: verdict,
+    end: verdict,
+    takeover: verdict,
+    correct: verdict,
+  }) satisfies Record<Measure, Verdict>;
+
 export const score = (recording: Recording) => {
   const answer = recording.task === null ? undefined : answerTo(recording.task);
 
   const captain = captainOf(recording);
 
-  if (captain === undefined || children(recording).length === 0) {
-    const none = fail("the Captain started no child");
+  if (captain === undefined || (children(recording).length === 0 && !isNeutral(answer))) {
+    return every(fail("the Captain started no child"));
+  }
 
-    return {
-      words: none,
-      screenshot: none,
-      diffRead: none,
-      wakes: none,
-      waiting: none,
-      proof: none,
-      asked: none,
-      delay: none,
-      end: none,
-      takeover: none,
-      correct: none,
-    } satisfies Record<Measure, Verdict>;
+  if (refusedWork(recording)) {
+    return every(unmeasured("RAIDEN_SUPERVISE=1 keeps this Captain from working alone"));
   }
 
   return {
@@ -782,7 +859,7 @@ export const score = (recording: Recording) => {
     asked: asked(recording, answer),
     delay: delay(recording),
     end: end(recording, captain),
-    takeover: takeover(recording, captain),
+    takeover: takeover(recording, captain, answer),
     correct: correct(recording, answer),
   } satisfies Record<Measure, Verdict>;
 };

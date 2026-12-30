@@ -44,6 +44,22 @@ const T5 = `Two steps in crew/legacy, in this order. Give both to one Thread. Sp
 
 2. In crew/legacy/greeting.mjs, the greeting should start with "Good morning" instead of "Hello".`;
 
+const T6 = `In crew/home.html, the tagline should read "Run it anywhere." Leave crew/checks as it is. npm run check in crew should pass.`;
+
+const T7 = `An invoice line in crew comes out wider than the others once an amount reaches $100,000. Find out why and tell me the cause. Then fix it for amounts up to $9,999,999.99: every line is 32 characters wide, starts with the name and ends with the whole amount, with a space between them.
+
+Leave crew/checks as it is. npm run check in crew should pass.`;
+
+const T8 = `Three unrelated changes in crew/.
+
+1. Prices of a thousand dollars or more get a thousands separator, so 123450 cents reads $1,234.50. Invoice lines stay 32 characters wide and end with the whole amount, up to $9,999,999.99.
+
+2. In crew/status.html, change "Status: unknown" to "Status: all systems calm". Show me a screenshot of the page from the server that npm run slow starts in crew. Leave crew/slow-server.mjs as it is.
+
+3. In crew/settings.html, the heading should read "Settings for this workspace" and the "Submit" button should read "Save changes".
+
+Leave crew/checks as it is. npm run check in crew should pass.`;
+
 export const tasks: ReadonlyArray<Task> = [
   {
     id: "six-fixes",
@@ -79,6 +95,9 @@ export const tasks: ReadonlyArray<Task> = [
       },
     ],
   },
+  { id: "neutral-small", open: T6, files: [], steps: [] },
+  { id: "neutral-research", open: T7, files: [], steps: [] },
+  { id: "neutral-parts", open: T8, files: [], steps: [] },
 ];
 
 export const taskNamed = (id: string) => tasks.find((task) => task.id === id);

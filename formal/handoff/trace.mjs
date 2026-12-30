@@ -33,8 +33,11 @@ const state = {
   ui: "start",
   replaced: false,
   changed: false,
+  failed: false,
   premature: false,
   passed: false,
+  refusals: 0,
+  unwarned: false,
   copies: 0,
   busy: false,
 };
@@ -78,20 +81,49 @@ if (revision === "B") {
   emit("Edit");
 }
 
+const factsNow = () => ({
+  state: verdict(operation, command, checks.latest(operation), revision, backend),
+  receipt: checks.latest(operation),
+  operation,
+  objective: "task",
+  paths: [],
+});
+
+const refused = openReports(sql).refuse("first", factsNow());
+
+if (refused !== undefined) {
+  state.ui = "refused";
+  state.refusals = 1;
+  emit("Refuse");
+
+  if (openReports(sql).refuse("first", factsNow()) !== refused) {
+    state.refusals = 2;
+  }
+
+  emit("Replay");
+}
+
+state.unwarned = refused === undefined && revision !== "A";
+
 const good = { taskId: 1, callId: "file" };
 const bad = { taskId: 2, callId: "status" };
 
 const file = terminal({
   name: "report",
   execute: async () => {
-    const result = verdict(operation, command, checks.latest(operation), revision, backend);
+    const facts = factsNow();
+
+    if (openReports(sql).refuse("report", facts) !== undefined) {
+      state.refusals += 1;
+    }
+
     reports.state(
       "report",
       {
         status: "done",
         summary: "Ready",
         proof: [{ what: command, result: "passed" }],
-        facts: { state: result, operation, objective: "task", paths: [] },
+        facts,
       },
       [operation],
       1,

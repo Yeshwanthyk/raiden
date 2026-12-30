@@ -30,7 +30,7 @@ import type {
 import { BoxPageError } from "../protocol/box-errors.ts";
 import { BOX_DELETED_CODE } from "../protocol/box-live.ts";
 import type { BoxLiveNotice } from "../protocol/box-live.ts";
-import type { Run } from "../session/exec.ts";
+import type { Box as Sandbox, Run } from "../session/exec.ts";
 import {
   AUTO_INSTALL,
   CONTAINER,
@@ -38,6 +38,7 @@ import {
   PREVIEW_PORT,
   SETTLE,
   boxOf,
+  drain,
   pushed,
   readyOf,
   serial,
@@ -71,9 +72,11 @@ import {
   BOX_SQL_PATH,
 } from "./app.ts";
 import { CALL_DEADLINE, listCalls, readApi, runCall } from "./calls.ts";
+import { installs, needsDeps } from "./deps.ts";
 import { openFollowers } from "./followers.ts";
 import { arm, comeBack, IDLE_MS, losesFiles, navigates, shared } from "./idle.ts";
 import { linuxVm } from "./linux-vm.ts";
+import { keepEnd } from "./output.ts";
 import { openPageErrors } from "./page-errors.ts";
 import {
   appDocument,
@@ -93,6 +96,8 @@ const DELETED_STATUS = 410;
 
 const STOPPED = "Box server is stopped.";
 
+const TURN_STOPPED = "Nothing ran: the turn was stopped.";
+
 const ASLEEP = "Box container is stopped.";
 
 const UNSAVED = "Box files did not reach storage before the idle stop.";
@@ -106,8 +111,6 @@ const FILES_LOST = "unsavedFilesLost";
 const LINUX_LAST_FLUSH = "linuxLastFlush";
 
 const BOOTSTRAP_TIMEOUT = 120_000;
-
-const MAX_OUTPUT = 64_000;
 
 const MAX_FETCH_BODY = 256_000;
 
@@ -153,26 +156,31 @@ const directory = (cwd: string | undefined) =>
 const clip = (text: string, limit: number) =>
   text.length > limit ? `${text.slice(0, limit)}\n…(truncated)` : text;
 
-const drainRun = async (run: {
-  readonly events: () => AsyncIterable<{
-    readonly name: string;
-    readonly value?: string;
-    readonly code?: number;
-  }>;
-}) => {
-  const chunks: Array<string> = [];
+const seconds = (since: number) => `${Math.round((Date.now() - since) / 1000)} s`;
 
-  let exit = -1;
+const drainRun = async (run: Run) => {
+  const kept = keepEnd();
 
-  for await (const event of run.events()) {
-    if (event.name === "exit" && event.code !== undefined) {
-      exit = event.code;
-    } else if (event.value !== undefined) {
-      chunks.push(event.value);
+  const { code, stopped } = await drain(run, kept);
+
+  const result = { exit: code, output: kept.read() };
+
+  return stopped === undefined ? result : { ...result, stopped: true };
+};
+
+const succeeded = (result: Awaited<ReturnType<typeof drainRun>>) =>
+  result.exit === 0 && !("stopped" in result);
+
+type Exec = { stopped: boolean; run?: Run };
+
+const track = (exec: Exec | undefined, run: Run) => {
+  if (exec !== undefined) {
+    exec.run = run;
+
+    if (exec.stopped) {
+      void run.kill().catch(() => undefined);
     }
   }
-
-  return { exit, output: clip(chunks.join(""), MAX_OUTPUT) };
 };
 
 export class Box extends withWorkspaceContainer(class extends DurableObject<Env> {}) {
@@ -201,6 +209,10 @@ export class Box extends withWorkspaceContainer(class extends DurableObject<Env>
   #followers = openFollowers(this.ctx.storage.sql);
 
   #pageErrors = openPageErrors(this.ctx.storage.kv);
+
+  #execs = new Map<string, Exec>();
+
+  #deps = new Map<string, "ready" | "failed" | "cut">();
 
   #served = new Map<number, BoxStatus["servers"][number] & { readonly run: Run }>();
 
@@ -384,6 +396,10 @@ export class Box extends withWorkspaceContainer(class extends DurableObject<Env>
   async #wake() {
     await arm(this.ctx.storage, Date.now() + IDLE_MS);
     this.#asleep = false;
+
+    if (this.ctx.container?.running === false) {
+      this.#deps.clear();
+    }
   }
 
   #comeBack() {
@@ -763,15 +779,110 @@ export class Box extends withWorkspaceContainer(class extends DurableObject<Env>
     return { ok: true, output: answer.output } as const;
   }
 
-  async exec(command: string, cwd?: string, timeoutMs?: number) {
+  async exec(command: string, cwd?: string, timeoutMs?: number, id: string = crypto.randomUUID()) {
     if (this.#gone()) {
       return { ok: false, error: DELETED } as const;
     }
 
-    return this.#working(async () => this.#exec(command, cwd, timeoutMs));
+    this.#execs.set(id, { stopped: false });
+
+    try {
+      return await this.#working(async () => this.#exec(command, id, cwd, timeoutMs));
+    } finally {
+      this.#execs.delete(id);
+    }
   }
 
-  async #exec(command: string, cwd?: string, timeoutMs?: number) {
+  async stopExec(id: string) {
+    const exec = this.#execs.get(id);
+
+    if (exec !== undefined) {
+      exec.stopped = true;
+      await exec.run?.kill().catch(() => undefined);
+    }
+  }
+
+  async #missing(box: Sandbox, cwd: string) {
+    const known = this.#deps.get(cwd);
+
+    return known === "failed" || known === "cut" || !(await box.installed(cwd).catch(() => true));
+  }
+
+  async #install(
+    box: Sandbox,
+    setup: string,
+    options: { readonly cwd: string; readonly env?: Readonly<Record<string, string>> },
+    exec?: Exec,
+  ) {
+    const run = await box.exec(setup === "auto" ? AUTO_INSTALL : setup, {
+      ...options,
+      timeoutMs: BOOTSTRAP_TIMEOUT,
+    });
+
+    track(exec, run);
+
+    const result = await drainRun(run);
+    const ok = succeeded(result);
+
+    if (ok) {
+      this.#deps.delete(options.cwd);
+    } else if (setup === "auto" || exec !== undefined) {
+      this.#deps.set(options.cwd, exec?.stopped === true ? "cut" : "failed");
+    }
+
+    return { ...result, ok };
+  }
+
+  async #prepare(box: Sandbox, command: string, cwd: string, exec: Exec | undefined) {
+    if (!needsDeps(command) || this.#deps.get(cwd) === "ready") {
+      return { ok: true, note: "" } as const;
+    }
+
+    if (this.#deps.get(cwd) === "failed") {
+      return {
+        ok: true,
+        note: `\n[raiden's last dependency install in ${cwd} failed, so it did not install again]`,
+      } as const;
+    }
+
+    const missing = await this.#missing(box, cwd);
+
+    if (exec?.stopped === true) {
+      return { ok: false, error: TURN_STOPPED } as const;
+    }
+
+    if (!missing) {
+      this.#deps.set(cwd, "ready");
+
+      return { ok: true, note: "" } as const;
+    }
+
+    const saved = await this.env.Home.getByName(OWNER).boxById(this.ctx.id.name ?? "");
+    const since = Date.now();
+
+    const { ok, exit, output } = await this.#install(
+      box,
+      saved?.setup.trim() || "auto",
+      { cwd },
+      exec,
+    );
+
+    if (!ok) {
+      return {
+        ok: false,
+        error: `Nothing ran: installing the missing dependencies in ${cwd} failed after ${seconds(since)} (exit ${exit}). raiden will not try again here until the container restarts; fix the cause and run the install with box_exec.\nInstall output:\n${tailOf([], output).join("\n")}`,
+      } as const;
+    }
+
+    this.#deps.set(cwd, "ready");
+
+    return {
+      ok: true,
+      note: `\n[dependencies were missing in ${cwd}, so raiden installed them first, in ${seconds(since)}]`,
+    } as const;
+  }
+
+  async #exec(command: string, id: string, cwd?: string, timeoutMs?: number) {
     const deadline = timeoutMs ?? DEADLINE;
 
     if ((await this.#resolveKind()) === "linux") {
@@ -780,8 +891,16 @@ export class Box extends withWorkspaceContainer(class extends DurableObject<Env>
           return { ok: false, error: DELETED } as const;
         }
 
+        if (this.#execs.get(id)?.stopped === true) {
+          return { ok: false, error: TURN_STOPPED } as const;
+        }
+
         try {
           const linux = await this.#linux.ensure();
+
+          if (this.#execs.get(id)?.stopped === true) {
+            return { ok: false, error: TURN_STOPPED } as const;
+          }
 
           const outcome = await linux.exec(command, cwd, deadline);
 
@@ -824,6 +943,10 @@ export class Box extends withWorkspaceContainer(class extends DurableObject<Env>
         return { ok: false, error: DELETED } as const;
       }
 
+      if (this.#execs.get(id)?.stopped === true) {
+        return { ok: false, error: TURN_STOPPED } as const;
+      }
+
       try {
         await this.#wake();
         await this.#workspace.ready();
@@ -832,9 +955,32 @@ export class Box extends withWorkspaceContainer(class extends DurableObject<Env>
           return { ok: false, error: "Workspace sync to Box container timed out." } as const;
         }
 
-        const run = await box.exec(command, { cwd: directory(cwd), timeoutMs: deadline });
+        const exec = this.#execs.get(id);
+        const at = directory(cwd);
+        const prepared = await this.#prepare(box, command, at, exec);
 
-        const result = await drainRun(run);
+        if (this.#gone()) {
+          return { ok: false, error: DELETED } as const;
+        }
+
+        if (this.#execs.get(id)?.stopped === true) {
+          return { ok: false, error: TURN_STOPPED } as const;
+        }
+
+        if (!prepared.ok) {
+          return prepared;
+        }
+
+        const run = await box.exec(command, { cwd: at, timeoutMs: deadline });
+
+        track(exec, run);
+
+        const ran = await drainRun(run);
+        const result = { ...ran, output: `${ran.output}${prepared.note}` };
+
+        if (succeeded(ran) && installs(command)) {
+          this.#deps.clear();
+        }
 
         if (this.#gone()) {
           return { ok: false, error: DELETED } as const;
@@ -986,20 +1132,14 @@ export class Box extends withWorkspaceContainer(class extends DurableObject<Env>
 
         const setup = input.setup?.trim() || "auto";
 
-        if (setup !== "auto" || !(await box.installed(cwd).catch(() => true))) {
+        if (setup !== "auto" || (await this.#missing(box, cwd))) {
           if (!current()) {
             return stopped();
           }
 
-          const install = await box.exec(setup === "auto" ? AUTO_INSTALL : setup, {
-            cwd,
-            env,
-            timeoutMs: BOOTSTRAP_TIMEOUT,
-          });
+          const result = await this.#install(box, setup, { cwd, env });
 
-          const result = await drainRun(install);
-
-          if (result.exit !== 0) {
+          if (!result.ok) {
             return { ok: false, detail: `Setup failed (exit ${result.exit}):\n${result.output}` };
           }
         }

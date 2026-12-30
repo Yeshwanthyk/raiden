@@ -1,6 +1,6 @@
 import { Schema } from "effect";
 import { describe, expect, it } from "vitest";
-import { fallbackBlocks, FeedBlock, FeedCard, payload } from "./feed.ts";
+import { fallbackBlocks, FeedBlock, FeedCard, payload, WatchInput } from "./feed.ts";
 import type { FeedBlock as Block, FeedCard as Card, FeedKind, FeedSource } from "./feed.ts";
 
 const parseJson = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
@@ -97,6 +97,22 @@ const baseCard = {
 
 const cardOf = (overrides: Partial<Card>) =>
   decodeCard(JSON.stringify({ ...baseCard, ...overrides }));
+
+describe("WatchInput", () => {
+  it("bounds ignored field paths and still accepts sources without them", () => {
+    const accepts = (ignore: ReadonlyArray<string>) => Schema.is(WatchInput)({ ...source, ignore });
+
+    expect(Schema.is(WatchInput)(source)).toBe(true);
+    expect(accepts(["fetchedAt", "items.*.updatedAt", "*.count"])).toBe(true);
+
+    for (const path of ["", "*", "items.*", ".a", "a.", "a..b", "a*", "a b", "x".repeat(121)]) {
+      expect(accepts([path]), path).toBe(false);
+    }
+
+    expect(accepts([])).toBe(false);
+    expect(accepts(Array.from({ length: 11 }, (_, i) => `field${i}`))).toBe(false);
+  });
+});
 
 describe("FeedBlock", () => {
   it("decodes and encodes every block variant", () => {

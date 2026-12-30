@@ -26,15 +26,24 @@ import type { openFeed } from "./feed.ts";
 import type { Finding } from "./check.ts";
 import { sha256 } from "../core/sha256.ts";
 
-const sameSource = Schema.toEquivalence(WatchInput);
+const { ignore: _ignore, ...pinned } = WatchInput.fields;
+const sameSource = Schema.toEquivalence(Schema.Struct(pinned));
 const ruleOf = Schema.decodeUnknownSync(Schema.fromJsonString(Automation));
 const runOf = Schema.decodeUnknownSync(Schema.fromJsonString(Run));
 const PAGE = 20;
 const TASK_TIMEOUT = 60 * 60_000;
 const TIMEOUT = 180_000;
 const GRACE = 600_000;
+const RETRY = 15_000;
+const FINDINGS = 5;
+const FINDING_CHARS = 600;
 const MAX_ACTIVE = 32;
-const MAX_CALLS = 100;
+const DAY = 1440 * 60_000;
+
+const DAY_RUNS = 100;
+const RULE_RUNS = 12;
+export const DAY_TOKENS = 60_000_000;
+export const TASK_TOKENS = 20_000_000;
 
 export type AutomationHost = {
   events?: ReturnType<typeof openMcpEvents>;
@@ -163,6 +172,13 @@ const prepare = (
       return "Choose direct assignments for report verification.";
     }
 
+    if (
+      source?.ignore &&
+      (when.collection || when.require === "each" || when.require === "absence")
+    ) {
+      return "Ignored fields apply to snapshot comparison, not collections or occurrence history.";
+    }
+
     if (when.require && !source) {
       return "Source evidence needs a pinned read.";
     }
@@ -278,6 +294,8 @@ const prepare = (
     return "Use a valid IANA time zone like Asia/Kolkata.";
   }
 
+  const waiting = old && old.next !== null && old.next <= now && nextCheck(old, now) === next;
+
   const mode = args.mode ?? old?.mode ?? "check";
   const gate = mode === "task" ? (args.gate ?? old?.gate ?? "always") : undefined;
   const code = args.gateCode ?? old?.gateCode;
@@ -303,7 +321,7 @@ const prepare = (
     creator: old ? old.creator : actor,
     editor: actor,
     private: args.private ?? old?.private ?? (mode === "feed" && actor === null),
-    next: old?.next === null ? null : next,
+    next: old?.next === null || waiting ? old.next : next,
     failures: 0,
   };
 
@@ -331,6 +349,65 @@ const prepare = (
   return enabled(rule, status) ?? rule;
 };
 
+const openBudget = (sql: SqlStorage) => {
+  sql.exec(
+    "CREATE TABLE IF NOT EXISTS automation_calls (id TEXT PRIMARY KEY, at INTEGER NOT NULL, tokens INTEGER)",
+  );
+
+  if (
+    !sql
+      .exec("PRAGMA table_info(automation_calls)")
+      .toArray()
+      .some((column) => column.name === "tokens")
+  ) {
+    sql.exec("ALTER TABLE automation_calls ADD COLUMN tokens INTEGER");
+  }
+
+  const exhausted = (followUp?: string) => {
+    sql.exec("DELETE FROM automation_calls WHERE at<=?", Date.now() - DAY);
+    let runs = 0;
+    let own = 0;
+    let tokens = 0;
+
+    for (const row of sql
+      .exec("SELECT id,at,tokens FROM automation_calls ORDER BY at DESC")
+      .toArray()) {
+      runs++;
+      own += followUp && String(row.id).startsWith(followUp + ":") ? 1 : 0;
+      tokens += Number(row.tokens ?? 0);
+
+      const reached =
+        tokens >= DAY_TOKENS
+          ? `Daily automation limit reached (${DAY_TOKENS.toLocaleString("en-US")} tokens in 24 hours).`
+          : runs >= DAY_RUNS
+            ? `Daily automation limit reached (${DAY_RUNS} runs in 24 hours).`
+            : own >= RULE_RUNS
+              ? `This follow-up reached its daily limit (${RULE_RUNS} runs in 24 hours).`
+              : undefined;
+
+      if (reached) {
+        const at = new Date(Math.ceil((Number(row.at) + DAY) / 60_000) * 60_000).toISOString();
+
+        return `${reached} Capacity returns at ${at.slice(0, 16).replace("T", " ")} UTC.`;
+      }
+    }
+
+    return undefined;
+  };
+
+  return {
+    exhausted,
+    start: (id: string) => {
+      sql.exec("INSERT INTO automation_calls(id,at) VALUES(?,?)", id, Date.now());
+    },
+    spent: (id: string, { tokens }: Spend) => {
+      sql.exec("UPDATE automation_calls SET tokens=? WHERE id=?", tokens, id);
+    },
+  };
+};
+
+export type Budget = ReturnType<typeof openBudget>;
+
 const denied = { error: "No such automation in this scope." };
 
 export const openAutomations = (storage: DurableObjectStorage, host: AutomationHost) => {
@@ -344,9 +421,7 @@ export const openAutomations = (storage: DurableObjectStorage, host: AutomationH
   );
   sql.exec("CREATE INDEX IF NOT EXISTS automation_history ON automation_runs(rule,seq)");
   sql.exec("CREATE INDEX IF NOT EXISTS automation_running ON automation_runs(deadline)");
-  sql.exec(
-    "CREATE TABLE IF NOT EXISTS automation_calls (id TEXT PRIMARY KEY, at INTEGER NOT NULL)",
-  );
+  const budget = openBudget(sql);
   sql.exec(
     "CREATE TABLE IF NOT EXISTS automation_requests (key TEXT PRIMARY KEY, body TEXT NOT NULL, rule TEXT NOT NULL, run TEXT)",
   );
@@ -363,7 +438,7 @@ export const openAutomations = (storage: DurableObjectStorage, host: AutomationH
 
   const save = (rule: Automation) => {
     sql.exec(
-      "INSERT INTO automations(id,target,due,data) VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET due=excluded.due,data=excluded.data",
+      "INSERT INTO automations(id,target,due,data) VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET due=CASE WHEN json_extract(automations.data,'$.next') IS excluded.due THEN automations.due ELSE excluded.due END,data=excluded.data",
       rule.id,
       rule.target,
       rule.next,
@@ -578,6 +653,7 @@ export const openAutomations = (storage: DurableObjectStorage, host: AutomationH
     save,
     finish,
     current,
+    budget,
     modelReady: (rule) => !enabled(rule, host.models()),
   });
 
@@ -719,6 +795,25 @@ export const openAutomations = (storage: DurableObjectStorage, host: AutomationH
     return { facts, included, sessions };
   };
 
+  const findings = (rule: Automation) =>
+    sql
+      .exec(
+        "SELECT r.data,f.state FROM automation_runs r LEFT JOIN feed_cards f ON f.id=r.id WHERE r.rule=? AND json_extract(r.data,'$.status')='posted' ORDER BY r.seq DESC LIMIT ?",
+        rule.id,
+        FINDINGS,
+      )
+      .toArray()
+      .map((row) => {
+        const { finished, started, source, detail } = runOf(row.data);
+
+        return {
+          posted: new Date(finished ?? started).toISOString(),
+          status: row.state === "open" ? "open" : "closed",
+          source,
+          finding: detail.slice(0, FINDING_CHARS),
+        };
+      });
+
   const reserve = (rule: Automation, run: Run) => {
     const blocked = enabled(rule, host.models());
 
@@ -728,16 +823,15 @@ export const openAutomations = (storage: DurableObjectStorage, host: AutomationH
       return false;
     }
 
-    sql.exec("DELETE FROM automation_calls WHERE at<=?", Date.now() - 86_400_000);
-    const calls = sql.exec("SELECT count(*) AS n FROM automation_calls").one();
+    const exhausted = budget.exhausted();
 
-    if (Number(calls.n) >= MAX_CALLS) {
-      finish(run, "skipped", "Daily automation limit reached.");
+    if (exhausted) {
+      finish(run, "skipped", exhausted);
 
       return false;
     }
 
-    sql.exec("INSERT INTO automation_calls(id,at) VALUES(?,?)", run.id, Date.now());
+    budget.start(run.id);
 
     return true;
   };
@@ -834,13 +928,25 @@ export const openAutomations = (storage: DurableObjectStorage, host: AutomationH
       actual: row.spend && model ? model : run.actual,
     };
 
-    if (
+    if (row.spend) {
+      budget.spent(run.id, row.spend);
+    }
+
+    const working =
       Ui.guards.cloning(ui) ||
       Ui.guards.running_command(ui) ||
       Ui.guards.running_turn(ui) ||
       Ui.guards.resuming(ui) ||
-      Ui.guards.shipping(ui)
-    ) {
+      Ui.guards.shipping(ui);
+
+    const over =
+      working && row.spend && row.spend.tokens > TASK_TOKENS
+        ? `Stopped after ${row.spend.tokens.toLocaleString("en-US")} tokens. One task may use ${TASK_TOKENS.toLocaleString("en-US")}.`
+        : undefined;
+
+    if (over) {
+      requestStop(run);
+    } else if (working) {
       update({
         ...receipt,
         detail: Ui.guards.cloning(ui)
@@ -864,14 +970,16 @@ export const openAutomations = (storage: DurableObjectStorage, host: AutomationH
     }
 
     const waiting = Ui.guards.waiting(ui);
-    const failed = Ui.guards.error(ui);
+    const failed = over !== undefined || Ui.guards.error(ui);
     const status = failed ? "failed" : waiting ? "needs_input" : "completed";
 
-    const detail = failed
-      ? ui.detail
-      : waiting
-        ? ui.question
-        : excerpt || "The Thread finished. Open it to review the result.";
+    const detail = over
+      ? over
+      : Ui.guards.error(ui)
+        ? ui.detail
+        : waiting
+          ? ui.question
+          : excerpt || "The Thread finished. Open it to review the result.";
 
     if (waiting) {
       save({ ...rule, next: null, revision: rule.revision + 1 });
@@ -960,6 +1068,8 @@ export const openAutomations = (storage: DurableObjectStorage, host: AutomationH
       signal,
     );
 
+    budget.spent(run.id, answer.spend);
+
     if (!current(run.id)) {
       return;
     }
@@ -1043,7 +1153,15 @@ export const openAutomations = (storage: DurableObjectStorage, host: AutomationH
         return;
       }
 
-      const answer = await host.evaluate(rule, state.facts, control.signal);
+      const recent = findings(rule);
+
+      const answer = await host.evaluate(
+        rule,
+        recent.length ? `${state.facts}\nRecent findings: ${JSON.stringify(recent)}` : state.facts,
+        control.signal,
+      );
+
+      budget.spent(run.id, answer.spend);
 
       if (!current(run.id)) {
         return;
@@ -1135,13 +1253,16 @@ export const openAutomations = (storage: DurableObjectStorage, host: AutomationH
     }
   };
 
-  const claim = (rule: Automation, now: number, slot: number | null) => {
-    const [busy] = sql
+  const occupied = (target: string) =>
+    sql
       .exec(
         "SELECT id FROM automation_runs WHERE target=? AND (deadline IS NOT NULL OR id IN (SELECT id FROM automation_stops)) LIMIT 1",
-        rule.target,
+        target,
       )
-      .toArray();
+      .toArray().length > 0;
+
+  const claim = (rule: Automation, now: number, slot: number | null, waited = false) => {
+    const busy = occupied(rule.target);
 
     const run: Run = {
       id: crypto.randomUUID(),
@@ -1185,7 +1306,9 @@ export const openAutomations = (storage: DurableObjectStorage, host: AutomationH
 
     const reason =
       slot !== null && now - slot > GRACE
-        ? "Missed the ten-minute window."
+        ? waited
+          ? "Another automation kept this target busy for the ten-minute window."
+          : "Missed the ten-minute window."
         : busy
           ? "Another automation is running for this target."
           : undefined;
@@ -1446,7 +1569,12 @@ export const openAutomations = (storage: DurableObjectStorage, host: AutomationH
       if (rule.when && rule.next === null) {
         host.post(rule.target, "automation:" + rule.id, {
           title: "Review automation",
-          body: rule.name + " · Review the saved trigger and action before enabling.",
+          body:
+            rule.name +
+            " · Review the saved trigger and action before enabling." +
+            (rule.feed?.ignore
+              ? " Changes to these source fields are ignored: " + rule.feed.ignore.join(", ")
+              : ""),
           tone: "review",
         });
       }
@@ -1607,6 +1735,7 @@ export const openAutomations = (storage: DurableObjectStorage, host: AutomationH
 
       if (run?.mode === "task" && run.source === row.id) {
         storage.transactionSync(() => progress(run, row, excerpt, model));
+        flushStops();
         host.changed();
       }
     },
@@ -1637,7 +1766,7 @@ export const openAutomations = (storage: DurableObjectStorage, host: AutomationH
         }
 
         return sql
-          .exec("SELECT data FROM automations WHERE due<=? ORDER BY due LIMIT 8", now)
+          .exec("SELECT due,data FROM automations WHERE due<=? ORDER BY due LIMIT 8", now)
           .toArray()
           .flatMap((row) => {
             const rule = ruleOf(row.data);
@@ -1650,8 +1779,16 @@ export const openAutomations = (storage: DurableObjectStorage, host: AutomationH
 
             const recent = nextCheck(rule, now - GRACE - 1);
             const slot = recent !== null && recent <= now ? recent : rule.next;
+
+            if (slot !== null && now - slot <= GRACE && occupied(rule.target)) {
+              save({ ...rule, next: slot });
+              sql.exec("UPDATE automations SET due=? WHERE id=?", now + RETRY, rule.id);
+
+              return [];
+            }
+
             save({ ...rule, next: nextCheck(rule, now) });
-            const id = claim(rule, now, slot);
+            const id = claim(rule, now, slot, row.due !== rule.next);
 
             return id ? [id] : [];
           });

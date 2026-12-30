@@ -18,7 +18,7 @@ Give each child a prompt. Add `scope`, `success` and an exact `check` command wh
 
 The parent freezes the rendered brief, original excerpts, source IDs, file IDs and resolved model per child operation before dispatch. A retry reuses them. A correction goes through `subagent_send` as a new operation. The latest placed assignment supplies the current check. `words` selects direct owner messages. Threads receive one by default and Subagents receive none. A Thread may pass on the latest already granted excerpts with `inherit`. It defaults to zero. The owner text budget is 32 KiB of whole message blocks and the rendered brief is capped at 128 KiB. A brief transfers no checkout. Resume the same writer for dirty work.
 
-Use `report` or `ask_owner` directly as the sole tool call in a response. A mixed response refuses the terminal effect. Another call in that response may still run. A child can add `decision` and `next` to its report. Missing evidence and nonzero exits remain visible to the parent. The existing outbox also returns available facts if a child finishes without filing a report.
+Use `report` or `ask_owner` directly as the sole tool call in a response. A mixed response refuses the terminal effect. Another call in that response may still run. A child can add `decision` and `next` to its report. A `done` report is refused once per assignment when its repository check failed or went stale. The child sees the command and the reason, and can fix it or report again. The next report is accepted whatever its check state. A missing check is never refused, nor is any report filed during report-only recovery. Missing evidence and nonzero exits remain visible to the parent. The existing outbox also returns available facts if a child finishes without filing a report.
 
 ## Reading the result
 
@@ -61,19 +61,16 @@ Run `pnpm eval compare before.json after.json --json` with one or more pairs. Us
 
 ## Reproduce the checks
 
-Use an installed checkout with Node 22.22.2 or compatible, Python 3 and the invariants skill. The model scripts honor `TLA_CHART` and `SPOCK` overrides. Run from the repository root.
+Use an installed checkout with Node 22.22.2 or compatible, Python 3, Git and Cargo. Run from the repository root.
 
 ```sh
 pnpm check
 RAIDEN_SUPERVISE=1 RAIDEN_REPORT_RETRY=1 RAIDEN_PROBE_GO=1 pnpm exec vitest run src/home/object.test.ts src/session/reported.test.ts
-bash formal/handoff/run.sh
+pnpm formal
 bash formal/handoff/exercise.sh
-bash formal/crew/run.sh
-bash formal/box/run.sh
-bash formal/run.sh
 ```
 
-[The TLA+ model](Handoff.tla) and [Spock model](Handoff.spock) follow one assignment, one check and repeat delivery. EveryState checks reachability, deadlocks and eventual acknowledgment assuming fair delivery and confirmation. The model covers the opt-in supervision and recovery policies. Spock checks the six safety rules and proves them inductively. Each rule has a failing control. Disabling acknowledgment separately breaks liveness.
+[The TLA+ model](Handoff.tla) and [Spock model](Handoff.spock) follow one assignment, one check and repeat delivery. EveryState checks reachability, deadlocks and that every assignment ends with an acknowledged report, assuming turns end and delivery and confirmation are fair. The model covers the opt-in supervision and recovery policies. Spock checks the eight safety rules and proves them inductively. Each rule has a failing control. Disabling acknowledgment separately breaks liveness, as does dropping the fallback for a child that stops after a refusal.
 
 | Rule      | Code exercised                                         | Failure injected                          |
 | --------- | ------------------------------------------------------ | ----------------------------------------- |
@@ -81,6 +78,8 @@ bash formal/run.sh
 | Stable    | Assignment freeze and replay                           | A retry replaces the brief                |
 | Direct    | Terminal registration and live tool slot               | A nested or mixed call files a report     |
 | Current   | Check receipt and revision comparison                  | Changed work keeps a passing check        |
+| Single    | Refusal saved per assignment                           | A replayed call is refused a second time  |
+| Warned    | Refusal of a done claim on a bad check                 | The claim is accepted without a refusal   |
 | Once      | Frozen SQLite batch, submission key and acknowledgment | A retry produces another logical delivery |
 | Available | Captain capability filter                              | Captain runs a blocking command           |
 

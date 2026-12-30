@@ -927,7 +927,7 @@ export const createSubagentTools = (host: SubagentHost, projectFree = false) => 
   const spawnTool: ToolRegistration = {
     name: "subagent_spawn",
     description:
-      "Spawn one or more child sessions in separate workspaces: kind subagent (default) for a focused scout or worker task, or kind thread, which only a Captain can spawn, for a workstream that can spawn its own subagents. A child knows only its prompt and the owner's messages you attach with words. They run asynchronously and automatically wake you with their report when they finish — do not poll in a loop.",
+      "Spawn one or more child sessions in separate workspaces: kind subagent (default) for a question or focused task, or kind thread, which only a Captain can spawn, for work with its own branch, PR or long wait; a thread can spawn its own subagents. A child knows only its prompt and the owner's messages you attach with words. They run asynchronously and automatically wake you with their report when they finish — do not poll in a loop.",
     parameters: projectFree ? WorkspaceSpawnParameters : SpawnParameters,
     replay: "safe",
     execute: async (args, api) => runSpawn(host, args, api.callId, projectFree),
