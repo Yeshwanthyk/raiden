@@ -1,0 +1,4 @@
+{
+  "extends": "../../tsconfig.json",
+  "include": ["conform.ts", "../feed/storage.d.mts", "../../env.d.ts"]
+}

@@ -12,6 +12,7 @@ suite() {
   case $name in
     root) script="$here/root.sh" needs="python3 everystate node node_modules" ;;
     feed) needs="$needs node pnpm node_modules" ;;
+    automation) needs="$needs node node_modules" ;;
   esac
   for tool in $needs; do
     case $tool in
