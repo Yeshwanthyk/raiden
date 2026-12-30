@@ -21,7 +21,7 @@ RetryGap == 1
 SnoozeDelay == 3
 
 InitState == [a \in Work |-> "pending"]
-InitDue == [a \in Work |-> IF a = 1 THEN 2 ELSE IF a = 2 THEN 3 ELSE 4]
+InitDue == [a \in Work |-> IF a = 3 THEN 4 ELSE 2]
 InitDeadline == [a \in Work |-> 0]
 InitUntil == [a \in Work |-> 0]
 InitRefresh == [s \in Sources |-> s]

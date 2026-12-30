@@ -33,6 +33,7 @@ const PAGE = 20;
 const TASK_TIMEOUT = 60 * 60_000;
 const TIMEOUT = 180_000;
 const GRACE = 600_000;
+const RETRY = 15_000;
 const MAX_ACTIVE = 32;
 const MAX_CALLS = 100;
 
@@ -278,6 +279,8 @@ const prepare = (
     return "Use a valid IANA time zone like Asia/Kolkata.";
   }
 
+  const waiting = old && old.next !== null && old.next <= now && nextCheck(old, now) === next;
+
   const mode = args.mode ?? old?.mode ?? "check";
   const gate = mode === "task" ? (args.gate ?? old?.gate ?? "always") : undefined;
   const code = args.gateCode ?? old?.gateCode;
@@ -303,7 +306,7 @@ const prepare = (
     creator: old ? old.creator : actor,
     editor: actor,
     private: args.private ?? old?.private ?? (mode === "feed" && actor === null),
-    next: old?.next === null ? null : next,
+    next: old?.next === null || waiting ? old.next : next,
     failures: 0,
   };
 
@@ -1135,13 +1138,16 @@ export const openAutomations = (storage: DurableObjectStorage, host: AutomationH
     }
   };
 
-  const claim = (rule: Automation, now: number, slot: number | null) => {
-    const [busy] = sql
+  const occupied = (target: string) =>
+    sql
       .exec(
         "SELECT id FROM automation_runs WHERE target=? AND (deadline IS NOT NULL OR id IN (SELECT id FROM automation_stops)) LIMIT 1",
-        rule.target,
+        target,
       )
-      .toArray();
+      .toArray().length > 0;
+
+  const claim = (rule: Automation, now: number, slot: number | null, waited = false) => {
+    const busy = occupied(rule.target);
 
     const run: Run = {
       id: crypto.randomUUID(),
@@ -1185,7 +1191,9 @@ export const openAutomations = (storage: DurableObjectStorage, host: AutomationH
 
     const reason =
       slot !== null && now - slot > GRACE
-        ? "Missed the ten-minute window."
+        ? waited
+          ? "Another automation kept this target busy for the ten-minute window."
+          : "Missed the ten-minute window."
         : busy
           ? "Another automation is running for this target."
           : undefined;
@@ -1637,7 +1645,7 @@ export const openAutomations = (storage: DurableObjectStorage, host: AutomationH
         }
 
         return sql
-          .exec("SELECT data FROM automations WHERE due<=? ORDER BY due LIMIT 8", now)
+          .exec("SELECT due,data FROM automations WHERE due<=? ORDER BY due LIMIT 8", now)
           .toArray()
           .flatMap((row) => {
             const rule = ruleOf(row.data);
@@ -1650,8 +1658,16 @@ export const openAutomations = (storage: DurableObjectStorage, host: AutomationH
 
             const recent = nextCheck(rule, now - GRACE - 1);
             const slot = recent !== null && recent <= now ? recent : rule.next;
+
+            if (slot !== null && now - slot <= GRACE && occupied(rule.target)) {
+              save({ ...rule, next: slot });
+              sql.exec("UPDATE automations SET due=? WHERE id=?", now + RETRY, rule.id);
+
+              return [];
+            }
+
             save({ ...rule, next: nextCheck(rule, now) });
-            const id = claim(rule, now, slot);
+            const id = claim(rule, now, slot, row.due !== rule.next);
 
             return id ? [id] : [];
           });
