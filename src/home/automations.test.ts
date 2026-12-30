@@ -8,6 +8,7 @@ import type { DeskView } from "../protocol/desk.ts";
 import { openWorkspace, ROOT } from "../session/workspace.ts";
 import { openLog } from "../session/log.ts";
 import { Ui } from "../session/state.ts";
+import { sha256 } from "../core/sha256.ts";
 import { OWNER } from "./object.ts";
 import { openVault } from "./vault.ts";
 
@@ -499,6 +500,79 @@ describe("MCP Desk", () => {
     await repeat();
     expect((await feed()).suggestions).toHaveLength(0);
   });
+  it("runs a watch for a real change but not for an ignored field, and keeps old checkpoints", async () => {
+    const watch = await sourceFor("volatile");
+    const stub = home();
+    const created = await stub.automation("release", watch, "volatile");
+    expect.assert(!("error" in created));
+    const { id } = ruleOf(created);
+    let { revision } = ruleOf(created);
+
+    const edit = async (feed: NonNullable<AutomationArgs["feed"]>) => {
+      const edited = await stub.automation(
+        "release",
+        { action: "edit", id, revision, feed },
+        crypto.randomUUID(),
+      );
+
+      if (!("error" in edited)) {
+        ({ revision } = ruleOf(edited));
+      }
+
+      return edited;
+    };
+
+    await fire(id);
+    await finished(id, "posted");
+    expect(
+      await runInDurableObject(stub, (_, state) =>
+        state.storage.sql.exec("SELECT checkpoint FROM automations WHERE id=?", id).one(),
+      ),
+    ).toEqual({ checkpoint: await sha256('{"id":42,"revision":0}') });
+
+    expect(await edit({ ...watch.feed, ignore: ["fetchedAt"] })).not.toHaveProperty("error");
+    await fire(id, 2000);
+    await finished(id, "posted");
+    await stub.callMcp("volatile", "add", { a: 3, b: 4 }, "release");
+    await fire(id, 4000);
+    await finished(id, "posted");
+
+    expect(await edit({ ...watch.feed, ignore: ["revision"] })).not.toHaveProperty("error");
+    await fire(id, 6000);
+    await finished(id, "posted");
+    await stub.callMcp("volatile", "add", { a: 3, b: 4 }, "release");
+    const before = await calls();
+    await fire(id, 8000);
+    expect((await finished(id, "quiet")).runs[0]?.detail).toContain("unchanged");
+    expect(await calls()).toEqual(before);
+
+    expect(await edit({ ...watch.feed, args: '{"a":2,"b":2}' })).toHaveProperty("error");
+  });
+  it("tells the owner which fields a proposed source rule ignores and rejects them for collections", async () => {
+    const { feed: pinned } = await sourceFor("ignorereview");
+    const { action: _, ...read } = pinned;
+
+    const rule = {
+      action: "create",
+      name: "Changed",
+      prompt: "Look again",
+      target: "release",
+      when: { intervalMinutes: 15 },
+      feed: { ...read, ignore: ["fetchedAt", "items.*.seen"] },
+    } satisfies AutomationArgs;
+
+    expect(
+      await home().automation(
+        "release",
+        { ...rule, when: { intervalMinutes: 15, collection: true } },
+        "collection",
+      ),
+    ).toHaveProperty("error");
+    expect(await home().automation("release", rule, "snapshot")).not.toHaveProperty("error");
+
+    const desk: DeskView = await (await SELF.fetch(ORIGIN + "/api/desk")).json();
+    expect(desk.briefs[0]?.body).toContain("ignored: fetchedAt, items.*.seen");
+  });
   it("fences changed source content and removes retired cards", async () => {
     const rule = ruleOf(await command(await sourceFor("issues")));
     await fire(rule.id);
@@ -871,6 +945,90 @@ describe("scheduled checks", () => {
       actual: create.model,
     });
   });
+  it("shows the check its last five findings without treating its own post as a change", async () => {
+    await seed();
+    const { id, revision } = ruleOf(await command(create));
+    const spy = vi.spyOn(globalThis, "fetch");
+
+    const requests = async () => {
+      const sent = spy.mock.calls
+        .map(([input, init]) => new Request(input, init))
+        .filter(({ url }) => url.includes("/openai/v1/chat/completions"));
+
+      return Promise.all(sent.map(async (request) => request.text()));
+    };
+
+    let asked: ReadonlyArray<string> = [];
+
+    try {
+      await fire(id);
+      await finished(id, "posted");
+      const [first, ...others] = await requests();
+      expect(others).toEqual([]);
+      expect(first).toContain("Facts: ");
+      expect(first).not.toContain("Recent findings: ");
+
+      await fire(id, 2000);
+      expect((await finished(id, "quiet")).runs[0]).toMatchObject({
+        actual: null,
+        detail: "No change since the last check.",
+      });
+      expect(await requests()).toHaveLength(1);
+
+      await runInDurableObject(home(), (_, state) => {
+        const { sql } = state.storage;
+        const run = sql.exec("SELECT data FROM automation_runs WHERE slot IS NOT NULL LIMIT 1");
+        const data = String(run.one().data);
+
+        for (const [index, card] of [
+          "done",
+          "done",
+          "missing",
+          "open",
+          "stale",
+          "done",
+        ].entries()) {
+          const run = `past-${index}`;
+          sql.exec(
+            "INSERT INTO automation_runs(id,rule,target,started,data) VALUES(?,?,'release',0,json_set(?,'$.id',?,'$.finished',?,'$.detail',?))",
+            run,
+            id,
+            data,
+            run,
+            Date.UTC(2026, 0, index + 1),
+            `Finding ${index}\n${"x".repeat(3600)}END`,
+          );
+
+          if (card !== "missing") {
+            sql.exec(
+              "INSERT INTO feed_cards(id,rule,version,data,state) SELECT ?,rule,1,json_set(data,'$.id',?,'$.status',?),? FROM feed_cards WHERE rule=? LIMIT 1",
+              run,
+              run,
+              card,
+              card,
+              id,
+            );
+          }
+        }
+      });
+      await command({ action: "run", id, revision });
+      await finished(id, "posted");
+      asked = await requests();
+    } finally {
+      spy.mockRestore();
+    }
+
+    expect(asked).toHaveLength(2);
+    const [, sent = ""] = asked;
+    const [facts = "", recent = ""] = sent.split("Recent findings: ");
+    expect(facts).not.toContain("Finding ");
+    expect(recent.match(/Finding \d/gu)).toEqual([5, 4, 3, 2, 1].map((n) => `Finding ${n}`));
+    expect(recent.match(/2026-01-0\d/gu)).toEqual([6, 5, 4, 3, 2].map((n) => `2026-01-0${n}`));
+    expect(recent.match(/open|closed/gu)).toEqual(["closed", "closed", "open", "closed", "closed"]);
+    expect(recent).not.toContain("END");
+    expect(recent.length).toBeLessThan(5 * 850);
+    expect(sent).toContain("report the recurrence");
+  });
   it("keeps the schedule and receipt after Home eviction", async () => {
     const stub = env.Home.getByName("evicted-checks");
     await runInDurableObject(stub, (_, state) => {
@@ -1238,6 +1396,24 @@ describe("shared targets", () => {
     await runInDurableObject(home(), (instance) => instance.alarm());
     expect(await runsOf(second.id)).toEqual([]);
     expect(await timing(second.id)).toMatchObject({ due: moved.next, next: moved.next });
+  });
+  it("blames the busy target when a rule edited while waiting is skipped", async () => {
+    const { second, slot } = await contend();
+    await command({ action: "edit", id: second.id, revision: 1, name: "Renamed" });
+    await expectWaiting(second.id, slot);
+    await runInDurableObject(home(), async (instance, state) => {
+      state.storage.sql.exec(
+        "UPDATE automations SET due=due-601000,data=json_set(data,'$.next',json_extract(data,'$.next')-601000) WHERE id=?",
+        second.id,
+      );
+      await instance.alarm();
+    });
+    expect(await runsOf(second.id)).toMatchObject([
+      {
+        status: "skipped",
+        detail: "Another automation kept this target busy for the ten-minute window.",
+      },
+    ]);
   });
   it("drops the waiting slot on pause and delete, and leaves it alone on Run now", async () => {
     const { first, second, slot } = await contend();

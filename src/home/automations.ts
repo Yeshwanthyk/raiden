@@ -26,7 +26,8 @@ import type { openFeed } from "./feed.ts";
 import type { Finding } from "./check.ts";
 import { sha256 } from "../core/sha256.ts";
 
-const sameSource = Schema.toEquivalence(WatchInput);
+const { ignore: _ignore, ...pinned } = WatchInput.fields;
+const sameSource = Schema.toEquivalence(Schema.Struct(pinned));
 const ruleOf = Schema.decodeUnknownSync(Schema.fromJsonString(Automation));
 const runOf = Schema.decodeUnknownSync(Schema.fromJsonString(Run));
 const PAGE = 20;
@@ -34,6 +35,8 @@ const TASK_TIMEOUT = 60 * 60_000;
 const TIMEOUT = 180_000;
 const GRACE = 600_000;
 const RETRY = 15_000;
+const FINDINGS = 5;
+const FINDING_CHARS = 600;
 const MAX_ACTIVE = 32;
 const MAX_CALLS = 100;
 
@@ -162,6 +165,13 @@ const prepare = (
 
     if (when.reports && !when.crew) {
       return "Choose direct assignments for report verification.";
+    }
+
+    if (
+      source?.ignore &&
+      (when.collection || when.require === "each" || when.require === "absence")
+    ) {
+      return "Ignored fields apply to snapshot comparison, not collections or occurrence history.";
     }
 
     if (when.require && !source) {
@@ -366,7 +376,7 @@ export const openAutomations = (storage: DurableObjectStorage, host: AutomationH
 
   const save = (rule: Automation) => {
     sql.exec(
-      "INSERT INTO automations(id,target,due,data) VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET due=excluded.due,data=excluded.data",
+      "INSERT INTO automations(id,target,due,data) VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET due=CASE WHEN json_extract(automations.data,'$.next') IS excluded.due THEN automations.due ELSE excluded.due END,data=excluded.data",
       rule.id,
       rule.target,
       rule.next,
@@ -722,6 +732,25 @@ export const openAutomations = (storage: DurableObjectStorage, host: AutomationH
     return { facts, included, sessions };
   };
 
+  const findings = (rule: Automation) =>
+    sql
+      .exec(
+        "SELECT r.data,f.state FROM automation_runs r LEFT JOIN feed_cards f ON f.id=r.id WHERE r.rule=? AND json_extract(r.data,'$.status')='posted' ORDER BY r.seq DESC LIMIT ?",
+        rule.id,
+        FINDINGS,
+      )
+      .toArray()
+      .map((row) => {
+        const { finished, started, source, detail } = runOf(row.data);
+
+        return {
+          posted: new Date(finished ?? started).toISOString(),
+          status: row.state === "open" ? "open" : "closed",
+          source,
+          finding: detail.slice(0, FINDING_CHARS),
+        };
+      });
+
   const reserve = (rule: Automation, run: Run) => {
     const blocked = enabled(rule, host.models());
 
@@ -1046,7 +1075,13 @@ export const openAutomations = (storage: DurableObjectStorage, host: AutomationH
         return;
       }
 
-      const answer = await host.evaluate(rule, state.facts, control.signal);
+      const recent = findings(rule);
+
+      const answer = await host.evaluate(
+        rule,
+        recent.length ? `${state.facts}\nRecent findings: ${JSON.stringify(recent)}` : state.facts,
+        control.signal,
+      );
 
       if (!current(run.id)) {
         return;
@@ -1454,7 +1489,12 @@ export const openAutomations = (storage: DurableObjectStorage, host: AutomationH
       if (rule.when && rule.next === null) {
         host.post(rule.target, "automation:" + rule.id, {
           title: "Review automation",
-          body: rule.name + " · Review the saved trigger and action before enabling.",
+          body:
+            rule.name +
+            " · Review the saved trigger and action before enabling." +
+            (rule.feed?.ignore
+              ? " Changes to these source fields are ignored: " + rule.feed.ignore.join(", ")
+              : ""),
           tone: "review",
         });
       }

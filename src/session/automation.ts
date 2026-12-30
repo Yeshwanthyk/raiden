@@ -63,7 +63,7 @@ export const automationTool = (manage: Manage) =>
       action:
         "With when, create requires name and prompt. Preview validates a proposed create without an id and returns the resolved rule, evidence, cost, approval and delivery without saving, scheduling or posting. Calendar create requires name, prompt, time, zone and model. Inspect returns history. Run now leaves the calendar unchanged. Delete and private are owner UI only.",
       mode: "Use task for work, check for published activity, feed for MCP watches. Required on create.",
-      feed: "Use watch_sources for exact revisions and JSON argument strings. Only readable sources qualify. The owner reviews and confirms each proposed action in Desk.",
+      feed: "Use watch_sources for exact revisions and JSON argument strings. Only readable sources qualify. ignore lists volatile JSON result fields, such as fetchedAt or items.*.updatedAt (* is every array item), whose changes alone should not trigger a run. The owner reviews and confirms each proposed action in Desk.",
       gate: "Task gate before any model call, including Run now. Use commits for new default-branch commits, activity for changed published facts, failures for changes to current errors, custom for JavaScript or always for every run. Choose a gate that fits the owner's request.",
       gateCode:
         "Custom gate only. JavaScript body with facts.sessions, facts.briefs and facts.tracks. Return true, false or {wakeAgent: boolean, key?: string}. No network, files or tools.",
