@@ -10,13 +10,14 @@ import { maintainSource } from "./follow-sources.ts";
 import { openCrewTrigger } from "./crew-trigger.ts";
 import { sha256 } from "../core/sha256.ts";
 import { conditionOf, historyOf } from "./source-condition.ts";
-import type { AutomationHost } from "./automations.ts";
+import type { AutomationHost, Budget } from "./automations.ts";
 import type { Finding } from "./check.ts";
 
 const minute = 60_000;
 const day = 1440 * minute;
 
 type Hooks = {
+  budget: Budget;
   modelReady: (rule: Automation) => boolean;
   read: (id: string) => Automation | undefined;
   save: (rule: Automation) => void;
@@ -36,7 +37,7 @@ export const openFollowUps = (
   hooks: Hooks,
 ) => {
   const { sql } = storage;
-  const { read, save, finish, current } = hooks;
+  const { read, save, finish, current, budget } = hooks;
   const decisions = openFollowDecisions(sql);
   const crew = openCrewTrigger(sql, host.row);
   sql.exec(
@@ -855,24 +856,14 @@ export const openFollowUps = (
           return fail();
         }
 
-        const now = Date.now();
-        sql.exec("DELETE FROM automation_calls WHERE at<=?", now - day);
         const charge = id + ":" + operation;
+        const exhausted = budget.exhausted(id);
 
-        if (
-          Number(sql.exec("SELECT count(*) AS n FROM automation_calls").one().n) >= 100 ||
-          Number(
-            sql
-              .exec("SELECT count(*) AS n FROM automation_calls WHERE substr(id,1,37)=?", id + ":")
-              .one().n,
-          ) >= 12
-        ) {
-          return complete("skipped", "Daily budget reached. Waiting for capacity.", {
-            retry: 15 * minute,
-          });
+        if (exhausted) {
+          return complete("skipped", exhausted, { retry: 15 * minute });
         }
 
-        sql.exec("INSERT INTO automation_calls(id,at) VALUES(?,?)", charge, now);
+        budget.start(charge);
 
         if (
           !decisions.freeze({
@@ -933,6 +924,8 @@ export const openFollowUps = (
           JSON.stringify({ source: rule.target, original: observed.original }),
           control.signal,
         );
+
+        budget.spent(charge, answer.spend);
 
         if (!live() || !active(rule) || answer.status === "failed" || control.signal.aborted) {
           return fail();
