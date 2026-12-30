@@ -5,8 +5,7 @@ AGENTS.md, and lets the model start while one clone runs. The first tool joins
 that clone. If the branch or the instructions cannot be read, the clone runs
 before the model, as it did for every child earlier.
 
-Run `bash formal/checkout/run.sh` with the invariants skill installed, or point
-`TLA_CHART` at another executable `tla-chart` and `SPOCK` at another Spock.
+Run `pnpm formal checkout`.
 Output goes to `work/formal/checkout`. The matching code checks are
 `pnpm exec vitest run --project contract src/session/start.test.ts src/session/checkout.test.ts`.
 

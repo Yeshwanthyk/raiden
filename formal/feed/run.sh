@@ -7,6 +7,7 @@ mkdir -p "$out/negative"
 traces=$(mktemp -d "$out/traces.XXXXXXXX")
 chart="${TLA_CHART:-$PWD/tla_chart.py}"
 spock="${SPOCK:-$(python3 "$chart" engine --spock)}"
+(cd "$root" && pnpm -s types)
 "$root/node_modules/.bin/tsc" -p .
 python3 "$chart" types Feed.tla --config Feed.cfg |
   awk '/^\/\// || /^\/\*\*/ {next} /^export type/ {print ""} {print}' |

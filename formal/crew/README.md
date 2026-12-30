@@ -4,7 +4,7 @@ A child sends its question to the session that assigned the work. That parent ca
 
 ## Reproduce
 
-Run `bash formal/crew/run.sh` from the repository root. The script uses the invariants skill’s `tla-chart` by default. Set `TLA_CHART` to another executable copy supporting `--require-rule` and `SPOCK` to override the Spock binary. The checked versions were EveryState 0.4.12 and Spock 0.18.0. Output goes to `work/formal/crew`. Run `bash formal/run.sh` separately for the checkout and recovery models.
+Run `pnpm formal crew`. The checked versions were EveryState 0.4.12 and Spock 0.18.0. Output goes to `work/formal/crew`. Run `pnpm formal` for every suite.
 
 | Transition    | Implementation                                | Required effect                                                                                   |
 | ------------- | --------------------------------------------- | ------------------------------------------------------------------------------------------------- |

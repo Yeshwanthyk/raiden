@@ -1,7 +1,6 @@
 # Box preview lifecycle
 
-Run `bash formal/box/run.sh` with the invariants skill installed, or point
-`TLA_CHART` at its runner. Spock induction uses Z3. Run
+Run `pnpm formal box`. Spock induction uses Z3. Run
 `pnpm exec vitest run src/box src/ui/box.test.tsx src/session/exec.test.ts`
 for the corresponding implementation checks.
 

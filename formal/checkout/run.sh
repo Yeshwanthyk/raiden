@@ -3,7 +3,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 out=../../work/formal/checkout
 mkdir -p "$out"
-chart="${TLA_CHART:-$HOME/.codex/skills/invariants/scripts/tla-chart}"
+chart="${TLA_CHART:-$PWD/../feed/tla_chart.py}"
 spock="${SPOCK:-$("$chart" engine --spock)}"
 rules=()
 for rule in Instructed Whole Shared Rest Spared Withdrawn Settles; do
