@@ -84,6 +84,28 @@ describe("Linux Box hardening", () => {
     expect(refused).toMatchObject({ ok: false, vm: "usable" });
   });
 
+  it("keeps the end of long output", async () => {
+    const outcome = await runLinuxExec(
+      Object.assign(failing(new Error("unused")), {
+        exec: async () => ({
+          exitCode: 1,
+          stdout: `first${"x".repeat(70_000)}`,
+          stderr: "Error: the cause",
+        }),
+      }),
+      "build",
+    );
+
+    expect(outcome).toMatchObject({
+      ok: true,
+      result: {
+        output: expect.stringMatching(
+          /^x+\nError: the cause\n\[first \d+ characters of output cut\]$/u,
+        ),
+      },
+    });
+  });
+
   it("exposes linux diagnostics in BoxStatus across eviction", async () => {
     const created = await createLinuxBox("acme/linux-status", "diag");
 

@@ -328,10 +328,75 @@ const failed = ({ code, stopped }: Exit) => code !== 0 || stopped !== undefined;
 
 const SILENT: Output = { output: () => undefined };
 
-export const boxOf = (workspace: Workspace, container: Pick<Box, "destroy" | "fetchPort">) =>
-  ({
-    exec: runnerOf(workspace, CONTAINER),
-    kill: async (exec) => workspace.runtime.killExec(exec, { backend: CONTAINER }),
+export const boxOf = (workspace: Workspace, container: Pick<Box, "destroy" | "fetchPort">) => {
+  const start = runnerOf(workspace, CONTAINER);
+
+  const commands = new Map<string, { stopped: Promise<Stop | undefined> }>();
+
+  const kill = async (exec: string, why?: Stop) => {
+    const killing = workspace.runtime.killExec(exec, { backend: CONTAINER });
+
+    const command = commands.get(exec);
+
+    if (command !== undefined && why !== undefined) {
+      const reached = killing.then(
+        () => true,
+        () => false,
+      );
+
+      const before = command.stopped;
+
+      command.stopped = before.then(async (first) => first ?? ((await reached) ? why : undefined));
+    }
+
+    await killing;
+  };
+
+  const exec: Runner = async (command, { timeoutMs, ...options }) => {
+    const run = await start(
+      command,
+      timeoutMs === undefined ? options : { ...options, timeoutMs: timeoutMs + CHECK },
+    );
+
+    const running = { stopped: Promise.resolve<Stop | undefined>(undefined) };
+
+    commands.set(run.id, running);
+
+    const limit =
+      timeoutMs === undefined
+        ? undefined
+        : setTimeout(
+            () => void kill(run.id, { by: "deadline", ms: timeoutMs }).catch(() => undefined),
+            timeoutMs,
+          );
+
+    return {
+      id: run.id,
+      kill: async () => kill(run.id, { by: "turn" }),
+      async *events() {
+        try {
+          for await (const event of run.events()) {
+            if (event.name === "exit") {
+              clearTimeout(limit);
+
+              const stopped = await within(running.stopped, CHECK).catch(() => undefined);
+
+              yield { ...event, stopped };
+            } else {
+              yield event;
+            }
+          }
+        } finally {
+          clearTimeout(limit);
+          commands.delete(run.id);
+        }
+      },
+    };
+  };
+
+  return {
+    exec,
+    kill,
     installed: async (cwd) =>
       (
         await drain(
@@ -343,7 +408,8 @@ export const boxOf = (workspace: Workspace, container: Pick<Box, "destroy" | "fe
     pull: async (signal) => synced(workspace.pull(CONTAINER), signal),
     destroy: container.destroy,
     fetchPort: container.fetchPort,
-  }) satisfies Box;
+  } satisfies Box;
+};
 
 export const readyOf = async (
   box: Pick<Box, "fetchPort">,

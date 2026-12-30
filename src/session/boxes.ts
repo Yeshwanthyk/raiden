@@ -1,4 +1,4 @@
-import type { PromptSection, ToolRegistration } from "@earendil-works/pi-durable";
+import type { PromptSection, ToolExecutionApi, ToolRegistration } from "@earendil-works/pi-durable";
 import { Option, Schema } from "effect";
 import { OWNER } from "../home/object.ts";
 import {
@@ -28,6 +28,11 @@ type BoxCalls =
   | { readonly ok: true; readonly calls: ReadonlyArray<BoxCall> }
   | { readonly ok: false; readonly error: string };
 
+type ExecLimits = {
+  readonly timeoutMs?: number | undefined;
+  readonly signal?: AbortSignal | undefined;
+};
+
 export type BoxesHost = {
   readonly list: () => Promise<ReadonlyArray<BoxRow>>;
   readonly create: (
@@ -40,6 +45,7 @@ export type BoxesHost = {
     ref: string,
     command: string,
     cwd?: string,
+    limits?: ExecLimits,
   ) => Promise<
     | { readonly ok: true; readonly result: BoxExecResult }
     | { readonly ok: false; readonly error: string }
@@ -152,12 +158,34 @@ export const createBoxesHost = (
 
       return env.Home.getByName(OWNER).createBox({ ...input, repo });
     },
-    exec: async (ref: string, command: string, cwd?: string) => {
+    exec: async (
+      ref: string,
+      command: string,
+      cwd?: string,
+      { timeoutMs, signal }: ExecLimits = {},
+    ) => {
       const found = await resolveBox(ref);
 
-      return found === null
-        ? ({ ok: false, error: `Box ${ref} not found in this project.` } as const)
-        : env.Box.getByName(found.id).exec(command, cwd);
+      if (found === null) {
+        return { ok: false, error: `Box ${ref} not found in this project.` } as const;
+      }
+
+      if (signal?.aborted === true) {
+        return { ok: false, error: "Nothing ran: the turn was stopped." } as const;
+      }
+
+      const box = env.Box.getByName(found.id);
+      const id = crypto.randomUUID();
+      const stop = () => void box.stopExec(id).catch(() => undefined);
+      const running = box.exec(command, cwd, timeoutMs, id);
+
+      signal?.addEventListener("abort", stop, { once: true });
+
+      try {
+        return await running;
+      } finally {
+        signal?.removeEventListener("abort", stop);
+      }
     },
     serve: async (ref, input) => {
       const found = await resolveBox(ref);
@@ -251,6 +279,7 @@ const ExecArgs = Schema.Struct({
   box: Schema.optionalKey(box),
   command: BoxExecBody.fields.command,
   cwd: BoxExecBody.fields.cwd,
+  timeoutMs: BoxExecBody.fields.timeoutMs,
 });
 
 const ServeArgs = Schema.Struct({ box, ...BoxServeBody.fields });
@@ -432,6 +461,8 @@ const execBox = checkedTool(
     box: "Box name or id. Leave it out only when this project has exactly one Box, or this session has used exactly one.",
     command: "Shell command to run in the Box.",
     cwd: "Optional working directory (default /workspace).",
+    timeoutMs:
+      "Optional limit in milliseconds, 100 to 600000 (the default). The command is stopped when it is reached.",
   },
   "Provide command, and box unless this project has, or this session has used, exactly one Box.",
 );
@@ -546,12 +577,8 @@ export const createBoxTools = (host: BoxesHost) => {
     }),
   } satisfies ToolRegistration;
 
-  const execTool = {
-    name: "box_exec",
-    description:
-      "Run a shell command inside the persistent container of a Box owned by or shared with this project (changes persist in that Box's workspace across all sessions of every project it is visible in).",
-    replay: "unsafe",
-    ...execBox(async (input) => {
+  const execIn = (signal?: AbortSignal) =>
+    execBox(async (input) => {
       const chosen =
         input.box === undefined
           ? chooseBox(await host.list(), host.used())
@@ -561,15 +588,31 @@ export const createBoxTools = (host: BoxesHost) => {
         return fail(chosen.error);
       }
 
-      const res = await host.exec(chosen.ref, input.command, input.cwd);
+      const res = await host.exec(chosen.ref, input.command, input.cwd, {
+        timeoutMs: input.timeoutMs,
+        signal,
+      });
 
       return res.ok
         ? say(
             `${res.result.output}\n[exit ${res.result.exit}]${chosen.note}`,
-            res.result.exit !== 0,
+            res.result.exit !== 0 || res.result.stopped === true,
           )
         : fail(`${res.error}${chosen.note}`);
-    }),
+    });
+
+  const execTool = {
+    name: "box_exec",
+    description:
+      "Run a shell command inside the persistent container of a Box owned by or shared with this project (changes persist in that Box's workspace across all sessions of every project it is visible in).",
+    replay: "unsafe",
+    outputLimits: { retain: "tail" },
+    parameters: execIn().parameters,
+    execute: async (
+      args: Parameters<ReturnType<typeof execIn>["execute"]>[0],
+      _api?: Pick<ToolExecutionApi, "callId">,
+      context?: { readonly abortSignal?: AbortSignal | undefined },
+    ) => execIn(context?.abortSignal).execute(args),
   } satisfies ToolRegistration;
 
   const serveTool = {

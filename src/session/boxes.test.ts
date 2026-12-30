@@ -1,10 +1,12 @@
 import { validateToolArguments } from "@earendil-works/pi-ai/utils/validation";
-import { SELF } from "cloudflare:test";
+import { runInDurableObject, SELF } from "cloudflare:test";
 import { env } from "cloudflare:workers";
-import { Schema } from "effect";
+import { Option, Schema } from "effect";
 import { describe, expect, it } from "vitest";
+import type { Box } from "../box/object.ts";
 import type { BoxRow } from "../protocol/box.ts";
 import type { BoxesHost } from "./boxes.ts";
+import type { Runner } from "./exec.ts";
 import {
   createBoxesHost,
   createBoxesSection,
@@ -174,8 +176,8 @@ const execIn = (host: ReturnType<typeof listing>) => {
 
   const exec = execWith({
     ...host,
-    exec: async (...call) => {
-      ran.push(call);
+    exec: async (ref, command, cwd) => {
+      ran.push([ref, command, cwd]);
 
       return { ok: true, result: { exit: 0, output: "done" } } as const;
     },
@@ -359,5 +361,96 @@ describe("box_exec without a Box, among several", () => {
     await share(lent.id, []);
 
     expect((await exec({ command: "ls" })).text).toContain("this project has 2 Boxes");
+  });
+});
+
+const sandboxed = (box: Box) => {
+  const ran: Array<{ readonly command: string; readonly timeoutMs: number | undefined }> = [];
+  const began = Promise.withResolvers<void>();
+  const killed = Promise.withResolvers<void>();
+
+  const exec: Runner = async (command, { timeoutMs }) => {
+    ran.push({ command, timeoutMs });
+    began.resolve();
+
+    return {
+      id: command,
+      kill: async () => killed.resolve(),
+      async *events() {
+        yield { name: "stdout", value: "up" };
+        await killed.promise;
+        yield { name: "exit", code: 0, stopped: { by: "turn" } };
+      },
+    };
+  };
+
+  Object.assign(box, {
+    openSandbox: () =>
+      Option.some({
+        push: async () => 0,
+        installed: async () => true,
+        pull: async () => undefined,
+        exec,
+      }),
+  });
+
+  return { ran, began: began.promise };
+};
+
+const execTool = (repo: string) => {
+  const tool = createBoxTools(session(repo).host).find(({ name }) => name === "box_exec");
+
+  expect.assert(tool !== undefined);
+
+  return tool;
+};
+
+describe("stopping box_exec", () => {
+  it("passes the limit to the Box and stops that command there with the turn", async () => {
+    const { id } = await made("acme/stop-running", "board");
+    const stub = env.Box.getByName(id);
+    const at = await runInDurableObject(stub, async (box) => sandboxed(box));
+    const turn = new AbortController();
+
+    const running = execTool("acme/stop-running").execute(
+      { box: "board", command: "sleep 9", timeoutMs: 5000 },
+      undefined,
+      { abortSignal: turn.signal },
+    );
+
+    await runInDurableObject(stub, async () => at.began);
+    turn.abort();
+
+    expect(await running).toStrictEqual({
+      output: [{ type: "text", text: "up\n[stopped: the turn was stopped]\n[exit 0]" }],
+      isError: true,
+    });
+    expect(at.ran).toStrictEqual([{ command: "sleep 9", timeoutMs: 5000 }]);
+  });
+
+  it("starts nothing for a turn that already stopped", async () => {
+    const { id } = await made("acme/stop-before", "board");
+    const at = await runInDurableObject(env.Box.getByName(id), async (box) => sandboxed(box));
+
+    expect(
+      await execTool("acme/stop-before").execute({ box: "board", command: "ls" }, undefined, {
+        abortSignal: AbortSignal.abort(),
+      }),
+    ).toStrictEqual({
+      output: [{ type: "text", text: "Nothing ran: the turn was stopped." }],
+      isError: true,
+    });
+    expect(at.ran).toStrictEqual([]);
+  });
+
+  it("refuses a limit past the maximum", async () => {
+    const { exec, ran } = execIn(listing([rowOf("board")]));
+
+    await expect(exec({ command: "ls", timeoutMs: 600_001 })).rejects.toThrow("timeoutMs");
+    expect(ran).toStrictEqual([]);
+  });
+
+  it("asks the harness to keep the end of long output", () => {
+    expect(execTool(REPO)).toMatchObject({ outputLimits: { retain: "tail" } });
   });
 });
