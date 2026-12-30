@@ -26,6 +26,8 @@ const callerOf = () => ({ kind: "session", session: "session-1" }) as const;
 
 const ignore = () => undefined;
 
+const unkept = { get: () => undefined, put: () => undefined };
+
 const boxOf = Schema.decodeUnknownOption(BoxRow);
 
 const linkOf = Schema.decodeUnknownOption(Schema.Struct({ url: Schema.String }));
@@ -230,7 +232,7 @@ describe("Box app", () => {
     });
 
     const check = (project: string, path = "/") => {
-      const tools = createBoxTools(createBoxesHost(() => project, env, callerOf, ignore));
+      const tools = createBoxTools(createBoxesHost(() => project, env, callerOf, ignore, unkept));
 
       return read(tools[9].execute({ box: name, path }));
     };
@@ -238,7 +240,7 @@ describe("Box app", () => {
     await seedFiles(id, { [`${ROOT}/course/index.html`]: PAGE });
 
     const tools = createBoxTools({
-      ...createBoxesHost(() => repo, env, callerOf, ignore),
+      ...createBoxesHost(() => repo, env, callerOf, ignore, unkept),
       serve: async () => ({ ok: true, detail: "Port 5173 answers 200." }),
     });
 
@@ -887,7 +889,7 @@ describe("Box page errors", () => {
   it("shows what open pages report to every session, until the app changes", async () => {
     const repo = "acme/page-errors";
     const { id, name } = await createBox(repo, "errors");
-    const host = createBoxesHost(() => repo, env, callerOf, ignore);
+    const host = createBoxesHost(() => repo, env, callerOf, ignore, unkept);
     const tools = createBoxTools(host);
     const check = async () => (await read(tools[9].execute({ box: name }))).text;
     const section = async () => (await createBoxesSection(host).render()) ?? "";
@@ -1392,7 +1394,7 @@ describe("Box DO", () => {
 
     expect((await listBoxes()).some((each) => each.id === created.id)).toBe(false);
 
-    const host = createBoxesHost(() => repo, env, callerOf, ignore);
+    const host = createBoxesHost(() => repo, env, callerOf, ignore, unkept);
 
     expect(await host.sql(created.name, "SELECT * FROM notes", [])).toStrictEqual({
       ok: false,
@@ -1954,7 +1956,7 @@ const read = async (
 };
 
 const agentIn = (repo: string) => {
-  const host = createBoxesHost(() => repo, env, callerOf, ignore);
+  const host = createBoxesHost(() => repo, env, callerOf, ignore, unkept);
 
   const [list, create, exec, serve, fetch, sql, call, follow, unfollow] = createBoxTools(host);
 
@@ -2090,7 +2092,7 @@ describe("a Box and other projects", () => {
     const one = agentIn("acme/guide-one");
 
     const [, create] = createBoxTools(
-      createBoxesHost(() => "acme/guide-one", env, callerOf, ignore),
+      createBoxesHost(() => "acme/guide-one", env, callerOf, ignore, unkept),
     );
 
     const { check } = compile(create.parameters);
@@ -2218,7 +2220,9 @@ describe("the project_boxes section", () => {
   it("describes Boxes as owned by or shared with the project, and creates in this project only", async () => {
     await createBox("acme/wording-one", "board");
 
-    const tools = createBoxTools(createBoxesHost(() => "acme/wording-one", env, callerOf, ignore));
+    const tools = createBoxTools(
+      createBoxesHost(() => "acme/wording-one", env, callerOf, ignore, unkept),
+    );
 
     const [list, create, exec, serve, fetch, sql, call, follow, unfollow] = tools;
 

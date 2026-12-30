@@ -885,6 +885,7 @@ export class Session extends DurableObject<Env> {
       env,
       () => ({ kind: this.#kind(), session: ctx.id.name ?? "" }),
       (box) => this.#events.forget(box),
+      ctx.storage.kv,
     );
 
     const reporting = {

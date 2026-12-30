@@ -4,6 +4,7 @@ import { env } from "cloudflare:workers";
 import { Schema } from "effect";
 import { describe, expect, it } from "vitest";
 import type { BoxRow } from "../protocol/box.ts";
+import type { BoxesHost } from "./boxes.ts";
 import {
   createBoxesHost,
   createBoxesSection,
@@ -31,12 +32,22 @@ const rowOf = (name: string, text: Partial<Pick<BoxRow, "description" | "guide">
     ...text,
   }) satisfies BoxRow;
 
+const memory = () => {
+  const kept = new Map<string, ReadonlyArray<string>>();
+
+  return {
+    get: (key: string) => kept.get(key),
+    put: (key: string, value: ReadonlyArray<string>) => void kept.set(key, value),
+  };
+};
+
 const listing = (rows: ReadonlyArray<BoxRow>) => ({
   ...createBoxesHost(
     () => REPO,
     env,
     () => ({ kind: "session", session: "reader" }),
     () => undefined,
+    memory(),
   ),
   list: async () => rows,
   calls: async () => ({ ok: true, calls: [] }) as const,
@@ -137,23 +148,14 @@ describe("the project_boxes section", () => {
 
 const Arguments = Schema.decodeUnknownSync(Schema.Record(Schema.String, Schema.Json));
 
-const execIn = (host: ReturnType<typeof listing>) => {
-  const ran: Array<ReadonlyArray<string | undefined>> = [];
-
-  const tool = createBoxTools({
-    ...host,
-    exec: async (...call) => {
-      ran.push(call);
-
-      return { ok: true, result: { exit: 0, output: "done" } } as const;
-    },
-  }).find(({ name }) => name === "box_exec");
+const execWith = (host: BoxesHost) => {
+  const tool = createBoxTools(host).find(({ name }) => name === "box_exec");
 
   if (tool === undefined) {
     throw new Error("box_exec is missing");
   }
 
-  const exec = async (args: typeof Schema.Json.Type) => {
+  return async (args: typeof Schema.Json.Type) => {
     const checked: unknown = validateToolArguments(tool, {
       type: "toolCall",
       id: "call",
@@ -165,6 +167,19 @@ const execIn = (host: ReturnType<typeof listing>) => {
 
     return { text: output.map((part) => part.text).join("\n"), isError };
   };
+};
+
+const execIn = (host: ReturnType<typeof listing>) => {
+  const ran: Array<ReadonlyArray<string | undefined>> = [];
+
+  const exec = execWith({
+    ...host,
+    exec: async (...call) => {
+      ran.push(call);
+
+      return { ok: true, result: { exit: 0, output: "done" } } as const;
+    },
+  });
 
   return { exec, ran };
 };
@@ -223,6 +238,7 @@ Call box_exec again with the Box you mean, for example {"box":"board","command":
       env,
       () => ({ kind: "session", session: "reader" }),
       () => undefined,
+      memory(),
     );
 
     const { exec, ran } = execIn({ ...listing([]), list });
@@ -246,5 +262,102 @@ Call box_exec again with the Box you mean, for example {"box":"board","command":
     await expect(exec({ box: "board" })).rejects.toThrow("command: missing");
     await expect(exec({ command: "ls", code: "ls" })).rejects.toThrow("code: unknown field");
     expect(ran).toStrictEqual([]);
+  });
+});
+
+const made = async (repo: string, name: string) => {
+  const created = await env.Home.getByName("owner").createBox({ repo, name });
+
+  if (!created.ok) {
+    throw new Error(created.reason);
+  }
+
+  return created.box;
+};
+
+const share = async (id: string, projects: ReadonlyArray<string>) => {
+  const answer = await SELF.fetch(`https://raiden.test/api/boxes/${id}`, {
+    method: "PATCH",
+    body: JSON.stringify({ projects }),
+  });
+
+  expect(answer.status).toBe(200);
+};
+
+const session = (repo: string, kv = memory()) => {
+  const host = createBoxesHost(
+    () => repo,
+    env,
+    () => ({ kind: "session", session: "reader" }),
+    () => undefined,
+    kv,
+  );
+
+  return { host, exec: execWith(host) };
+};
+
+describe("box_exec without a Box, among several", () => {
+  it("runs in the one Box this session has used, says so, and survives a restart", async () => {
+    const repo = "acme/used-one";
+    const board = await made(repo, "board");
+    const notes = await made(repo, "notes");
+    const kv = memory();
+    const { host, exec } = session(repo, kv);
+
+    expect((await exec({ command: "ls" })).text).toContain("Nothing ran: box is missing");
+
+    await exec({ box: "typo", command: "ls" });
+
+    expect(host.used()).toStrictEqual([]);
+
+    await exec({ box: "board", command: "ls" });
+    await exec({ box: board.id, command: "ls" });
+
+    expect(host.used()).toStrictEqual([board.id]);
+
+    for (const run of [exec, session(repo, kv).exec]) {
+      expect((await run({ command: "ls" })).text).toBe(
+        `This stage has no containers.\n[Box board (${board.id}): the only one this session has used]`,
+      );
+    }
+
+    await host.sql(notes.name, "SELECT 1", []);
+
+    expect((await session(repo, kv).exec({ command: "ls" })).text).toContain(
+      "Nothing ran: box is missing",
+    );
+  });
+
+  it("asks again once that Box was deleted", async () => {
+    const repo = "acme/used-gone";
+    const board = await made(repo, "board");
+    await made(repo, "notes");
+    await made(repo, "tracker");
+    const { exec } = session(repo);
+
+    await exec({ box: "board", command: "ls" });
+    await SELF.fetch(`https://raiden.test/api/boxes/${board.id}`, { method: "DELETE" });
+
+    expect(await exec({ command: "ls" })).toMatchObject({
+      isError: true,
+      text: expect.stringContaining("this project has 2 Boxes"),
+    });
+  });
+
+  it("asks again once that Box is no longer shared with the project", async () => {
+    const repo = "acme/used-guest";
+    const lent = await made("acme/used-home", "lent");
+    await share(lent.id, [repo]);
+    await made(repo, "notes");
+    await made(repo, "tracker");
+    const { exec } = session(repo);
+
+    await exec({ box: "lent", command: "ls" });
+
+    expect((await exec({ command: "ls" })).text).toContain(`[Box lent (${lent.id})`);
+
+    await share(lent.id, []);
+
+    expect((await exec({ command: "ls" })).text).toContain("this project has 2 Boxes");
   });
 });

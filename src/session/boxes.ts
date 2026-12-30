@@ -3,6 +3,7 @@ import { Option, Schema } from "effect";
 import { OWNER } from "../home/object.ts";
 import {
   BOX_GUIDE_CHARS,
+  BoxId,
   BoxCallBody,
   BoxEventNames,
   BoxExecBody,
@@ -34,6 +35,7 @@ export type BoxesHost = {
   ) => Promise<
     { readonly ok: true; readonly box: BoxRow } | { readonly ok: false; readonly reason: string }
   >;
+  readonly used: () => ReadonlyArray<string>;
   readonly exec: (
     ref: string,
     command: string,
@@ -90,6 +92,12 @@ const NO_CALLS = { ok: true, calls: [] } satisfies BoxCalls;
 
 const LISTING_WAIT = 2000;
 
+const BOXES_USED = "boxesUsed";
+
+const SEVERAL = 2;
+
+const boxesUsedOf = Schema.decodeUnknownOption(Schema.Array(BoxId));
+
 const late = async <A>(otherwise: A) => {
   const { promise, resolve } = Promise.withResolvers<A>();
 
@@ -105,14 +113,31 @@ export const createBoxesHost = (
   env: Pick<Env, "Home" | "Box">,
   callerOf: () => Pick<Exclude<BoxCaller, { readonly kind: "page" }>, "kind" | "session">,
   forget: (box: string) => void,
+  kv: {
+    readonly get: (key: string) => ReturnType<SyncKvStorage["get"]>;
+    readonly put: (key: string, ids: ReadonlyArray<string>) => void;
+  },
 ) => {
+  const used = () => Option.toArray(boxesUsedOf(kv.get(BOXES_USED))).flat();
+
   const resolveBox = async (ref: string) => {
     const repo = repoOf();
 
-    return repo === undefined ? null : env.Home.getByName(OWNER).boxByRef(repo, ref);
+    const found = repo === undefined ? null : await env.Home.getByName(OWNER).boxByRef(repo, ref);
+
+    if (found !== null) {
+      const before = used();
+
+      if (before.length < SEVERAL && !before.includes(found.id)) {
+        kv.put(BOXES_USED, [...before, found.id]);
+      }
+    }
+
+    return found;
   };
 
   return {
+    used,
     list: async () => {
       const repo = repoOf();
 
@@ -404,11 +429,11 @@ const createBox = checkedTool(
 const execBox = checkedTool(
   ExecArgs,
   {
-    box: "Box name or id. Leave it out only when this project has exactly one Box.",
+    box: "Box name or id. Leave it out only when this project has exactly one Box, or this session has used exactly one.",
     command: "Shell command to run in the Box.",
     cwd: "Optional working directory (default /workspace).",
   },
-  "Provide command, and box unless this project has exactly one Box.",
+  "Provide command, and box unless this project has, or this session has used, exactly one Box.",
 );
 
 const serveBox = checkedTool(
@@ -464,15 +489,25 @@ const unfollowBox = checkedTool(UnfollowArgs, {}, "Provide box.");
 const NO_BOXES =
   "No Boxes are owned by or shared with this project yet. Use box_create to create one.";
 
-const chooseBox = (boxes: ReadonlyArray<BoxRow>) => {
+const chooseBox = (boxes: ReadonlyArray<BoxRow>, used: ReadonlyArray<string>) => {
   const [only, ...others] = boxes;
 
   if (only === undefined) {
     return { ok: false, error: NO_BOXES } as const;
   }
 
-  return others.length === 0
-    ? ({ ok: true, ref: only.id } as const)
+  if (others.length === 0) {
+    return { ok: true, ref: only.id, note: "" } as const;
+  }
+
+  const usual = used.length === 1 ? boxes.find(({ id }) => id === used[0]) : undefined;
+
+  return usual !== undefined
+    ? ({
+        ok: true,
+        ref: usual.id,
+        note: `\n[Box ${usual.name} (${usual.id}): the only one this session has used]`,
+      } as const)
     : ({
         ok: false,
         error: `Nothing ran: box is missing and this project has ${boxes.length} Boxes:\n${boxes.map(({ name, id, kind }) => `- ${name} (${id}) · ${kind}`).join("\n")}\nCall box_exec again with the Box you mean, for example ${JSON.stringify({ box: only.name, command: "ls" })}.`,
@@ -519,8 +554,8 @@ export const createBoxTools = (host: BoxesHost) => {
     ...execBox(async (input) => {
       const chosen =
         input.box === undefined
-          ? chooseBox(await host.list())
-          : ({ ok: true, ref: input.box } as const);
+          ? chooseBox(await host.list(), host.used())
+          : ({ ok: true, ref: input.box, note: "" } as const);
 
       if (!chosen.ok) {
         return fail(chosen.error);
@@ -529,8 +564,11 @@ export const createBoxTools = (host: BoxesHost) => {
       const res = await host.exec(chosen.ref, input.command, input.cwd);
 
       return res.ok
-        ? say(`${res.result.output}\n[exit ${res.result.exit}]`, res.result.exit !== 0)
-        : fail(res.error);
+        ? say(
+            `${res.result.output}\n[exit ${res.result.exit}]${chosen.note}`,
+            res.result.exit !== 0,
+          )
+        : fail(`${res.error}${chosen.note}`);
     }),
   } satisfies ToolRegistration;
 
