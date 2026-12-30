@@ -4,21 +4,26 @@ const MATCH: Bool;
 const DEDUPE: Bool;
 const INSPECT: Bool;
 const LIMIT: Bool;
-type Stage = | Start | Work | Checking | Ready | Repair | Repeat | Filed | Read | Done
+const REMEMBER: Bool;
+const REFUSE: Bool;
+type Stage = | Start | Work | Checking | Ready | Refused | Repair | Repeat | Filed | Read | Done
 
 struct State {
     ui: Stage,
     replaced: Bool,
     changed: Bool,
+    failed: Bool,
     premature: Bool,
     passed: Bool,
+    refusals: Int,
+    unwarned: Bool,
     copies: Int,
     busy: Bool,
 }
 
 impl State {
     action init() -> State {
-        State { ui: Start, replaced: false, changed: false, premature: false, passed: false, copies: 0, busy: false }
+        State { ui: Start, replaced: false, changed: false, failed: false, premature: false, passed: false, refusals: 0, unwarned: false, copies: 0, busy: false }
     }
     action freeze(self) -> State {
         require self.ui == Start;
@@ -34,19 +39,35 @@ impl State {
     }
     action land(self) -> State {
         require self.ui == Checking;
-        Self { ..self, ui: Ready }
+        any { Self { ..self, ui: Ready, failed: false }, Self { ..self, ui: Ready, failed: true } }
     }
     action edit(self) -> State {
         require self.ui == Checking || self.ui == Ready;
         Self { ..self, changed: true }
     }
+    action refuse(self) -> State {
+        require self.bad() && self.refusals == 0;
+        Self { ..self, ui: Refused, refusals: 1 }
+    }
+    action replay(self) -> State {
+        require self.ui == Refused && self.refusals < 2;
+        Self { ..self, refusals: if REMEMBER { self.refusals } else { self.refusals + 1 } }
+    }
+    action rework(self) -> State {
+        require self.ui == Refused;
+        Self { ..self, ui: Work, changed: false, failed: false }
+    }
     action recover(self) -> State {
-        require self.ui == Work || self.ui == Ready || (!LIMIT && self.ui == Repair);
+        require self.ui == Work || self.ui == Ready || self.ui == Refused || (!LIMIT && self.ui == Repair);
         Self { ..self, ui: if self.ui == Repair { Repeat } else { Repair } }
     }
     action file(self) -> State {
-        require self.ui == Work || self.ui == Ready || self.ui == Repair || self.ui == Repeat;
-        Self { ..self, ui: Filed, passed: self.ui == Ready && (!self.changed || !MATCH) }
+        require self.ui == Work || self.ui == Ready || self.ui == Refused || self.ui == Repair || self.ui == Repeat;
+        Self { ..self, ui: Filed, passed: self.ui == Ready && (!(self.changed || self.failed) || !MATCH) }
+    }
+    action claim(self) -> State {
+        require !REFUSE && self.bad() && self.refusals == 0;
+        Self { ..self, ui: Filed, unwarned: true }
     }
     action nested(self) -> State {
         require !SOLO && (self.ui == Work || self.ui == Ready);
@@ -65,13 +86,16 @@ impl State {
         Self { ..self, ui: Done }
     }
     action next(self) -> State {
-        any { self.freeze(), self.retry(), self.start_check(), self.land(), self.edit(), self.recover(), self.file(), self.nested(), self.execute(), self.deliver(), self.confirm() }
+        any { self.freeze(), self.retry(), self.start_check(), self.land(), self.edit(), self.refuse(), self.replay(), self.rework(), self.recover(), self.file(), self.claim(), self.nested(), self.execute(), self.deliver(), self.confirm() }
     }
+    fn bad(self) -> Bool { self.ui == Ready && (self.changed || self.failed) }
     fn finished(self) -> Bool { self.ui == Done }
     fn bounded(self) -> Bool { self.ui != Repeat }
     fn stable(self) -> Bool { !self.replaced }
     fn direct(self) -> Bool { !self.premature }
-    fn current(self) -> Bool { !self.passed || !self.changed }
+    fn current(self) -> Bool { !self.passed || (!self.changed && !self.failed) }
+    fn single(self) -> Bool { self.refusals <= 1 }
+    fn warned(self) -> Bool { !self.unwarned }
     fn once(self) -> Bool { self.copies <= 1 }
     fn available(self) -> Bool { !self.busy }
     fn filed(self) -> Bool { !self.passed || self.ui == Filed || self.ui == Read || self.ui == Done }
@@ -83,15 +107,19 @@ model fixed {
     const DEDUPE = true;
     const INSPECT = true;
     const LIMIT = true;
+    const REMEMBER = true;
+    const REFUSE = true;
     init = State::init;
     next = State::next;
-    invariants = [State::bounded, State::stable, State::direct, State::current, State::once, State::available];
+    invariants = [State::bounded, State::stable, State::direct, State::current, State::single, State::warned, State::once, State::available];
     terminal = State::finished;
 }
 model repeated { ..fixed; const LIMIT = false; expect = invariant(State::bounded); }
 model replay { ..fixed; const FREEZE = false; expect = invariant(State::stable); }
 model mixed { ..fixed; const SOLO = false; expect = invariant(State::direct); }
 model stale { ..fixed; const MATCH = false; expect = invariant(State::current); }
+model forgotten { ..fixed; const REMEMBER = false; expect = invariant(State::single); }
+model unwarned { ..fixed; const REFUSE = false; expect = invariant(State::warned); }
 model duplicate { ..fixed; const DEDUPE = false; expect = invariant(State::once); }
 model blocking { ..fixed; const INSPECT = false; expect = invariant(State::available); }
 model safety {
@@ -101,9 +129,11 @@ model safety {
     const DEDUPE = true;
     const INSPECT = true;
     const LIMIT = true;
+    const REMEMBER = true;
+    const REFUSE = true;
     init = State::init;
     next = State::next;
-    invariants = [State::bounded, State::stable, State::direct, State::current, State::once, State::available];
-    inductive = [State::bounded, State::stable, State::direct, State::current, State::once, State::available, State::filed];
+    invariants = [State::bounded, State::stable, State::direct, State::current, State::single, State::warned, State::once, State::available];
+    inductive = [State::bounded, State::stable, State::direct, State::current, State::single, State::warned, State::once, State::available, State::filed];
     deadlock = false;
 }

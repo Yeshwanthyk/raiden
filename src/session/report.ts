@@ -278,6 +278,23 @@ export const evidenceLine = (facts: Facts) => {
   return `Host check: ${state}${check}${checked}${revision === undefined ? "" : ` · saved ${revision.slice(0, 12)}`}`;
 };
 
+const unproven = ({ state, receipt }: Facts) => {
+  if (receipt === undefined || (state !== "failed" && state !== "stale")) {
+    return undefined;
+  }
+
+  const why =
+    state === "failed"
+      ? ""
+      : receipt.input !== receipt.output
+        ? ", but it changed files while it ran, so its result is stale"
+        : receipt.manifest !== receipt.landed
+          ? ", but the files it ran on differ from the saved ones, so its result is stale"
+          : ", but files changed after it ran, so its result is stale";
+
+  return `Not reported as done: ${receipt.command} exited ${receipt.exit}${why}. Fix what is wrong and rerun ${receipt.command} alone at the repository root, then report again. If it cannot pass, report again and say plainly why.`;
+};
+
 const shown = (report: Report, kept: ReadonlySet<string>, abridged = false) => {
   const body = claimed(report, kept);
 
@@ -453,6 +470,9 @@ export const openReports = (sql: SqlStorage) => {
     "CREATE TABLE IF NOT EXISTS reports (seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, data TEXT NOT NULL, at INTEGER NOT NULL DEFAULT 0, batch INTEGER, acked INTEGER NOT NULL DEFAULT 0)",
   );
   sql.exec("CREATE TABLE IF NOT EXISTS answers (op TEXT PRIMARY KEY, report TEXT NOT NULL)");
+  sql.exec(
+    "CREATE TABLE IF NOT EXISTS refusals (op TEXT PRIMARY KEY, report TEXT NOT NULL, detail TEXT NOT NULL)",
+  );
 
   const rows = (where: string, ...values: ReadonlyArray<number>) =>
     sql
@@ -478,6 +498,33 @@ export const openReports = (sql: SqlStorage) => {
     owed: () => Number(sql.exec("SELECT count(*) AS n FROM reports WHERE acked = 0").one().n) > 0,
     find: (seq: number) => rows("seq = ?", seq)[0]?.report,
     last: () => rows("1 ORDER BY seq DESC LIMIT 1")[0],
+    refuse: (id: string, facts: Facts) => {
+      const [refused] = sql
+        .exec("SELECT report, detail FROM refusals WHERE op = ?", facts.operation)
+        .toArray();
+
+      if (refused !== undefined) {
+        return refused.report === id ? String(refused.detail) : undefined;
+      }
+
+      const detail = unproven(facts);
+
+      if (
+        detail === undefined ||
+        sql.exec("SELECT 1 FROM reports WHERE id = ?", id).toArray().length > 0
+      ) {
+        return undefined;
+      }
+
+      sql.exec(
+        "INSERT INTO refusals (op, report, detail) VALUES (?, ?, ?)",
+        facts.operation,
+        id,
+        detail,
+      );
+
+      return detail;
+    },
     state: (
       id: string,
       report: Exclude<Report, { status: "ended" | "stopped" }>,

@@ -6,6 +6,7 @@ start: Parent delegates
 work: Child has the frozen brief
 checking: Check running
 ready: Check recorded
+refused: Done refused once for a failed or stale check
 repair: One chance to file a plain answer
 repeat: Repeated recovery
   fails: Bounded
@@ -18,6 +19,12 @@ early: A script or mixed round filed the report
   fails: Direct
 old: Check passed for different work
   fails: Current
+again: A restart refuses the same report again
+  fails: Single
+unwarned: Done accepted on a bad check without a refusal
+  fails: Warned
+lost: Refused child stops and nothing is delivered
+  fails: Delivered
 duplicate: Parent saw the same batch twice
   fails: Once
 blocked: Captain launched a blocking command
@@ -27,6 +34,13 @@ work -> checking: start check
 checking -> ready: land
 work -> repair: plain answer
 ready -> repair: plain answer after checking
+ready -> refused: claim done on a bad check
+refused -> work: fix and rerun
+refused -> filed: report again and say why
+refused -> repair: plain answer after the refusal
+refused -> again: replay the call
+refused -> lost: stop without recovery
+ready -> unwarned: claim done on a bad check
 repeat -> filed: late fallback
 repair -> filed: report or fallback
 repair -> repeat: retry again
@@ -40,3 +54,6 @@ read -> duplicate: lose acknowledgment
 
 checked: start > work > checking > ready > filed > read => done | Checked work | Review the checked revision.
 missing: start > work > filed > read => done | No result | Inspect the missing proof.
+fixed: start > work > checking > ready > refused > work > checking > ready > filed > read => done | Refused, then fixed | Review the checked revision.
+honest: start > work > checking > ready > refused > filed > read => done | Refused, cannot pass | Decide with the child's reason.
+stopped: start > work > checking > ready > refused > repair > filed > read => done | Refused, then stopped | Read the answer and the failed check.

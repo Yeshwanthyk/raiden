@@ -2926,6 +2926,18 @@ export class Session extends DurableObject<Env> {
 
     const id = `${this.ctx.id.name ?? ""}:${callId}`;
 
+    if (
+      stated.status === "done" &&
+      facts !== undefined &&
+      this.#recovery.initial(facts.operation) === undefined
+    ) {
+      const detail = this.#reports.refuse(id, facts);
+
+      if (detail !== undefined) {
+        return { detail };
+      }
+    }
+
     if (stated.status === "blocked" && stated.needs === "owner") {
       const open = this.#log.state().asking;
 
