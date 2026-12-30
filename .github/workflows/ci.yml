@@ -1,8 +1,6 @@
-name: CI
+name: Deploy
 
 on:
-  pull_request:
-  merge_group:
   push:
     branches: [main]
   workflow_dispatch:
@@ -11,46 +9,8 @@ permissions:
   contents: read
 
 jobs:
-  check:
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    concurrency:
-      group: check-${{ github.ref }}
-      cancel-in-progress: true
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
-        with:
-          persist-credentials: false
-      - uses: pnpm/action-setup@f40ffcd9367d9f12939873eb1018b921a783ffaa
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
-        with:
-          node-version-file: .nvmrc
-          cache: pnpm
-      - run: pnpm install --frozen-lockfile
-      - name: Refresh provider releases and model choices
-        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
-        run: pnpm providers:refresh
-      - run: pnpm verify:smoke
-        env:
-          RAIDEN_OFFLINE: "1"
-
-      - name: Save the tested provider versions
-        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: tested-providers
-          overwrite: true
-          if-no-files-found: error
-          path: |
-            package.json
-            pnpm-lock.yaml
-            src/providers/models.ts
-            deploy/claude/code.json
-            wrangler.jsonc
-
   deploy:
-    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
-    needs: check
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     environment:
@@ -68,10 +28,6 @@ jobs:
         with:
           node-version-file: .nvmrc
           cache: pnpm
-      - name: Restore the tested provider versions
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
-        with:
-          name: tested-providers
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
         env:

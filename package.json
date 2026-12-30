@@ -21,6 +21,7 @@
     "logs": "pnpm -s raiden logs",
     "debug": "pnpm -s raiden debug",
     "deploy:dev": "pnpm -s raiden init --env dev --name raiden-dev",
+    "ship:dev": "bash scripts/ship-dev.sh",
     "deploy:prod": "CLOUDFLARE_ENV=prod vite build && wrangler deploy",
     "types": "wrangler types env.d.ts --include-runtime false --env-file /dev/null > /dev/null",
     "fmt": "oxfmt --disable-nested-config --write .",
