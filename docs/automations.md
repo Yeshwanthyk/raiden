@@ -91,7 +91,7 @@ Desk can suggest a weekly automation when the same owner request appears three t
 
 `feed.ignore` on the `automation` tool or API lists up to 10 fields of a JSON result to leave out of the unchanged-source comparison. Use dotted keys, with `*` for every item of an array, for example `["fetchedAt", "items.*.updatedAt"]`. The last part must name a field. A key containing a dot, `*` or a space cannot be ignored. A result that is not JSON is compared whole. The model still receives the full result. Ignored fields do not apply to collections, `each` or `absence`, which compare items instead.
 
-Approval ignores nothing: **Confirm and apply** compares the full result with the original the draft was prepared from, and a changed ignored field makes the card stale. An action on a read whose ignored field changes every time therefore cannot be approved; pin a read without that field instead. The web editor does not show ignored fields, and saving a watch there clears them.
+Approval ignores nothing: **Confirm and apply** compares the full result with the original the draft was prepared from, and a changed ignored field makes the card stale. An action on a read whose ignored field changes every time therefore cannot be approved; pin a read without that field instead. The web editor does not show ignored fields. Saving a watch there keeps them unless you choose a different read tool.
 
 ## Run a task
 
