@@ -1166,6 +1166,7 @@ const sandboxed = (ctx: DurableObjectState, events: Events) => {
   }
 
   return {
+    ctx,
     box: new Sandboxed(ctx, env),
     began,
     saves,
@@ -1274,6 +1275,25 @@ describe("a command in a container Box", () => {
       next: true,
       began: [{ command: "one" }, { command: "three" }],
       saves: ["one", "three"],
+    });
+  });
+});
+
+describe("a command in a Linux Box", () => {
+  it("never starts one whose turn stopped while it waited", async () => {
+    const result = await commandsIn(untilKilled, async ({ box, ctx }) => {
+      ctx.storage.kv.put("boxKind", "linux");
+
+      const waiting = box.exec("ls", undefined, undefined, "1");
+
+      await box.stopExec("1");
+
+      return { waiting: await waiting, generation: box.status().linux?.generation };
+    });
+
+    expect(result).toStrictEqual({
+      waiting: { ok: false, error: "Nothing ran: the turn was stopped." },
+      generation: 0,
     });
   });
 });

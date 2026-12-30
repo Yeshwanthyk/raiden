@@ -126,17 +126,21 @@ export const createBoxesHost = (
 ) => {
   const used = () => Option.toArray(boxesUsedOf(kv.get(BOXES_USED))).flat();
 
+  const markUsed = (id: string) => {
+    const before = used();
+
+    if (before.length < SEVERAL && !before.includes(id)) {
+      kv.put(BOXES_USED, [...before, id]);
+    }
+  };
+
   const resolveBox = async (ref: string) => {
     const repo = repoOf();
 
     const found = repo === undefined ? null : await env.Home.getByName(OWNER).boxByRef(repo, ref);
 
     if (found !== null) {
-      const before = used();
-
-      if (before.length < SEVERAL && !before.includes(found.id)) {
-        kv.put(BOXES_USED, [...before, found.id]);
-      }
+      markUsed(found.id);
     }
 
     return found;
@@ -156,7 +160,13 @@ export const createBoxesHost = (
         return { ok: false, reason: "Repository is not ready yet." } as const;
       }
 
-      return env.Home.getByName(OWNER).createBox({ ...input, repo });
+      const created = await env.Home.getByName(OWNER).createBox({ ...input, repo });
+
+      if (created.ok) {
+        markUsed(created.box.id);
+      }
+
+      return created;
     },
     exec: async (
       ref: string,

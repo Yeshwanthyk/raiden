@@ -787,8 +787,16 @@ export class Box extends withWorkspaceContainer(class extends DurableObject<Env>
           return { ok: false, error: DELETED } as const;
         }
 
+        if (this.#execs.get(id)?.stopped === true) {
+          return { ok: false, error: TURN_STOPPED } as const;
+        }
+
         try {
           const linux = await this.#linux.ensure();
+
+          if (this.#execs.get(id)?.stopped === true) {
+            return { ok: false, error: TURN_STOPPED } as const;
+          }
 
           const outcome = await linux.exec(command, cwd, deadline);
 
