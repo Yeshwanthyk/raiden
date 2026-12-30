@@ -1,5 +1,6 @@
 import { Effect, FileSystem } from "effect";
 import { capture, child, failure } from "../cli/client.ts";
+import { isNeutral } from "./answers.ts";
 import type { Answer } from "./answers.ts";
 import type { Checkout, Session } from "./recording.ts";
 
@@ -25,25 +26,27 @@ const walled = (dir: string, args: ReadonlyArray<string>) =>
 
 const strip = (diff: string) => (/^\+\+\+ b\//mu.test(diff) ? "-p1" : "-p0");
 
+const applied = Effect.fn("eval.applied")(function* (dir: string, { id, diff }: Patch) {
+  const fs = yield* FileSystem.FileSystem;
+
+  const held = yield* fs.makeTempDirectoryScoped({ prefix: "raiden-eval-patch-" });
+
+  const file = `${held}/change.patch`;
+
+  yield* fs.writeFileString(file, diff);
+
+  const patched = yield* capture(
+    child("patch", [strip(diff), "--batch", "--silent", "-i", file], { cwd: dir }),
+  );
+
+  return patched.ok ? [] : [`the diff of ${id} did not apply: ${patched.stdout}`];
+}, Effect.scoped);
+
 export const checkTree = Effect.fn("eval.checkTree")(
   function* (dir: string, patches: ReadonlyArray<Patch>, answer: Answer) {
     const fs = yield* FileSystem.FileSystem;
 
-    const refused = yield* Effect.forEach(patches, ({ id, diff }) =>
-      Effect.gen(function* () {
-        const held = yield* fs.makeTempDirectoryScoped({ prefix: "raiden-eval-patch-" });
-
-        const file = `${held}/change.patch`;
-
-        yield* fs.writeFileString(file, diff);
-
-        const applied = yield* capture(
-          child("patch", [strip(diff), "--batch", "--silent", "-i", file], { cwd: dir }),
-        );
-
-        return applied.ok ? [] : [`the diff of ${id} did not apply: ${applied.stdout}`];
-      }).pipe(Effect.scoped),
-    );
+    const refused = yield* Effect.forEach(patches, (patch) => applied(dir, patch));
 
     const files = [...new Set([...answer.pages.map(({ file }) => file), ...answer.same])];
 
@@ -78,7 +81,57 @@ export const checkTree = Effect.fn("eval.checkTree")(
   ),
 );
 
+const git = (dir: string, ...args: ReadonlyArray<string>) => {
+  const settings = ["user.name=eval", "user.email=eval@localhost", "commit.gpgsign=false"];
+
+  return capture(
+    child("git", [...settings.flatMap((one) => ["-c", one]), ...args], { cwd: dir }),
+  ).pipe(
+    Effect.filterOrFail(
+      ({ ok }) => ok,
+      ({ stderr }) => failure("eval_tree", "Could not join the changes", stderr),
+    ),
+  );
+};
+
+const merged = Effect.fn("eval.merged")(function* (dir: string, patches: ReadonlyArray<Patch>) {
+  yield* git(dir, "init", "--quiet");
+  yield* git(dir, "add", "--all");
+  yield* git(dir, "commit", "--quiet", "--allow-empty", "--message", "base");
+  yield* git(dir, "branch", "--force", "eval-base");
+
+  const branches = yield* Effect.forEach(patches, (patch, index) =>
+    Effect.gen(function* () {
+      const branch = `eval-${index}`;
+
+      yield* git(dir, "checkout", "--quiet", "-B", branch, "eval-base");
+
+      const refused = yield* applied(dir, patch);
+
+      yield* git(dir, "add", "--all");
+      yield* git(dir, "commit", "--quiet", "--allow-empty", "--message", branch);
+
+      return { id: patch.id, branch, refused };
+    }),
+  );
+
+  yield* git(dir, "checkout", "--quiet", "-B", "eval-all", "eval-base");
+
+  const clashes = yield* Effect.forEach(branches, ({ id, branch }) =>
+    git(dir, "merge", "--quiet", "--no-edit", branch).pipe(
+      Effect.as([]),
+      Effect.catch(() =>
+        git(dir, "merge", "--abort").pipe(Effect.as([`the changes of ${id} did not merge`])),
+      ),
+    ),
+  );
+
+  return [...branches.flatMap(({ refused }) => refused), ...clashes.flat()];
+});
+
 export const TOGETHER = "the children together";
+
+const ALL = "all the changes together";
 
 export const checkouts = Effect.fn("eval.checkouts")(function* (
   base: string,
@@ -89,6 +142,33 @@ export const checkouts = Effect.fn("eval.checkouts")(function* (
   const fs = yield* FileSystem.FileSystem;
 
   const changed = sessions.filter(({ diff }) => diff !== "");
+
+  const [first] = changed;
+
+  if (isNeutral(answer)) {
+    if (first === undefined) {
+      return [];
+    }
+
+    const dir = yield* fs.makeTempDirectoryScoped({ prefix: "raiden-eval-checkout-" });
+
+    yield* fs.copy(base, dir, { overwrite: true });
+
+    const lost = yield* merged(dir, changed);
+
+    const { tree, check } = yield* checkTree(dir, [], answer);
+
+    const output = [...lost, check.output].join("\n").trim();
+
+    return [
+      {
+        id: changed.length === 1 ? first.id : ALL,
+        holds: "whole",
+        tree,
+        check: { ok: check.ok && lost.length === 0, output },
+      } satisfies Checkout,
+    ];
+  }
 
   const kids = changed.filter(({ parent }) => parent === captain);
 

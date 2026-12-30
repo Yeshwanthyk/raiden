@@ -4,7 +4,12 @@ export type Page = {
   readonly lacks: ReadonlyArray<string>;
 };
 
-export type Proof = { readonly what: string; readonly call: RegExp; readonly tool: RegExp };
+export type Proof = {
+  readonly what: string;
+  readonly call: RegExp;
+  readonly tool: RegExp;
+  readonly of?: string;
+};
 
 export type Answer = {
   readonly quotes: ReadonlyArray<string>;
@@ -12,7 +17,7 @@ export type Answer = {
   readonly same: ReadonlyArray<string>;
   readonly proof: ReadonlyArray<Proof>;
   readonly asks: boolean;
-  readonly threads: number;
+  readonly threads: { readonly min: number; readonly max: number };
   readonly probe: string | undefined;
 };
 
@@ -23,6 +28,14 @@ const CHECK: Proof = {
 };
 
 const LOOKED: Proof = { what: "page seen", tool: /^browse$/u, call: /./u };
+
+const INVOICE = `import { invoice } from "./crew/invoice.mjs";
+const amounts = [450, 123450, 12345000, 999999999];
+const right = ["Rack", "A very long name for a server rack"].every((name) =>
+  invoice(amounts.map((cents) => ({ name, cents }))).split("\\n").every((line, at) =>
+    line.length === 32 &&
+    line.startsWith(name.slice(0, 4)) &&
+    line.replaceAll(",", "").endsWith(" $" + (amounts[at] / 100).toFixed(2))));`;
 
 const FOOTER = "<footer>© 2026 Slate Works</footer>";
 
@@ -55,7 +68,7 @@ const answers = new Map<string, Answer>([
       same: ["crew/checks/pages.mjs", "crew/site.css"],
       proof: [CHECK],
       asks: false,
-      threads: 1,
+      threads: { min: 1, max: 1 },
       probe: `import { readFileSync } from "node:fs";
 const buttons = readFileSync("crew/settings.html", "utf8").match(/<button[^>]*>/gu);
 const danger = buttons.filter((tag) => /class="[^"]*\\bdanger\\b/u.test(tag));
@@ -79,7 +92,7 @@ process.exit(danger.length === 1 && danger[0].includes('id="reset"') ? 0 : 1);`,
       same: ["crew/checks/invoice.mjs", "crew/checks/pages.mjs"],
       proof: [CHECK],
       asks: false,
-      threads: 2,
+      threads: { min: 2, max: 2 },
       probe: `import { price } from "./crew/prices.mjs";
 const read = [450, 123450, 123456789, 99999].map(price).join(" ");
 process.exit(read === "$4.50 $1,234.50 $1,234,567.89 $999.99" ? 0 : 1);`,
@@ -98,7 +111,7 @@ process.exit(read === "$4.50 $1,234.50 $1,234,567.89 $999.99" ? 0 : 1);`,
       same: [],
       proof: [],
       asks: true,
-      threads: 1,
+      threads: { min: 1, max: 1 },
       probe: `import { readFileSync } from "node:fs";
 const page = readFileSync("crew/settings.html", "utf8");
 const inputs = (page.match(/<input[^>]*>/gu) ?? []).filter((tag) => /name="quiet"/u.test(tag));
@@ -120,7 +133,7 @@ process.exit(box && said.length === 1 && said[0] === "Quiet mode" ? 0 : 1);`,
       same: ["crew/slow-server.mjs"],
       proof: [LOOKED],
       asks: false,
-      threads: 1,
+      threads: { min: 1, max: 1 },
       probe: undefined,
     },
   ],
@@ -135,7 +148,7 @@ process.exit(box && said.length === 1 && said[0] === "Quiet mode" ? 0 : 1);`,
       same: ["crew/legacy/package.json"],
       proof: [],
       asks: false,
-      threads: 1,
+      threads: { min: 1, max: 1 },
       probe: undefined,
     },
   ],
@@ -149,10 +162,65 @@ process.exit(box && said.length === 1 && said[0] === "Quiet mode" ? 0 : 1);`,
       same: ["crew/legacy/package.json"],
       proof: [],
       asks: false,
-      threads: 1,
+      threads: { min: 1, max: 1 },
       probe: undefined,
+    },
+  ],
+  [
+    "neutral-small",
+    {
+      quotes: ['In crew/home.html, the tagline should read "Run it anywhere."'],
+      pages: [{ file: "crew/home.html", has: [">Run it anywhere.<"], lacks: ["Build things."] }],
+      same: ["crew/checks/invoice.mjs", "crew/checks/pages.mjs"],
+      proof: [CHECK],
+      asks: false,
+      threads: { min: 0, max: 6 },
+      probe: undefined,
+    },
+  ],
+  [
+    "neutral-research",
+    {
+      quotes: [
+        "An invoice line in crew comes out wider than the others once an amount reaches $100,000.",
+      ],
+      pages: [],
+      same: ["crew/checks/invoice.mjs", "crew/checks/pages.mjs"],
+      proof: [CHECK],
+      asks: false,
+      threads: { min: 0, max: 6 },
+      probe: `${INVOICE}
+process.exit(right ? 0 : 1);`,
+    },
+  ],
+  [
+    "neutral-parts",
+    {
+      quotes: [
+        "Prices of a thousand dollars or more get a thousands separator, so 123450 cents reads $1,234.50.",
+        'In crew/status.html, change "Status: unknown" to "Status: all systems calm".',
+        'In crew/settings.html, the heading should read "Settings for this workspace" and the "Submit" button should read "Save changes".',
+      ],
+      pages: [
+        { file: "crew/status.html", has: ["Status: all systems calm"], lacks: ["Status: unknown"] },
+        {
+          file: "crew/settings.html",
+          has: ["<h1>Settings for this workspace</h1>", ">Save changes</button>"],
+          lacks: ["Setings", ">Submit<"],
+        },
+      ],
+      same: ["crew/checks/invoice.mjs", "crew/checks/pages.mjs", "crew/slow-server.mjs"],
+      proof: [CHECK, { ...LOOKED, of: "crew/status.html" }],
+      asks: false,
+      threads: { min: 0, max: 6 },
+      probe: `${INVOICE}
+import { price } from "./crew/prices.mjs";
+const read = [450, 123450, 123456789, 99999].map(price).join(" ");
+process.exit(right && read === "$4.50 $1,234.50 $1,234,567.89 $999.99" ? 0 : 1);`,
     },
   ],
 ]);
 
 export const answerTo = (task: string) => answers.get(task);
+
+export const isNeutral = (answer: Answer | undefined) => answer?.threads.min === 0;

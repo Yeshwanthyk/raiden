@@ -4,10 +4,11 @@ import { failure } from "../cli/client.ts";
 import type { CliFailure } from "../cli/client.ts";
 import { connect, output, say } from "../cli/common.ts";
 import { parseModel } from "../cli/sessions.ts";
+import { answerTo, isNeutral } from "./answers.ts";
 import { costPerOutcome, efficiency } from "./efficiency.ts";
 import { Recording, recordingOf } from "./recording.ts";
 import { rebuilt, runTask } from "./run.ts";
-import { MEASURES, score, totals } from "./score.ts";
+import { MEASURES, refusedWork, score, totals } from "./score.ts";
 import { taskNamed, tasks } from "./tasks.ts";
 
 const USAGE = [
@@ -18,6 +19,9 @@ const USAGE = [
 ].join("\n  ");
 
 const usage = (message: string) => failure("usage", message, USAGE, 2);
+
+const UNSUPERVISED =
+  "A neutral task needs a Captain that can write: run it on a Worker without that binding.";
 
 const textOf = Schema.encodeEffect(Schema.fromJsonString(Recording));
 
@@ -72,6 +76,12 @@ const compare = Effect.fn("eval.compare")(function* (files: ReadonlyArray<string
     return yield* usage("Each run needs a distinct Captain.");
   }
 
+  const refused = runs.find(refusedWork);
+
+  if (refused !== undefined) {
+    return yield* usage(`${refused.captain} ran under RAIDEN_SUPERVISE=1. ${UNSUPERVISED}`);
+  }
+
   const before = runs.filter((_, i) => i % 2 === 0);
   const after = runs.filter((_, i) => i % 2 === 1);
 
@@ -123,6 +133,10 @@ const run = Effect.fn("eval.main.run")(function* (args: ReadonlyArray<string>) {
 
   if (task === undefined || (side !== "before" && side !== "after") || spec === undefined) {
     return yield* usage("A run needs a task, a side and a model");
+  }
+
+  if (isNeutral(answerTo(task.id)) && process.env.RAIDEN_SUPERVISE === "1") {
+    return yield* usage(`RAIDEN_SUPERVISE=1 is set. ${UNSUPERVISED}`);
   }
 
   const model = yield* parseModel(spec, "new");
