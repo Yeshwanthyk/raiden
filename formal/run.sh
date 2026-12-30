@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Runs every formal suite, or only the ones named: pnpm formal [suite ...]
+# Records that you compared a suite with the code it describes: pnpm formal --reviewed <suite>
 set -uo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 root="$(dirname "$here")"
@@ -41,6 +42,7 @@ if [ "${1:-}" = --suite ]; then
   suite "$2"
   exit
 fi
+[ "${1:-}" != --reviewed ] || exec bash "$here/drift.sh" "$@"
 
 for name in "$@"; do
   case " ${all[*]} " in
@@ -58,9 +60,11 @@ export EVERYSTATE SPOCK TLA_CHART="$chart" SPOCK_WORKERS="${SPOCK_WORKERS:-2}"
 failed=0
 if [ $# -eq 0 ]; then
   set -- "${all[@]}"
+  bash "$here/drift.test.sh" || failed=1
   echo "skipped  handoff/exercise.sh and optmem/run.sh --sessions use the network, run them directly"
 fi
 # No two suites write to the same place under work/. EveryState uses one thread per suite.
 printf '%s\n' "$@" | xargs -P 3 -n 1 bash "$here/run.sh" --suite || failed=1
 [ "$failed" -eq 0 ] || echo "Some formal suites failed."
+REPLAYED=$((1 - failed)) bash "$here/drift.sh" "$@" || failed=1
 exit "$failed"
