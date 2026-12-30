@@ -3,13 +3,13 @@ import { CompactionTask, hook } from "@earendil-works/pi-durable";
 import type { Conversation, EntryId, EntryRecord } from "@earendil-works/pi-durable";
 import { Predicate, Schema } from "effect";
 import {
-  buildDeterministicCheckpoint,
   checkpointBudget,
   condenseItem,
+  openCheckpoint,
   validateCheckpoint,
 } from "./checkpoint.ts";
+import type { CheckpointInput } from "./checkpoint.ts";
 import { projectBatch, projectEntry } from "./project.ts";
-import type { MemoryItem } from "./project.ts";
 import type { MemoryStore } from "./store.ts";
 import { createMemoryTools } from "./tools.ts";
 
@@ -172,34 +172,29 @@ const readWindow = async (
 
 const PAGE_ROWS = 400;
 
-const condensedItems = (store: MemoryStore, scopeStartId: number, firstKeptId: number) => {
-  const items: Array<MemoryItem> = [];
+const buildFromStore = (store: MemoryStore, input: CheckpointInput) => {
+  const checkpoint = openCheckpoint(input);
 
-  let before = firstKeptId;
+  let before = { entryId: input.firstKeptId, part: 0 };
 
   for (;;) {
-    const rows = store.itemsInRange(scopeStartId, before, PAGE_ROWS).slice(-PAGE_ROWS);
+    const page = store.checkpointPage(input.scopeStartId, before, PAGE_ROWS);
 
-    const full = rows.length === PAGE_ROWS;
-    const whole = full ? rows.filter((item) => item.entryId !== rows[0]?.entryId) : rows;
-
-    const page = whole.length > 0 ? whole : rows;
-
-    for (const item of page.toReversed()) {
+    for (const item of page) {
       const condensed = condenseItem(item);
 
       if (condensed !== undefined) {
-        items.push(condensed);
+        checkpoint.addOlder(condensed);
       }
     }
 
-    const oldest = page[0];
+    const oldest = page.at(-1);
 
-    if (!full || oldest === undefined) {
-      return items.toReversed();
+    if (oldest === undefined) {
+      return checkpoint.build();
     }
 
-    before = oldest.entryId;
+    before = oldest;
   }
 };
 
@@ -223,18 +218,16 @@ export const runBeforeCompact = (
     keepRecentTokens: DEFAULT_KEEP_RECENT_TOKENS,
   });
 
-  const visibleIds = store.visibleIdsInRange(scopeStartId, firstKeptId);
-
-  const latestCorrectionId = store.latestCorrectionEntryId(scopeStartId, firstKeptId);
-
   const cached = store.getCheckpoint(scopeStartId, firstKeptId);
 
   if (cached !== undefined) {
+    const latestCorrectionId = store.latestCorrectionEntryId(scopeStartId, firstKeptId);
+
     const checked = validateCheckpoint({
       body: cached.body,
       scopeStartId,
       firstKeptId,
-      visibleIds,
+      visibleIds: store.visibleIdsInRange(scopeStartId, firstKeptId),
       maxTokens,
     });
 
@@ -246,14 +239,7 @@ export const runBeforeCompact = (
     }
   }
 
-  const items = condensedItems(store, scopeStartId, firstKeptId);
-
-  const built = buildDeterministicCheckpoint({
-    items,
-    scopeStartId,
-    firstKeptId,
-    maxTokens,
-  });
+  const built = buildFromStore(store, { scopeStartId, firstKeptId, maxTokens });
 
   if (built === undefined) {
     return undefined;
@@ -292,8 +278,18 @@ export const createMemoryExtension = (host: MemoryExtensionHost) => {
     readEntries: (entryId, radius) => readMemoryEntries(host, entryId, radius),
   });
 
+  const indexMissedEntries = async () => {
+    const conversation = await host.conversation();
+
+    while ((await indexMemoryStep(host.store, conversation)).hasMore) {
+      continue;
+    }
+  };
+
   const compactHook = hook(CompactionTask, {
     beforeCompact: async (compaction, api, context) => {
+      await indexMissedEntries().catch(() => undefined);
+
       const { model } = await api.agent(context);
 
       const window =

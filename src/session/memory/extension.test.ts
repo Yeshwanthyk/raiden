@@ -7,6 +7,7 @@ import type { EntryRecord } from "@earendil-works/pi-durable";
 import { describe, expect, it } from "vitest";
 import { CHILD_REPORT } from "../../protocol/conversation.ts";
 import { importEntries, readEntries } from "../fork.ts";
+import { condenseItem } from "./checkpoint.ts";
 import {
   createMemoryExtension,
   indexMemoryStep,
@@ -14,6 +15,7 @@ import {
   readMemoryEntries,
   runBeforeCompact,
 } from "./extension.ts";
+import type { MemoryItem } from "./project.ts";
 import { openMemoryStore } from "./store.ts";
 import { runMemoryRecall, runMemoryZoom } from "./tools.ts";
 
@@ -74,6 +76,41 @@ const stepMessage = (step: number) =>
     },
     timestamp: step * 1000,
   }) satisfies AssistantMessage;
+
+const itemOf = (entryId: number, part: number) =>
+  ({
+    entryId,
+    part,
+    scopeStartId: 0,
+    origin: "owner",
+    kind: "user",
+    toolName: null,
+    callId: null,
+    ts: 1000,
+    text: "Original request",
+    truncated: false,
+    attachments: [],
+    revision: 0,
+  }) satisfies MemoryItem;
+
+const toolItem = (
+  entryId: number,
+  part: number,
+  kind: "tool_call" | "tool_result",
+  toolName: string,
+  text: string,
+) =>
+  ({
+    ...itemOf(entryId, part),
+    origin: kind === "tool_call" ? "assistant" : "tool",
+    kind,
+    toolName,
+    callId: `call-${part}`,
+    text,
+  }) satisfies MemoryItem;
+
+const editOf = (part: number, path: string) =>
+  toolItem(2, part, "tool_call", "edit", `edit(path="${path}")`);
 
 describe("session memory extension e2e (DO SQLite + PiHarness)", () => {
   it("proves M1 (zero system patches), M2 (cold fallback + warm checkpoint), M5 (provenance), M6 (compaction recall/zoom), and M7 (fork locality)", async () => {
@@ -322,13 +359,6 @@ describe("session memory extension e2e (DO SQLite + PiHarness)", () => {
         }
       }
 
-      const items = store.itemsInRange(0, Number(placed.last) + 1);
-
-      expect(items.length).toBeLessThanOrEqual(400 + 64);
-      expect(items.some((item) => item.entryId === Number(placed.first))).toBe(true);
-      expect(items.some((item) => item.entryId === Number(placed.last))).toBe(true);
-      expect(items.some((item) => item.entryId === 50)).toBe(false);
-
       const built = runBeforeCompact(store, Number(placed.last) + 1);
 
       expect(built?.kind).toBe("summary");
@@ -349,6 +379,82 @@ describe("session memory extension e2e (DO SQLite + PiHarness)", () => {
       expect(runBeforeCompact(store, Number(placed.last) + 1)).toEqual(rebuilt);
 
       await harness.close(BACKGROUND_CONTEXT);
+    });
+  });
+
+  it("reads every part of an entry with more parts than a page", async () => {
+    const stub = env.Session.getByName(`memory-parts-${crypto.randomUUID()}`);
+
+    await runInDurableObject(stub, async (_instance, state) => {
+      const store = openMemoryStore(state.storage.sql);
+
+      store.applyDelta({
+        scopeStartId: 0,
+        cursorEntryId: 2,
+        upsert: [
+          itemOf(1, 0),
+          editOf(0, "src/first.ts"),
+          ...Array.from({ length: 899 }, (_, index) => editOf(index + 1, "src/again.ts")),
+        ],
+        omittedEntryIds: [],
+        replacedEntries: [],
+        edits: [],
+        invalidateFromEntryId: null,
+      });
+
+      const summary = runBeforeCompact(store, 3)?.summary;
+
+      expect(summary).toContain("[#1] (owner) Original request");
+      expect(summary).toContain("src/first.ts");
+      expect(summary).toContain("src/again.ts");
+    });
+  });
+
+  it("pages newest first through every row a checkpoint can use, once", async () => {
+    const stub = env.Session.getByName(`memory-pages-${crypto.randomUUID()}`);
+
+    await runInDurableObject(stub, async (_instance, state) => {
+      const store = openMemoryStore(state.storage.sql);
+
+      const rows = Array.from({ length: 12 }, (_, index) => [
+        itemOf(index + 1, 0),
+        toolItem(index + 1, 1, "tool_call", "edit", "edit()"),
+        toolItem(index + 1, 2, "tool_call", "read", "read()"),
+        toolItem(index + 1, 3, "tool_result", "edit", "Edited."),
+        toolItem(index + 1, 4, "tool_result", "read", "[tool error] no"),
+        toolItem(index + 1, 5, "tool_result", "container", "[exit 0]"),
+      ]).flat();
+
+      store.applyDelta({
+        scopeStartId: 0,
+        cursorEntryId: 12,
+        upsert: rows,
+        omittedEntryIds: [],
+        replacedEntries: [],
+        edits: [],
+        invalidateFromEntryId: null,
+      });
+
+      const paged: Array<MemoryItem> = [];
+
+      let before = { entryId: 12, part: 0 };
+
+      for (;;) {
+        const page = store.checkpointPage(0, before, 3);
+
+        const oldest = page.at(-1);
+
+        if (oldest === undefined) {
+          break;
+        }
+
+        paged.push(...page);
+        before = oldest;
+      }
+
+      expect(paged).toEqual(
+        rows.filter((item) => item.entryId < 12 && condenseItem(item) !== undefined).toReversed(),
+      );
     });
   });
 

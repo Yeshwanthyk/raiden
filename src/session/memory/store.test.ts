@@ -76,7 +76,7 @@ describe("session memory SQLite store (DO contract)", () => {
       expect(store.recall({ query: "ECONNREFUSED", origin: "owner" })).toEqual([]);
 
       const built = buildDeterministicCheckpoint({
-        items: store.itemsInRange(0, 4),
+        items: store.checkpointPage(0, { entryId: 4, part: 0 }, 400),
         scopeStartId: 0,
         firstKeptId: 4,
         maxTokens: 1000,

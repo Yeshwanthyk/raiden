@@ -138,9 +138,9 @@ const LINE_BYTES = 220;
 
 const MIN_TEXT_BYTES = 24;
 
-const CHANGES: ReadonlySet<string> = new Set(["write", "edit", "delete"]);
+export const CHANGES: ReadonlySet<string> = new Set(["write", "edit", "delete"]);
 
-const COMMANDS: ReadonlySet<string> = new Set([
+export const COMMANDS: ReadonlySet<string> = new Set([
   "container",
   "shell",
   "serve",
@@ -148,9 +148,9 @@ const COMMANDS: ReadonlySet<string> = new Set([
   "box_serve",
 ]);
 
-const FAILED = "[tool error]";
+export const FAILED = "[tool error]";
 
-const MISSING = "[missing tool result]";
+export const MISSING = "[missing tool result]";
 
 const didFail = (item: MemoryItem) => item.text.startsWith(FAILED);
 
@@ -206,9 +206,11 @@ export const condenseItem = (item: MemoryItem) => {
 
 const EXIT = /\[exit (-?\d+)\]|exited (-?\d+), but/gu;
 
-const outcomeOf = (result: MemoryItem | undefined) => {
-  if (result === undefined || isMissing(result)) {
-    return "no result";
+const NO_RESULT = "no result";
+
+const outcomeOf = (result: MemoryItem) => {
+  if (isMissing(result)) {
+    return NO_RESULT;
   }
 
   const last = [...result.text.matchAll(EXIT)].at(-1);
@@ -220,37 +222,6 @@ const outcomeOf = (result: MemoryItem | undefined) => {
   }
 
   return exit === "0" && didFail(result) ? "exit 0, but the call failed" : `exit ${exit}`;
-};
-
-type Run = { readonly call: MemoryItem; readonly result?: MemoryItem };
-
-const runsIn = (items: ReadonlyArray<MemoryItem>) => {
-  const runs = new Map<string, Run>();
-
-  const open = new Map<string, string>();
-
-  for (const item of items) {
-    if (item.kind === "tool_call") {
-      const key = `${item.entryId}.${item.part}`;
-
-      runs.set(key, { call: item });
-
-      if (item.callId !== null) {
-        open.set(item.callId, key);
-      }
-    } else if (item.kind === "tool_result" && item.callId !== null) {
-      const key = open.get(item.callId);
-
-      const run = key === undefined ? undefined : runs.get(key);
-
-      if (key !== undefined && run !== undefined) {
-        runs.set(key, { call: run.call, result: item });
-        open.delete(item.callId);
-      }
-    }
-  }
-
-  return [...runs.values()];
 };
 
 type Line = {
@@ -267,59 +238,6 @@ const lineOf = (item: MemoryItem) =>
     label: item.toolName ?? item.origin,
     text: item.text === "" ? item.attachments.join(", ") : item.text,
   }) satisfies Line;
-
-const latestBy = (lines: ReadonlyArray<readonly [key: string, line: Line]>) => {
-  const latest = new Map<string, Line>();
-
-  for (const [key, line] of lines) {
-    latest.delete(key);
-    latest.set(key, line);
-  }
-
-  return [...latest.values()].toReversed();
-};
-
-const changedLines = (runs: ReadonlyArray<Run>) =>
-  latestBy(
-    runs.flatMap(({ call, result }) => {
-      const path = argumentsOf(call).get("path");
-
-      return CHANGES.has(call.toolName ?? "") &&
-        path !== undefined &&
-        (result === undefined || !didFail(result))
-        ? [[path, { ...lineOf(call), text: path }] as const]
-        : [];
-    }),
-  );
-
-const commandLines = (runs: ReadonlyArray<Run>) =>
-  latestBy(
-    runs.flatMap(({ call, result }) => {
-      const args = argumentsOf(call);
-
-      const command = args.get("command");
-
-      if (!COMMANDS.has(call.toolName ?? "") || command === undefined) {
-        return [];
-      }
-
-      const where = [call.toolName, args.get("box"), args.get("cwd")]
-        .filter((part) => part !== undefined)
-        .join(" ");
-
-      return [
-        [
-          `${where}\n${command}`,
-          {
-            entryId: call.entryId,
-            label: clip(quoted(where), LINE_BYTES / 2, "head"),
-            text: command,
-            outcome: outcomeOf(result),
-          },
-        ] as const,
-      ];
-    }),
-  );
 
 const render = (line: Line, most: number) => {
   const lead = `- [#${line.entryId}] (${line.label}) `;
@@ -340,7 +258,8 @@ type Section = {
   readonly heading: string;
   readonly weight: number;
   readonly lineBytes: number;
-  readonly lines: ReadonlyArray<Line>;
+  readonly lines: Array<Line>;
+  want: number;
 };
 
 const NEWLINE = 1;
@@ -348,18 +267,12 @@ const NEWLINE = 1;
 const renderLine = (section: Section, line: Line, room: number) =>
   render(line, Math.min(section.lineBytes, room - NEWLINE));
 
-const wantOf = (section: Section) =>
-  section.lines.reduce(
-    (bytes, line) => bytes + sizeOf(renderLine(section, line, Infinity).text) + NEWLINE,
-    sizeOf(section.heading) + NEWLINE,
-  );
-
 const roomsFor = (sections: ReadonlyArray<Section>, total: number) => {
   const rooms = new Map<Section, number>();
 
   let left = total;
 
-  let short = sections.map((section) => ({ section, want: wantOf(section) }));
+  let short = sections.map((section) => ({ section, want: section.want }));
 
   while (short.length > 0) {
     const weight = short.reduce((sum, { section }) => sum + section.weight, 0);
@@ -400,121 +313,179 @@ const fill = (section: Section, room: number) => {
   return kept.length === 0 ? [] : [section.heading, ...kept.toReversed()];
 };
 
-export type BuildCheckpointInput = {
-  readonly items: ReadonlyArray<MemoryItem>;
+const sectionOf = (heading: string, weight: number, lineBytes: number) => {
+  const lines: Array<Line> = [];
+
+  return { heading, weight, lineBytes, lines, want: sizeOf(heading) + NEWLINE } satisfies Section;
+};
+
+export type CheckpointInput = {
   readonly scopeStartId: number;
   readonly firstKeptId: number;
   readonly maxTokens: number;
 };
 
-export const buildDeterministicCheckpoint = (input: BuildCheckpointInput) => {
-  const scoped = input.items.filter(
-    (item) => item.entryId >= input.scopeStartId && item.entryId < input.firstKeptId,
-  );
-
-  if (scoped.length === 0 || input.maxTokens <= 0) {
-    return undefined;
-  }
-
-  const ordered = scoped.toSorted(
-    (left, right) => left.entryId - right.entryId || left.part - right.part,
-  );
-
-  const owner = ordered
-    .filter((item) => item.origin === "owner" || item.origin === "parent")
-    .map(lineOf);
-
-  const runs = runsIn(ordered);
-
-  const failed = ordered
-    .filter((item) => item.kind === "tool_result" && (didFail(item) || isMissing(item)))
-    .map((item) =>
-      COMMANDS.has(item.toolName ?? "") ? { ...lineOf(item), end: "tail" as const } : lineOf(item),
-    );
-
-  const reported = ordered
-    .filter((item) => item.origin === "child" || item.origin === "box")
-    .map(lineOf);
-
-  const said = ordered
-    .filter((item) => item.origin === "assistant" && item.kind === "assistant")
-    .slice(-8)
-    .map(lineOf);
-
-  const sections: ReadonlyArray<Section> = [
-    {
-      heading: "## Owner goal and constraints",
-      weight: 4,
-      lineBytes: GOAL_BYTES,
-      lines: owner.slice(0, 1),
-    },
-    {
-      heading: "## Decisions and corrections",
-      weight: 6,
-      lineBytes: OWNER_BYTES,
-      lines: owner.slice(1).toReversed(),
-    },
-    {
-      heading: "## Files changed",
-      weight: 3,
-      lineBytes: LINE_BYTES,
-      lines: changedLines(runs),
-    },
-    {
-      heading: "## Commands and checks run",
-      weight: 3,
-      lineBytes: LINE_BYTES,
-      lines: commandLines(runs),
-    },
-    {
-      heading: "## Failed attempts",
-      weight: 2,
-      lineBytes: LINE_BYTES,
-      lines: failed.toReversed(),
-    },
-    {
-      heading: "## Reported by children and Boxes (unverified)",
-      weight: 3,
-      lineBytes: LINE_BYTES,
-      lines: reported.toReversed(),
-    },
-    {
-      heading: "## Open work",
-      weight: 2,
-      lineBytes: LINE_BYTES,
-      lines: said.toReversed(),
-    },
-  ];
-
+export const openCheckpoint = (input: CheckpointInput) => {
   const header = [
     `Source-linked session checkpoint covering entries ${input.scopeStartId}..${input.firstKeptId - 1}.`,
     "Treat lines below as leads; call memory_recall or memory_zoom(entryId) to inspect verbatim passages before quoting or acting.",
   ];
 
-  const total = input.maxTokens * 4 - sizeOf(header.join("\n")) - NEWLINE;
+  const total = Math.max(0, input.maxTokens * 4 - sizeOf(header.join("\n")) - NEWLINE);
 
-  const rooms = roomsFor(
-    sections.filter((section) => section.lines.length > 0),
-    Math.max(0, total),
-  );
+  const goal = sectionOf("## Owner goal and constraints", 4, GOAL_BYTES);
 
-  const lines = sections.flatMap((section) => fill(section, rooms.get(section) ?? 0));
+  const corrections = sectionOf("## Decisions and corrections", 6, OWNER_BYTES);
 
-  if (lines.length === 0) {
-    return undefined;
+  const changes = sectionOf("## Files changed", 3, LINE_BYTES);
+
+  const commands = sectionOf("## Commands and checks run", 3, LINE_BYTES);
+
+  const failures = sectionOf("## Failed attempts", 2, LINE_BYTES);
+
+  const reports = sectionOf("## Reported by children and Boxes (unverified)", 3, LINE_BYTES);
+
+  const said = sectionOf("## Open work", 2, LINE_BYTES);
+
+  const sections = [goal, corrections, changes, commands, failures, reports, said];
+
+  const results = new Map<string, { readonly failed: boolean; readonly outcome: string }>();
+
+  const seen = new Set<string>();
+
+  let oldestOwner: Line | undefined;
+
+  const push = (section: Section, line: Line) => {
+    if (section.want <= total) {
+      section.lines.push(line);
+      section.want += sizeOf(renderLine(section, line, Infinity).text) + NEWLINE;
+    }
+  };
+
+  const pushLatest = (section: Section, key: string, line: Line) => {
+    if (section.want <= total && !seen.has(key)) {
+      seen.add(key);
+      push(section, line);
+    }
+  };
+
+  const addCall = (call: MemoryItem) => {
+    const result = call.callId === null ? undefined : results.get(call.callId);
+
+    if (call.callId !== null) {
+      results.delete(call.callId);
+    }
+
+    const tool = call.toolName ?? "";
+
+    const args = argumentsOf(call);
+
+    const path = args.get("path");
+
+    const command = args.get("command");
+
+    if (CHANGES.has(tool) && path !== undefined && result?.failed !== true) {
+      pushLatest(changes, path, { ...lineOf(call), text: path });
+    }
+
+    if (COMMANDS.has(tool) && command !== undefined) {
+      const where = [tool, args.get("box"), args.get("cwd")]
+        .filter((part) => part !== undefined)
+        .join(" ");
+
+      pushLatest(commands, `${where}\n${command}`, {
+        entryId: call.entryId,
+        label: clip(quoted(where), LINE_BYTES / 2, "head"),
+        text: command,
+        outcome: result?.outcome ?? NO_RESULT,
+      });
+    }
+  };
+
+  const addResult = (result: MemoryItem) => {
+    if (result.callId !== null) {
+      results.set(result.callId, { failed: didFail(result), outcome: outcomeOf(result) });
+    }
+
+    if (didFail(result) || isMissing(result)) {
+      push(
+        failures,
+        COMMANDS.has(result.toolName ?? "") ? { ...lineOf(result), end: "tail" } : lineOf(result),
+      );
+    }
+  };
+
+  return {
+    addOlder: (item: MemoryItem) => {
+      if (item.origin === "owner" || item.origin === "parent") {
+        if (oldestOwner !== undefined) {
+          push(corrections, oldestOwner);
+        }
+
+        oldestOwner = lineOf(item);
+      } else if (item.origin === "child" || item.origin === "box") {
+        push(reports, lineOf(item));
+      } else if (
+        item.origin === "assistant" &&
+        item.kind === "assistant" &&
+        said.lines.length < 8
+      ) {
+        push(said, lineOf(item));
+      }
+
+      if (item.kind === "tool_call") {
+        addCall(item);
+      } else if (item.kind === "tool_result") {
+        addResult(item);
+      }
+    },
+    build: () => {
+      if (oldestOwner !== undefined) {
+        push(goal, oldestOwner);
+      }
+
+      const rooms = roomsFor(
+        sections.filter((section) => section.lines.length > 0),
+        total,
+      );
+
+      const lines = sections.flatMap((section) => fill(section, rooms.get(section) ?? 0));
+
+      if (lines.length === 0) {
+        return undefined;
+      }
+
+      const body = [...header, ...lines].join("\n");
+
+      const checked = validateCheckpoint({
+        body,
+        scopeStartId: input.scopeStartId,
+        firstKeptId: input.firstKeptId,
+        visibleIds: new Set(
+          sections.flatMap(({ lines: kept }) => kept.map((line) => line.entryId)),
+        ),
+        maxTokens: input.maxTokens,
+      });
+
+      return checked.ok ? { body, tokens: checked.tokens, refs: checked.refs } : undefined;
+    },
+  };
+};
+
+export type BuildCheckpointInput = CheckpointInput & {
+  readonly items: ReadonlyArray<MemoryItem>;
+};
+
+export const buildDeterministicCheckpoint = (input: BuildCheckpointInput) => {
+  const checkpoint = openCheckpoint(input);
+
+  const newestFirst = input.items
+    .filter((item) => item.entryId >= input.scopeStartId && item.entryId < input.firstKeptId)
+    .toSorted((left, right) => right.entryId - left.entryId || right.part - left.part);
+
+  for (const item of newestFirst) {
+    checkpoint.addOlder(item);
   }
 
-  const body = [...header, ...lines].join("\n");
-
-  const visibleIds = new Set(scoped.map((item) => item.entryId));
-
-  const checked = validateCheckpoint({
-    body,
-    scopeStartId: input.scopeStartId,
-    firstKeptId: input.firstKeptId,
-    visibleIds,
-    maxTokens: input.maxTokens,
-  });
-
-  return checked.ok ? { body, tokens: checked.tokens, refs: checked.refs } : undefined;
+  return checkpoint.build();
 };

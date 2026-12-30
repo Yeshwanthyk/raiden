@@ -1,4 +1,5 @@
 import { Option, Schema } from "effect";
+import { CHANGES, COMMANDS, FAILED, MISSING } from "./checkpoint.ts";
 import { MemoryKind, MemoryOrigin } from "./project.ts";
 import type { MemoryItem, ProjectedDelta } from "./project.ts";
 
@@ -64,7 +65,9 @@ const decodeEdit = Schema.decodeUnknownOption(EditRow);
 const ITEM_COLUMNS =
   "entry_id, part, scope_start_id, origin, kind, tool_name, call_id, ts, text, truncated, attachments, revision";
 
-const CORRECTION_ROWS = 64;
+const oneOf = (values: Iterable<string>) => [...values].map((value) => `'${value}'`).join(", ");
+
+const CHECKPOINT_ROWS = `(kind NOT IN ('tool_call', 'tool_result') OR tool_name IN (${oneOf(COMMANDS)}) OR (kind = 'tool_call' AND tool_name IN (${oneOf(CHANGES)})) OR (kind = 'tool_result' AND (text LIKE '${FAILED}%' OR text LIKE '${MISSING}%')))`;
 
 const toMemoryItem = (row: typeof ItemRow.Type) =>
   ({
@@ -307,39 +310,22 @@ export const openMemoryStore = (sql: SqlStorage) => {
         }),
       );
     },
-    itemsInRange: (scopeStartId: number, firstKeptId: number, maxRows = 400) => {
-      const newest = sql
+    checkpointPage: (
+      scopeStartId: number,
+      before: { readonly entryId: number; readonly part: number },
+      maxRows: number,
+    ) =>
+      sql
         .exec(
-          `SELECT ${ITEM_COLUMNS} FROM memory_items WHERE scope_start_id >= ? AND entry_id >= ? AND entry_id < ? ORDER BY entry_id DESC, part DESC LIMIT ?`,
+          `SELECT ${ITEM_COLUMNS} FROM memory_items WHERE scope_start_id >= ? AND entry_id >= ? AND (entry_id, part) < (?, ?) AND ${CHECKPOINT_ROWS} ORDER BY entry_id DESC, part DESC LIMIT ?`,
           scopeStartId,
           scopeStartId,
-          firstKeptId,
+          before.entryId,
+          before.part,
           maxRows,
         )
         .toArray()
-        .flatMap((raw) => Option.toArray(Option.map(decodeItem(raw), toMemoryItem)));
-
-      const corrections = sql
-        .exec(
-          `SELECT ${ITEM_COLUMNS} FROM memory_items WHERE scope_start_id >= ? AND entry_id >= ? AND entry_id < ? AND origin IN ('owner', 'parent') ORDER BY entry_id DESC, part DESC LIMIT ?`,
-          scopeStartId,
-          scopeStartId,
-          firstKeptId,
-          CORRECTION_ROWS,
-        )
-        .toArray()
-        .flatMap((raw) => Option.toArray(Option.map(decodeItem(raw), toMemoryItem)));
-
-      const merged = new Map<string, MemoryItem>();
-
-      for (const item of [...newest, ...corrections]) {
-        merged.set(`${item.entryId}.${item.part}`, item);
-      }
-
-      return [...merged.values()].toSorted(
-        (left, right) => left.entryId - right.entryId || left.part - right.part,
-      );
-    },
+        .flatMap((raw) => Option.toArray(Option.map(decodeItem(raw), toMemoryItem))),
     latestEditOf: (targetId: number, scopeStartId: number) => {
       const [raw] = sql
         .exec(

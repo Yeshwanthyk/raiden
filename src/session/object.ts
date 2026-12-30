@@ -97,6 +97,7 @@ import type { Down, ExecFrame } from "../runner/contract.ts";
 import { decide, fold, held, owed, publish, reconcile, spendOf, view } from "./fold.ts";
 import { importEntries, readEntries } from "./fork.ts";
 import { ROOT } from "./root.ts";
+import { compactionSettings } from "./settings.ts";
 import { createAskTool } from "./ask.ts";
 import { createTrackTool } from "./track.ts";
 import type { TrackHost } from "./track.ts";
@@ -663,7 +664,11 @@ export class Session extends DurableObject<Env> {
         models.setProvider(provider);
       }
 
-      return Harness.open(storage, { models, registry: this.#registry, onWake }, context);
+      return Harness.open(
+        storage,
+        { models, registry: this.#registry, onWake, settings: compactionSettings(models) },
+        context,
+      );
     },
     defaults: {
       model: this.#ai(FIRST_MODEL.model),
