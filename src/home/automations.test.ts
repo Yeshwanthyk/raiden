@@ -1,6 +1,6 @@
 import { evictDurableObject, runInDurableObject, SELF } from "cloudflare:test";
 import { env } from "cloudflare:workers";
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { FeedRequest, FeedView, FeedTools } from "../protocol/feed.ts";
 import { nextCheck } from "../protocol/automation.ts";
 import type { AutomationArgs, AutomationView, Run } from "../protocol/automation.ts";
@@ -9,6 +9,7 @@ import { openWorkspace, ROOT } from "../session/workspace.ts";
 import { openLog } from "../session/log.ts";
 import { Ui } from "../session/state.ts";
 import { sha256 } from "../core/sha256.ts";
+import { DAY_TOKENS, TASK_TOKENS } from "./automations.ts";
 import { OWNER } from "./object.ts";
 import { openVault } from "./vault.ts";
 
@@ -1438,5 +1439,165 @@ describe("shared targets", () => {
     const resumed = ruleOf(await command({ action: "resume", id, revision: paused.revision }));
     expect(resumed.next).toBe(second.next);
     expect(await runsOf(id)).toHaveLength(1);
+  });
+});
+
+const MINUTE = 60_000;
+const DAY = 1440 * MINUTE;
+const minutesAgo = (count: number) => (Math.floor(Date.now() / MINUTE) - count) * MINUTE;
+
+const returns = (at: number) =>
+  "Capacity returns at " +
+  new Date(at + DAY).toISOString().slice(0, 16).replace("T", " ") +
+  " UTC.";
+
+const used = async (rows: ReadonlyArray<readonly [id: string, at: number, tokens: number]>) =>
+  runInDurableObject(home(), (_, state) => {
+    for (const row of rows) {
+      state.storage.sql.exec("INSERT INTO automation_calls(id,at,tokens) VALUES(?,?,?)", ...row);
+    }
+  });
+
+const charged = async (id: string) =>
+  runInDurableObject(home(), (_, state) =>
+    state.storage.sql
+      .exec("SELECT tokens FROM automation_calls WHERE id=?", id)
+      .toArray()
+      .map((row) => row.tokens),
+  );
+
+const runNow = async (args: AutomationArgs = create) => {
+  const { id, revision } = ruleOf(await command(args));
+  const { receipt } = await command({ action: "run", id, revision });
+  expect.assert(receipt !== null);
+
+  return { id, revision, receipt };
+};
+
+const clear = async () =>
+  runInDurableObject(home(), (_, state) => {
+    state.storage.sql.exec("DELETE FROM automation_calls");
+  });
+
+describe("daily limit", () => {
+  beforeEach(async () => {
+    await seed();
+    await clear();
+
+    return clear;
+  });
+
+  it("runs under the token limit and records what the check used, even when its answer is invalid", async () => {
+    await used([["earlier", minutesAgo(60), DAY_TOKENS - 1]]);
+    const { id, receipt } = await runNow({ ...create, model: task.model });
+    const run = (await finished(id, "failed")).runs[0];
+    expect(run?.spend?.tokens).toBeGreaterThan(0);
+    expect(await charged(receipt)).toEqual([run?.spend?.tokens]);
+  });
+
+  it.each([DAY_TOKENS, DAY_TOKENS + 1])(
+    "skips a scheduled run and Run now at %i tokens and says when capacity returns",
+    async (tokens) => {
+      const at = minutesAgo(60);
+      await used([["earlier", at, tokens]]);
+      const detail = `Daily automation limit reached (20,000,000 tokens in 24 hours). ${returns(at)}`;
+      const { id, receipt } = await runNow();
+      expect((await finished(id, "skipped")).runs[0]).toMatchObject({ trigger: "manual", detail });
+      await fire(id);
+      const { runs } = await finished(id, "skipped");
+      expect(runs).toHaveLength(2);
+      expect(runs[0]).toMatchObject({ trigger: "scheduled", detail });
+      expect(await charged(receipt)).toEqual([]);
+    },
+  );
+
+  it("names the run whose expiry frees capacity and forgets runs older than a day", async () => {
+    const large = minutesAgo(20 * 60);
+    await used([
+      ["expired", minutesAgo(1440), DAY_TOKENS],
+      ["large", large, DAY_TOKENS],
+      ["small", minutesAgo(60), 5],
+    ]);
+    const { id, revision } = await runNow();
+    expect((await finished(id, "skipped")).runs[0]?.detail).toContain(returns(large));
+    expect(await charged("expired")).toEqual([]);
+
+    await runInDurableObject(home(), (_, state) => {
+      state.storage.sql.exec(
+        "UPDATE automation_calls SET at=at-? WHERE id='large'",
+        4 * 60 * MINUTE,
+      );
+    });
+    await command({ action: "run", id, revision });
+    await finished(id, "posted");
+  });
+
+  it("adds the column to an old table and still counts its rows as runs", async () => {
+    const at = minutesAgo(60);
+    await runInDurableObject(home(), (_, state) => {
+      state.storage.sql.exec("ALTER TABLE automation_calls DROP COLUMN tokens");
+
+      for (let i = 0; i < 99; i++) {
+        state.storage.sql.exec("INSERT INTO automation_calls(id,at) VALUES(?,?)", "old-" + i, at);
+      }
+    });
+    await expect(
+      runInDurableObject(home(), async (_, state) => {
+        await state.storage.sync();
+        state.abort("Home restarted");
+      }),
+    ).rejects.toThrow("Home restarted");
+    const { id, revision } = await runNow();
+    await finished(id, "posted");
+    expect(await charged("old-0")).toEqual([null]);
+    await command({ action: "run", id, revision });
+    expect((await finished(id, "skipped")).runs[0]?.detail).toBe(
+      `Daily automation limit reached (100 runs in 24 hours). ${returns(at)}`,
+    );
+  });
+
+  it("counts a task's updated spend once and stops the task over its own limit", async () => {
+    const { id, receipt } = await runNow({ ...task, prompt: "hold task-limit\n" + task.prompt });
+    const model = task.model;
+    const ui = Ui.cases.running_turn.make({});
+
+    const spent = async (rev: number, tokens: number) =>
+      home().publish(
+        receipt,
+        { rev, ui },
+        undefined,
+        { tokens, dollars: 1, estimated: true },
+        model,
+      );
+
+    try {
+      await vi.waitFor(
+        async () => {
+          const view = await command({ action: "inspect", id });
+          expect(view.runs[0]?.detail).toContain("Working");
+        },
+        { timeout: 2300 },
+      );
+      await spent(1000, 400);
+      await spent(1001, TASK_TOKENS);
+      expect((await command({ action: "inspect", id })).runs[0]?.status).toBe("running");
+      expect(await charged(receipt)).toEqual([TASK_TOKENS]);
+      await spent(1002, TASK_TOKENS + 1);
+      const run = (await finished(id, "failed")).runs[0];
+      expect(run).toMatchObject({
+        detail: "Stopped after 5,000,001 tokens. One task may use 5,000,000.",
+        spend: { tokens: TASK_TOKENS + 1 },
+      });
+      expect(await charged(receipt)).toEqual([TASK_TOKENS + 1]);
+      await vi.waitFor(async () => {
+        await runInDurableObject(env.Session.getByName(receipt), (_, state) => {
+          expect(state.storage.kv.get("task-stopped")).toBe(true);
+        });
+      });
+    } finally {
+      await runInDurableObject(env.Session.getByName(receipt), async () => {
+        await fetch("https://model.raiden.test/release/task-limit", { method: "POST" });
+      });
+    }
   });
 });
