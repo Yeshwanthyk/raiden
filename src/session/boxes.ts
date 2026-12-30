@@ -614,7 +614,7 @@ export const createBoxTools = (host: BoxesHost) => {
   const execTool = {
     name: "box_exec",
     description:
-      "Run a shell command inside the persistent container of a Box owned by or shared with this project (changes persist in that Box's workspace across all sessions of every project it is visible in).",
+      "Run a shell command inside the persistent container of a Box owned by or shared with this project (changes persist in that Box's workspace across all sessions of every project it is visible in). In a container Box, a command that runs node, npm, npx, pnpm, yarn or bun first installs dependencies missing from cwd, outside the command's own limit.",
     replay: "unsafe",
     outputLimits: { retain: "tail" },
     parameters: execIn().parameters,
