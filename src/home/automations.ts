@@ -26,7 +26,8 @@ import type { openFeed } from "./feed.ts";
 import type { Finding } from "./check.ts";
 import { sha256 } from "../core/sha256.ts";
 
-const sameSource = Schema.toEquivalence(WatchInput);
+const { ignore: _ignore, ...pinned } = WatchInput.fields;
+const sameSource = Schema.toEquivalence(Schema.Struct(pinned));
 const ruleOf = Schema.decodeUnknownSync(Schema.fromJsonString(Automation));
 const runOf = Schema.decodeUnknownSync(Schema.fromJsonString(Run));
 const PAGE = 20;
@@ -164,6 +165,13 @@ const prepare = (
 
     if (when.reports && !when.crew) {
       return "Choose direct assignments for report verification.";
+    }
+
+    if (
+      source?.ignore &&
+      (when.collection || when.require === "each" || when.require === "absence")
+    ) {
+      return "Ignored fields apply to snapshot comparison, not collections or occurrence history.";
     }
 
     if (when.require && !source) {
@@ -1481,7 +1489,12 @@ export const openAutomations = (storage: DurableObjectStorage, host: AutomationH
       if (rule.when && rule.next === null) {
         host.post(rule.target, "automation:" + rule.id, {
           title: "Review automation",
-          body: rule.name + " · Review the saved trigger and action before enabling.",
+          body:
+            rule.name +
+            " · Review the saved trigger and action before enabling." +
+            (rule.feed?.ignore
+              ? " Changes to these source fields are ignored: " + rule.feed.ignore.join(", ")
+              : ""),
           tone: "review",
         });
       }

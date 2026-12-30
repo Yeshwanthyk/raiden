@@ -8,6 +8,7 @@ import type { DeskView } from "../protocol/desk.ts";
 import { openWorkspace, ROOT } from "../session/workspace.ts";
 import { openLog } from "../session/log.ts";
 import { Ui } from "../session/state.ts";
+import { sha256 } from "../core/sha256.ts";
 import { OWNER } from "./object.ts";
 import { openVault } from "./vault.ts";
 
@@ -498,6 +499,79 @@ describe("MCP Desk", () => {
     expect((await review({ id: item.id, action: "dismiss", version: 0 })).status).toBe(200);
     await repeat();
     expect((await feed()).suggestions).toHaveLength(0);
+  });
+  it("runs a watch for a real change but not for an ignored field, and keeps old checkpoints", async () => {
+    const watch = await sourceFor("volatile");
+    const stub = home();
+    const created = await stub.automation("release", watch, "volatile");
+    expect.assert(!("error" in created));
+    const { id } = ruleOf(created);
+    let { revision } = ruleOf(created);
+
+    const edit = async (feed: NonNullable<AutomationArgs["feed"]>) => {
+      const edited = await stub.automation(
+        "release",
+        { action: "edit", id, revision, feed },
+        crypto.randomUUID(),
+      );
+
+      if (!("error" in edited)) {
+        ({ revision } = ruleOf(edited));
+      }
+
+      return edited;
+    };
+
+    await fire(id);
+    await finished(id, "posted");
+    expect(
+      await runInDurableObject(stub, (_, state) =>
+        state.storage.sql.exec("SELECT checkpoint FROM automations WHERE id=?", id).one(),
+      ),
+    ).toEqual({ checkpoint: await sha256('{"id":42,"revision":0}') });
+
+    expect(await edit({ ...watch.feed, ignore: ["fetchedAt"] })).not.toHaveProperty("error");
+    await fire(id, 2000);
+    await finished(id, "posted");
+    await stub.callMcp("volatile", "add", { a: 3, b: 4 }, "release");
+    await fire(id, 4000);
+    await finished(id, "posted");
+
+    expect(await edit({ ...watch.feed, ignore: ["revision"] })).not.toHaveProperty("error");
+    await fire(id, 6000);
+    await finished(id, "posted");
+    await stub.callMcp("volatile", "add", { a: 3, b: 4 }, "release");
+    const before = await calls();
+    await fire(id, 8000);
+    expect((await finished(id, "quiet")).runs[0]?.detail).toContain("unchanged");
+    expect(await calls()).toEqual(before);
+
+    expect(await edit({ ...watch.feed, args: '{"a":2,"b":2}' })).toHaveProperty("error");
+  });
+  it("tells the owner which fields a proposed source rule ignores and rejects them for collections", async () => {
+    const { feed: pinned } = await sourceFor("ignorereview");
+    const { action: _, ...read } = pinned;
+
+    const rule = {
+      action: "create",
+      name: "Changed",
+      prompt: "Look again",
+      target: "release",
+      when: { intervalMinutes: 15 },
+      feed: { ...read, ignore: ["fetchedAt", "items.*.seen"] },
+    } satisfies AutomationArgs;
+
+    expect(
+      await home().automation(
+        "release",
+        { ...rule, when: { intervalMinutes: 15, collection: true } },
+        "collection",
+      ),
+    ).toHaveProperty("error");
+    expect(await home().automation("release", rule, "snapshot")).not.toHaveProperty("error");
+
+    const desk: DeskView = await (await SELF.fetch(ORIGIN + "/api/desk")).json();
+    expect(desk.briefs[0]?.body).toContain("ignored: fetchedAt, items.*.seen");
   });
   it("fences changed source content and removes retired cards", async () => {
     const rule = ruleOf(await command(await sourceFor("issues")));
