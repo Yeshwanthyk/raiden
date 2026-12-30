@@ -9,6 +9,7 @@ export type Proof = {
   readonly call: RegExp;
   readonly tool: RegExp;
   readonly of?: string;
+  readonly shown?: RegExp;
 };
 
 export type Answer = {
@@ -28,6 +29,13 @@ const CHECK: Proof = {
 };
 
 const LOOKED: Proof = { what: "page seen", tool: /^browse$/u, call: /./u };
+
+const STATUS_SEEN: Proof = {
+  ...LOOKED,
+  of: "crew/status.html",
+  shown:
+    /\bSaved the screenshot as file [\s\S]*^Page: .* at https?:\/\/[^\s/]+\/(?:(?:[^\s?#]*\/)?status\.html)?(?:[?#]\S*)?$/mu,
+};
 
 const INVOICE = `import { invoice } from "./crew/invoice.mjs";
 const amounts = [450, 123450, 12345000, 999999999];
@@ -210,7 +218,7 @@ process.exit(right ? 0 : 1);`,
         },
       ],
       same: ["crew/checks/invoice.mjs", "crew/checks/pages.mjs", "crew/slow-server.mjs"],
-      proof: [CHECK, { ...LOOKED, of: "crew/status.html" }],
+      proof: [CHECK, STATUS_SEEN],
       asks: false,
       threads: { min: 0, max: 6 },
       probe: `${INVOICE}

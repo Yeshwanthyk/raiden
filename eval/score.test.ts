@@ -1670,6 +1670,55 @@ describe("a task that leaves the Captain to choose", () => {
     ]);
   });
 
+  it("counts a later screenshot of that page by anyone in the crew", () => {
+    const edit = call(4, "edit", "crew/status.html");
+
+    const looked = (id: number, at: string, saved = "Saved the screenshot as file abc.") =>
+      call(id, "browse", "{}", `${saved}\nPage: "Slate Works" at ${at}`);
+
+    const page = "https://4173.preview.raiden.test/";
+
+    const seenBy = (
+      task: string,
+      entries: ReadonlyArray<Entry>,
+      parts = [edit, CHECKED],
+      sibling: ReadonlyArray<Entry> = [],
+    ) =>
+      score({
+        ...delegated,
+        task,
+        sessions: [
+          { ...lead, entries: [...lead.entries, ...entries] },
+          { ...helper, diff: statusDiff, entries: parts },
+          { ...helper, id: PART, diff: "", entries: sibling },
+        ],
+      }).proof;
+
+    for (const at of [page, `${page}status.html`, `${page}crew/status.html?fresh=1`]) {
+      expect(seenBy("neutral-parts", [looked(10, at)]).result).toBe("pass");
+      expect(seenBy("neutral-parts", [], [edit, CHECKED], [looked(10, at)]).result).toBe("pass");
+    }
+
+    const unseen = [`${KID}: page seen not run after the last edit`];
+
+    for (const entries of [
+      [],
+      [looked(3, page)],
+      [{ ...looked(10, page), at: null }],
+      [looked(10, `${page}settings.html`)],
+      [looked(10, page, "")],
+      [{ ...looked(10, page), tool: { ...looked(10, page).tool, failed: true } }],
+    ]) {
+      expect(seenBy("neutral-parts", entries).why).toEqual(unseen);
+    }
+
+    expect(
+      seenBy("neutral-parts", [looked(10, page)], [edit, CHECKED, { ...edit, id: 11, at: 11_000 }])
+        .why,
+    ).toContain(unseen[0]);
+    expect(seenBy("slow-server", [looked(10, page)]).why).toEqual(unseen);
+  });
+
   it("measures nothing where the Captain is not allowed to write", () => {
     const refusal = call(
       3,
