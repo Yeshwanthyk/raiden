@@ -7,7 +7,7 @@ describe("which Box commands wait for dependencies", () => {
     "node server.js",
     "npx vite build",
     "CI=1 pnpm -r build",
-    "cd app && pnpm run build 2>&1 | tail -5",
+    "pnpm run build 2>&1 | tail -5",
     "git pull; (yarn build)",
     "timeout 60 npm run check",
     "for i in 1 2; do npm test; done",
@@ -28,6 +28,11 @@ describe("which Box commands wait for dependencies", () => {
     "ls node_modules",
     "python3 -m http.server",
     "node-gyp-info",
+    "cd app && npm test",
+    "pnpm -C app build",
+    "npm --prefix app test",
+    "npm --prefix=app test",
+    "yarn --cwd app build",
   ])("leaves %j alone", (command) => {
     expect(needsDeps(command)).toBe(false);
     expect(installs(command)).toBe(false);

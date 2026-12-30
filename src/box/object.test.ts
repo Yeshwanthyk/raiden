@@ -1300,7 +1300,7 @@ describe("a command in a Linux Box", () => {
 
 const installing = (ctx: DurableObjectState) => {
   const began: Array<{ readonly command: string; readonly timeoutMs: number | undefined }> = [];
-  const at = { deps: new Set<string>(), exit: 0, checks: 0, hold: false };
+  const at = { deps: new Set<string>(), exit: 0, setup: 0, checks: 0, hold: false };
   const waiting = Promise.withResolvers<void>();
 
   class Bare extends Box {
@@ -1338,7 +1338,10 @@ const installing = (ctx: DurableObjectState) => {
               }
 
               yield { name: "stdout" as const, value: install ? "npm said so" : "ran" };
-              yield { name: "exit" as const, code: install ? at.exit : 0 };
+              yield {
+                name: "exit" as const,
+                code: install ? at.exit : command.startsWith("make") ? at.setup : 0,
+              };
             },
           };
         },
@@ -1505,6 +1508,19 @@ describe("a container Box command whose dependencies are missing", () => {
       failed: { ok: false, detail: "Setup failed (exit 1):\nnpm said so" },
       began: [AUTO_INSTALL, "npm test", AUTO_INSTALL, "npx vite"],
     });
+  });
+
+  it("still installs after a box_serve setup of its own failed", async () => {
+    const began = await bare(async ({ at, began: ran, box }) => {
+      at.setup = 1;
+
+      await box.serve({ command: "npx vite", setup: "make assets" });
+      await box.exec("npm test");
+
+      return commandsOf(ran);
+    });
+
+    expect(began).toStrictEqual(["make assets", AUTO_INSTALL, "npm test"]);
   });
 });
 

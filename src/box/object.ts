@@ -826,7 +826,7 @@ export class Box extends withWorkspaceContainer(class extends DurableObject<Env>
 
     if (ok) {
       this.#deps.delete(options.cwd);
-    } else {
+    } else if (setup === "auto" || exec !== undefined) {
       this.#deps.set(options.cwd, exec?.stopped === true ? "cut" : "failed");
     }
 

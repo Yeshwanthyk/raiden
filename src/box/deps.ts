@@ -12,6 +12,12 @@ const INSTALL = new RegExp(
   "u",
 );
 
+const ELSEWHERE = new RegExp(
+  String.raw`${START}cd[ \t]|[ \t](?:-C|--prefix|--cwd|--dir)(?=[\s=])`,
+  "u",
+);
+
 export const installs = (command: string) => INSTALL.test(command);
 
-export const needsDeps = (command: string) => NODE.test(command) && !installs(command);
+export const needsDeps = (command: string) =>
+  NODE.test(command) && !ELSEWHERE.test(command) && !installs(command);
