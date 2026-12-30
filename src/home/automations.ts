@@ -34,6 +34,8 @@ const TASK_TIMEOUT = 60 * 60_000;
 const TIMEOUT = 180_000;
 const GRACE = 600_000;
 const RETRY = 15_000;
+const FINDINGS = 5;
+const FINDING_CHARS = 600;
 const MAX_ACTIVE = 32;
 const MAX_CALLS = 100;
 
@@ -722,6 +724,25 @@ export const openAutomations = (storage: DurableObjectStorage, host: AutomationH
     return { facts, included, sessions };
   };
 
+  const findings = (rule: Automation) =>
+    sql
+      .exec(
+        "SELECT r.data,f.state FROM automation_runs r LEFT JOIN feed_cards f ON f.id=r.id WHERE r.rule=? AND json_extract(r.data,'$.status')='posted' ORDER BY r.seq DESC LIMIT ?",
+        rule.id,
+        FINDINGS,
+      )
+      .toArray()
+      .map((row) => {
+        const { finished, started, source, detail } = runOf(row.data);
+
+        return {
+          posted: new Date(finished ?? started).toISOString(),
+          status: row.state === "open" ? "open" : "closed",
+          source,
+          finding: detail.slice(0, FINDING_CHARS),
+        };
+      });
+
   const reserve = (rule: Automation, run: Run) => {
     const blocked = enabled(rule, host.models());
 
@@ -1046,7 +1067,13 @@ export const openAutomations = (storage: DurableObjectStorage, host: AutomationH
         return;
       }
 
-      const answer = await host.evaluate(rule, state.facts, control.signal);
+      const recent = findings(rule);
+
+      const answer = await host.evaluate(
+        rule,
+        recent.length ? `${state.facts}\nRecent findings: ${JSON.stringify(recent)}` : state.facts,
+        control.signal,
+      );
 
       if (!current(run.id)) {
         return;

@@ -138,7 +138,7 @@ The owner manages every rule. A Thread can manage shared rules on itself; a Capt
 
 A check reads the latest published title, activity, summary and status for its target. A Captain includes its active crew. It also reads matching Desk brief titles and track steps. It has no tools, raw transcript, files, shell or live CI access. A failure that clears between checks can be missed. Checks never submit chat messages, answer questions or start fixes.
 
-A scheduled check skips inference if its snapshot is unchanged since the last successful check. **Run now** checks the current snapshot even if it is unchanged. A finding must cite a session in the snapshot. A matching previous finding still on Desk stays quiet. Deciding which changes matter is a model judgment.
+A scheduled check skips inference if its snapshot is unchanged since the last successful check. **Run now** checks the current snapshot even if it is unchanged. A finding must cite a session in the snapshot. The model also sees the check's last five posted findings (up to 600 characters each), with their dates and whether each is still open on Desk, and is told to report only what is new, materially changed or recurring after it was closed. These findings are not part of the snapshot, so a post never triggers another run. An exact repeat of a finding still on Desk stays quiet. Deciding which changes matter is a model judgment.
 
 ### Run history
 

@@ -871,6 +871,90 @@ describe("scheduled checks", () => {
       actual: create.model,
     });
   });
+  it("shows the check its last five findings without treating its own post as a change", async () => {
+    await seed();
+    const { id, revision } = ruleOf(await command(create));
+    const spy = vi.spyOn(globalThis, "fetch");
+
+    const requests = async () => {
+      const sent = spy.mock.calls
+        .map(([input, init]) => new Request(input, init))
+        .filter(({ url }) => url.includes("/openai/v1/chat/completions"));
+
+      return Promise.all(sent.map(async (request) => request.text()));
+    };
+
+    let asked: ReadonlyArray<string> = [];
+
+    try {
+      await fire(id);
+      await finished(id, "posted");
+      const [first, ...others] = await requests();
+      expect(others).toEqual([]);
+      expect(first).toContain("Facts: ");
+      expect(first).not.toContain("Recent findings: ");
+
+      await fire(id, 2000);
+      expect((await finished(id, "quiet")).runs[0]).toMatchObject({
+        actual: null,
+        detail: "No change since the last check.",
+      });
+      expect(await requests()).toHaveLength(1);
+
+      await runInDurableObject(home(), (_, state) => {
+        const { sql } = state.storage;
+        const run = sql.exec("SELECT data FROM automation_runs WHERE slot IS NOT NULL LIMIT 1");
+        const data = String(run.one().data);
+
+        for (const [index, card] of [
+          "done",
+          "done",
+          "missing",
+          "open",
+          "stale",
+          "done",
+        ].entries()) {
+          const run = `past-${index}`;
+          sql.exec(
+            "INSERT INTO automation_runs(id,rule,target,started,data) VALUES(?,?,'release',0,json_set(?,'$.id',?,'$.finished',?,'$.detail',?))",
+            run,
+            id,
+            data,
+            run,
+            Date.UTC(2026, 0, index + 1),
+            `Finding ${index}\n${"x".repeat(3600)}END`,
+          );
+
+          if (card !== "missing") {
+            sql.exec(
+              "INSERT INTO feed_cards(id,rule,version,data,state) SELECT ?,rule,1,json_set(data,'$.id',?,'$.status',?),? FROM feed_cards WHERE rule=? LIMIT 1",
+              run,
+              run,
+              card,
+              card,
+              id,
+            );
+          }
+        }
+      });
+      await command({ action: "run", id, revision });
+      await finished(id, "posted");
+      asked = await requests();
+    } finally {
+      spy.mockRestore();
+    }
+
+    expect(asked).toHaveLength(2);
+    const [, sent = ""] = asked;
+    const [facts = "", recent = ""] = sent.split("Recent findings: ");
+    expect(facts).not.toContain("Finding ");
+    expect(recent.match(/Finding \d/gu)).toEqual([5, 4, 3, 2, 1].map((n) => `Finding ${n}`));
+    expect(recent.match(/2026-01-0\d/gu)).toEqual([6, 5, 4, 3, 2].map((n) => `2026-01-0${n}`));
+    expect(recent.match(/open|closed/gu)).toEqual(["closed", "closed", "open", "closed", "closed"]);
+    expect(recent).not.toContain("END");
+    expect(recent.length).toBeLessThan(5 * 850);
+    expect(sent).toContain("report the recurrence");
+  });
   it("keeps the schedule and receipt after Home eviction", async () => {
     const stub = env.Home.getByName("evicted-checks");
     await runInDurableObject(stub, (_, state) => {
