@@ -29,6 +29,11 @@ const WAITING = Ui.cases.waiting.make({
 
 const ASK = `call ask_owner ${JSON.stringify(QUESTION)}`;
 
+const ASK_BROWSER = `call ask_owner ${JSON.stringify({ ...QUESTION, browser: true })}`;
+
+const openBrowser = async (session: string) =>
+  SELF.fetch(`${ORIGIN}/api/sessions/${session}/browser`, { method: "POST", redirect: "manual" });
+
 const acceptedOf = Schema.decodeUnknownOption(Schema.Struct({ accepted: Schema.Literal(true) }));
 
 const uiOf = Schema.decodeUnknownOption(Schema.Struct({ ui: Schema.fromJsonString(Ui) }));
@@ -270,6 +275,45 @@ describe("asking the owner", () => {
     expect(await reply("late")).toMatchObject({ status: 409 });
     await shows(session, WAITING, 4);
     expect(await shown(session)).toEqual(next);
+  });
+
+  it("won't offer a browser page when none is open", async () => {
+    await seed("unseated", null);
+    await say("unseated", "m1", ASK_BROWSER);
+
+    const lines = await shows("unseated", SETTLED, 1);
+
+    expect(JSON.stringify(lines)).toContain("No page is open in browse.");
+    expect((await openBrowser("unseated")).status).toBe(409);
+  });
+
+  it("offers the open page after an eviction, until the owner answers", async () => {
+    await seed("seated", null);
+    await runInDurableObject(env.Session.getByName("seated"), (_, state) => {
+      state.storage.kv.put("browse-seat", {
+        session: "gone",
+        target: "gone",
+        viewport: { width: 1280, height: 800 },
+      });
+    });
+    await evictDurableObject(env.Session.getByName("seated"));
+    await say("seated", "m1", ASK_BROWSER);
+    await shows("seated", { ...WAITING, browser: true }, 1);
+    await evictDurableObject(env.Session.getByName("seated"));
+
+    const gone = await openBrowser("seated");
+
+    expect(gone.status).toBe(502);
+    expect(await gone.text()).toContain("That page has closed.");
+
+    const { ui } = await shown("seated");
+
+    expect(
+      await answer("done", Ui.guards.waiting(ui) ? (ui.call ?? "") : "", "Blue", "seated"),
+    ).toMatchObject({ status: 202 });
+    await vi.waitFor(async () => {
+      expect((await openBrowser("seated")).status).toBe(409);
+    }, WAIT);
   });
 
   it("waits through a child's report", async () => {

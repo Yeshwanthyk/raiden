@@ -122,6 +122,7 @@ export const Asked = Schema.Struct({
       ),
     ),
   ),
+  browser: Schema.optionalKey(Schema.Literal(true)),
 });
 
 export const Question = Schema.Struct({
@@ -281,6 +282,7 @@ export const Ui = Schema.TaggedUnion({
     options: Question.fields.options,
     visual: Question.fields.visual,
     html: Question.fields.html,
+    browser: Question.fields.browser,
     call: Schema.optionalKey(Key),
   },
   shipping: {},

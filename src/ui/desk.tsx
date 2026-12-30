@@ -29,6 +29,7 @@ import { captainsOf, crewOf, displayName } from "../protocol/list.ts";
 import type { Rows } from "../protocol/list.ts";
 import { CaptainAvatar } from "./captain.tsx";
 import { Amber, Icon, Spinner } from "./icon.tsx";
+import { OpenBrowser } from "./open-browser.tsx";
 import {
   ago,
   markOf,
@@ -1563,9 +1564,15 @@ const AskCard = ({
         </button>
       ));
 
+  const page =
+    closed || ask.browser === undefined ? null : (
+      <OpenBrowser session={ask.row.id} className="button pressable" />
+    );
+
   if (!expanded || choice !== undefined) {
     return (
       <>
+        {page}
         {options.length === 0 ? null : <div className="desk-options">{options}</div>}
         <div className="post-actions reply-actions">
           <button type="button" className="post-reply" disabled={busy} onClick={onExpand}>
@@ -1604,6 +1611,7 @@ const AskCard = ({
       {ask.visual === undefined ? null : (
         <Visual session={ask.row.id} rev={ask.visual} actions={options} />
       )}
+      {page}
       {options.length === 0 ? null : <div className="desk-options">{options}</div>}
       {!closed ? null : (
         <div className="notice desk-moved" data-tone="warning" role="status">
