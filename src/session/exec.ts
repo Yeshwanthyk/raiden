@@ -297,7 +297,11 @@ export const runnerOf = (workspace: Workspace, backend: string) => {
 
 export const INSTALLED = "test ! -f package.json || test -d node_modules";
 
-const span = (ms: number) => (ms < 60_000 ? `${ms / 1000} seconds` : `${ms / 60_000} minutes`);
+const span = (ms: number) => {
+  const [count, unit] = ms < 60_000 ? [ms / 1000, "second"] : [ms / 60_000, "minute"];
+
+  return `${count} ${unit}${count === 1 ? "" : "s"}`;
+};
 
 const stopNote = (stop: Stop) =>
   stop.by === "deadline"
@@ -1138,8 +1142,8 @@ export const createExecTools = (
       }
 
       if (Option.isNone(entry.killed)) {
-        await box.kill(exec, { by: "deadline", ms: DEADLINE }).catch(() => undefined);
         live.set(exec, { ...entry, killed: Option.some(now) });
+        await box.kill(exec, { by: "deadline", ms: DEADLINE }).catch(() => undefined);
 
         return Option.some(now + GRACE);
       }

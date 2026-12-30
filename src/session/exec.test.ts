@@ -7,8 +7,8 @@ import { afterEach, describe, expect, it, vi } from "@effect/vitest";
 import { Option } from "effect";
 import type { Setup } from "../protocol/session.ts";
 import { checkoutBox } from "./box.ts";
-import type { Box, Run, RunEvent, RunOptions, ServeCall } from "./exec.ts";
-import { DEADLINE, GRACE, SETTLE, createExecTools, lockHost, tailOf } from "./exec.ts";
+import type { Box, Run, RunEvent, RunOptions, ServeCall, Stop } from "./exec.ts";
+import { CHECK, DEADLINE, GRACE, SETTLE, createExecTools, lockHost, tailOf } from "./exec.ts";
 import { decide, fold } from "./fold.ts";
 import { ROOT } from "./root.ts";
 import { SCRIPTS } from "./sandbox.ts";
@@ -82,8 +82,11 @@ const stream = (id: string) => {
     run,
     kills,
     say: (value: string) => send({ done: false, value: { name: "stdout", value } }),
-    exit: (code: number) =>
-      send({ done: false, value: { name: "exit", code } }, { done: true, value: undefined }),
+    exit: (code: number, stopped?: Stop) =>
+      send(
+        { done: false, value: { name: "exit", code, stopped } },
+        { done: true, value: undefined },
+      ),
     fail: (error: Error) => send(error),
   };
 };
@@ -93,6 +96,8 @@ type Pull = "lands" | "fails" | "hangs" | "stuck";
 const world = (
   options: {
     readonly pull?: Pull;
+    readonly save?: Promise<number>;
+    readonly kill?: () => Promise<void>;
     readonly push?: "hangs";
     readonly exec?: "throws";
     readonly modules?: "missing";
@@ -144,6 +149,7 @@ const world = (
     },
     kill: async (exec) => {
       steps.push(`kill:${exec}`);
+      await options.kill?.();
     },
     installed: async (cwd) => {
       steps.push(`installed:${cwd}`);
@@ -161,6 +167,10 @@ const world = (
     },
     pull: async (signal) => {
       steps.push("pull");
+
+      if (options.save !== undefined) {
+        return options.save;
+      }
 
       if (options.pull === "fails") {
         throw new Error("ESYNC");
@@ -218,7 +228,7 @@ const world = (
     Option.some({
       description: "Container.",
       box: options.box ?? (options.setup === undefined ? box : { ...box, setup: prepare }),
-      settle: options.box === undefined ? 20 : SETTLE,
+      settle: options.box === undefined && options.save === undefined ? 20 : SETTLE,
       ready: options.ready ?? 20,
       done: (setup) => setups.push(setup),
       kept: (call) => kept.push(call),
@@ -842,6 +852,101 @@ describe("deadline", () => {
     expect(at.output.join("")).toContain("ran past its deadline of 10 minutes");
     expect(at.steps.length).toBe(before);
     expect(Option.isNone(await at.sandbox.deadline("e1", later + GRACE + 2))).toBe(true);
+  });
+});
+
+describe("deadline while the command settles", () => {
+  it("leaves a slow save to the command that ended during the kill", async () => {
+    const kill = Promise.withResolvers<void>();
+
+    const save = Promise.withResolvers<number>();
+
+    const at = world({ kill: async () => kill.promise, save: save.promise });
+
+    const later = Date.now() + DEADLINE + 10_000;
+
+    const running = at.sandbox.run({ command: "npm test" }, "e1", at.api, undefined);
+
+    await drained();
+
+    const killing = at.sandbox.deadline("e1", later);
+
+    at.runs[0]?.exit(143);
+    await drained();
+    kill.resolve();
+    await killing;
+
+    expect(Option.getOrNull(await at.sandbox.deadline("e1", later + GRACE))).toBe(
+      later + GRACE + CHECK,
+    );
+
+    save.resolve(1);
+    await running;
+
+    expect(at.steps.slice(2)).toEqual(["kill:e1", "kill:e1", "pull", "release:pulled"]);
+  });
+
+  it("does not bring back a command that finished during the kill", async () => {
+    const slow = Promise.withResolvers<void>();
+
+    const quick = Promise.withResolvers<void>();
+
+    const waits = [slow.promise, quick.promise];
+
+    const at = world({ kill: async () => waits.shift() });
+
+    const later = Date.now() + DEADLINE + 10_000;
+
+    const running = at.sandbox.run({ command: "npm test" }, "e1", at.api, undefined);
+
+    await drained();
+
+    const killing = at.sandbox.deadline("e1", later);
+
+    at.runs[0]?.exit(143);
+    quick.resolve();
+    await running;
+    slow.resolve();
+    await killing;
+
+    expect(Option.isNone(await at.sandbox.deadline("e1", later + GRACE))).toBe(true);
+    expect(Option.isNone(await at.sandbox.deadline("e1", later + GRACE + CHECK))).toBe(true);
+    expect(at.steps.filter((step) => step === "pull")).toHaveLength(1);
+  });
+
+  it("still settles after the grace when the kill fails", async () => {
+    const at = world({
+      kill: async () => {
+        throw new Error("no sandbox");
+      },
+    });
+
+    const later = Date.now() + DEADLINE + 10_000;
+
+    const running = at.sandbox.run({ command: "npm test" }, "e1", at.api, undefined);
+
+    await drained();
+
+    expect(Option.getOrNull(await at.sandbox.deadline("e1", later))).toBe(later + GRACE);
+    expect(Option.isNone(await at.sandbox.deadline("e1", later + GRACE))).toBe(true);
+
+    at.runs[0]?.exit(143);
+    await running;
+  });
+
+  it.each([
+    [60_000, "1 minute"],
+    [120_000, "2 minutes"],
+  ])("says a limit of %i ms as %s", async (ms, words) => {
+    const at = world();
+
+    const running = at.sandbox.run({ command: "npm test" }, "e1", at.api, undefined);
+
+    await drained();
+    at.runs[0]?.exit(143, { by: "deadline", ms });
+    await running;
+
+    expect(at.output.join("")).toContain(`[stopped after ${words}: the command limit]`);
   });
 });
 
