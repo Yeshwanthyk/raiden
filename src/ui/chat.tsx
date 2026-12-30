@@ -52,6 +52,7 @@ import { PrPanel, PrPill, usePr } from "./pr.tsx";
 import { ChecksDot } from "./pr-parts.tsx";
 import type { PreviewAnnotation } from "./annotate.ts";
 import { mergeDraft } from "./annotate.ts";
+import { OpenBrowser } from "./open-browser.tsx";
 import { Preview } from "./preview.tsx";
 import { BoxesPanel } from "./box.tsx";
 import { QueueTray } from "./queue.tsx";
@@ -765,6 +766,9 @@ const Asked = ({
   return (
     <div className="session-state" data-state="waiting" role="status">
       <span className="asked-question">Waiting on you: {asked.question}</span>
+      {asked.browser === undefined ? null : (
+        <OpenBrowser session={row.id} className="state-button asked-option pressable" />
+      )}
       {asked.options?.map(({ label, detail }) => (
         <button
           key={label}

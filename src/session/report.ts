@@ -53,6 +53,7 @@ const Blocked = Schema.Struct({
   summary: said(LONG_CHARS),
   needs: Schema.Literals(["parent", "owner"]),
   question: said(SHORT_CHARS),
+  browser: Schema.optionalKey(Schema.Literal(true)),
 });
 
 const Failed = Schema.Struct({
@@ -688,6 +689,11 @@ export const createReportTool = (host: ReportHost) => {
             "With blocked: who can answer. Your parent screens owner requests before they reach Desk.",
         },
         question: { type: "string", maxLength: SHORT_CHARS, description: "With blocked." },
+        browser: {
+          const: true,
+          description:
+            "With blocked and needs owner: adds a button that opens the page browse left open, so the owner can sign in or pass a check there.",
+        },
         reason: { type: "string", maxLength: SHORT_CHARS, description: "With failed." },
       },
       required: ["status", "summary"],

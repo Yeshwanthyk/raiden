@@ -25,7 +25,8 @@ import { Lifecycle } from "agents/lifecycle";
 import type { LifecycleJob, LifecycleJobContext } from "agents/lifecycle";
 import { createAI } from "agents/models/pi-ai";
 import { Data, Option, Schema } from "effect";
-import { createBrowseTool } from "../browse/browse.ts";
+import { createBrowseTool, decodeSeat, isSeated, newSeat, viewOnce } from "../browse/browse.ts";
+import type { Browsing } from "../browse/browse.ts";
 import { createScreenshotTool, publicTarget } from "../browse/screenshot.ts";
 import { userInput } from "../files/fit.ts";
 import {
@@ -452,6 +453,8 @@ const QUEUE_CHANGE =
 const PREVIEW_STOP = /\/preview-stop\/(\d{1,5})$/u;
 
 const SERVED = "served";
+
+const SEAT = "browse-seat";
 
 const WITHDRAWN = "prompt-withdrawn";
 
@@ -965,14 +968,7 @@ export class Session extends DurableObject<Env> {
         ...(projectFree
           ? []
           : [
-              createBrowseTool({
-                browser: env.BROWSER,
-                preview: async (port, path) => this.#previewFor(port, path),
-                fileFor: async (callId) => callFile(ctx.id.name ?? "", callId),
-                save: async (file, capture) =>
-                  saveCapture(env.FILES, ctx.id.name ?? "", file, capture),
-                processor: this.#images,
-              }),
+              createBrowseTool(this.#browsing(), this.#seat),
               ...this.#execs.tools,
               this.#attachTool(),
               this.#linkTool("link_pr"),
@@ -2945,11 +2941,18 @@ export class Session extends DurableObject<Env> {
         return { detail: "A question is already pending. Wait for its answer." };
       }
 
+      if (stated.browser === true && !isSeated(this.#seat)) {
+        return { detail: "No page is open in browse. Open the page the owner needs first." };
+      }
+
       if (this.#log.source(callId, "asked") === undefined) {
-        const asked = {
+        const question = {
           question: stated.question,
           why: stated.summary.trim().slice(0, QUESTION_CHARS),
         };
+
+        const asked =
+          stated.browser === undefined ? question : { ...question, browser: stated.browser };
 
         const decision = this.#decide(
           Command.cases.ask.make({ call: callId, asked, screening: true }),
@@ -3022,6 +3025,10 @@ export class Session extends DurableObject<Env> {
   }
 
   async #ask(call: string, { visual: source, html: markup, ...said }: AskArgs) {
+    if (said.browser === true && !isSeated(this.#seat)) {
+      return "unseated" satisfies Asking;
+    }
+
     const conversation = await this.#harness.conversation(ROOT_SESSION);
 
     const overtaken = await conversation.commit(async (tx) => {
@@ -4284,6 +4291,40 @@ export class Session extends DurableObject<Env> {
       : previewLink(origin.value, this.ctx.id.name ?? "", port, Date.now(), path);
   }
 
+  readonly #seat = newSeat(Option.getOrUndefined(decodeSeat(this.ctx.storage.kv.get(SEAT))));
+
+  #browsing() {
+    const session = this.ctx.id.name ?? "";
+
+    return {
+      browser: this.env.BROWSER,
+      preview: async (port, path) => this.#previewFor(port, path),
+      fileFor: async (callId) => callFile(session, callId),
+      save: async (file, capture) => saveCapture(this.env.FILES, session, file, capture),
+      processor: this.#images,
+      keep: (seat) => this.ctx.storage.kv.put(SEAT, seat),
+    } satisfies Browsing;
+  }
+
+  async #openBrowser() {
+    if (this.#log.state().asking?.asked.browser !== true) {
+      return refuse("raiden is no longer waiting on this page.", 409);
+    }
+
+    const opened = await viewOnce(this.#browsing(), this.#seat);
+
+    return "url" in opened
+      ? new Response(null, {
+          status: 303,
+          headers: {
+            Location: opened.url,
+            "Cache-Control": "no-store",
+            "Referrer-Policy": "no-referrer",
+          },
+        })
+      : refuse(opened.error, 502);
+  }
+
   async #detectStart() {
     const script = await this.#files.fs.stat(`${ROOT}/${PREVIEW_SCRIPT}`).catch(() => undefined);
 
@@ -4890,6 +4931,10 @@ export class Session extends DurableObject<Env> {
 
     if (link !== null && post) {
       return this.#previewLink(link[1] ?? "");
+    }
+
+    if (url.pathname.endsWith("/browser") && post) {
+      return this.#openBrowser();
     }
 
     if (url.pathname.endsWith("/preview-start") && post) {

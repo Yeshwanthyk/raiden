@@ -31,7 +31,7 @@ const askedText = ({ question, why, options = [] }: AskArgs) =>
     "Your turn ends here. Only an explicit answer resolves this question. Other messages can arrive first.",
   ].join("\n");
 
-export type Asking = "asked" | "overtaken" | "refused";
+export type Asking = "asked" | "overtaken" | "refused" | "unseated";
 
 export type AskHost = {
   readonly ask: (callId: string, question: AskArgs) => Promise<Asking>;
@@ -56,6 +56,10 @@ export const runAsk = async (
     return fail("This chat can't take a question now.");
   }
 
+  if (outcome === "unseated") {
+    return fail("No page is open in browse. Open the page the owner needs first, then ask again.");
+  }
+
   return outcome === "asked"
     ? ended(askedText(question.value))
     : ended(
@@ -66,6 +70,8 @@ export const runAsk = async (
 const AskParameters = toolParameters(AskArgs, {
   why: "Why you cannot settle it yourself.",
   options: "The choices, best first, each with its own label.",
+  browser:
+    "Adds a button that opens the page browse left open, so the owner can sign in or pass a check there. Offer options such as Done and Skip.",
   visual: VISUAL_GUIDE,
   html: "Optional self-contained interactive HTML/CSS/SVG snippet rendered inline on the Desk card (uses :root theme CSS variables, transparent outer background, no vh/height:100%).",
 });

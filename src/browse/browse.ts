@@ -29,6 +29,8 @@ const LAUNCH_MS = 45_000;
 
 const KEEP_ALIVE_MS = 600_000;
 
+const VIEW_LINK_MS = 60_000;
+
 const LOAD_MS = 30_000;
 
 const SETTLE_MS = 5000;
@@ -67,6 +69,12 @@ export class NoPage extends Schema.TaggedError<NoPage>()("NoPage", {}) {
   }
 }
 
+export class PageGone extends Schema.TaggedError<PageGone>()("PageGone", {}) {
+  get reason() {
+    return "That page has closed. Ask raiden to open it again.";
+  }
+}
+
 export class NotFound extends Schema.TaggedError<NotFound>()("NotFound", {
   element: Schema.String,
 }) {
@@ -98,6 +106,10 @@ export class StepFailed extends Schema.TaggedError<StepFailed>()("StepFailed", {
 }
 
 const Created = Schema.Struct({ targetId: Schema.String });
+
+const Targets = Schema.Struct({
+  targetInfos: Schema.Array(Schema.Struct({ targetId: Schema.String, type: Schema.String })),
+});
 
 const Attached = Schema.Struct({ sessionId: Schema.String });
 
@@ -171,18 +183,31 @@ const ENCODER = `(async () => {
 })()`;
 
 export type Browsing = {
-  readonly browser: Pick<BrowserRun, "launch" | "connectSession">;
+  readonly browser: Pick<BrowserRun, "launch" | "connectSession" | "getLiveView">;
   readonly preview: (port: number, path: string) => Promise<string | undefined>;
   readonly fileFor: (callId: string) => Promise<string>;
   readonly save: (file: string, capture: Stored) => Promise<void>;
   readonly processor: ImageProcessor;
+  readonly keep: (seat: Seat) => void;
 };
 
-type Viewport = { readonly width: number; readonly height: number };
+const Seat = Schema.Struct({
+  session: Schema.optional(Schema.String),
+  target: Schema.optional(Schema.String),
+  url: Schema.optional(PublicUrl),
+  viewport: Schema.Struct({ width: Schema.Number, height: Schema.Number }),
+});
+
+export type Seat = typeof Seat.Type;
+
+export const decodeSeat = Schema.decodeUnknownOption(Seat);
+
+type Viewport = Seat["viewport"];
 
 type Held = {
   session: string | undefined;
   target: string | undefined;
+  url: string | undefined;
   viewport: Viewport;
   refs: { readonly loader: string; readonly nodes: ReadonlyMap<string, number> } | undefined;
 };
@@ -293,6 +318,16 @@ const again = (host: Browsing, held: Held) =>
     return { cdp, page } satisfies Opened;
   });
 
+const starterTab = (cdp: Cdp) =>
+  Effect.gen(function* () {
+    const { targetInfos } = yield* cdp.browser.send(Targets, "Target.getTargets");
+
+    return (
+      targetInfos.find(({ type }) => type === "page") ??
+      (yield* cdp.browser.send(Created, "Target.createTarget", { url: "about:blank" }))
+    );
+  });
+
 const fresh = (host: Browsing, held: Held) =>
   Effect.gen(function* () {
     const connection = yield* timed("Starting the browser", LAUNCH_MS, () =>
@@ -304,16 +339,14 @@ const fresh = (host: Browsing, held: Held) =>
     );
 
     const opened = yield* Effect.gen(function* () {
-      const created = yield* cdp.browser.send(Created, "Target.createTarget", {
-        url: "about:blank",
-      });
+      const { targetId } = yield* starterTab(cdp);
 
       held.session = connection.sessionId;
-      held.target = created.targetId;
+      held.target = targetId;
       held.viewport = VIEWPORT;
       held.refs = undefined;
 
-      const page = yield* attach(cdp, created.targetId, held.viewport);
+      const page = yield* attach(cdp, targetId, held.viewport);
 
       return { cdp, page } satisfies Opened;
     }).pipe(Effect.onError(() => Effect.sync(cdp.close)));
@@ -333,6 +366,9 @@ const seat = (host: Browsing, held: Held, opening: boolean) =>
       }),
     ),
   );
+
+const keep = (host: Browsing, { session, target, url, viewport }: Held) =>
+  Effect.sync(() => host.keep({ session, target, url, viewport }));
 
 const nodeOfRef = (page: Page, held: Held, ref: string) =>
   Effect.gen(function* () {
@@ -800,6 +836,11 @@ const browse = (host: Browsing, held: Held, args: BrowseArgs, callId: string) =>
 
           const name = withoutToken(seen.url);
 
+          const isPublic =
+            target === undefined ? held.url !== undefined : Schema.is(PublicUrl)(target);
+
+          held.url = isPublic && Schema.is(PublicUrl)(seen.url) ? seen.url : undefined;
+
           const shown = yield* captured(host, opened, clip, args, name, callId);
 
           const done = Result.isFailure(ran) ? ran.failure.index : actions.length;
@@ -826,9 +867,65 @@ const browse = (host: Browsing, held: Held, args: BrowseArgs, callId: string) =>
 
           return { output, isError: Result.isFailure(ran) };
         }),
-      (opened) => Effect.sync(opened.cdp.close),
+      (opened) => keep(host, held).pipe(Effect.andThen(Effect.sync(opened.cdp.close))),
     );
   });
+
+const reopen = (host: Browsing, held: Held) =>
+  Effect.gen(function* () {
+    const { url } = held;
+
+    if (url === undefined) {
+      return yield* new PageGone();
+    }
+
+    const opened = yield* fresh(host, held);
+
+    yield* go(opened.page, url, url).pipe(Effect.onError(() => Effect.sync(opened.cdp.close)));
+
+    return opened;
+  });
+
+const view = (host: Browsing, held: Held) =>
+  Effect.acquireUseRelease(
+    again(host, held).pipe(Effect.catch(() => reopen(host, held))),
+    () =>
+      Effect.gen(function* () {
+        const { session, target } = held;
+
+        if (session === undefined || target === undefined) {
+          return yield* new PageGone();
+        }
+
+        const link = yield* timed("Opening the page for you", STEP_MS, () =>
+          host.browser.getLiveView(session, {
+            mode: "full",
+            targetId: target,
+            expiresInMs: VIEW_LINK_MS,
+          }),
+        );
+
+        return link.devtoolsFrontendUrl;
+      }),
+    (opened) => keep(host, held).pipe(Effect.andThen(Effect.sync(opened.cdp.close))),
+  );
+
+export const viewOnce = async (host: Browsing, held: Held) => {
+  const edge = openEdge(Layer.empty);
+
+  try {
+    return await edge.runPromise(
+      view(host, held).pipe(
+        Effect.match({
+          onSuccess: (url) => ({ url }),
+          onFailure: (error) => ({ error: scrub(error.reason) }),
+        }),
+      ),
+    );
+  } finally {
+    await edge.dispose();
+  }
+};
 
 export const browseOnce = async (
   host: Browsing,
@@ -857,11 +954,20 @@ export const browseOnce = async (
   }
 };
 
-export const newSeat = () => {
-  const held: Held = { session: undefined, target: undefined, viewport: VIEWPORT, refs: undefined };
+export const newSeat = (seat?: Seat) => {
+  const held: Held = {
+    session: seat?.session,
+    target: seat?.target,
+    url: seat?.url,
+    viewport: seat?.viewport ?? VIEWPORT,
+    refs: undefined,
+  };
 
   return held;
 };
+
+export const isSeated = ({ session, target }: Held) =>
+  session !== undefined && target !== undefined;
 
 const ELEMENT = {
   type: "string",
@@ -885,9 +991,7 @@ const action = (
   additionalProperties: false,
 });
 
-export const createBrowseTool = (host: Browsing) => {
-  const held = newSeat();
-
+export const createBrowseTool = (host: Browsing, held = newSeat()) => {
   const registration: ToolRegistration = {
     name: "browse",
     description: [
@@ -897,6 +1001,7 @@ export const createBrowseTool = (host: Browsing) => {
       `actions run in order (up to ${MAX_ACTIONS}): click, fill, press, waitFor, scroll, viewport, and snapshot, which lists the page's accessible elements with refs such as e3 for later actions in this call or the next.`,
       "Refs last until the page navigates; an element can also be a CSS selector.",
       "capture is screenshot (default, PNG), video (WebM of the whole call, up to 30 s), or none. The user sees captures inline; you get the image or the video's last frame and the file id.",
+      "If a page needs the owner to sign in or pass a check, leave it open and ask the owner with browser: true. They do it in this browser, then you continue without a target. Never ask for or type their password.",
     ].join(" "),
     parameters: {
       type: "object",

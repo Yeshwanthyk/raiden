@@ -5,7 +5,7 @@ import { Schema } from "effect";
 import { describe, expect, it } from "vitest";
 import { callFile, originals, saveCapture } from "../files/store.ts";
 import { PREVIEW_PARAM, previewLink } from "../session/preview.ts";
-import { browseOnce, createBrowseTool, newSeat } from "./browse.ts";
+import { browseOnce, createBrowseTool, newSeat, viewOnce } from "./browse.ts";
 import type { Browsing } from "./browse.ts";
 import { decodeBrowseArgs } from "./steps.ts";
 
@@ -21,11 +21,12 @@ const nowhere = async () => undefined;
 
 const hostFor = (session: string, preview: Browsing["preview"]) =>
   ({
-    browser: { launch: refused, connectSession: refused },
+    browser: { launch: refused, connectSession: refused, getLiveView: refused },
     preview,
     fileFor: async (callId) => callFile(session, callId),
     save: async (file, capture) => saveCapture(env.FILES, session, file, capture),
     processor: createCloudflarePhotonImages(),
+    keep: () => undefined,
   }) satisfies Browsing;
 
 const textOf = (done: Awaited<ReturnType<typeof browseOnce>>) =>
@@ -131,6 +132,28 @@ describe("browse errors", () => {
     expect(text).toMatch(/^raiden couldn't start a browser \(The browser failed: refused /u);
     expect(text).not.toContain("hush-hush");
     expect(text).toContain(`${PREVIEW_PARAM}=…`);
+  });
+});
+
+describe("opening the page for the owner", () => {
+  it("says the page has closed when there is nothing to go back to", async () => {
+    expect(await viewOnce(hostFor("browse-e", nowhere), newSeat())).toEqual({
+      error: "That page has closed. Ask raiden to open it again.",
+    });
+  });
+
+  it("starts a new browser at the last public page once the old one is gone", async () => {
+    const opened = await viewOnce(
+      hostFor("browse-e", nowhere),
+      newSeat({
+        session: "gone",
+        target: "gone",
+        url: "https://example.com/login",
+        viewport: { width: 1280, height: 800 },
+      }),
+    );
+
+    expect(opened).toEqual({ error: expect.stringMatching(/^raiden couldn't start a browser /u) });
   });
 });
 

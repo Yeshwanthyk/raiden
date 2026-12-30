@@ -271,10 +271,22 @@ const blockerOf = (rows: Rows, row: Row) => {
       : ({ kind: "failure", id: `${row.id}:failure:${row.rev}`, row, cause, detail } as const);
   }
 
-  const { question, why, call, options = [], visual, html } = ui;
+  const { question, why, call, options = [], visual, html, browser } = ui;
   const id = deskItemId(row.id, call ?? row.rev);
 
-  return { kind: "ask", id, row, call, question, why, options, visual, html, chain } as const;
+  return {
+    kind: "ask",
+    id,
+    row,
+    call,
+    question,
+    why,
+    options,
+    visual,
+    html,
+    browser,
+    chain,
+  } as const;
 };
 
 export type Blocker = NonNullable<ReturnType<typeof blockerOf>>;
