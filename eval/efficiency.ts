@@ -1,6 +1,7 @@
 import { reportsIn } from "../src/protocol/report.ts";
 import type { Recording } from "./recording.ts";
-import { score } from "./score.ts";
+import { answerTo, isNeutral } from "./answers.ts";
+import { score, workOf } from "./score.ts";
 
 export const familyOrder = <
   T extends { readonly id: string; readonly parent?: string | null | undefined },
@@ -50,11 +51,13 @@ export const efficiency = (recording: Recording) => {
   const { sessions, owner, usage } = recording;
   const verdict = score(recording);
 
+  const neutral = isNeutral(recording.task === null ? undefined : answerTo(recording.task));
+
   const verified =
     recording.ended === "quiet" &&
     verdict.correct.result === "pass" &&
     verdict.proof.result === "pass" &&
-    Object.values(verdict).every((item) => item.result !== "fail");
+    (neutral || Object.values(verdict).every((item) => item.result !== "fail"));
 
   const opening = owner.find((item) => item.step === "open")?.at;
 
@@ -101,6 +104,8 @@ export const efficiency = (recording: Recording) => {
   );
 
   return {
+    task: recording.task,
+    work: workOf(recording),
     verified,
     sessions: sessions.length,
     failures: sessions.filter((session) => session.failure !== null).length,
@@ -115,6 +120,9 @@ export const efficiency = (recording: Recording) => {
     billed: sessions.length !== 0 && sessions.every((session) => session.usage?.billed === true),
     ...usage,
     cached: sessions.reduce((total, session) => total + (session.usage?.cached ?? 0), 0),
+    written: sessions.every((session) => session.usage?.written !== undefined)
+      ? sessions.reduce((total, session) => total + (session.usage?.written ?? 0), 0)
+      : null,
     elapsedMs: recording.elapsedMs ?? null,
     firstActionMs:
       opening === undefined || !Number.isFinite(first) || first < opening ? null : first - opening,
@@ -129,10 +137,23 @@ export const costPerOutcome = (runs: ReadonlyArray<Recording>) => {
   const tokens = rows.reduce((sum, row) => sum + row.tokens, 0);
   const dollars = rows.reduce((sum, row) => sum + row.dollars, 0);
 
+  const count = (work: (typeof rows)[number]["work"]) =>
+    rows.filter((row) => row.work === work).length;
+
   return {
     attempts: rows.length,
     verified,
+    work: {
+      solo: count("solo"),
+      delegated: count("delegated"),
+      mixed: count("mixed"),
+      none: count("none"),
+    },
     tokens,
+    cached: rows.reduce((sum, row) => sum + row.cached, 0),
+    written: rows.every((row) => row.written !== null)
+      ? rows.reduce((sum, row) => sum + (row.written ?? 0), 0)
+      : null,
     dollars,
     tokensPerVerified: measured ? tokens / verified : null,
     dollarsPerVerified: measured ? dollars / verified : null,

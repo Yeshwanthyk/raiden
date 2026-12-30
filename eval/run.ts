@@ -474,7 +474,7 @@ export const runTask = Effect.fn("eval.run")(function* (
   const keep = Ref.get(state).pipe(Effect.flatMap((held) => wrote(out, captain, held)));
 
   const ended = yield* opened(origin, task, model, captain).pipe(
-    Effect.andThen(watch(origin, task, captain, bus, state, answer.threads)),
+    Effect.andThen(watch(origin, task, captain, bus, state, answer.threads.max)),
     Effect.timeoutOption(CAP),
     Effect.map(Option.getOrElse(() => "time" as const)),
     Effect.onError(() => stop.pipe(Effect.andThen(Effect.ignore(keep)))),
