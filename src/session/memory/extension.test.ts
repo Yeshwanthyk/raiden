@@ -20,7 +20,7 @@ import { runMemoryRecall, runMemoryZoom } from "./tools.ts";
 const textOf = (result: Awaited<ReturnType<typeof runMemoryZoom>>) =>
   result.output.map((part) => part.text).join("\n");
 
-const compactingModels = () => {
+const compactingModels = (contextWindow = 200_000) => {
   const models = createModels();
 
   models.setProvider(
@@ -37,7 +37,7 @@ const compactingModels = () => {
           baseUrl: "http://127.0.0.1",
           reasoning: false,
           input: ["text"],
-          contextWindow: 200_000,
+          contextWindow,
           maxTokens: 8192,
           cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
         },
@@ -347,6 +347,194 @@ describe("session memory extension e2e (DO SQLite + PiHarness)", () => {
 
       expect(rebuilt?.summary ?? "").toContain(`[#${placed.last}]`);
       expect(runBeforeCompact(store, Number(placed.last) + 1)).toEqual(rebuilt);
+
+      await harness.close(BACKGROUND_CONTEXT);
+    });
+  });
+
+  it("keeps the request, early changes and size through three compactions in a row", async () => {
+    const stub = env.Session.getByName(`memory-repeat-${crypto.randomUUID()}`);
+
+    await runInDurableObject(stub, async (_instance, state) => {
+      const store = openMemoryStore(state.storage.sql);
+
+      const registry = createRegistry();
+
+      const harness = await Harness.open(
+        new MemoryStorage(),
+        { models: compactingModels(), registry },
+        BACKGROUND_CONTEXT,
+      );
+
+      const conversation = await harness.root(BACKGROUND_CONTEXT);
+
+      const ext = createMemoryExtension({ store, conversation: async () => conversation });
+
+      registry.install({ name: "memory-test", tools: [...ext.tools], hooks: ext.hooks });
+
+      await conversation.configure(
+        {
+          model: { provider: "memory-test", modelId: "memory-test-model" },
+          compaction: { keepRecentTokens: 1 },
+        },
+        BACKGROUND_CONTEXT,
+      );
+
+      const summaries: Array<string> = [];
+
+      for (const round of [1, 2, 3]) {
+        await conversation.commit(async (tx) => {
+          for (let turn = 1; turn <= 150; turn += 1) {
+            const callId = `call-${round}-${turn}`;
+
+            const change = turn === 1;
+
+            const toolName = change ? "write" : "container";
+
+            await tx.appendEntry(conversation.id, {
+              kind: "pi.user",
+              model: [
+                {
+                  role: "user",
+                  content:
+                    round === 1 && turn === 1
+                      ? "Original request: port the parser"
+                      : `Round ${round} message ${turn} ${"detail ".repeat(60)}`,
+                  timestamp: 1000,
+                },
+              ],
+            });
+            await tx.appendEntry(conversation.id, {
+              kind: "pi.assistant",
+              model: [
+                {
+                  ...stepMessage(turn),
+                  stopReason: "toolUse",
+                  content: [
+                    {
+                      type: "toolCall",
+                      id: callId,
+                      name: toolName,
+                      arguments: change
+                        ? { path: `src/round-${round}.ts`, content: "x".repeat(5000) }
+                        : { command: `pnpm test round-${round}` },
+                    },
+                  ],
+                },
+              ],
+            });
+            await tx.appendEntry(conversation.id, {
+              kind: "pi.tool-result",
+              model: [
+                {
+                  role: "toolResult",
+                  toolCallId: callId,
+                  toolName,
+                  content: [
+                    { type: "text", text: change ? "Wrote." : `${"log ".repeat(500)}\n[exit 0]` },
+                  ],
+                  isError: false,
+                  timestamp: 1000,
+                },
+              ],
+            });
+          }
+
+          await tx.appendEntry(conversation.id, {
+            kind: "pi.user",
+            model: [{ role: "user", content: `Kept turn ${round}`, timestamp: 1000 }],
+          });
+        }, BACKGROUND_CONTEXT);
+
+        while ((await indexMemoryStep(store, conversation)).hasMore) {
+          continue;
+        }
+
+        await conversation.compact(undefined, BACKGROUND_CONTEXT);
+        await conversation.waitForIdle(BACKGROUND_CONTEXT);
+
+        const placed = (await readEntries(conversation)).findLast(
+          (entry) => entry.kind === "pi.compaction",
+        );
+
+        summaries.push(JSON.stringify(placed?.model));
+      }
+
+      expect(new Set(summaries).size).toBe(3);
+
+      for (const [index, summary] of summaries.entries()) {
+        const round = index + 1;
+
+        expect(summary).toContain("Original request: port the parser");
+        expect(summary).toContain(`Round ${round} message 150`);
+        expect(summary).toContain("src/round-1.ts");
+        expect(summary).toContain(`src/round-${round}.ts`);
+        expect(summary).toContain("pnpm test round-1 => exit 0");
+        expect(summary).toContain(`pnpm test round-${round} => exit 0`);
+        expect(summary.length).toBeLessThan(4096 * 4 + 1000);
+        expect(summary.split("Source-linked session checkpoint")).toHaveLength(2);
+      }
+
+      await harness.close(BACKGROUND_CONTEXT);
+    });
+  });
+
+  it("shrinks the checkpoint for a model with a small context window", async () => {
+    const stub = env.Session.getByName(`memory-small-${crypto.randomUUID()}`);
+
+    await runInDurableObject(stub, async (_instance, state) => {
+      const store = openMemoryStore(state.storage.sql);
+
+      const registry = createRegistry();
+
+      const harness = await Harness.open(
+        new MemoryStorage(),
+        { models: compactingModels(32_768), registry },
+        BACKGROUND_CONTEXT,
+      );
+
+      const conversation = await harness.root(BACKGROUND_CONTEXT);
+
+      const ext = createMemoryExtension({ store, conversation: async () => conversation });
+
+      registry.install({ name: "memory-test", tools: [...ext.tools], hooks: ext.hooks });
+
+      await conversation.configure(
+        {
+          model: { provider: "memory-test", modelId: "memory-test-model" },
+          compaction: { keepRecentTokens: 1 },
+        },
+        BACKGROUND_CONTEXT,
+      );
+
+      await conversation.commit(async (tx) => {
+        for (let turn = 1; turn <= 60; turn += 1) {
+          await tx.appendEntry(conversation.id, {
+            kind: "pi.user",
+            model: [
+              {
+                role: "user",
+                content: `Owner message ${turn} ${"detail ".repeat(60)}`,
+                timestamp: 1000,
+              },
+            ],
+          });
+        }
+      }, BACKGROUND_CONTEXT);
+
+      await indexMemoryStep(store, conversation);
+      await conversation.compact(undefined, BACKGROUND_CONTEXT);
+      await conversation.waitForIdle(BACKGROUND_CONTEXT);
+
+      const placed = (await readEntries(conversation)).findLast(
+        (entry) => entry.kind === "pi.compaction",
+      );
+
+      const summary = JSON.stringify(placed?.model);
+
+      expect(summary).toContain("Owner message 1 ");
+      expect(summary).toContain("Owner message 59 ");
+      expect(summary.length).toBeLessThan(1024 * 4 + 1000);
 
       await harness.close(BACKGROUND_CONTEXT);
     });
