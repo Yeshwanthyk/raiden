@@ -8,8 +8,11 @@ import {
 import { env } from "cloudflare:workers";
 import { Option, Result, Schema } from "effect";
 import { describe, expect, it } from "vitest";
+import type { WorkspaceModuleBackend } from "@cloudflare/computer";
 import { BoxRow, BoxSqlResult } from "../protocol/box.ts";
 import { boxRows, createBoxesHost, createBoxesSection, createBoxTools } from "../session/boxes.ts";
+import { boxOf as containerOf, CONTAINER, drain } from "../session/exec.ts";
+import type { RunEvent, Runner } from "../session/exec.ts";
 import {
   PREVIEW_COOKIE,
   PREVIEW_PARAM,
@@ -25,6 +28,8 @@ const ORIGIN = "https://raiden.test";
 const callerOf = () => ({ kind: "session", session: "session-1" }) as const;
 
 const ignore = () => undefined;
+
+const unkept = { get: () => undefined, put: () => undefined };
 
 const boxOf = Schema.decodeUnknownOption(BoxRow);
 
@@ -230,7 +235,7 @@ describe("Box app", () => {
     });
 
     const check = (project: string, path = "/") => {
-      const tools = createBoxTools(createBoxesHost(() => project, env, callerOf, ignore));
+      const tools = createBoxTools(createBoxesHost(() => project, env, callerOf, ignore, unkept));
 
       return read(tools[9].execute({ box: name, path }));
     };
@@ -238,7 +243,7 @@ describe("Box app", () => {
     await seedFiles(id, { [`${ROOT}/course/index.html`]: PAGE });
 
     const tools = createBoxTools({
-      ...createBoxesHost(() => repo, env, callerOf, ignore),
+      ...createBoxesHost(() => repo, env, callerOf, ignore, unkept),
       serve: async () => ({ ok: true, detail: "Port 5173 answers 200." }),
     });
 
@@ -887,7 +892,7 @@ describe("Box page errors", () => {
   it("shows what open pages report to every session, until the app changes", async () => {
     const repo = "acme/page-errors";
     const { id, name } = await createBox(repo, "errors");
-    const host = createBoxesHost(() => repo, env, callerOf, ignore);
+    const host = createBoxesHost(() => repo, env, callerOf, ignore, unkept);
     const tools = createBoxTools(host);
     const check = async () => (await read(tools[9].execute({ box: name }))).text;
     const section = async () => (await createBoxesSection(host).render()) ?? "";
@@ -1115,6 +1120,261 @@ describe("Box idle stop", () => {
     await stub.remove();
 
     expect((await stub.status()).unsavedFilesLost).toBeUndefined();
+  });
+});
+
+type Events = (killed: Promise<void>) => AsyncIterable<RunEvent>;
+
+const sandboxed = (ctx: DurableObjectState, events: Events) => {
+  const began: Array<{ readonly command: string; readonly timeoutMs: number | undefined }> = [];
+  const saves: Array<string> = [];
+  const starts = new Map<string, ReturnType<typeof Promise.withResolvers<void>>>();
+
+  const startOf = (command: string) => {
+    const start = starts.get(command) ?? Promise.withResolvers<void>();
+
+    starts.set(command, start);
+
+    return start;
+  };
+
+  const exec: Runner = async (command, { timeoutMs }) => {
+    const killed = Promise.withResolvers<void>();
+
+    began.push({ command, timeoutMs });
+    startOf(command).resolve();
+
+    return {
+      id: command,
+      kill: async () => killed.resolve(),
+      events: () => events(killed.promise),
+    };
+  };
+
+  class Sandboxed extends Box {
+    protected override openSandbox() {
+      return Option.some({
+        push: async () => 0,
+        installed: async () => true,
+        destroy: async () => undefined,
+        kill: async () => undefined,
+        pull: async () => saves.push(began.at(-1)?.command ?? ""),
+        exec,
+        fetchPort: async () => new Response(`first${"x".repeat(300_000)}last`),
+      });
+    }
+  }
+
+  return {
+    box: new Sandboxed(ctx, env),
+    began,
+    saves,
+    started: async (command: string) => startOf(command).promise,
+  };
+};
+
+const commandsIn = async <A>(
+  events: Events,
+  use: (at: ReturnType<typeof sandboxed>) => Promise<A>,
+) =>
+  runInDurableObject(env.Box.getByName(newBoxId()), async (_, ctx) => use(sandboxed(ctx, events)));
+
+const longOutput: Events = async function* () {
+  yield { name: "stdout", value: "first" };
+
+  for (let index = 0; index < 40; index += 1) {
+    yield { name: "stdout", value: "x".repeat(10_000) };
+  }
+
+  yield { name: "stderr", value: "Error: the cause" };
+  yield { name: "exit", code: 1 };
+};
+
+const pastLimit: Events = async function* () {
+  yield { name: "stdout", value: "up" };
+  yield { name: "exit", code: 0, stopped: { by: "deadline", ms: 5000 } };
+};
+
+const untilKilled: Events = async function* (killed) {
+  yield { name: "stdout", value: "up" };
+  await killed;
+  yield { name: "exit", code: 143, stopped: { by: "turn" } };
+};
+
+describe("a command in a container Box", () => {
+  it("keeps the end of long output and says how much was cut", async () => {
+    const answer = await commandsIn(longOutput, async ({ box }) => box.exec("build"));
+
+    const end = "Error: the cause";
+
+    expect(answer).toStrictEqual({
+      ok: true,
+      result: {
+        exit: 1,
+        output: `${"x".repeat(64_000 - end.length)}${end}\n[first ${5 + 400_000 + end.length - 64_000} characters of output cut]`,
+      },
+    });
+  });
+
+  it("still keeps the start of a fetched body", async () => {
+    const answer = await commandsIn(longOutput, async ({ box }) =>
+      box.callPort({ port: 5173, path: "/" }),
+    );
+
+    expect(answer).toMatchObject({
+      ok: true,
+      result: { body: `first${"x".repeat(255_995)}\n…(truncated)` },
+    });
+  });
+
+  it("passes the limit on and says when it stopped the command", async () => {
+    const answer = await commandsIn(pastLimit, async ({ box, began }) => ({
+      answer: await box.exec("sleep 9", undefined, 5000),
+      began,
+    }));
+
+    expect(answer).toStrictEqual({
+      answer: {
+        ok: true,
+        result: {
+          exit: 0,
+          output: "up\n[stopped after 5 seconds: the command limit]",
+          stopped: true,
+        },
+      },
+      began: [{ command: "sleep 9", timeoutMs: 5000 }],
+    });
+  });
+
+  it("stops a running command, saves its files, and never starts a stopped one that waits", async () => {
+    const result = await commandsIn(untilKilled, async ({ box, began, saves, started }) => {
+      const running = box.exec("one", undefined, undefined, "1");
+      const waiting = box.exec("two", undefined, undefined, "2");
+      const next = box.exec("three", undefined, undefined, "3");
+
+      await box.stopExec("2");
+      await started("one");
+      await box.stopExec("1");
+
+      const stopped = await running;
+
+      await started("three");
+      await box.stopExec("3");
+      await box.stopExec("unknown");
+
+      return { stopped, waiting: await waiting, next: (await next).ok, began, saves };
+    });
+
+    expect(result).toMatchObject({
+      stopped: {
+        ok: true,
+        result: { exit: 143, output: "up\n[stopped: the turn was stopped]", stopped: true },
+      },
+      waiting: { ok: false, error: "Nothing ran: the turn was stopped." },
+      next: true,
+      began: [{ command: "one" }, { command: "three" }],
+      saves: ["one", "three"],
+    });
+  });
+});
+
+const startedIn = async (
+  ctx: DurableObjectState,
+  { timeoutMs, kill }: { readonly timeoutMs: number; readonly kill?: () => Promise<void> },
+) => {
+  const given: Array<number | undefined> = [];
+  const ended = Promise.withResolvers<number>();
+
+  const backend = {
+    protocol: "module",
+    id: CONTAINER,
+    type: "fake",
+    connect: async () => ({
+      exec: async ({ id = "e1", timeoutMs: limit }) => {
+        given.push(limit);
+
+        return {
+          id,
+          events: new ReadableStream({
+            start: async (controller) => {
+              const code = await ended.promise;
+
+              controller.enqueue({ id, seq: 1, name: "exit", code });
+              controller.close();
+            },
+          }),
+        };
+      },
+      getExec: async () => {
+        throw new Error("unused");
+      },
+      killExec: kill ?? (async () => ended.resolve(143)),
+      disposeExec: async () => undefined,
+    }),
+  } satisfies WorkspaceModuleBackend;
+
+  const box = containerOf(openWorkspace(ctx.storage, fetch, [backend]), {
+    destroy: async () => undefined,
+    fetchPort: async () => new Response("ok"),
+  });
+
+  const run = await box.exec("build", { cwd: ROOT, timeoutMs });
+
+  return { run, ended, given, exit: drain(run, { output: () => undefined }) };
+};
+
+const inBox = async <A>(use: (ctx: DurableObjectState) => Promise<A>) =>
+  runInDurableObject(env.Box.getByName(newBoxId()), async (_, ctx) => use(ctx));
+
+describe("what stopped a container Box command", () => {
+  it("names the limit, and gives the sandbox's own timer a little longer", async () => {
+    const at = await inBox(async (ctx) => {
+      const { exit, given } = await startedIn(ctx, { timeoutMs: 100 });
+
+      return { exit: await exit, given };
+    });
+
+    expect(at).toMatchObject({
+      exit: { code: 143, stopped: { by: "deadline", ms: 100 } },
+      given: [5100],
+    });
+  });
+
+  it("names the turn when that came first", async () => {
+    const exit = await inBox(async (ctx) => {
+      const at = await startedIn(ctx, { timeoutMs: 60_000 });
+
+      await at.run.kill();
+
+      return at.exit;
+    });
+
+    expect(exit).toMatchObject({ code: 143, stopped: { by: "turn" } });
+  });
+
+  it("blames nothing for a command that ended itself or that no kill reached", async () => {
+    const exits = await inBox(async (ctx) => {
+      const own = await startedIn(ctx, { timeoutMs: 60_000 });
+
+      own.ended.resolve(3);
+
+      const missed = await startedIn(ctx, {
+        timeoutMs: 60_000,
+        kill: async () => {
+          throw new Error("no such command");
+        },
+      });
+
+      await missed.run.kill().catch(() => undefined);
+      missed.ended.resolve(0);
+
+      return [await own.exit, await missed.exit];
+    });
+
+    expect(exits.map(({ code, stopped }) => ({ code, stopped }))).toStrictEqual([
+      { code: 3, stopped: undefined },
+      { code: 0, stopped: undefined },
+    ]);
   });
 });
 
@@ -1392,7 +1652,7 @@ describe("Box DO", () => {
 
     expect((await listBoxes()).some((each) => each.id === created.id)).toBe(false);
 
-    const host = createBoxesHost(() => repo, env, callerOf, ignore);
+    const host = createBoxesHost(() => repo, env, callerOf, ignore, unkept);
 
     expect(await host.sql(created.name, "SELECT * FROM notes", [])).toStrictEqual({
       ok: false,
@@ -1954,7 +2214,7 @@ const read = async (
 };
 
 const agentIn = (repo: string) => {
-  const host = createBoxesHost(() => repo, env, callerOf, ignore);
+  const host = createBoxesHost(() => repo, env, callerOf, ignore, unkept);
 
   const [list, create, exec, serve, fetch, sql, call, follow, unfollow] = createBoxTools(host);
 
@@ -2090,7 +2350,7 @@ describe("a Box and other projects", () => {
     const one = agentIn("acme/guide-one");
 
     const [, create] = createBoxTools(
-      createBoxesHost(() => "acme/guide-one", env, callerOf, ignore),
+      createBoxesHost(() => "acme/guide-one", env, callerOf, ignore, unkept),
     );
 
     const { check } = compile(create.parameters);
@@ -2218,7 +2478,9 @@ describe("the project_boxes section", () => {
   it("describes Boxes as owned by or shared with the project, and creates in this project only", async () => {
     await createBox("acme/wording-one", "board");
 
-    const tools = createBoxTools(createBoxesHost(() => "acme/wording-one", env, callerOf, ignore));
+    const tools = createBoxTools(
+      createBoxesHost(() => "acme/wording-one", env, callerOf, ignore, unkept),
+    );
 
     const [list, create, exec, serve, fetch, sql, call, follow, unfollow] = tools;
 

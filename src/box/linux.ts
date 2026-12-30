@@ -13,6 +13,7 @@ import type { BlockDevice, KernelInstance, OverlayStore, StoreIndex } from "unke
 import { sha256Bytes } from "../core/sha256.ts";
 import type { BoxExecResult, BoxLinuxFlush, BoxSqlResult } from "../protocol/box.ts";
 import { workersNetBackend } from "./linux-net.ts";
+import { keepEnd } from "./output.ts";
 
 export const ALPINE_KEY = "system/unkernel/alpine-3.24.4.erofs";
 
@@ -27,8 +28,6 @@ export const ALPINE_SHA256 =
 const BLOCK = 4096;
 
 const MEMORY_MIB = 48;
-
-const MAX_OUTPUT = 64_000;
 
 export const SYNC_TIMEOUT = 5000;
 
@@ -50,9 +49,6 @@ const blockRowOf = Schema.decodeUnknownOption(
     data: Schema.instanceOf(ArrayBuffer),
   }),
 );
-
-const clip = (text: string) =>
-  text.length > MAX_OUTPUT ? `${text.slice(0, MAX_OUTPUT)}\n…(truncated)` : text;
 
 const bufferDisk = (bytes: Uint8Array) =>
   ({
@@ -407,7 +403,11 @@ export const runLinuxExec = async (
 
     const exit = settled.exitCode ?? -1;
 
-    const output = clip(combined);
+    const kept = keepEnd();
+
+    kept.output(combined);
+
+    const output = kept.read();
 
     const flush = await flushVm(vm);
 

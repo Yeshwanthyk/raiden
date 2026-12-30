@@ -1,8 +1,9 @@
-import type { PromptSection, ToolRegistration } from "@earendil-works/pi-durable";
+import type { PromptSection, ToolExecutionApi, ToolRegistration } from "@earendil-works/pi-durable";
 import { Option, Schema } from "effect";
 import { OWNER } from "../home/object.ts";
 import {
   BOX_GUIDE_CHARS,
+  BoxId,
   BoxCallBody,
   BoxEventNames,
   BoxExecBody,
@@ -27,6 +28,11 @@ type BoxCalls =
   | { readonly ok: true; readonly calls: ReadonlyArray<BoxCall> }
   | { readonly ok: false; readonly error: string };
 
+type ExecLimits = {
+  readonly timeoutMs?: number | undefined;
+  readonly signal?: AbortSignal | undefined;
+};
+
 export type BoxesHost = {
   readonly list: () => Promise<ReadonlyArray<BoxRow>>;
   readonly create: (
@@ -34,10 +40,12 @@ export type BoxesHost = {
   ) => Promise<
     { readonly ok: true; readonly box: BoxRow } | { readonly ok: false; readonly reason: string }
   >;
+  readonly used: () => ReadonlyArray<string>;
   readonly exec: (
     ref: string,
     command: string,
     cwd?: string,
+    limits?: ExecLimits,
   ) => Promise<
     | { readonly ok: true; readonly result: BoxExecResult }
     | { readonly ok: false; readonly error: string }
@@ -90,6 +98,12 @@ const NO_CALLS = { ok: true, calls: [] } satisfies BoxCalls;
 
 const LISTING_WAIT = 2000;
 
+const BOXES_USED = "boxesUsed";
+
+const SEVERAL = 2;
+
+const boxesUsedOf = Schema.decodeUnknownOption(Schema.Array(BoxId));
+
 const late = async <A>(otherwise: A) => {
   const { promise, resolve } = Promise.withResolvers<A>();
 
@@ -105,14 +119,31 @@ export const createBoxesHost = (
   env: Pick<Env, "Home" | "Box">,
   callerOf: () => Pick<Exclude<BoxCaller, { readonly kind: "page" }>, "kind" | "session">,
   forget: (box: string) => void,
+  kv: {
+    readonly get: (key: string) => ReturnType<SyncKvStorage["get"]>;
+    readonly put: (key: string, ids: ReadonlyArray<string>) => void;
+  },
 ) => {
+  const used = () => Option.toArray(boxesUsedOf(kv.get(BOXES_USED))).flat();
+
   const resolveBox = async (ref: string) => {
     const repo = repoOf();
 
-    return repo === undefined ? null : env.Home.getByName(OWNER).boxByRef(repo, ref);
+    const found = repo === undefined ? null : await env.Home.getByName(OWNER).boxByRef(repo, ref);
+
+    if (found !== null) {
+      const before = used();
+
+      if (before.length < SEVERAL && !before.includes(found.id)) {
+        kv.put(BOXES_USED, [...before, found.id]);
+      }
+    }
+
+    return found;
   };
 
   return {
+    used,
     list: async () => {
       const repo = repoOf();
 
@@ -127,12 +158,34 @@ export const createBoxesHost = (
 
       return env.Home.getByName(OWNER).createBox({ ...input, repo });
     },
-    exec: async (ref: string, command: string, cwd?: string) => {
+    exec: async (
+      ref: string,
+      command: string,
+      cwd?: string,
+      { timeoutMs, signal }: ExecLimits = {},
+    ) => {
       const found = await resolveBox(ref);
 
-      return found === null
-        ? ({ ok: false, error: `Box ${ref} not found in this project.` } as const)
-        : env.Box.getByName(found.id).exec(command, cwd);
+      if (found === null) {
+        return { ok: false, error: `Box ${ref} not found in this project.` } as const;
+      }
+
+      if (signal?.aborted === true) {
+        return { ok: false, error: "Nothing ran: the turn was stopped." } as const;
+      }
+
+      const box = env.Box.getByName(found.id);
+      const id = crypto.randomUUID();
+      const stop = () => void box.stopExec(id).catch(() => undefined);
+      const running = box.exec(command, cwd, timeoutMs, id);
+
+      signal?.addEventListener("abort", stop, { once: true });
+
+      try {
+        return await running;
+      } finally {
+        signal?.removeEventListener("abort", stop);
+      }
     },
     serve: async (ref, input) => {
       const found = await resolveBox(ref);
@@ -226,6 +279,7 @@ const ExecArgs = Schema.Struct({
   box: Schema.optionalKey(box),
   command: BoxExecBody.fields.command,
   cwd: BoxExecBody.fields.cwd,
+  timeoutMs: BoxExecBody.fields.timeoutMs,
 });
 
 const ServeArgs = Schema.Struct({ box, ...BoxServeBody.fields });
@@ -404,11 +458,13 @@ const createBox = checkedTool(
 const execBox = checkedTool(
   ExecArgs,
   {
-    box: "Box name or id. Leave it out only when this project has exactly one Box.",
+    box: "Box name or id. Leave it out only when this project has exactly one Box, or this session has used exactly one.",
     command: "Shell command to run in the Box.",
     cwd: "Optional working directory (default /workspace).",
+    timeoutMs:
+      "Optional limit in milliseconds, 100 to 600000 (the default). The command is stopped when it is reached.",
   },
-  "Provide command, and box unless this project has exactly one Box.",
+  "Provide command, and box unless this project has, or this session has used, exactly one Box.",
 );
 
 const serveBox = checkedTool(
@@ -464,15 +520,25 @@ const unfollowBox = checkedTool(UnfollowArgs, {}, "Provide box.");
 const NO_BOXES =
   "No Boxes are owned by or shared with this project yet. Use box_create to create one.";
 
-const chooseBox = (boxes: ReadonlyArray<BoxRow>) => {
+const chooseBox = (boxes: ReadonlyArray<BoxRow>, used: ReadonlyArray<string>) => {
   const [only, ...others] = boxes;
 
   if (only === undefined) {
     return { ok: false, error: NO_BOXES } as const;
   }
 
-  return others.length === 0
-    ? ({ ok: true, ref: only.id } as const)
+  if (others.length === 0) {
+    return { ok: true, ref: only.id, note: "" } as const;
+  }
+
+  const usual = used.length === 1 ? boxes.find(({ id }) => id === used[0]) : undefined;
+
+  return usual !== undefined
+    ? ({
+        ok: true,
+        ref: usual.id,
+        note: `\n[Box ${usual.name} (${usual.id}): the only one this session has used]`,
+      } as const)
     : ({
         ok: false,
         error: `Nothing ran: box is missing and this project has ${boxes.length} Boxes:\n${boxes.map(({ name, id, kind }) => `- ${name} (${id}) · ${kind}`).join("\n")}\nCall box_exec again with the Box you mean, for example ${JSON.stringify({ box: only.name, command: "ls" })}.`,
@@ -511,27 +577,42 @@ export const createBoxTools = (host: BoxesHost) => {
     }),
   } satisfies ToolRegistration;
 
-  const execTool = {
-    name: "box_exec",
-    description:
-      "Run a shell command inside the persistent container of a Box owned by or shared with this project (changes persist in that Box's workspace across all sessions of every project it is visible in).",
-    replay: "unsafe",
-    ...execBox(async (input) => {
+  const execIn = (signal?: AbortSignal) =>
+    execBox(async (input) => {
       const chosen =
         input.box === undefined
-          ? chooseBox(await host.list())
-          : ({ ok: true, ref: input.box } as const);
+          ? chooseBox(await host.list(), host.used())
+          : ({ ok: true, ref: input.box, note: "" } as const);
 
       if (!chosen.ok) {
         return fail(chosen.error);
       }
 
-      const res = await host.exec(chosen.ref, input.command, input.cwd);
+      const res = await host.exec(chosen.ref, input.command, input.cwd, {
+        timeoutMs: input.timeoutMs,
+        signal,
+      });
 
       return res.ok
-        ? say(`${res.result.output}\n[exit ${res.result.exit}]`, res.result.exit !== 0)
-        : fail(res.error);
-    }),
+        ? say(
+            `${res.result.output}\n[exit ${res.result.exit}]${chosen.note}`,
+            res.result.exit !== 0 || res.result.stopped === true,
+          )
+        : fail(`${res.error}${chosen.note}`);
+    });
+
+  const execTool = {
+    name: "box_exec",
+    description:
+      "Run a shell command inside the persistent container of a Box owned by or shared with this project (changes persist in that Box's workspace across all sessions of every project it is visible in).",
+    replay: "unsafe",
+    outputLimits: { retain: "tail" },
+    parameters: execIn().parameters,
+    execute: async (
+      args: Parameters<ReturnType<typeof execIn>["execute"]>[0],
+      _api?: Pick<ToolExecutionApi, "callId">,
+      context?: { readonly abortSignal?: AbortSignal | undefined },
+    ) => execIn(context?.abortSignal).execute(args),
   } satisfies ToolRegistration;
 
   const serveTool = {

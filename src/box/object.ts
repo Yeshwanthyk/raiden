@@ -38,6 +38,7 @@ import {
   PREVIEW_PORT,
   SETTLE,
   boxOf,
+  drain,
   pushed,
   readyOf,
   serial,
@@ -74,6 +75,7 @@ import { CALL_DEADLINE, listCalls, readApi, runCall } from "./calls.ts";
 import { openFollowers } from "./followers.ts";
 import { arm, comeBack, IDLE_MS, losesFiles, navigates, shared } from "./idle.ts";
 import { linuxVm } from "./linux-vm.ts";
+import { keepEnd } from "./output.ts";
 import { openPageErrors } from "./page-errors.ts";
 import {
   appDocument,
@@ -93,6 +95,8 @@ const DELETED_STATUS = 410;
 
 const STOPPED = "Box server is stopped.";
 
+const TURN_STOPPED = "Nothing ran: the turn was stopped.";
+
 const ASLEEP = "Box container is stopped.";
 
 const UNSAVED = "Box files did not reach storage before the idle stop.";
@@ -106,8 +110,6 @@ const FILES_LOST = "unsavedFilesLost";
 const LINUX_LAST_FLUSH = "linuxLastFlush";
 
 const BOOTSTRAP_TIMEOUT = 120_000;
-
-const MAX_OUTPUT = 64_000;
 
 const MAX_FETCH_BODY = 256_000;
 
@@ -153,26 +155,14 @@ const directory = (cwd: string | undefined) =>
 const clip = (text: string, limit: number) =>
   text.length > limit ? `${text.slice(0, limit)}\n…(truncated)` : text;
 
-const drainRun = async (run: {
-  readonly events: () => AsyncIterable<{
-    readonly name: string;
-    readonly value?: string;
-    readonly code?: number;
-  }>;
-}) => {
-  const chunks: Array<string> = [];
+const drainRun = async (run: Run) => {
+  const kept = keepEnd();
 
-  let exit = -1;
+  const { code, stopped } = await drain(run, kept);
 
-  for await (const event of run.events()) {
-    if (event.name === "exit" && event.code !== undefined) {
-      exit = event.code;
-    } else if (event.value !== undefined) {
-      chunks.push(event.value);
-    }
-  }
+  const result = { exit: code, output: kept.read() };
 
-  return { exit, output: clip(chunks.join(""), MAX_OUTPUT) };
+  return stopped === undefined ? result : { ...result, stopped: true };
 };
 
 export class Box extends withWorkspaceContainer(class extends DurableObject<Env> {}) {
@@ -201,6 +191,8 @@ export class Box extends withWorkspaceContainer(class extends DurableObject<Env>
   #followers = openFollowers(this.ctx.storage.sql);
 
   #pageErrors = openPageErrors(this.ctx.storage.kv);
+
+  #execs = new Map<string, { stopped: boolean; run?: Run }>();
 
   #served = new Map<number, BoxStatus["servers"][number] & { readonly run: Run }>();
 
@@ -763,15 +755,30 @@ export class Box extends withWorkspaceContainer(class extends DurableObject<Env>
     return { ok: true, output: answer.output } as const;
   }
 
-  async exec(command: string, cwd?: string, timeoutMs?: number) {
+  async exec(command: string, cwd?: string, timeoutMs?: number, id: string = crypto.randomUUID()) {
     if (this.#gone()) {
       return { ok: false, error: DELETED } as const;
     }
 
-    return this.#working(async () => this.#exec(command, cwd, timeoutMs));
+    this.#execs.set(id, { stopped: false });
+
+    try {
+      return await this.#working(async () => this.#exec(command, id, cwd, timeoutMs));
+    } finally {
+      this.#execs.delete(id);
+    }
   }
 
-  async #exec(command: string, cwd?: string, timeoutMs?: number) {
+  async stopExec(id: string) {
+    const exec = this.#execs.get(id);
+
+    if (exec !== undefined) {
+      exec.stopped = true;
+      await exec.run?.kill().catch(() => undefined);
+    }
+  }
+
+  async #exec(command: string, id: string, cwd?: string, timeoutMs?: number) {
     const deadline = timeoutMs ?? DEADLINE;
 
     if ((await this.#resolveKind()) === "linux") {
@@ -824,6 +831,10 @@ export class Box extends withWorkspaceContainer(class extends DurableObject<Env>
         return { ok: false, error: DELETED } as const;
       }
 
+      if (this.#execs.get(id)?.stopped === true) {
+        return { ok: false, error: TURN_STOPPED } as const;
+      }
+
       try {
         await this.#wake();
         await this.#workspace.ready();
@@ -832,7 +843,21 @@ export class Box extends withWorkspaceContainer(class extends DurableObject<Env>
           return { ok: false, error: "Workspace sync to Box container timed out." } as const;
         }
 
+        const exec = this.#execs.get(id);
+
+        if (exec?.stopped === true) {
+          return { ok: false, error: TURN_STOPPED } as const;
+        }
+
         const run = await box.exec(command, { cwd: directory(cwd), timeoutMs: deadline });
+
+        if (exec !== undefined) {
+          exec.run = run;
+
+          if (exec.stopped) {
+            void run.kill().catch(() => undefined);
+          }
+        }
 
         const result = await drainRun(run);
 

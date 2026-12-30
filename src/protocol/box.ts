@@ -74,6 +74,7 @@ export type BoxExecBody = typeof BoxExecBody.Type;
 export const BoxExecResult = Schema.Struct({
   exit: Schema.Number,
   output: Schema.String,
+  stopped: Schema.optionalKey(Schema.Boolean),
 });
 
 export type BoxExecResult = typeof BoxExecResult.Type;
