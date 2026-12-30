@@ -8,7 +8,7 @@ npm install --prefix "$out" --no-audit --no-fund --save-exact @hegeldev/hegel@0.
 cp formal/handoff/{properties,fuzz,trace}.mjs "$out/"
 cd "$out"
 node properties.mjs
-chart="${TLA_CHART:-$HOME/.codex/skills/invariants/scripts/tla-chart}"
+chart="${TLA_CHART:-$PWD/../../formal/feed/tla_chart.py}"
 conform() {
   "$chart" conform "$1" ../../formal/handoff/Handoff.tla --config ../../formal/handoff/Handoff.cfg
 }

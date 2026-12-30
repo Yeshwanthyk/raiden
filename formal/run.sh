@@ -1,66 +1,65 @@
 #!/usr/bin/env bash
-set -euo pipefail
+# Runs every formal suite, or only the ones named: pnpm formal [suite ...]
+set -uo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 root="$(dirname "$here")"
-out="$root/work/formal"
-mkdir -p "$out"
-cd "$here"
-python3 tla_chart.py run Sync.tla --config SyncBefore.cfg --fix Sync.cfg --chart tool --viz chart.viz -o "$out/chart.checked.viz"
-python3 tla_chart.py run Recovery.tla --config RecoveryBefore.cfg --fix Recovery.cfg --chart wake --viz recovery.viz -o "$out/recovery.checked.viz"
-python3 tla_chart.py run Memory.tla --config MemoryEdit.cfg --fix Memory.cfg --chart phase --viz memory.viz -o "$out/memory.checked.viz"
-for before in SyncChain SyncAbort RecoveryWhole RecoveryEarly; do
-  code=0
-  python3 tla_chart.py run "${before%?????}.tla" --config "$before.cfg" > "$out/$before.txt" || code=$?
-  if [ "$code" -ne 1 ]; then
-    cat "$out/$before.txt"
-    echo "$before.cfg: expected a broken rule (exit 1), got exit $code"
-    exit 1
+logs="$root/work/formal/logs"
+chart="$here/feed/tla_chart.py"
+all=(feed automation root box checkout crew desk handoff optmem)
+
+suite() {
+  local name=$1 script="$here/$1/run.sh" needs="python3 everystate spock" missing="" tool code=0
+  case $name in
+    root) script="$here/root.sh" needs="python3 everystate node node_modules" ;;
+    feed) needs="$needs node pnpm node_modules" ;;
+  esac
+  for tool in $needs; do
+    case $tool in
+      everystate) [ -n "${EVERYSTATE:-}" ] ;;
+      spock) [ -n "${SPOCK:-}" ] ;;
+      node_modules) [ -d "$root/node_modules" ] ;;
+      *) command -v "$tool" > /dev/null ;;
+    esac || missing="$missing $tool"
+  done
+  if [ -n "$missing" ]; then
+    printf 'fail     %-11s could not run, missing:%s\n' "$name" "$missing"
+    return 1
   fi
-  sed -n '1,2p' "$out/$before.txt"
-done
-for before in MemoryStale MemoryFork MemoryCache; do
-  code=0
-  python3 tla_chart.py run Memory.tla --config "$before.cfg" > "$out/$before.txt" || code=$?
-  if [ "$code" -ne 1 ]; then
-    cat "$out/$before.txt"
-    echo "$before.cfg: expected a broken rule (exit 1), got exit $code"
-    exit 1
+  SECONDS=0
+  bash "$script" > "$logs/$name.log" 2>&1 || code=$?
+  if [ "$code" -eq 0 ]; then
+    printf 'pass     %-11s %4ss\n' "$name" "$SECONDS"
+  else
+    printf 'fail     %-11s %4ss  exit %s, work/formal/logs/%s.log ends:\n%s\n' \
+      "$name" "$SECONDS" "$code" "$name" "$(tail -n 15 "$logs/$name.log" | sed 's/^/  | /')"
+    return 1
   fi
-  sed -n '1,2p' "$out/$before.txt"
-done
-python3 tla_chart.py types Sync.tla | python3 -c 'import sys; print("\n".join(l if not l.startswith("export type") else "\n" + l for l in sys.stdin.read().splitlines() if not l.startswith(("//", "/**"))))' > "$out/sync.types.ts"
-diff -u "$root/src/session/sync.types.ts" "$out/sync.types.ts"
-python3 tla_chart.py types Memory.tla | python3 -c 'import sys; print("\n".join(l if not l.startswith("export type") else "\n" + l for l in sys.stdin.read().splitlines() if not l.startswith(("//", "/**"))))' > "$out/memory.types.ts"
-diff -u "$root/src/session/memory/memory.types.ts" "$out/memory.types.ts"
-node --experimental-strip-types --no-warnings conform.ts > "$out/sync.jsonl"
-python3 tla_chart.py conform "$out/sync.jsonl" Sync.tla
-node --experimental-strip-types --no-warnings memory-conform.ts > "$out/memory.jsonl"
-python3 tla_chart.py conform "$out/memory.jsonl" Memory.tla
-mutant() {
-  local name="$1" from="$2" to="$3" count="$4"
-  local dir="$out/mutant-$name"
-  rm -rf "$dir"
-  mkdir -p "$dir/formal"
-  cp -R "$root/src" "$dir/"
-  cp conform.ts "$dir/formal/"
-  python3 - "$dir/src/session/exec.ts" "$from" "$to" "$count" <<'PY'
-import sys, re
-path, old, new, count = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4])
-text = open(path).read()
-changed, matches = re.subn(old, lambda _: new, text)
-assert matches == count, f"{old!r} found {matches} times, expected {count}; update the mutant"
-open(path, "w").write(changed)
-PY
-  node --experimental-strip-types --no-warnings "$dir/formal/conform.ts" > "$dir/trace.jsonl"
-  local code=0
-  python3 tla_chart.py conform "$dir/trace.jsonl" Sync.tla > "$dir/conform.txt" || code=$?
-  if [ "$code" -ne 20 ]; then
-    cat "$dir/conform.txt"
-    echo "conform without $name: expected a rejected trace (exit 20), got exit $code"
-    exit 1
-  fi
-  echo "conform without $name: rejected (exit 20), as it must be"
 }
-mutant finalize 'await finalize\(exec(?:, record)?\)' 'Option.some("pulled" as const)' 2
-mutant chain 'const chain = serial\(\);' 'const chain = async <A>(work: () => Promise<A>) => work();' 1
-bash "$here/automation/run.sh"
+
+if [ "${1:-}" = --suite ]; then
+  suite "$2"
+  exit
+fi
+
+for name in "$@"; do
+  case " ${all[*]} " in
+    *" $name "*) ;;
+    *) echo "Unknown suite: $name. Choose from: ${all[*]}" >&2; exit 2 ;;
+  esac
+done
+mkdir -p "$logs"
+
+# Resolve the engines once, so suites running together never build or download them at the same time.
+EVERYSTATE="$(python3 "$chart" engine)" || EVERYSTATE=""
+SPOCK="$(python3 "$chart" engine --spock)" || SPOCK=""
+export EVERYSTATE SPOCK TLA_CHART="$chart" SPOCK_WORKERS="${SPOCK_WORKERS:-2}"
+
+failed=0
+if [ $# -eq 0 ]; then
+  set -- "${all[@]}"
+  echo "skipped  handoff/exercise.sh and optmem/run.sh --sessions use the network, run them directly"
+fi
+# No two suites write to the same place under work/. EveryState uses one thread per suite.
+printf '%s\n' "$@" | xargs -P 3 -n 1 bash "$here/run.sh" --suite || failed=1
+[ "$failed" -eq 0 ] || echo "Some formal suites failed."
+exit "$failed"

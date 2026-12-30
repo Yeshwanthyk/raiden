@@ -61,16 +61,13 @@ Run `pnpm eval compare before.json after.json --json` with one or more pairs. Us
 
 ## Reproduce the checks
 
-Use an installed checkout with Node 22.22.2 or compatible, Python 3 and the invariants skill. The model scripts honor `TLA_CHART` and `SPOCK` overrides. Run from the repository root.
+Use an installed checkout with Node 22.22.2 or compatible, Python 3, Git and Cargo. Run from the repository root.
 
 ```sh
 pnpm check
 RAIDEN_SUPERVISE=1 RAIDEN_REPORT_RETRY=1 RAIDEN_PROBE_GO=1 pnpm exec vitest run src/home/object.test.ts src/session/reported.test.ts
-bash formal/handoff/run.sh
+pnpm formal
 bash formal/handoff/exercise.sh
-bash formal/crew/run.sh
-bash formal/box/run.sh
-bash formal/run.sh
 ```
 
 [The TLA+ model](Handoff.tla) and [Spock model](Handoff.spock) follow one assignment, one check and repeat delivery. EveryState checks reachability, deadlocks and eventual acknowledgment assuming fair delivery and confirmation. The model covers the opt-in supervision and recovery policies. Spock checks the six safety rules and proves them inductively. Each rule has a failing control. Disabling acknowledgment separately breaks liveness.
