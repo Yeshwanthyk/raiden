@@ -6,7 +6,7 @@ These are **contract models**, not production traces or production conformance. 
 
 ## Additional checks in the same run
 
-- [Scheduler](Scheduler.md) checks alarm selection, lease renewal, exclusive targets, budgets, snooze and progress across 11,028 states. Its clock runs through eight ticks with three actions, two targets, two sources and one possible crash.
+- [Scheduler](Scheduler.md) checks alarm selection, lease renewal, exclusive targets, budgets, snooze and progress across 11,994 states. Its clock runs through eight ticks with three actions, two targets, two sources and one possible crash.
 - [Evidence](Evidence.md) checks 342 states with two overlapping inputs. An accepted request keeps its original version after a lost reply. A confirmed missed request gets a fresh source check. Both keep the original set of inputs.
 
 Each count belongs to a separate bounded model. The runners also disable individual guards and require the expected rules to fail.

@@ -4,7 +4,7 @@
 
 ## Model
 
-Home owns durable action rows (three actions on two targets), the daily model budget, two source renewal leases and the actual armed alarm time. Work is a draft action on target 1, a reminder on target 1, and a draft action on target 2. The reminder can be snoozed. Time advances only while an alarm is armed and stops at the armed time; reaching an alarm runs maintenance, desk wake, due claims/deferrals and completion/expiry recovery.
+Home owns durable action rows (three actions on two targets), the daily model budget, two source renewal leases and the actual armed alarm time. Work is a draft action on target 1, a reminder on target 1, and a draft action on target 2. The first two fall due at the same tick. The reminder can be snoozed. Time advances only while an alarm is armed and stops at the armed time; reaching an alarm runs maintenance, desk wake, due claims/deferrals and completion/expiry recovery.
 
 | Rule               | Meaning                                                                                                                                   | Negative control                                                                                                                |
 | ------------------ | ----------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
@@ -19,4 +19,4 @@ Home owns durable action rows (three actions on two targets), the daily model bu
 
 - Bounded clock `0..8`, three actions, two sources, budget cap 1, one crash/restart, one snooze per reminder, run window 3, retry gap 1, source refresh every 2 and lease span 4.
 - Weak fairness on time, maintenance, desk wake, action claims, completion, expiry, budget refill and restart. Snoozing, crashing and arrivals are optional.
-- The model is a contract model: it does not model storage atomicity, RPC delivery, execution success, or real wall-clock durations.
+- The model is a contract model: a blocked action retries until it runs, so the ten-minute limit on waiting calendar runs is not modeled. It does not model storage atomicity, RPC delivery, execution success, or real wall-clock durations.

@@ -1066,3 +1066,201 @@ describe("scheduled checks", () => {
     expect((await command({ action: "list" })).entries).toEqual([]);
   });
 });
+
+const holdRun = (id: string, deadline: number | null) =>
+  runInDurableObject(home(), (_, state) => {
+    state.storage.sql.exec("UPDATE automation_runs SET deadline=? WHERE rule=?", deadline, id);
+  });
+
+const addQuiet = async (name: string) =>
+  ruleOf(await command({ ...create, name, prompt: "quiet-check" }));
+
+const fallDue = (ids: ReadonlyArray<string>, at: number) =>
+  runInDurableObject(home(), async (instance, state) => {
+    for (const id of ids) {
+      state.storage.sql.exec(
+        "UPDATE automations SET due=?,data=json_set(data,'$.next',?) WHERE id=?",
+        at,
+        at,
+        id,
+      );
+    }
+
+    await instance.alarm();
+  });
+
+const wakeRule = (id: string, slot?: number) =>
+  runInDurableObject(home(), async (instance, state) => {
+    state.storage.sql.exec(
+      "UPDATE automations SET due=?,data=json_set(data,'$.next',coalesce(?,json_extract(data,'$.next'))) WHERE id=? AND due IS NOT NULL",
+      Date.now(),
+      slot ?? null,
+      id,
+    );
+    await instance.alarm();
+  });
+
+const timing = (id: string) =>
+  runInDurableObject(home(), async (_, state) => ({
+    ...state.storage.sql
+      .exec<{ due: number | null; next: number | null }>(
+        "SELECT due,json_extract(data,'$.next') AS next FROM automations WHERE id=?",
+        id,
+      )
+      .one(),
+    alarm: await state.storage.getAlarm(),
+  }));
+
+const runsOf = async (id: string) => (await command({ action: "inspect", id })).runs;
+
+const expectWaiting = async (id: string, slot: number) => {
+  const { due, next, alarm } = await timing(id);
+  expect(await runsOf(id)).toEqual([]);
+  expect(next).toBe(slot);
+  expect(due).toBeGreaterThan(Date.now() + 10_000);
+  expect(due).toBeLessThanOrEqual(Date.now() + 15_000);
+  expect(alarm).toBeLessThanOrEqual(due ?? 0);
+  expect(alarm).toBeGreaterThan(Date.now());
+};
+
+const contend = async () => {
+  await seed();
+  const first = await addQuiet("First");
+  const second = await addQuiet("Second");
+  const slot = Date.now() - 250;
+  await fallDue([first.id, second.id], slot);
+  await finished(first.id, "quiet");
+  await holdRun(first.id, Date.now() + 180_000);
+  await expectWaiting(second.id, slot);
+
+  return { first, second, slot };
+};
+
+describe("shared targets", () => {
+  it("runs the second of two rules due together after the first", async () => {
+    const { first, second, slot } = await contend();
+
+    await wakeRule(second.id);
+    await expectWaiting(second.id, slot);
+    await holdRun(first.id, null);
+    await wakeRule(second.id);
+    expect((await finished(second.id, "quiet")).runs).toMatchObject([
+      { trigger: "scheduled", due: slot },
+    ]);
+    const { due, next } = await timing(second.id);
+    expect(next).toBe(second.next);
+    expect(due).toBe(next);
+  });
+  it("runs three rules due together one at a time and each slot once", async () => {
+    await seed();
+    const first = await addQuiet("First");
+    const second = await addQuiet("Second");
+    const third = await addQuiet("Third");
+    const ids = [first.id, second.id, third.id];
+    const slot = Date.now() - 250;
+    await fallDue(ids, slot);
+
+    for (const _ of ids) {
+      for (const id of ids) {
+        if ((await runsOf(id)).length) {
+          await finished(id, "quiet");
+        }
+      }
+
+      await runInDurableObject(home(), async (instance, state) => {
+        state.storage.sql.exec("UPDATE automations SET due=? WHERE due<?", Date.now(), first.next);
+        await instance.alarm();
+      });
+    }
+
+    const all = [];
+
+    for (const id of ids) {
+      const { runs: mine } = await finished(id, "quiet");
+      expect(mine).toMatchObject([{ due: slot }]);
+      all.push(...mine);
+    }
+
+    all.sort((a, b) => a.started - b.started);
+
+    for (const [i, run] of all.entries()) {
+      expect(run.started).toBeGreaterThanOrEqual(all[i - 1]?.finished ?? 0);
+    }
+  });
+  it("skips a waiting slot once when the first run outlasts ten minutes", async () => {
+    const { second } = await contend();
+
+    await wakeRule(second.id, Date.now() - 590_000);
+    expect(await runsOf(second.id)).toEqual([]);
+    await wakeRule(second.id, Date.now() - 601_000);
+    await runInDurableObject(home(), (instance) => instance.alarm());
+    expect(await runsOf(second.id)).toMatchObject([
+      {
+        status: "skipped",
+        detail: "Another automation kept this target busy for the ten-minute window.",
+      },
+    ]);
+    expect(await timing(second.id)).toMatchObject({ due: second.next, next: second.next });
+  });
+  it("keeps a waiting slot across a Home restart", async () => {
+    const { first, second, slot } = await contend();
+    await expect(
+      runInDurableObject(home(), async (_, state) => {
+        await state.storage.sync();
+        state.abort("scheduler restarted");
+      }),
+    ).rejects.toThrow("scheduler restarted");
+    await expectWaiting(second.id, slot);
+    await holdRun(first.id, 1);
+    await wakeRule(second.id);
+    expect((await runsOf(first.id))[0]?.status).toBe("unknown");
+    expect((await finished(second.id, "quiet")).runs).toMatchObject([{ due: slot }]);
+  });
+  it("keeps the waiting slot when an edit leaves its time alone and drops it otherwise", async () => {
+    const { first, second, slot } = await contend();
+
+    const renamed = ruleOf(
+      await command({ action: "edit", id: second.id, revision: 1, name: "Renamed" }),
+    );
+
+    expect(renamed.next).toBe(slot);
+    await wakeRule(second.id);
+    await expectWaiting(second.id, slot);
+
+    const time = new Date(Date.now() + 6 * 60 * 60 * 1000).toISOString().slice(11, 16);
+
+    const moved = ruleOf(
+      await command({ action: "edit", id: second.id, revision: renamed.revision, time }),
+    );
+
+    expect(moved.next).toBeGreaterThan(Date.now());
+    await holdRun(first.id, null);
+    await runInDurableObject(home(), (instance) => instance.alarm());
+    expect(await runsOf(second.id)).toEqual([]);
+    expect(await timing(second.id)).toMatchObject({ due: moved.next, next: moved.next });
+  });
+  it("drops the waiting slot on pause and delete, and leaves it alone on Run now", async () => {
+    const { first, second, slot } = await contend();
+    const third = await addQuiet("Third");
+    await fallDue([third.id], slot);
+    await expectWaiting(third.id, slot);
+    const { id } = second;
+    const ran = await command({ action: "run", id, revision: 1 });
+    expect(ran.runs).toMatchObject([
+      {
+        trigger: "manual",
+        status: "skipped",
+        detail: "Another automation is running for this target.",
+      },
+    ]);
+    expect(await timing(id)).toMatchObject({ next: slot });
+    const paused = ruleOf(await command({ action: "pause", id, revision: 1 }));
+    await command({ action: "delete", id: third.id, revision: 1 });
+    await holdRun(first.id, null);
+    await runInDurableObject(home(), (instance) => instance.alarm());
+    expect(await timing(id)).toEqual({ due: null, next: null, alarm: first.next });
+    const resumed = ruleOf(await command({ action: "resume", id, revision: paused.revision }));
+    expect(resumed.next).toBe(second.next);
+    expect(await runsOf(id)).toHaveLength(1);
+  });
+});
