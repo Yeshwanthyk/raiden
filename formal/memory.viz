@@ -9,13 +9,13 @@ tone calm: Terminal
 [*] -> idle
 idle: Session idle; static memory tools registered {free}
 indexing: Background memory job indexing entries {held}
-compacting: Compaction select reading bounded cache {held}
+compacting: Compaction select checking the cache or rebuilding from the whole scope {held}
 ready: Compaction placed; recall and zoom active {calm}
 forked: Forked session reset to local entries {calm}
 idle -> indexing: memory job starts
 indexing -> idle: batch indexed without pi.system patch
 idle -> compacting: compaction select starts
-compacting -> ready: valid checkpoint or native fallback placed
+compacting -> ready: cached or rebuilt checkpoint, or native fallback, placed
 compacting -> idle: background compaction settled stale
 idle -> forked: session forked with memory reset
 ready -> forked: compacted session forked with memory reset
