@@ -1,14 +1,17 @@
 import { Option } from "effect";
+import { within } from "../core/within.ts";
 import type { Checkout } from "./checkout.ts";
 import { DEADLINE, INSTALLED } from "./exec.ts";
-import type { Box, RunEvent, Runner } from "./exec.ts";
+import type { Box, RunEvent, Runner, Stop } from "./exec.ts";
 import { ROOT } from "./root.ts";
 import { bash, said, SCRIPTS } from "./sandbox.ts";
 import type { Process } from "./sandbox.ts";
 
 const DRAIN_MS = 2000;
 
-const eventsOf = (process: Process, notice: Option.Option<string>) =>
+type Command = { stopped: Promise<Stop | undefined> };
+
+const eventsOf = (process: Process, command: Command, notice: Option.Option<string>) =>
   new ReadableStream<RunEvent>({
     start: async (controller) => {
       if (Option.isSome(notice)) {
@@ -44,22 +47,56 @@ const eventsOf = (process: Process, notice: Option.Option<string>) =>
       await Promise.race([read, over.promise]);
       clearTimeout(drained);
       await Promise.all(reading.map(async ({ reader }) => reader.cancel().catch(() => undefined)));
-      controller.enqueue({ name: "exit", code });
+
+      const stopped = await within(command.stopped, DRAIN_MS).catch(() => undefined);
+
+      controller.enqueue({ name: "exit", code, stopped });
       controller.close();
     },
   });
 
-export const checkoutBox = (checkout: Checkout) => {
+export const checkoutBox = (
+  checkout: Pick<
+    Checkout,
+    | "sandbox"
+    | "wake"
+    | "epoch"
+    | "touch"
+    | "commandExited"
+    | "notice"
+    | "save"
+    | "destroy"
+    | "unsaved"
+  >,
+) => {
   const { sandbox } = checkout;
 
   let began = Option.none<number>();
 
-  const kill = async (exec: string) => {
-    if (sandbox.running()) {
-      const process = await bash(sandbox, "kill", [ROOT, encodeURIComponent(exec)]);
+  const commands = new Map<string, Command>();
 
-      await process.exitCode;
+  const kill = async (exec: string, why?: Stop) => {
+    if (!sandbox.running()) {
+      return;
     }
+
+    const killing = bash(sandbox, "kill", [ROOT, encodeURIComponent(exec)]);
+
+    const command = commands.get(exec);
+
+    if (command !== undefined && why !== undefined) {
+      const reached = killing
+        .then(async ({ stdout }) => !(await stdout.getReader().read()).done)
+        .catch(() => false);
+
+      const before = command.stopped;
+
+      command.stopped = before.then(async (first) => first ?? ((await reached) ? why : undefined));
+    }
+
+    const process = await killing;
+
+    await process.exitCode;
   };
 
   const exec: Runner = async (command, options) => {
@@ -81,18 +118,24 @@ export const checkoutBox = (checkout: Checkout) => {
       { env },
     );
 
+    const running: Command = { stopped: Promise.resolve(undefined) };
+
+    commands.set(id, running);
+    void process.exitCode.finally(() => commands.delete(id)).catch(() => undefined);
     void process.exitCode.then(() => checkout.commandExited(id)).catch(() => undefined);
 
     if (options.timeoutMs !== undefined) {
-      const limit = setTimeout(() => void kill(id).catch(() => undefined), options.timeoutMs);
+      const stop: Stop = { by: "deadline", ms: options.timeoutMs };
+
+      const limit = setTimeout(() => void kill(id, stop).catch(() => undefined), stop.ms);
 
       void process.exitCode.finally(() => clearTimeout(limit)).catch(() => undefined);
     }
 
     return {
       id,
-      events: () => eventsOf(process, checkout.notice()),
-      kill: async () => kill(id),
+      events: () => eventsOf(process, running, checkout.notice()),
+      kill: async () => kill(id, { by: "turn" }),
     };
   };
 

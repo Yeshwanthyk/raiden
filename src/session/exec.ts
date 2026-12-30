@@ -145,9 +145,11 @@ export const SAVED: Words = {
   unreached: "The sandbox did not start",
 };
 
+export type Stop = { readonly by: "deadline"; readonly ms: number } | { readonly by: "turn" };
+
 export type RunEvent =
   | { readonly name: "stdout" | "stderr"; readonly value: string }
-  | { readonly name: "exit"; readonly code: number };
+  | { readonly name: "exit"; readonly code: number; readonly stopped?: Stop | undefined };
 
 export type Run = {
   readonly manifest?: () => Promise<string>;
@@ -169,7 +171,7 @@ export type Runner = (command: string, options: RunOptions) => Promise<Run>;
 export type Box = {
   readonly manifest?: () => Promise<string>;
   readonly exec: Runner;
-  readonly kill: (exec: string) => Promise<void>;
+  readonly kill: (exec: string, why?: Stop) => Promise<void>;
   readonly installed: (cwd: string) => Promise<boolean>;
   readonly push: () => Promise<number>;
   readonly pull: (signal: AbortSignal, exec?: string) => Promise<number>;
@@ -295,19 +297,34 @@ export const runnerOf = (workspace: Workspace, backend: string) => {
 
 export const INSTALLED = "test ! -f package.json || test -d node_modules";
 
+const span = (ms: number) => (ms < 60_000 ? `${ms / 1000} seconds` : `${ms / 60_000} minutes`);
+
+const stopNote = (stop: Stop) =>
+  stop.by === "deadline"
+    ? `[stopped after ${span(stop.ms)}: the command limit]`
+    : "[stopped: the turn was stopped]";
+
+type Exit = { readonly code: number; readonly stopped?: Stop | undefined };
+
 export const drain = async (run: Run, api: Output) => {
-  const codes: Array<number> = [];
+  let exit: Exit = { code: -1 };
 
   for await (const event of run.events()) {
     if (event.name === "exit") {
-      codes.push(event.code);
+      exit = event;
     } else {
       api.output(event.value);
     }
   }
 
-  return codes.at(-1) ?? -1;
+  if (exit.stopped !== undefined) {
+    api.output(`\n${stopNote(exit.stopped)}`);
+  }
+
+  return exit;
 };
+
+const failed = ({ code, stopped }: Exit) => code !== 0 || stopped !== undefined;
 
 const SILENT: Output = { output: () => undefined };
 
@@ -316,10 +333,12 @@ export const boxOf = (workspace: Workspace, container: Pick<Box, "destroy" | "fe
     exec: runnerOf(workspace, CONTAINER),
     kill: async (exec) => workspace.runtime.killExec(exec, { backend: CONTAINER }),
     installed: async (cwd) =>
-      (await drain(
-        await runnerOf(workspace, CONTAINER)(INSTALLED, { cwd, timeoutMs: CHECK }),
-        SILENT,
-      )) === 0,
+      (
+        await drain(
+          await runnerOf(workspace, CONTAINER)(INSTALLED, { cwd, timeoutMs: CHECK }),
+          SILENT,
+        )
+      ).code === 0,
     push: async () => synced(workspace.push(CONTAINER)),
     pull: async (signal) => synced(workspace.pull(CONTAINER), signal),
     destroy: container.destroy,
@@ -371,10 +390,10 @@ export const readyOf = async (
 const outputOf = (tail: ReadonlyArray<string>) =>
   tail.length > 0 ? `\nLast output:\n${tail.join("\n")}` : "";
 
-const finish = (api: Output, code: number) => {
-  api.output(`\n[exit ${code}]`);
+const finish = (api: Output, exit: Exit) => {
+  api.output(`\n[exit ${exit.code}]`);
 
-  return { isError: code !== 0, details: { exit: code, backend: CONTAINER } };
+  return { isError: failed(exit), details: { exit: exit.code, backend: CONTAINER } };
 };
 
 const failure = (api: Output, text: string, code: Option.Option<number>) => {
@@ -585,8 +604,7 @@ const previewBlocked = (signal: AbortSignal | undefined) =>
       : "The workspace is still busy. Start the preview again when it is free.",
   );
 
-const EXPIRED =
-  "it ran past its deadline and its output never closed, so raiden stopped it, settled its changes and freed the workspace";
+const EXPIRED = `it ran past its deadline of ${span(DEADLINE)} and its output never closed, so raiden stopped it, settled its changes and freed the workspace`;
 
 export const createExecTools = (
   host: ExecHost,
@@ -723,7 +741,7 @@ export const createExecTools = (
     const turn = async (
       { exec, command, name, api, signal, queueMs, capture }: Turn,
       start: () => Promise<Run>,
-      ended: (code: number) => Reply,
+      ended: (exit: Exit) => Reply,
     ) => {
       live.set(exec, { started: Date.now(), killed: Option.none(), claimed: false });
 
@@ -741,7 +759,9 @@ export const createExecTools = (
 
         watch(started, signal);
 
-        const code = await drain(started, api);
+        const exit = await drain(started, api);
+
+        const { code } = exit;
 
         const record = async () => {
           if (!signal?.aborted && code >= 0) {
@@ -762,7 +782,7 @@ export const createExecTools = (
               api.output(`\n[not saved: ${unsaved.value}]`);
             }
 
-            return ended(code);
+            return ended(exit);
           },
         });
       } catch (error) {
@@ -814,12 +834,14 @@ export const createExecTools = (
 
           return prepare.exec(exec);
         },
-        (exit) => {
+        (ended) => {
+          const exit = ended.code;
+
           code = exit;
 
           const took = `${Math.round((Date.now() - at) / 1000)} s`;
 
-          if (exit === 0) {
+          if (!failed(ended)) {
             api.output(`\n[setup finished in ${took}]\n`);
 
             return { isError: false, details: { exit, backend: CONTAINER } };
@@ -891,7 +913,7 @@ export const createExecTools = (
                 cwd: directory(call.cwd),
                 timeoutMs: DEADLINE,
               }),
-            (code) => finish(api, code),
+            (exit) => finish(api, exit),
           );
     };
 
@@ -1008,14 +1030,14 @@ export const createExecTools = (
             timeoutMs: BOOTSTRAP_TIMEOUT,
           });
 
-          const setupCode = await drain(setupRun, {
+          const setupExit = await drain(setupRun, {
             output: (chunk) => {
               setupTail = tailOf(setupTail, chunk);
             },
           });
 
-          if (setupCode !== 0) {
-            const start: Start = { kind: "setup_failed", code: setupCode, tail: setupTail };
+          if (failed(setupExit)) {
+            const start: Start = { kind: "setup_failed", code: setupExit.code, tail: setupTail };
 
             return start;
           }
@@ -1116,7 +1138,7 @@ export const createExecTools = (
       }
 
       if (Option.isNone(entry.killed)) {
-        await box.kill(exec).catch(() => undefined);
+        await box.kill(exec, { by: "deadline", ms: DEADLINE }).catch(() => undefined);
         live.set(exec, { ...entry, killed: Option.some(now) });
 
         return Option.some(now + GRACE);

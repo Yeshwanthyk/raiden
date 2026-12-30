@@ -1,9 +1,18 @@
-import { describe, expect, it } from "@effect/vitest";
+import { spawn } from "node:child_process";
+import { mkdirSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { Readable } from "node:stream";
+import { afterEach, describe, expect, it, vi } from "@effect/vitest";
 import { Option } from "effect";
 import type { Setup } from "../protocol/session.ts";
+import { checkoutBox } from "./box.ts";
 import type { Box, Run, RunEvent, RunOptions, ServeCall } from "./exec.ts";
 import { DEADLINE, GRACE, SETTLE, createExecTools, lockHost, tailOf } from "./exec.ts";
 import { decide, fold } from "./fold.ts";
+import { ROOT } from "./root.ts";
+import { SCRIPTS } from "./sandbox.ts";
+import type { Process } from "./sandbox.ts";
 import type { Observed, State } from "./state.ts";
 import { Command, Decision, Event, initial } from "./state.ts";
 
@@ -91,6 +100,7 @@ const world = (
     readonly probes?: ReadonlyArray<"refused" | "silent">;
     readonly ready?: number;
     readonly setup?: ReadonlyArray<string>;
+    readonly box?: Box;
   } = {},
 ) => {
   const probes = [...(options.probes ?? [])];
@@ -207,8 +217,8 @@ const world = (
     lock.host,
     Option.some({
       description: "Container.",
-      box: options.setup === undefined ? box : { ...box, setup: prepare },
-      settle: 20,
+      box: options.box ?? (options.setup === undefined ? box : { ...box, setup: prepare }),
+      settle: options.box === undefined ? 20 : SETTLE,
       ready: options.ready ?? 20,
       done: (setup) => setups.push(setup),
       kept: (call) => kept.push(call),
@@ -829,9 +839,183 @@ describe("deadline", () => {
     const result = await running;
 
     expect(result.isError).toBe(true);
-    expect(at.output.join("")).toContain("ran past its deadline");
+    expect(at.output.join("")).toContain("ran past its deadline of 10 minutes");
     expect(at.steps.length).toBe(before);
     expect(Option.isNone(await at.sandbox.deadline("e1", later + GRACE + 2))).toBe(true);
+  });
+});
+
+const roots: Array<string> = [];
+
+afterEach(() => {
+  for (const root of roots.splice(0)) {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+const streamOf = (from: Readable) =>
+  new ReadableStream<Uint8Array>({
+    start: (controller) => {
+      from.on("data", (chunk: Uint8Array) => controller.enqueue(chunk));
+      from.on("end", () => controller.close());
+    },
+  });
+
+const localScripts = ({ limit = DEADLINE, lag = 0 } = {}) => {
+  const root = mkdtempSync(join(tmpdir(), "raiden-exec-"));
+
+  const runs = join(root, ".git/raiden/run");
+
+  roots.push(root);
+  mkdirSync(runs, { recursive: true });
+
+  const exec = async (argv: ReadonlyArray<string>) => {
+    const [command = "true", ...args] = argv.map((arg) => (arg === ROOT ? root : arg));
+
+    const child = spawn(command, args, { stdio: ["ignore", "pipe", "pipe"] });
+
+    const exitCode = Promise.withResolvers<number>();
+
+    child.on("close", (code) => {
+      setTimeout(() => exitCode.resolve(code ?? 137), args[1] === SCRIPTS.run ? lag : 0);
+    });
+
+    return {
+      stdout: streamOf(child.stdout),
+      stderr: streamOf(child.stderr),
+      exitCode: exitCode.promise,
+      kill: () => child.kill(),
+    } satisfies Process;
+  };
+
+  const open = () => {
+    const box = checkoutBox({
+      sandbox: {
+        running: () => true,
+        start: async () => undefined,
+        exec,
+        destroy: async () => undefined,
+        fetchPort: async () => new Response("ok"),
+      },
+      wake: async () => undefined,
+      epoch: () => 1,
+      touch: () => undefined,
+      commandExited: () => undefined,
+      notice: () => Option.none(),
+      save: async () => undefined,
+      destroy: async () => undefined,
+      unsaved: () => Option.none(),
+    });
+
+    return world({
+      box: {
+        ...box,
+        setup: { due: async () => Option.none(), exec: box.setup.exec },
+        exec: async (command, options) => box.exec(command, { ...options, timeoutMs: limit }),
+      },
+    });
+  };
+
+  return { open, running: () => readdirSync(runs) };
+};
+
+const HANGS = "echo up; sleep 30";
+
+const started = async (at: ReturnType<typeof world>) =>
+  vi.waitFor(() => expect(at.output.join("")).toContain("up\n"), 5000);
+
+describe("what stopped a command", () => {
+  it("names the limit when the timer stops it", async () => {
+    const at = localScripts({ limit: 500 }).open();
+
+    const result = await at.sandbox.run({ command: HANGS }, "e1", at.api, undefined);
+
+    expect(result).toMatchObject({ isError: true, details: { exit: 143 } });
+    expect(at.output.join("")).toBe(
+      "up\n\n[stopped after 0.5 seconds: the command limit]\n[exit 143]",
+    );
+  });
+
+  it("names the limit when the alarm stops it", async () => {
+    const at = localScripts().open();
+
+    const running = at.sandbox.run({ command: HANGS }, "e1", at.api, undefined);
+
+    await started(at);
+    await at.sandbox.deadline("e1", Date.now() + DEADLINE);
+
+    expect((await running).isError).toBe(true);
+    expect(at.output.join("")).toBe(
+      "up\n\n[stopped after 10 minutes: the command limit]\n[exit 143]",
+    );
+  });
+
+  it("does not blame the limit when the turn is stopped", async () => {
+    const at = localScripts().open();
+
+    const stop = new AbortController();
+
+    const running = at.sandbox.run({ command: HANGS }, "e1", at.api, stop.signal);
+
+    await started(at);
+    stop.abort();
+
+    expect((await running).isError).toBe(true);
+    expect(at.output.join("")).toBe("up\n\n[stopped: the turn was stopped]\n[exit 143]");
+  });
+
+  it.each([
+    ["ignores the first signal", "trap '' TERM; echo up; while :; do sleep 0.1; done", 137],
+    [
+      "exits 0 when signalled",
+      "exec 2> /dev/null; trap 'exit 0' TERM; echo up; while :; do sleep 0.1; done",
+      0,
+    ],
+  ])("names the limit for a command that %s", async (_, command, exit) => {
+    const at = localScripts({ limit: 500 }).open();
+
+    const result = await at.sandbox.run({ command }, "e1", at.api, undefined);
+
+    expect(result).toMatchObject({ isError: true, details: { exit } });
+    expect(at.output.join("")).toBe(
+      `up\n\n[stopped after 0.5 seconds: the command limit]\n[exit ${exit}]`,
+    );
+  });
+
+  it.each([0, 143])(
+    "reports the command's own exit %i when it ended just before both stops",
+    async (code) => {
+      const here = localScripts({ limit: 600, lag: 1500 });
+
+      const at = here.open();
+
+      const running = at.sandbox.run({ command: `echo up; exit ${code}` }, "e1", at.api, undefined);
+
+      await started(at);
+      await vi.waitFor(() => expect(here.running()).toEqual([]), 5000);
+      await at.sandbox.deadline("e1", Date.now() + DEADLINE);
+
+      expect((await running).isError).toBe(code !== 0);
+      expect(at.output.join("")).toBe(`up\n\n[exit ${code}]`);
+    },
+  );
+
+  it("stops a command left by a restarted Session without calling it a deadline", async () => {
+    const here = localScripts();
+
+    const before = here.open();
+
+    const running = before.sandbox.run({ command: HANGS }, "e1", before.api, undefined);
+
+    await started(before);
+
+    const after = here.open();
+
+    expect(Option.isNone(await after.sandbox.deadline("e1", Date.now()))).toBe(true);
+    expect(await after.sandbox.expire("e1", 0)).toBe("pulled");
+    await running;
+    expect(here.running()).toEqual([]);
+    expect(before.output.join("")).toBe("up\n\n[exit 143]");
   });
 });
 
