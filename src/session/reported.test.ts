@@ -1,7 +1,7 @@
 import { inCheckout, seedCheckout } from "../../tools/sandbox/seed.ts";
 import { evictDurableObject, runInDurableObject, SELF } from "cloudflare:test";
 import { env } from "cloudflare:workers";
-import { Option } from "effect";
+import { Option, Schema } from "effect";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { OWNER } from "../home/object.ts";
 import { decodeFrame } from "../protocol/client.ts";
@@ -127,6 +127,25 @@ const look = async (session: string) => {
     users: (model?.lines ?? []).filter((line) => line.role === "user"),
   };
 };
+
+const systemOf = Schema.decodeUnknownOption(
+  Schema.fromJsonString(
+    Schema.Struct({
+      kind: Schema.Literal("pi.system"),
+      model: Schema.Array(Schema.Struct({ sections: Schema.Struct({ preamble: Schema.String }) })),
+    }),
+  ),
+);
+
+const preambleOf = async (session: string) =>
+  runInDurableObject(env.Session.getByName(session), (_, state) =>
+    state.storage.sql
+      .exec("SELECT record FROM pi_entries ORDER BY id")
+      .toArray()
+      .flatMap(({ record }) => Option.toArray(systemOf(record)))
+      .flatMap(({ model }) => model.map(({ sections }) => sections.preamble))
+      .join("\n"),
+  );
 
 const settled = async (session: string, users: number) =>
   vi.waitFor(async () => {
@@ -1284,6 +1303,46 @@ describe("handoffs under the running harness", () => {
     await send(captain, "5", 'call container {"command":"sleep 10"}');
     await settled(captain, 5);
     expect((await look(captain)).lines.findLast((line) => line.tool)?.tool?.failed).toBe(true);
+  });
+
+  it("tells a Captain with a project to work alone by default, unless it is supervised", async () => {
+    const captain = "repo-prompt";
+    await seed(captain, null, false);
+    const head = await seedCheckout(captain);
+    await record(captain, birth(captain, head));
+    await runInDurableObject(env.Session.getByName(captain), (_, state) => {
+      state.storage.sql.exec(
+        "INSERT OR REPLACE INTO meta (slot, parent, kind) VALUES (0, NULL, 'captain')",
+      );
+    });
+    await evictDurableObject(env.Session.getByName(captain));
+    await send(captain, "1", "Fix the heading");
+    await settled(captain, 1);
+    const prompt = await preambleOf(captain);
+    const orders = "Give each workstream to a Thread and focused tasks to Subagents";
+    const alone = "Do the work yourself by default, on your own branch";
+    const asked = "If the owner asks for Threads or parallel work, delegate as asked.";
+
+    expect(prompt).toContain("You are this project's Captain.");
+    expect(prompt).toContain("pecify scope, exclusions, examples and proof. Add context");
+    expect(prompt).toContain("subagent_diff to review saved changes before calling work ready");
+    expect(prompt.includes(orders)).toBe(supervise);
+    expect(prompt.includes("Delegate repository work")).toBe(supervise);
+    expect(prompt.includes(alone)).toBe(!supervise);
+    expect(prompt.includes(asked)).toBe(!supervise);
+    expect(prompt.includes("Commit on this branch or a new one.")).toBe(!supervise);
+  });
+
+  it("keeps a Captain without a project delegating", async () => {
+    expect((await start("local-prompt", "Plan", "captain", null)).status).toBe(202);
+    await settled("local-prompt", 1);
+    const prompt = await preambleOf("local-prompt");
+
+    expect(prompt).toContain(
+      "You are a Captain. Delegate workstreams to Threads and focused tasks to Subagents with subagent_spawn.",
+    );
+    expect(prompt).not.toContain("Do the work yourself");
+    expect(prompt.includes("Delegate repository work")).toBe(supervise);
   });
 
   it("applies the configured Captain policy before and after restart", async () => {

@@ -1,7 +1,7 @@
 import { Option, Schema } from "effect";
 import { reportsIn } from "../src/protocol/report.ts";
 import { answerTo, isNeutral } from "./answers.ts";
-import type { Answer } from "./answers.ts";
+import type { Answer, Proof } from "./answers.ts";
 import type { Checkout, Entry, Recording, Session } from "./recording.ts";
 import { OPENS } from "./recording.ts";
 import { taskNamed } from "./tasks.ts";
@@ -384,14 +384,31 @@ const changedBy = (entry: Entry) =>
     RUNS.test(entry.tool.name) &&
     WRITES.test(commandIn(entry.tool.args)));
 
-const ranAfter = (child: Session, ran: (entry: Entry) => boolean, of = "") => {
+const lastEdit = (child: Session, of = "") => {
   const name = of.split("/").at(-1) ?? of;
 
-  const edit =
-    child.entries.findLast((entry) => changedBy(entry) && entry.tool?.args.includes(name))?.id ??
-    -1;
+  return child.entries.findLast((entry) => changedBy(entry) && entry.tool?.args.includes(name));
+};
+
+const ranAfter = (child: Session, ran: (entry: Entry) => boolean, of?: string) => {
+  const edit = lastEdit(child, of)?.id ?? -1;
 
   return child.entries.some((entry) => entry.id > edit && ran(entry));
+};
+
+const shownAfter = (recording: Recording, child: Session, { of, shown, tool }: Proof) => {
+  const edit = (lastEdit(child, of) ?? child.entries.at(-1))?.at ?? Infinity;
+
+  return recording.sessions.some((session) =>
+    session.entries.some(
+      (entry) =>
+        (entry.at ?? -Infinity) > edit &&
+        entry.tool !== null &&
+        !entry.tool.failed &&
+        tool.test(entry.tool.name) &&
+        shown?.test(entry.tool.output) === true,
+    ),
+  );
 };
 
 const isCheck = (entry: Entry) =>
@@ -417,17 +434,18 @@ const proof = (recording: Recording, answer: Answer | undefined) => {
     const needed = due?.map((check) => ({
       what: check.what,
       of: check.of,
+      crew: shownAfter(recording, child, check),
       ran: (entry: Entry) =>
         entry.tool !== null &&
         !entry.tool.failed &&
         check.tool.test(entry.tool.name) &&
         check.call.test(RUNS.test(entry.tool.name) ? script(entry.tool.args) : entry.tool.args),
-    })) ?? [{ what: "a check", of: undefined, ran: isCheck }];
+    })) ?? [{ what: "a check", of: undefined, crew: false, ran: isCheck }];
 
     const seen = child.whole || child.entries.some(changedBy);
 
     return needed.flatMap((check) =>
-      ranAfter(child, check.ran, check.of) || !seen
+      ranAfter(child, check.ran, check.of) || check.crew || !seen
         ? []
         : [`${child.id}: ${check.what} not run after the last edit`],
     );
