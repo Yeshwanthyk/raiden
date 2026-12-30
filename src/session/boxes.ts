@@ -126,17 +126,21 @@ export const createBoxesHost = (
 ) => {
   const used = () => Option.toArray(boxesUsedOf(kv.get(BOXES_USED))).flat();
 
+  const markUsed = (id: string) => {
+    const before = used();
+
+    if (before.length < SEVERAL && !before.includes(id)) {
+      kv.put(BOXES_USED, [...before, id]);
+    }
+  };
+
   const resolveBox = async (ref: string) => {
     const repo = repoOf();
 
     const found = repo === undefined ? null : await env.Home.getByName(OWNER).boxByRef(repo, ref);
 
     if (found !== null) {
-      const before = used();
-
-      if (before.length < SEVERAL && !before.includes(found.id)) {
-        kv.put(BOXES_USED, [...before, found.id]);
-      }
+      markUsed(found.id);
     }
 
     return found;
@@ -156,7 +160,13 @@ export const createBoxesHost = (
         return { ok: false, reason: "Repository is not ready yet." } as const;
       }
 
-      return env.Home.getByName(OWNER).createBox({ ...input, repo });
+      const created = await env.Home.getByName(OWNER).createBox({ ...input, repo });
+
+      if (created.ok) {
+        markUsed(created.box.id);
+      }
+
+      return created;
     },
     exec: async (
       ref: string,
@@ -604,7 +614,7 @@ export const createBoxTools = (host: BoxesHost) => {
   const execTool = {
     name: "box_exec",
     description:
-      "Run a shell command inside the persistent container of a Box owned by or shared with this project (changes persist in that Box's workspace across all sessions of every project it is visible in).",
+      "Run a shell command inside the persistent container of a Box owned by or shared with this project (changes persist in that Box's workspace across all sessions of every project it is visible in). In a container Box, a command that runs node, npm, npx, pnpm, yarn or bun first installs dependencies missing from cwd, outside the command's own limit.",
     replay: "unsafe",
     outputLimits: { retain: "tail" },
     parameters: execIn().parameters,

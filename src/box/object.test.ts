@@ -11,7 +11,7 @@ import { describe, expect, it } from "vitest";
 import type { WorkspaceModuleBackend } from "@cloudflare/computer";
 import { BoxRow, BoxSqlResult } from "../protocol/box.ts";
 import { boxRows, createBoxesHost, createBoxesSection, createBoxTools } from "../session/boxes.ts";
-import { boxOf as containerOf, CONTAINER, drain } from "../session/exec.ts";
+import { AUTO_INSTALL, boxOf as containerOf, CONTAINER, drain } from "../session/exec.ts";
 import type { RunEvent, Runner } from "../session/exec.ts";
 import {
   PREVIEW_COOKIE,
@@ -1166,6 +1166,7 @@ const sandboxed = (ctx: DurableObjectState, events: Events) => {
   }
 
   return {
+    ctx,
     box: new Sandboxed(ctx, env),
     began,
     saves,
@@ -1274,6 +1275,235 @@ describe("a command in a container Box", () => {
       next: true,
       began: [{ command: "one" }, { command: "three" }],
       saves: ["one", "three"],
+    });
+  });
+});
+
+describe("a command in a Linux Box", () => {
+  it("never starts one whose turn stopped while it waited", async () => {
+    const result = await commandsIn(untilKilled, async ({ box, ctx }) => {
+      ctx.storage.kv.put("boxKind", "linux");
+
+      const waiting = box.exec("ls", undefined, undefined, "1");
+
+      await box.stopExec("1");
+
+      return { waiting: await waiting, generation: box.status().linux?.generation };
+    });
+
+    expect(result).toStrictEqual({
+      waiting: { ok: false, error: "Nothing ran: the turn was stopped." },
+      generation: 0,
+    });
+  });
+});
+
+const installing = (ctx: DurableObjectState) => {
+  const began: Array<{ readonly command: string; readonly timeoutMs: number | undefined }> = [];
+  const at = { deps: new Set<string>(), exit: 0, checks: 0, hold: false };
+  const waiting = Promise.withResolvers<void>();
+
+  class Bare extends Box {
+    protected override openSandbox() {
+      return Option.some({
+        push: async () => 0,
+        installed: async (cwd: string) => {
+          at.checks += 1;
+
+          return at.deps.has(cwd);
+        },
+        destroy: async () => undefined,
+        kill: async () => undefined,
+        pull: async () => 0,
+        exec: async (command: string, { cwd, timeoutMs }: Parameters<Runner>[1]) => {
+          const killed = Promise.withResolvers<void>();
+          const install = command.includes("install");
+
+          began.push({ command, timeoutMs });
+
+          return {
+            id: command,
+            kill: async () => killed.resolve(),
+            async *events() {
+              if (install) {
+                at.deps.add(cwd);
+              }
+
+              if (install && at.hold) {
+                waiting.resolve();
+                await killed.promise;
+                yield { name: "exit" as const, code: 143, stopped: { by: "turn" as const } };
+
+                return;
+              }
+
+              yield { name: "stdout" as const, value: install ? "npm said so" : "ran" };
+              yield { name: "exit" as const, code: install ? at.exit : 0 };
+            },
+          };
+        },
+        fetchPort: async () => new Response("ok"),
+      });
+    }
+  }
+
+  return { at, began, box: new Bare(ctx, env), installing: waiting.promise };
+};
+
+const bare = async <A>(use: (at: ReturnType<typeof installing>) => Promise<A>, id = newBoxId()) =>
+  runInDurableObject(env.Box.getByName(id), async (_, ctx) => use(installing(ctx)));
+
+const commandsOf = (began: ReadonlyArray<{ readonly command: string }>) =>
+  began.map(({ command }) => command);
+
+const INSTALLED_FIRST =
+  /^ran\n\[dependencies were missing in \/workspace, so raiden installed them first, in \d+ s\]$/u;
+
+describe("a container Box command whose dependencies are missing", () => {
+  it("installs them once for two callers, says so, and leaves the command its whole limit", async () => {
+    const result = await bare(async ({ at, began, box }) => {
+      const answers = await Promise.all([
+        box.exec("npm test", undefined, 5000),
+        box.exec("npm run build"),
+      ]);
+
+      return { answers, began, checks: at.checks };
+    });
+
+    expect(result).toMatchObject({
+      answers: [
+        { ok: true, result: { exit: 0, output: expect.stringMatching(INSTALLED_FIRST) } },
+        { ok: true, result: { exit: 0, output: "ran" } },
+      ],
+      began: [
+        { command: AUTO_INSTALL, timeoutMs: 120_000 },
+        { command: "npm test", timeoutMs: 5000 },
+        { command: "npm run build" },
+      ],
+      checks: 1,
+    });
+  });
+
+  it("installs nothing for a command that needs none, installs by itself, or has them", async () => {
+    const result = await bare(async ({ at, began, box }) => {
+      await box.exec("git status");
+      await box.exec("npm install zod");
+
+      const unchecked = at.checks;
+
+      await box.exec("npm test");
+      await box.exec("npm test");
+
+      return { began: commandsOf(began), unchecked, checks: at.checks };
+    });
+
+    expect(result).toStrictEqual({
+      began: ["git status", "npm install zod", "npm test", "npm test"],
+      unchecked: 0,
+      checks: 1,
+    });
+  });
+
+  it("runs the setup command saved on the Box", async () => {
+    const { id } = await createBox("acme/saved-setup", "app", { setup: "pnpm install --offline" });
+
+    const began = await bare(async ({ began, box }) => {
+      await box.exec("node a.js");
+
+      return commandsOf(began);
+    }, id);
+
+    expect(began).toStrictEqual(["pnpm install --offline", "node a.js"]);
+  });
+
+  it("does not run the command when the install fails, and does not install again until asked", async () => {
+    const result = await bare(async ({ at, began, box }) => {
+      at.exit = 1;
+
+      const failed = await box.exec("npm test");
+      const after = await box.exec("npm test");
+
+      at.exit = 0;
+      await box.exec("npm ci || npm install");
+
+      const fixed = await box.exec("npm test");
+
+      return { failed, after, fixed, began: commandsOf(began) };
+    });
+
+    expect(result).toMatchObject({
+      failed: {
+        ok: false,
+        error: expect.stringMatching(
+          /^Nothing ran: installing .* in \/workspace failed after \d+ s \(exit 1\)\.[^\n]*\nInstall output:\nnpm said so$/u,
+        ),
+      },
+      after: {
+        ok: true,
+        result: {
+          output: expect.stringMatching(/^ran\n\[raiden's last .* did not install again\]$/u),
+        },
+      },
+      fixed: { ok: true, result: { output: "ran" } },
+      began: [AUTO_INSTALL, "npm test", "npm ci || npm install", "npm test"],
+    });
+  });
+
+  it("stops the install with the turn, then installs again over what it left", async () => {
+    const result = await bare(async ({ at, began, box, installing: reached }) => {
+      at.hold = true;
+
+      const running = box.exec("npm test", undefined, undefined, "1");
+
+      await reached;
+      await box.stopExec("1");
+
+      const stopped = await running;
+
+      at.hold = false;
+
+      return { stopped, next: await box.exec("npm test"), began: commandsOf(began) };
+    });
+
+    expect(result).toMatchObject({
+      stopped: { ok: false, error: "Nothing ran: the turn was stopped." },
+      next: { ok: true, result: { output: expect.stringMatching(INSTALLED_FIRST) } },
+      began: [AUTO_INSTALL, AUTO_INSTALL, "npm test"],
+    });
+  });
+
+  it("installs again once the container has stopped", async () => {
+    const began = await runInDurableObject(env.Box.getByName(newBoxId()), async (_, ctx) => {
+      Object.defineProperty(ctx, "container", { value: { running: false } });
+
+      const { at, began: ran, box } = installing(ctx);
+
+      await box.exec("npm test");
+      at.deps.clear();
+      await box.exec("npm test");
+
+      return commandsOf(ran);
+    });
+
+    expect(began).toStrictEqual([AUTO_INSTALL, "npm test", AUTO_INSTALL, "npm test"]);
+  });
+
+  it("shares the install with box_serve", async () => {
+    const result = await bare(async ({ at, began, box }) => {
+      at.exit = 1;
+
+      const failed = await box.serve({ command: "npx vite" });
+
+      await box.exec("npm test");
+      at.exit = 0;
+      await box.serve({ command: "npx vite" });
+
+      return { failed, began: commandsOf(began) };
+    });
+
+    expect(result).toStrictEqual({
+      failed: { ok: false, detail: "Setup failed (exit 1):\nnpm said so" },
+      began: [AUTO_INSTALL, "npm test", AUTO_INSTALL, "npx vite"],
     });
   });
 });

@@ -330,6 +330,48 @@ describe("box_exec without a Box, among several", () => {
     );
   });
 
+  it("counts a Box this session created as used", async () => {
+    const repo = "acme/used-created";
+    const board = await made(repo, "board");
+    const { host, exec } = session(repo);
+
+    expect(await host.create({ name: "board" })).toMatchObject({ ok: false });
+    expect(host.used()).toStrictEqual([]);
+
+    const notes = await host.create({ name: "notes" });
+
+    expect.assert(notes.ok);
+    expect((await exec({ command: "ls" })).text).toContain(`[Box notes (${notes.box.id})`);
+
+    const other = session(repo);
+
+    await other.exec({ box: "board", command: "ls" });
+
+    expect((await other.exec({ command: "ls" })).text).toContain(`[Box board (${board.id})`);
+
+    await other.host.create({ name: "tracker" });
+
+    expect(await other.exec({ command: "ls" })).toMatchObject({
+      isError: true,
+      text: expect.stringContaining("this project has 3 Boxes"),
+    });
+  });
+
+  it("counts a Box this session served from as used", async () => {
+    const repo = "acme/used-served";
+    const board = await made(repo, "board");
+    const notes = await made(repo, "notes");
+    const { host } = session(repo);
+
+    await host.serve("board", {});
+
+    expect(host.used()).toStrictEqual([board.id]);
+
+    await host.serve("notes", {});
+
+    expect(host.used()).toStrictEqual([board.id, notes.id]);
+  });
+
   it("asks again once that Box was deleted", async () => {
     const repo = "acme/used-gone";
     const board = await made(repo, "board");
