@@ -1239,6 +1239,24 @@ describe("shared targets", () => {
     expect(await runsOf(second.id)).toEqual([]);
     expect(await timing(second.id)).toMatchObject({ due: moved.next, next: moved.next });
   });
+  it("blames the busy target when a rule edited while waiting is skipped", async () => {
+    const { second, slot } = await contend();
+    await command({ action: "edit", id: second.id, revision: 1, name: "Renamed" });
+    await expectWaiting(second.id, slot);
+    await runInDurableObject(home(), async (instance, state) => {
+      state.storage.sql.exec(
+        "UPDATE automations SET due=due-601000,data=json_set(data,'$.next',json_extract(data,'$.next')-601000) WHERE id=?",
+        second.id,
+      );
+      await instance.alarm();
+    });
+    expect(await runsOf(second.id)).toMatchObject([
+      {
+        status: "skipped",
+        detail: "Another automation kept this target busy for the ten-minute window.",
+      },
+    ]);
+  });
   it("drops the waiting slot on pause and delete, and leaves it alone on Run now", async () => {
     const { first, second, slot } = await contend();
     const third = await addQuiet("Third");

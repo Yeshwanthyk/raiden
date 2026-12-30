@@ -366,7 +366,7 @@ export const openAutomations = (storage: DurableObjectStorage, host: AutomationH
 
   const save = (rule: Automation) => {
     sql.exec(
-      "INSERT INTO automations(id,target,due,data) VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET due=excluded.due,data=excluded.data",
+      "INSERT INTO automations(id,target,due,data) VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET due=CASE WHEN json_extract(automations.data,'$.next') IS excluded.due THEN automations.due ELSE excluded.due END,data=excluded.data",
       rule.id,
       rule.target,
       rule.next,
