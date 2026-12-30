@@ -134,6 +134,7 @@ export const checkoutBox = (
 
     return {
       id,
+      log: `${ROOT}/.git/raiden/log/${encodeURIComponent(id)}`,
       events: () => eventsOf(process, running, checkout.notice()),
       kill: async () => kill(id, { by: "turn" }),
     };

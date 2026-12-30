@@ -5,6 +5,7 @@ import type {
   Workspace,
   WorkspaceRuntimeExecHandle,
 } from "@cloudflare/computer";
+import { sanitizeOutput } from "@earendil-works/chord/output";
 import type { ToolRegistration } from "@earendil-works/pi-durable";
 import { Option, Schema } from "effect";
 import { PREVIEW_BASE, portOf } from "./preview.ts";
@@ -31,6 +32,10 @@ const UNFINISHED_SETTLES = 2;
 const TAIL = 40;
 
 const LINE = 400;
+
+const SHOWN_HEAD = 2000;
+
+const SHOWN_TAIL = 6000;
 
 export const PREVIEW_PORT = 5173;
 
@@ -152,6 +157,7 @@ export type RunEvent =
   | { readonly name: "exit"; readonly code: number; readonly stopped?: Stop | undefined };
 
 export type Run = {
+  readonly log?: string;
   readonly manifest?: () => Promise<string>;
   readonly id: string;
   readonly events: () => AsyncIterable<RunEvent>;
@@ -221,7 +227,10 @@ type Live = {
   readonly claimed: boolean;
 };
 
-export type Output = { readonly output: (chunk: string) => void };
+export type Output = {
+  readonly output: (chunk: string) => void;
+  readonly logged?: ((log: Option.Option<string>) => void) | undefined;
+};
 
 type Turn = {
   readonly capture?: Capture | undefined;
@@ -297,7 +306,11 @@ export const runnerOf = (workspace: Workspace, backend: string) => {
 
 export const INSTALLED = "test ! -f package.json || test -d node_modules";
 
-const span = (ms: number) => (ms < 60_000 ? `${ms / 1000} seconds` : `${ms / 60_000} minutes`);
+const span = (ms: number) => {
+  const [count, unit] = ms < 60_000 ? [ms / 1000, "second"] : [ms / 60_000, "minute"];
+
+  return `${count} ${unit}${count === 1 ? "" : "s"}`;
+};
 
 const stopNote = (stop: Stop) =>
   stop.by === "deadline"
@@ -469,6 +482,62 @@ const failure = (api: Output, text: string, code: Option.Option<number>) => {
 };
 
 type Reply = ReturnType<typeof fail> | ReturnType<typeof failure>;
+
+const brief = (api: Output) => {
+  let head = "";
+
+  let tail = "";
+
+  let length = 0;
+
+  const logs: Array<Option.Option<string>> = [];
+
+  const said = {
+    output: (chunk: string) => {
+      api.output(chunk);
+      length += chunk.length;
+      head += chunk.slice(0, SHOWN_HEAD - head.length);
+      tail = (tail + chunk).slice(-SHOWN_TAIL);
+    },
+    logged: (log) => logs.push(log),
+  } satisfies Output;
+
+  const reply = (whole: Reply) => {
+    const paths = Option.all(logs);
+
+    if (
+      "output" in whole ||
+      length <= SHOWN_HEAD + SHOWN_TAIL ||
+      Option.isNone(paths) ||
+      paths.value.length === 0
+    ) {
+      return whole;
+    }
+
+    const ends = head.lastIndexOf("\n") + 1;
+
+    const starts = tail.indexOf("\n") + 1;
+
+    const first = ends > SHOWN_HEAD / 2 ? head.slice(0, ends) : head;
+
+    const last = starts < SHOWN_TAIL / 2 ? tail.slice(starts) : tail;
+
+    const left = length - first.length - last.length;
+
+    const note = `[${left} characters left out. The full log is in ${paths.value.join(" and ")}: search or read it there instead of running the command again.]`;
+
+    return {
+      ...whole,
+      output: textOutput(
+        sanitizeOutput(
+          `${first}${first.endsWith("\n") ? "" : "\n"}${note}\n${last}`,
+        ).toWellFormed(),
+      ),
+    };
+  };
+
+  return { said, reply };
+};
 
 const watch = (run: Run, signal: AbortSignal | undefined) =>
   signal?.addEventListener("abort", () => void run.kill().catch(() => undefined), {
@@ -819,6 +888,8 @@ export const createExecTools = (
           : fail("Another command or a pull holds the workspace; try again when it ends.");
       }
 
+      let log = Option.none<string>();
+
       try {
         const observe = await capture?.().catch(() => undefined);
         const started = await start();
@@ -841,6 +912,8 @@ export const createExecTools = (
             if (outcome === "lost") {
               return failure(api, `${name} exited ${code}, but ${words.lost}.`, Option.some(code));
             }
+
+            log = Option.fromUndefinedOr(started.log);
 
             const unsaved = box.unsaved?.() ?? Option.none();
 
@@ -867,6 +940,7 @@ export const createExecTools = (
         });
       } finally {
         live.delete(exec);
+        api.logged?.(log);
       }
     };
 
@@ -888,6 +962,7 @@ export const createExecTools = (
           tail = tailOf(tail, chunk);
           api.output(chunk);
         },
+        logged: api.logged,
       } satisfies Output;
 
       let code: number | null = null;
@@ -963,7 +1038,7 @@ export const createExecTools = (
       return ran.reply;
     };
 
-    const run = async (call: Call, exec: string, api: Output, signal: AbortSignal | undefined) => {
+    const ran = async (call: Call, exec: string, api: Output, signal: AbortSignal | undefined) => {
       const capture = await host.observe?.(call, exec);
 
       const stopped =
@@ -981,6 +1056,22 @@ export const createExecTools = (
               }),
             (exit) => finish(api, exit),
           );
+    };
+
+    const run = async (
+      call: Call,
+      exec: string,
+      api: Output,
+      signal: AbortSignal | undefined,
+      caller: "model" | "tools" = "tools",
+    ) => {
+      if (caller === "tools") {
+        return ran(call, exec, api, signal);
+      }
+
+      const { said, reply } = brief(api);
+
+      return reply(await ran(call, exec, said, signal));
     };
 
     const ready = async (server: Served, did: string, { wait = patience, signal }: Wait) => {
@@ -1204,8 +1295,8 @@ export const createExecTools = (
       }
 
       if (Option.isNone(entry.killed)) {
-        await box.kill(exec, { by: "deadline", ms: DEADLINE }).catch(() => undefined);
         live.set(exec, { ...entry, killed: Option.some(now) });
+        await box.kill(exec, { by: "deadline", ms: DEADLINE }).catch(() => undefined);
 
         return Option.some(now + GRACE);
       }
@@ -1276,7 +1367,8 @@ export const createExecTools = (
           execute: async (args, api, context) =>
             Option.match(argsOf(args), {
               onNone: async () => fail("Pass a command."),
-              onSome: async (call) => each.run(call, api.callId, api, context.abortSignal),
+              onSome: async (call) =>
+                each.run(call, api.callId, api, context.abortSignal, api.caller),
             }),
         },
         ...(each.previews ? serving : []),

@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process";
-import { mkdirSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
+import type { ChildProcessByStdio } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Readable } from "node:stream";
@@ -7,8 +8,8 @@ import { afterEach, describe, expect, it, vi } from "@effect/vitest";
 import { Option } from "effect";
 import type { Setup } from "../protocol/session.ts";
 import { checkoutBox } from "./box.ts";
-import type { Box, Run, RunEvent, RunOptions, ServeCall } from "./exec.ts";
-import { DEADLINE, GRACE, SETTLE, createExecTools, lockHost, tailOf } from "./exec.ts";
+import type { Box, Run, RunEvent, RunOptions, ServeCall, Stop } from "./exec.ts";
+import { CHECK, DEADLINE, GRACE, SETTLE, createExecTools, lockHost, tailOf } from "./exec.ts";
 import { decide, fold } from "./fold.ts";
 import { ROOT } from "./root.ts";
 import { SCRIPTS } from "./sandbox.ts";
@@ -82,8 +83,11 @@ const stream = (id: string) => {
     run,
     kills,
     say: (value: string) => send({ done: false, value: { name: "stdout", value } }),
-    exit: (code: number) =>
-      send({ done: false, value: { name: "exit", code } }, { done: true, value: undefined }),
+    exit: (code: number, stopped?: Stop) =>
+      send(
+        { done: false, value: { name: "exit", code, stopped } },
+        { done: true, value: undefined },
+      ),
     fail: (error: Error) => send(error),
   };
 };
@@ -93,6 +97,8 @@ type Pull = "lands" | "fails" | "hangs" | "stuck";
 const world = (
   options: {
     readonly pull?: Pull;
+    readonly save?: Promise<number>;
+    readonly kill?: () => Promise<void>;
     readonly push?: "hangs";
     readonly exec?: "throws";
     readonly modules?: "missing";
@@ -144,6 +150,7 @@ const world = (
     },
     kill: async (exec) => {
       steps.push(`kill:${exec}`);
+      await options.kill?.();
     },
     installed: async (cwd) => {
       steps.push(`installed:${cwd}`);
@@ -161,6 +168,10 @@ const world = (
     },
     pull: async (signal) => {
       steps.push("pull");
+
+      if (options.save !== undefined) {
+        return options.save;
+      }
 
       if (options.pull === "fails") {
         throw new Error("ESYNC");
@@ -218,7 +229,7 @@ const world = (
     Option.some({
       description: "Container.",
       box: options.box ?? (options.setup === undefined ? box : { ...box, setup: prepare }),
-      settle: options.box === undefined ? 20 : SETTLE,
+      settle: options.box === undefined && options.save === undefined ? 20 : SETTLE,
       ready: options.ready ?? 20,
       done: (setup) => setups.push(setup),
       kept: (call) => kept.push(call),
@@ -845,6 +856,101 @@ describe("deadline", () => {
   });
 });
 
+describe("deadline while the command settles", () => {
+  it("leaves a slow save to the command that ended during the kill", async () => {
+    const kill = Promise.withResolvers<void>();
+
+    const save = Promise.withResolvers<number>();
+
+    const at = world({ kill: async () => kill.promise, save: save.promise });
+
+    const later = Date.now() + DEADLINE + 10_000;
+
+    const running = at.sandbox.run({ command: "npm test" }, "e1", at.api, undefined);
+
+    await drained();
+
+    const killing = at.sandbox.deadline("e1", later);
+
+    at.runs[0]?.exit(143);
+    await drained();
+    kill.resolve();
+    await killing;
+
+    expect(Option.getOrNull(await at.sandbox.deadline("e1", later + GRACE))).toBe(
+      later + GRACE + CHECK,
+    );
+
+    save.resolve(1);
+    await running;
+
+    expect(at.steps.slice(2)).toEqual(["kill:e1", "kill:e1", "pull", "release:pulled"]);
+  });
+
+  it("does not bring back a command that finished during the kill", async () => {
+    const slow = Promise.withResolvers<void>();
+
+    const quick = Promise.withResolvers<void>();
+
+    const waits = [slow.promise, quick.promise];
+
+    const at = world({ kill: async () => waits.shift() });
+
+    const later = Date.now() + DEADLINE + 10_000;
+
+    const running = at.sandbox.run({ command: "npm test" }, "e1", at.api, undefined);
+
+    await drained();
+
+    const killing = at.sandbox.deadline("e1", later);
+
+    at.runs[0]?.exit(143);
+    quick.resolve();
+    await running;
+    slow.resolve();
+    await killing;
+
+    expect(Option.isNone(await at.sandbox.deadline("e1", later + GRACE))).toBe(true);
+    expect(Option.isNone(await at.sandbox.deadline("e1", later + GRACE + CHECK))).toBe(true);
+    expect(at.steps.filter((step) => step === "pull")).toHaveLength(1);
+  });
+
+  it("still settles after the grace when the kill fails", async () => {
+    const at = world({
+      kill: async () => {
+        throw new Error("no sandbox");
+      },
+    });
+
+    const later = Date.now() + DEADLINE + 10_000;
+
+    const running = at.sandbox.run({ command: "npm test" }, "e1", at.api, undefined);
+
+    await drained();
+
+    expect(Option.getOrNull(await at.sandbox.deadline("e1", later))).toBe(later + GRACE);
+    expect(Option.isNone(await at.sandbox.deadline("e1", later + GRACE))).toBe(true);
+
+    at.runs[0]?.exit(143);
+    await running;
+  });
+
+  it.each([
+    [60_000, "1 minute"],
+    [120_000, "2 minutes"],
+  ])("says a limit of %i ms as %s", async (ms, words) => {
+    const at = world();
+
+    const running = at.sandbox.run({ command: "npm test" }, "e1", at.api, undefined);
+
+    await drained();
+    at.runs[0]?.exit(143, { by: "deadline", ms });
+    await running;
+
+    expect(at.output.join("")).toContain(`[stopped after ${words}: the command limit]`);
+  });
+});
+
 const roots: Array<string> = [];
 
 afterEach(() => {
@@ -859,15 +965,23 @@ const streamOf = (from: Readable) =>
       from.on("data", (chunk: Uint8Array) => controller.enqueue(chunk));
       from.on("end", () => controller.close());
     },
+    cancel: () => {
+      from.removeAllListeners();
+      from.destroy();
+    },
   });
 
-const localScripts = ({ limit = DEADLINE, lag = 0 } = {}) => {
+const localScripts = ({ limit = DEADLINE, lag = 0, save = "lands" } = {}) => {
   const root = mkdtempSync(join(tmpdir(), "raiden-exec-"));
 
   const runs = join(root, ".git/raiden/run");
 
+  const logs = join(root, ".git/raiden/log");
+
   roots.push(root);
   mkdirSync(runs, { recursive: true });
+
+  const children: Array<ChildProcessByStdio<null, Readable, Readable>> = [];
 
   const exec = async (argv: ReadonlyArray<string>) => {
     const [command = "true", ...args] = argv.map((arg) => (arg === ROOT ? root : arg));
@@ -876,7 +990,8 @@ const localScripts = ({ limit = DEADLINE, lag = 0 } = {}) => {
 
     const exitCode = Promise.withResolvers<number>();
 
-    child.on("close", (code) => {
+    children.push(child);
+    child.on(args[1] === SCRIPTS.run ? "exit" : "close", (code) => {
       setTimeout(() => exitCode.resolve(code ?? 137), args[1] === SCRIPTS.run ? lag : 0);
     });
 
@@ -902,7 +1017,11 @@ const localScripts = ({ limit = DEADLINE, lag = 0 } = {}) => {
       touch: () => undefined,
       commandExited: () => undefined,
       notice: () => Option.none(),
-      save: async () => undefined,
+      save: async () => {
+        if (save === "fails") {
+          throw new Error("ESYNC");
+        }
+      },
       destroy: async () => undefined,
       unsaved: () => Option.none(),
     });
@@ -916,7 +1035,18 @@ const localScripts = ({ limit = DEADLINE, lag = 0 } = {}) => {
     });
   };
 
-  return { open, running: () => readdirSync(runs) };
+  return {
+    open,
+    running: () => readdirSync(runs),
+    hangUp: () => {
+      for (const child of children) {
+        child.stdout.destroy();
+        child.stderr.destroy();
+      }
+    },
+    logs: () => readdirSync(logs),
+    log: (id: string) => readFileSync(join(logs, id), "utf8"),
+  };
 };
 
 const HANGS = "echo up; sleep 30";
@@ -1016,6 +1146,164 @@ describe("what stopped a command", () => {
     await running;
     expect(here.running()).toEqual([]);
     expect(before.output.join("")).toBe("up\n\n[exit 143]");
+  });
+});
+
+const shownOf = (result: Reply) =>
+  "output" in result ? result.output.map((part) => part.text).join("") : undefined;
+
+const NOISE = "yes 'all is well' | head -5000";
+
+describe("long output", () => {
+  it.each([
+    ["last", `${NOISE}; echo 'Error: at the end'; exit 3`],
+    ["first", `echo 'Error: at the start'; ${NOISE}; exit 3`],
+  ])("shows the model an error on the %s line and where the rest is", async (_, command) => {
+    const here = localScripts();
+
+    const at = here.open();
+
+    const result = await at.sandbox.run({ command }, "a/1", at.api, undefined, "model");
+
+    const shown = shownOf(result) ?? "";
+
+    const whole = here.log("a%2F1");
+
+    const left = Number(/\[(\d+) characters left out/.exec(shown)?.[1]);
+
+    expect(result).toMatchObject({ isError: true, details: { exit: 3 } });
+    expect(shown).toMatch(/Error: at the (start|end)/);
+    expect(shown).toContain(`${ROOT}/.git/raiden/log/a%2F1`);
+    expect(shown.endsWith("\n[exit 3]")).toBe(true);
+    expect(shown.length).toBeLessThan(8500);
+    expect(shown.split("\n").filter((line) => line.includes("left out"))).toHaveLength(1);
+    expect(whole.split("\n").filter((line) => line !== "")).toHaveLength(5001);
+    expect(shown.replace(/\[\d+ characters left out.*\]\n/, "")).toHaveLength(
+      whole.length + "\n[exit 3]".length - left,
+    );
+  });
+
+  it("keeps a single long line's two ends", async () => {
+    const at = localScripts().open();
+
+    const command = "printf A; yes x | head -20000 | tr -d '[:space:]'; printf Z";
+
+    const shown = shownOf(await at.sandbox.run({ command }, "e1", at.api, undefined, "model"));
+
+    expect(shown).toMatch(/^Ax{1999}\n\[12011 characters left out.*\]\nx+Z\n\[exit 0\]$/);
+  });
+
+  it("leaves a script the whole output", async () => {
+    const at = localScripts().open();
+
+    const result = await at.sandbox.run({ command: NOISE }, "e1", at.api, undefined, "tools");
+
+    expect("output" in result).toBe(false);
+    expect(at.output.join("")).toBe(`${"all is well\n".repeat(5000)}\n[exit 0]`);
+  });
+
+  it("leaves short output alone", async () => {
+    const at = localScripts().open();
+
+    const result = await at.sandbox.run({ command: "echo ok" }, "e1", at.api, undefined, "model");
+
+    expect("output" in result).toBe(false);
+    expect(at.output.join("")).toBe("ok\n\n[exit 0]");
+  });
+
+  it("does not shorten output that no log holds", async () => {
+    const at = world({ pull: "fails" });
+
+    const running = at.sandbox.run({ command: "npm test" }, "e1", at.api, undefined, "model");
+
+    await drained();
+    at.runs[0]?.say("x".repeat(20_000));
+    at.runs[0]?.exit(0);
+
+    expect("output" in (await running)).toBe(false);
+  });
+
+  it("does not point to a log that was lost with the sandbox", async () => {
+    const at = localScripts({ save: "fails" }).open();
+
+    const result = await at.sandbox.run({ command: NOISE }, "e1", at.api, undefined, "model");
+
+    expect(result.isError).toBe(true);
+    expect("output" in result).toBe(false);
+  });
+
+  it("says when the limit stopped it", async () => {
+    const at = localScripts({ limit: 1000 }).open();
+
+    const command = `${NOISE}; sleep 30`;
+
+    const shown = shownOf(await at.sandbox.run({ command }, "e1", at.api, undefined, "model"));
+
+    expect(shown).toContain("characters left out");
+    expect(shown).toMatch(/\[stopped after 1 second: the command limit\]\n\[exit 143\]$/);
+  });
+});
+
+describe("command log", () => {
+  it("keeps being written after the Session that started the command is gone", async () => {
+    const here = localScripts();
+
+    const before = here.open();
+
+    const command = "echo up; sleep 0.3; echo later; sleep 0.1; echo worse >&2; sleep 30";
+
+    const running = before.sandbox.run({ command }, "e1", before.api, undefined);
+
+    await started(before);
+    here.hangUp();
+    await vi.waitFor(() => expect(here.log("e1")).toBe("up\nlater\nworse\n"), 5000);
+
+    expect(await here.open().sandbox.expire("e1", 0)).toBe("pulled");
+    await running;
+    expect(here.log("e1")).toBe("up\nlater\nworse\n");
+  });
+
+  it("keeps the two ends of a log past its bound", async () => {
+    const here = localScripts();
+
+    const at = here.open();
+
+    await at.sandbox.run({ command: "seq 1 700000" }, "e1", at.api, undefined);
+
+    const log = here.log("e1");
+
+    expect(log.length).toBeLessThan(2_000_100);
+    expect(log.startsWith("1\n2\n")).toBe(true);
+    expect(log).toContain("\n[raiden left out the middle of this log]\n");
+    expect(log.endsWith("\n700000\n")).toBe(true);
+  });
+
+  it("keeps the last 20 logs", async () => {
+    const here = localScripts();
+
+    const at = here.open();
+
+    for (const id of Array.from({ length: 22 }, (_, index) => `e${index}`)) {
+      await at.sandbox.run({ command: `echo ${id}` }, id, at.api, undefined);
+    }
+
+    expect(here.logs()).toHaveLength(20);
+    expect(here.logs()).not.toContain("e0");
+    expect(here.logs()).not.toContain("e1");
+    expect(here.log("e21")).toBe("e21\n");
+  });
+
+  it("does not wait for what a command left running", async () => {
+    const at = localScripts().open();
+
+    const from = Date.now();
+
+    const result = await at.sandbox.run({ command: "sleep 20 & echo $!" }, "e1", at.api, undefined);
+
+    process.kill(Number(at.output.join("").split("\n")[0]));
+
+    expect(result.isError).toBe(false);
+    expect(Date.now() - from).toBeLessThan(10_000);
   });
 });
 
