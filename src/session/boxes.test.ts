@@ -1,4 +1,7 @@
+import { validateToolArguments } from "@earendil-works/pi-ai/utils/validation";
+import { SELF } from "cloudflare:test";
 import { env } from "cloudflare:workers";
+import { Schema } from "effect";
 import { describe, expect, it } from "vitest";
 import type { BoxRow } from "../protocol/box.ts";
 import {
@@ -129,5 +132,119 @@ describe("the project_boxes section", () => {
     expect(section).toContain("a".repeat(2000));
     expect(section).toContain("b".repeat(2000));
     expect(section).not.toContain("cut to fit");
+  });
+});
+
+const Arguments = Schema.decodeUnknownSync(Schema.Record(Schema.String, Schema.Json));
+
+const execIn = (host: ReturnType<typeof listing>) => {
+  const ran: Array<ReadonlyArray<string | undefined>> = [];
+
+  const tool = createBoxTools({
+    ...host,
+    exec: async (...call) => {
+      ran.push(call);
+
+      return { ok: true, result: { exit: 0, output: "done" } } as const;
+    },
+  }).find(({ name }) => name === "box_exec");
+
+  if (tool === undefined) {
+    throw new Error("box_exec is missing");
+  }
+
+  const exec = async (args: typeof Schema.Json.Type) => {
+    const checked: unknown = validateToolArguments(tool, {
+      type: "toolCall",
+      id: "call",
+      name: tool.name,
+      arguments: Arguments(args),
+    });
+
+    const { output, isError } = await tool.execute(checked);
+
+    return { text: output.map((part) => part.text).join("\n"), isError };
+  };
+
+  return { exec, ran };
+};
+
+describe("box_exec without a Box", () => {
+  it("runs in the project's only Box", async () => {
+    const only = rowOf("board");
+    const { exec, ran } = execIn(listing([only]));
+
+    expect(await exec({ command: "ls", cwd: "app" })).toStrictEqual({
+      text: "done\n[exit 0]",
+      isError: false,
+    });
+    expect(ran).toStrictEqual([[only.id, "ls", "app"]]);
+  });
+
+  it("runs nothing and names every Box when there are two, of any kind", async () => {
+    const board = rowOf("board");
+    const notes = { ...rowOf("notes"), kind: "linux" as const };
+    const { exec, ran } = execIn(listing([board, notes]));
+
+    expect(await exec({ command: "ls" })).toStrictEqual({
+      text: `Nothing ran: box is missing and this project has 2 Boxes:
+- board (${board.id}) · container
+- notes (${notes.id}) · linux
+Call box_exec again with the Box you mean, for example {"box":"board","command":"ls"}.`,
+      isError: true,
+    });
+    expect(ran).toStrictEqual([]);
+
+    await exec({ box: "notes", command: "ls" });
+
+    expect(ran).toStrictEqual([["notes", "ls", undefined]]);
+  });
+
+  it("runs nothing when there is none", async () => {
+    const { exec, ran } = execIn(listing([]));
+
+    expect(await exec({ command: "ls" })).toStrictEqual({
+      text: "No Boxes are owned by or shared with this project yet. Use box_create to create one.",
+      isError: true,
+    });
+    expect(ran).toStrictEqual([]);
+  });
+
+  it("counts a Box shared from another project", async () => {
+    const home = env.Home.getByName("owner");
+    const created = await home.createBox({ repo: "acme/exec-home", name: "shared" });
+
+    if (!created.ok) {
+      throw new Error(created.reason);
+    }
+
+    const { list } = createBoxesHost(
+      () => "acme/exec-guest",
+      env,
+      () => ({ kind: "session", session: "reader" }),
+      () => undefined,
+    );
+
+    const { exec, ran } = execIn({ ...listing([]), list });
+
+    expect((await exec({ command: "ls" })).isError).toBe(true);
+
+    const answer = await SELF.fetch(`https://raiden.test/api/boxes/${created.box.id}`, {
+      method: "PATCH",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ projects: ["acme/exec-guest"] }),
+    });
+
+    expect(answer.status).toBe(200);
+    expect((await exec({ command: "ls" })).isError).toBe(false);
+    expect(ran).toStrictEqual([[created.box.id, "ls", undefined]]);
+  });
+
+  it("still rejects a missing command and fields it does not have", async () => {
+    const { exec, ran } = execIn(listing([rowOf("board")]));
+
+    await expect(exec({ box: "board" })).rejects.toThrow("command: missing");
+    await expect(exec({ command: "ls", code: "ls" })).rejects.toThrow("code: unknown field");
+    expect(ran).toStrictEqual([]);
   });
 });

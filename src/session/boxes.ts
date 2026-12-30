@@ -223,7 +223,7 @@ const { name, kind, description, setup, command, port, guide } = CreateBoxBody.f
 const CreateArgs = Schema.Struct({ name, kind, description, setup, command, port, guide });
 
 const ExecArgs = Schema.Struct({
-  box,
+  box: Schema.optionalKey(box),
   command: BoxExecBody.fields.command,
   cwd: BoxExecBody.fields.cwd,
 });
@@ -404,10 +404,11 @@ const createBox = checkedTool(
 const execBox = checkedTool(
   ExecArgs,
   {
+    box: "Box name or id. Leave it out only when this project has exactly one Box.",
     command: "Shell command to run in the Box.",
     cwd: "Optional working directory (default /workspace).",
   },
-  "Provide box and command.",
+  "Provide command, and box unless this project has exactly one Box.",
 );
 
 const serveBox = checkedTool(
@@ -460,6 +461,24 @@ const followBox = checkedTool(
 
 const unfollowBox = checkedTool(UnfollowArgs, {}, "Provide box.");
 
+const NO_BOXES =
+  "No Boxes are owned by or shared with this project yet. Use box_create to create one.";
+
+const chooseBox = (boxes: ReadonlyArray<BoxRow>) => {
+  const [only, ...others] = boxes;
+
+  if (only === undefined) {
+    return { ok: false, error: NO_BOXES } as const;
+  }
+
+  return others.length === 0
+    ? ({ ok: true, ref: only.id } as const)
+    : ({
+        ok: false,
+        error: `Nothing ran: box is missing and this project has ${boxes.length} Boxes:\n${boxes.map(({ name, id, kind }) => `- ${name} (${id}) · ${kind}`).join("\n")}\nCall box_exec again with the Box you mean, for example ${JSON.stringify({ box: only.name, command: "ls" })}.`,
+      } as const);
+};
+
 export const createBoxTools = (host: BoxesHost) => {
   const listTool = {
     name: "box_list",
@@ -471,9 +490,7 @@ export const createBoxTools = (host: BoxesHost) => {
       const boxes = await host.list();
 
       return boxes.length === 0
-        ? say(
-            "No Boxes are owned by or shared with this project yet. Use box_create to create one.",
-          )
+        ? say(NO_BOXES)
         : say([PUBLISH, BOXES_RULES, ...(await formatBoxes(host, boxes, fullCall))].join("\n"));
     },
   } satisfies ToolRegistration;
@@ -500,7 +517,16 @@ export const createBoxTools = (host: BoxesHost) => {
       "Run a shell command inside the persistent container of a Box owned by or shared with this project (changes persist in that Box's workspace across all sessions of every project it is visible in).",
     replay: "unsafe",
     ...execBox(async (input) => {
-      const res = await host.exec(input.box, input.command, input.cwd);
+      const chosen =
+        input.box === undefined
+          ? chooseBox(await host.list())
+          : ({ ok: true, ref: input.box } as const);
+
+      if (!chosen.ok) {
+        return fail(chosen.error);
+      }
+
+      const res = await host.exec(chosen.ref, input.command, input.cwd);
 
       return res.ok
         ? say(`${res.result.output}\n[exit ${res.result.exit}]`, res.result.exit !== 0)
