@@ -3,6 +3,8 @@ name: Deploy
 on:
   push:
     branches: [main]
+    # The landing page ships through site.yml.
+    paths-ignore: ["site/**", ".github/workflows/site.yml"]
   workflow_dispatch:
 
 permissions:

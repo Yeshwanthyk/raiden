@@ -1,0 +1,12 @@
+{
+  "name": "raiden-landing",
+  "compatibility_date": "2026-12-01",
+  "workers_dev": false,
+  "preview_urls": false,
+  "routes": [
+    { "pattern": "raiden.yeshyendamuri.dev", "custom_domain": true },
+    // scotty-main has *.yeshyendamuri.dev/*, which beats a custom domain. An exact route beats that.
+    { "pattern": "raiden.yeshyendamuri.dev/*", "zone_name": "yeshyendamuri.dev" }
+  ],
+  "assets": { "directory": "./public" }
+}

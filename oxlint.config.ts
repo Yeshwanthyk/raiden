@@ -12,6 +12,7 @@ export default defineConfig({
     "**/dist/**",
     "vendor/**",
     "work/**",
+    "site/**",
     "tools/oxlint/anti-slop/**",
     ".agents/**",
     ".claude/**",

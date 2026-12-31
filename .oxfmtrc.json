@@ -5,6 +5,7 @@
     "**/dist/**",
     "vendor/**",
     "work/**",
+    "site/**",
     "tools/oxlint/anti-slop/**"
   ],
   "printWidth": 100
