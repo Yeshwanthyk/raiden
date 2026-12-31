@@ -6,3 +6,4 @@ dist/
 /work/
 /.runtime/
 env.d.ts
+/site/public/

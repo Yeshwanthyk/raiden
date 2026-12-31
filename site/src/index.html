@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>raiden</title>
+<meta name="description" content="raiden runs several coding agents from one chat. Each works on its own branch and opens a pull request.">
+<meta name="theme-color" content="#FFCD2F">
+<link rel="icon" href="favicon-32.png">
+<style>@CSS@</style>
+</head>
+<body>
+<section class="hero" id="top">
+  <canvas id="stage" aria-hidden="true"></canvas>
+  <nav><a class="mark" href="#top">raiden</a></nav>
+  <div class="say">
+    <form class="tell" id="send"><input aria-label="Jobs for the Captain" maxlength="160" autocomplete="off" value="Fix the login bug, add dark mode, update the docs"><button>Go!</button></form>
+    <div class="chips" id="ideas"></div>
+  </div>
+  <div class="bubble" id="bubble" aria-live="polite"></div>
+</section>
+
+<section class="crew" id="crew">
+  <div class="wrap">
+    <h2>Agents ask the Captain before they ask you.</h2>
+    <p>If the Captain can’t decide, the question goes to your Desk. Your answer goes back to the agent.</p>
+    <div class="two">
+      <canvas id="tracks" role="img" aria-label="Each job runs on its own branch off the Captain"></canvas>
+      <div class="card" id="desk"></div>
+    </div>
+  </div>
+</section>
+
+<section class="week" id="week">
+  <div class="wrap">
+    <h2>Schedule jobs that skip days when nothing changed.</h2>
+    <p>Each check looks for a change before it starts an agent. Skipped days use no tokens. Tap a day to add a change.</p>
+    <form class="tell" id="auto"><input aria-label="An automation" maxlength="120" autocomplete="off" placeholder="Every weekday at 9, run the tests if main changed"><button>Add</button></form>
+    <div class="chips" id="autos"></div>
+    <div class="cal"><div class="days" aria-hidden="true"></div><div class="cells" id="cells"></div><canvas id="walk" aria-hidden="true"></canvas></div>
+    <p class="tally" id="tally"></p>
+  </div>
+</section>
+
+<section class="any" id="any">
+  <div class="wrap">
+    <h2>Open the same chat on your laptop or phone.</h2>
+    <p id="where" aria-live="polite"></p>
+    <div class="street"><canvas id="street" aria-hidden="true"></canvas><div id="places"></div></div>
+  </div>
+</section>
+
+<section class="pickme" id="captains">
+  <div class="wrap two">
+    <div class="dots"><canvas id="dots" aria-hidden="true"></canvas></div>
+    <div><h2>Pick your Captain’s avatar.</h2><div class="faces" id="faces"></div></div>
+  </div>
+</section>
+
+<footer><canvas id="parade" aria-hidden="true"></canvas></footer>
+<script>@JS@</script>
+</body>
+</html>
