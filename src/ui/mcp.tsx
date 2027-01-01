@@ -3,9 +3,19 @@ import { useEffect, useState } from "react";
 import { answerMcp, mcpServers, saveMcpAccess } from "../protocol/client.ts";
 import { McpAccess, McpAnswer } from "../protocol/mcp.ts";
 import type { McpRequest, McpServer, McpServers } from "../protocol/mcp.ts";
+import { Icon } from "./icon.tsx";
 import { PAGE } from "./sessions.tsx";
 
 const agentsOf = Schema.decodeUnknownSync(McpAccess.fields.agents);
+
+const AGENTS = {
+  all: "All sessions and subagents",
+  main: "Main sessions only",
+  none: "No agents",
+} as const;
+
+export const accessSummary = ({ agents, tools }: McpAccess, total: number) =>
+  `${AGENTS[agents]} · ${tools === null ? "all tools" : `${tools.length} of ${total} tools`}`;
 
 export const Permissions = ({
   server,
@@ -24,7 +34,11 @@ export const Permissions = ({
 
   return (
     <details className="mcp-options">
-      <summary>Tools and access</summary>
+      <summary>
+        <strong>Access</strong>
+        <span>{accessSummary(server.access ?? access, server.tools.length)}</span>
+        <Icon name="chevronDown" size={14} />
+      </summary>
       <form
         className="mcp-stack"
         onSubmit={(event) => {
@@ -34,14 +48,18 @@ export const Permissions = ({
       >
         <label>
           Agent access{" "}
-          <select
-            value={access.agents}
-            onChange={(event) => setAccess({ ...access, agents: agentsOf(event.target.value) })}
-          >
-            <option value="all">All sessions and subagents</option>
-            <option value="main">Main sessions only</option>
-            <option value="none">No agents</option>
-          </select>
+          <span className="settings-select">
+            <select
+              className="state-button"
+              value={access.agents}
+              onChange={(event) => setAccess({ ...access, agents: agentsOf(event.target.value) })}
+            >
+              <option value="all">{AGENTS.all}</option>
+              <option value="main">{AGENTS.main}</option>
+              <option value="none">{AGENTS.none}</option>
+            </select>
+            <Icon name="chevronDown" size={11} />
+          </span>
         </label>
         <label>
           <input

@@ -1,7 +1,8 @@
 import type { OptMemView, OptMemEdit } from "../protocol/optmem.ts";
 import { Permissions } from "./mcp.tsx";
 import { Option, Predicate, Schema } from "effect";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { Link, useLocation } from "@tanstack/react-router";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { PAGE } from "./sessions.tsx";
 import {
   addMcpServer,
@@ -40,7 +41,7 @@ import {
   unlocked,
 } from "../providers/contract.ts";
 import type { ModelChoice, ModelsStatus, Vendor } from "../providers/contract.ts";
-import { Icon, Spinner } from "./icon.tsx";
+import { Amber, Icon, Spinner } from "./icon.tsx";
 import { usePopover } from "./popover.ts";
 import { SidebarButton } from "./layout.tsx";
 import { ModelMenu, useModels } from "./model-picker.tsx";
@@ -159,31 +160,141 @@ export const useDefaults = () => {
   return { defaults, error, saving, save };
 };
 
+const Head = ({
+  title,
+  intro,
+  children,
+}: {
+  title: string;
+  intro?: string;
+  children?: React.ReactNode;
+}) => (
+  <>
+    <div className="settings-head">
+      <h3 className="settings-heading">{title}</h3>
+      {children}
+    </div>
+    {intro === undefined ? null : <p className="settings-intro">{intro}</p>}
+  </>
+);
+
+const Crew = ({ head }: { head: string }) => (
+  <img className="crew" src={`/heads/${head}.webp`} width={256} height={256} alt="" />
+);
+
 const Row = ({
   title,
   detail,
-  provider,
   children,
-  detailId,
 }: {
-  detailId?: string;
   title: string;
-  detail: string;
-  provider?: string;
+  detail?: string;
   children?: React.ReactNode;
 }) => (
-  <div className="settings-row" data-provider={provider}>
+  <div className="settings-row">
     <div className="settings-text">
       <span className="settings-title">{title}</span>
-      {detail && (
-        <span id={detailId} className="quiet">
-          {detail}
-        </span>
-      )}
+      {detail && <span className="quiet">{detail}</span>}
     </div>
     <div className="settings-control">{children}</div>
   </div>
 );
+
+const Provider = ({
+  vendor,
+  name,
+  active,
+  detail,
+  children,
+}: {
+  vendor: string;
+  name: string;
+  active: boolean;
+  detail: string;
+  children?: React.ReactNode;
+}) => (
+  <div className="settings-row provider" data-provider={vendor} data-online={active}>
+    <div className="settings-text">
+      <span className="settings-title">{name}</span>
+      <span id={`${vendor}-detail`} className="quiet">
+        {detail}
+      </span>
+    </div>
+    <div className="settings-control">{children}</div>
+  </div>
+);
+
+const Unloaded = ({ failed }: { failed: boolean }) => (
+  <p className="quiet settings-unloaded">{failed ? "Not loaded." : "Loading…"}</p>
+);
+
+const Toggle = ({
+  label,
+  on,
+  disabled,
+  set,
+}: {
+  label: string;
+  on: boolean;
+  disabled?: boolean;
+  set: (on: boolean) => void;
+}) => (
+  <button
+    type="button"
+    role="switch"
+    className="switch"
+    aria-label={label}
+    aria-checked={on}
+    disabled={disabled}
+    onClick={() => set(!on)}
+  />
+);
+
+const RowMenu = ({
+  label,
+  busy,
+  children,
+}: {
+  label: string;
+  busy: boolean;
+  children: React.ReactNode;
+}) => {
+  const { open, setOpen, rootRef, mounted, menu } = usePopover();
+  const menuRef = useRef<HTMLDivElement>(null);
+
+  useLayoutEffect(() => {
+    if (open) {
+      menuRef.current?.scrollIntoView({ block: "nearest" });
+    }
+  }, [open]);
+
+  return (
+    <div className="popover" ref={rootRef}>
+      <button
+        type="button"
+        className="icon-button pressable"
+        aria-label={label}
+        aria-expanded={open}
+        aria-busy={busy}
+        disabled={busy}
+        onClick={() => setOpen(!open)}
+      >
+        {busy ? <Spinner size={14} /> : <Icon name="more" />}
+      </button>
+      {mounted ? (
+        <div
+          className="popover-menu"
+          data-align="end"
+          ref={menuRef}
+          onClick={() => setOpen(false)}
+          {...menu}
+        >
+          {children}
+        </div>
+      ) : null}
+    </div>
+  );
+};
 
 const Chatgpt = ({
   login,
@@ -192,56 +303,55 @@ const Chatgpt = ({
   login: Login;
   run: (request: Promise<ModelsStatus>) => Promise<void>;
 }) => (
-  <>
-    <Row
-      title="ChatGPT"
-      provider="chatgpt"
-      detail={Login.match(login, {
-        signed_out: (out) => out.error ?? "Sign in with your ChatGPT subscription.",
-        pending: () => "Waiting for you to enter the code.",
-        active: () => "Signed in. The Worker refreshes the token.",
-        needs_login: () => "The login ran out. Sign in again.",
-      })}
-    >
-      {Login.match(login, {
-        signed_out: () => (
-          <button
-            type="button"
-            className="state-button pressable"
-            onClick={() => void run(beginChatgpt(PAGE))}
-          >
-            Sign in
-          </button>
-        ),
-        pending: () => (
-          <button
-            type="button"
-            className="state-button pressable"
-            onClick={() => void run(forgetChatgpt(PAGE))}
-          >
-            Cancel
-          </button>
-        ),
-        active: () => (
-          <button
-            type="button"
-            className="state-button pressable"
-            onClick={() => void run(forgetChatgpt(PAGE))}
-          >
-            Sign out
-          </button>
-        ),
-        needs_login: () => (
-          <button
-            type="button"
-            className="state-button pressable"
-            onClick={() => void run(beginChatgpt(PAGE))}
-          >
-            Sign in again
-          </button>
-        ),
-      })}
-    </Row>
+  <Provider
+    name="ChatGPT"
+    vendor="chatgpt"
+    active={Login.guards.active(login)}
+    detail={Login.match(login, {
+      signed_out: (out) => out.error ?? "Uses your ChatGPT subscription.",
+      pending: () => "Waiting for the code.",
+      active: () => "Signed in.",
+      needs_login: () => "Login expired.",
+    })}
+  >
+    {Login.match(login, {
+      signed_out: () => (
+        <button
+          type="button"
+          className="state-button pressable"
+          onClick={() => void run(beginChatgpt(PAGE))}
+        >
+          Sign in
+        </button>
+      ),
+      pending: () => (
+        <button
+          type="button"
+          className="state-button pressable"
+          onClick={() => void run(forgetChatgpt(PAGE))}
+        >
+          Cancel
+        </button>
+      ),
+      active: () => (
+        <button
+          type="button"
+          className="state-button pressable"
+          onClick={() => void run(forgetChatgpt(PAGE))}
+        >
+          Sign out
+        </button>
+      ),
+      needs_login: () => (
+        <button
+          type="button"
+          className="state-button pressable"
+          onClick={() => void run(beginChatgpt(PAGE))}
+        >
+          Sign in again
+        </button>
+      ),
+    })}
     {Login.guards.pending(login) ? (
       <div className="device-code" data-state="pending">
         <span className="quiet">Open the link and enter this code</span>
@@ -264,13 +374,36 @@ const Chatgpt = ({
         </div>
       </div>
     ) : null}
-  </>
+  </Provider>
 );
 
 const TIERS = [
-  { key: "thread", tier: "Thread" },
-  { key: "captain", tier: "Captain" },
+  { key: "thread", tier: "Thread", head: "mecha" },
+  { key: "captain", tier: "Captain", head: "amber" },
 ] as const;
+
+const Tier = ({
+  title,
+  head,
+  detail,
+  warn,
+  children,
+}: {
+  title: string;
+  head: string;
+  detail: string | undefined;
+  warn: boolean;
+  children: React.ReactNode;
+}) => (
+  <div className="tier">
+    <Crew head={head} />
+    <div className="tier-card">
+      <h3 className="tier-title">{title}</h3>
+      {children}
+      {detail && <p className={warn ? "tier-warn" : "quiet"}>{detail}</p>}
+    </div>
+  </div>
+);
 
 export const inheritSubagent = ({ captain, thread }: Defaults) => ({ captain, thread });
 
@@ -279,58 +412,62 @@ const DefaultModels = ({ status }: { status: ModelsStatus | undefined }) => {
 
   return (
     <section className="settings-section" aria-label="Default models">
-      <h2 className="settings-heading">Default models</h2>
-      <p className="settings-intro">
-        Choose the model and effort for new work. An explicit choice always wins.
-      </p>
       {error === undefined ? null : (
         <div className="notice" data-tone="error" role="alert">
           <Icon name="alert" size={14} />
           <span>{error}</span>
         </div>
       )}
-      <div className="settings-card" data-overflow="visible">
-        {defaults === undefined ? (
-          <div className="settings-row">
-            <span className="quiet">{error === undefined ? "Loading…" : "Not loaded."}</span>
-          </div>
-        ) : (
-          <>
-            {TIERS.map(({ key, tier }) => (
-              <Row key={key} title={tier} detail={defaultDetail(tier, defaults[key], status)}>
-                <ModelMenu
-                  status={status}
-                  label={`${tier} default`}
-                  value={status?.local ? startingModel(defaults[key], status) : defaults[key]}
-                  saving={saving}
-                  below
-                  onChoose={(choice) => save({ ...defaults, [key]: choice })}
-                />
-              </Row>
-            ))}
-            <Row
-              title="Subagent"
-              detail={
-                defaults.subagent && signedOut(defaults.subagent, status)
-                  ? `${nameOf(defaults.subagent.provider)} is signed out. Using the parent’s model until you sign in.`
-                  : "For work delegated by a Thread or Captain."
-              }
-            >
+      <div className="tiers">
+        {TIERS.map(({ key, tier, head }) => (
+          <Tier
+            key={key}
+            title={tier}
+            head={head}
+            detail={defaults && defaultDetail(tier, defaults[key], status)}
+            warn
+          >
+            {defaults === undefined ? (
+              <Unloaded failed={error !== undefined} />
+            ) : (
               <ModelMenu
                 status={status}
-                label="Subagent default"
-                value={defaults.subagent ?? FIRST_MODEL}
+                label={`${tier} default`}
+                value={status?.local ? startingModel(defaults[key], status) : defaults[key]}
                 saving={saving}
                 below
-                inherit={{
-                  selected: defaults.subagent === undefined,
-                  choose: () => save(inheritSubagent(defaults)),
-                }}
-                onChoose={(choice) => save({ ...defaults, subagent: choice })}
+                onChoose={(choice) => save({ ...defaults, [key]: choice })}
               />
-            </Row>
-          </>
-        )}
+            )}
+          </Tier>
+        ))}
+        <Tier
+          title="Subagent"
+          head="emerald"
+          detail={
+            defaults?.subagent && signedOut(defaults.subagent, status)
+              ? `${nameOf(defaults.subagent.provider)} is signed out. Using the parent’s model until you sign in.`
+              : "For work delegated by a Thread or Captain."
+          }
+          warn={defaults?.subagent !== undefined && signedOut(defaults.subagent, status)}
+        >
+          {defaults === undefined ? (
+            <Unloaded failed={error !== undefined} />
+          ) : (
+            <ModelMenu
+              status={status}
+              label="Subagent default"
+              value={defaults.subagent ?? FIRST_MODEL}
+              saving={saving}
+              below
+              inherit={{
+                selected: defaults.subagent === undefined,
+                choose: () => save(inheritSubagent(defaults)),
+              }}
+              onChoose={(choice) => save({ ...defaults, subagent: choice })}
+            />
+          )}
+        </Tier>
       </div>
     </section>
   );
@@ -338,7 +475,7 @@ const DefaultModels = ({ status }: { status: ModelsStatus | undefined }) => {
 
 const apiKeyPrompt = (name: string) => ({
   credential: "API key",
-  ask: `Paste your ${name} API key. raiden tests it before saving.`,
+  ask: "Needs an API key. Tested before it’s saved.",
   saved: "Key saved.",
 });
 
@@ -360,6 +497,8 @@ const KeyRow = ({
 
   const [testing, setTesting] = useState(false);
 
+  const [open, setOpen] = useState(false);
+
   const [refused, setRefused] = useState<string>();
 
   const save = async () => {
@@ -375,6 +514,7 @@ const KeyRow = ({
       );
 
       setKey("");
+      setOpen(false);
       await run(Promise.resolve(next));
     } catch (error) {
       setRefused(error instanceof Error ? error.message : String(error));
@@ -384,10 +524,10 @@ const KeyRow = ({
   };
 
   return (
-    <Row
-      title={name}
-      provider={vendor}
-      detailId={`${vendor}-detail`}
+    <Provider
+      name={name}
+      vendor={vendor}
+      active={active}
       detail={refused ?? (active ? prompt.saved : prompt.ask)}
     >
       {active ? (
@@ -399,6 +539,15 @@ const KeyRow = ({
           onClick={() => void run(dropKey(PAGE, vendor))}
         >
           Remove
+        </button>
+      ) : !open ? (
+        <button
+          type="button"
+          className="state-button pressable"
+          aria-label={`Add ${name} ${prompt.credential}`}
+          onClick={() => setOpen(true)}
+        >
+          {vendor === "ollama" ? "Choose model" : "Add key"}
         </button>
       ) : (
         <form
@@ -425,6 +574,7 @@ const KeyRow = ({
             aria-describedby={`${vendor}-detail`}
             placeholder={prompt.credential}
             autoComplete="off"
+            autoFocus
             value={key}
             onChange={(event) => setKey(event.target.value)}
           />
@@ -436,9 +586,22 @@ const KeyRow = ({
             {testing ? <Spinner size={12} /> : null}
             {testing ? "Testing" : "Save"}
           </button>
+          <button
+            type="button"
+            className="state-button pressable"
+            data-plain
+            disabled={testing}
+            onClick={() => {
+              setKey("");
+              setRefused(undefined);
+              setOpen(false);
+            }}
+          >
+            Cancel
+          </button>
         </form>
       )}
-    </Row>
+    </Provider>
   );
 };
 
@@ -477,7 +640,7 @@ export const skillsState = (status: SkillsStatus, running: boolean) => {
 
 const Synced = ({ status, now }: { status: SkillsStatus; now: number }) => {
   if (status.sha === null || status.syncedAt === null) {
-    return <span className="quiet">Not synced yet. Sync runs only when you press it.</span>;
+    return <span className="quiet">Not synced yet. Runs only when you press Sync.</span>;
   }
 
   return (
@@ -504,30 +667,17 @@ const Synced = ({ status, now }: { status: SkillsStatus; now: number }) => {
 };
 
 const SkillList = ({ status }: { status: SkillsStatus }) =>
-  status.skills.length === 0 ? (
-    <div className="quiet skills-empty">No skills yet. Sync to load them from the repo.</div>
-  ) : (
-    <details className="skills-list">
-      <summary>
-        {status.skills.length} {status.skills.length === 1 ? "skill" : "skills"}
-        {status.skipped.length === 0 ? null : (
-          <span className="quiet skills-skipped" title={status.skipped.join("\n")}>
-            {" · "}
-            {status.skipped.length} skipped
+  status.skills.length === 0 ? null : (
+    <ul className="skills-list">
+      {status.skills.map((skill) => (
+        <li key={skill.name} data-skill={skill.name}>
+          <span className="skill-name">{skill.name}</span>
+          <span className="quiet skill-about" title={skill.description}>
+            {skill.description}
           </span>
-        )}
-      </summary>
-      <ul>
-        {status.skills.map((skill) => (
-          <li key={skill.name} data-skill={skill.name}>
-            <span className="skill-name">{skill.name}</span>
-            <span className="quiet skill-about" title={skill.description}>
-              {skill.description}
-            </span>
-          </li>
-        ))}
-      </ul>
-    </details>
+        </li>
+      ))}
+    </ul>
   );
 
 export const Skills = ({
@@ -549,7 +699,16 @@ export const Skills = ({
 
   return (
     <section className="settings-section" aria-label="Skills" data-state={state}>
-      <h2 className="settings-heading">Skills</h2>
+      <Head title="Skills">
+        {status.skills.length === 0 ? null : (
+          <span className="quiet settings-count">
+            {status.skills.length}
+            {status.skipped.length === 0 ? null : (
+              <span title={status.skipped.join("\n")}> · {status.skipped.length} skipped</span>
+            )}
+          </span>
+        )}
+      </Head>
       {status.error === null ? null : (
         <div className="notice" data-tone="error" data-skills-error role="alert">
           <Icon name="alert" size={14} />
@@ -559,58 +718,55 @@ export const Skills = ({
           </span>
         </div>
       )}
-      <div className="settings-card">
-        <div className="settings-row skills-source">
-          <div className="settings-text">
-            <span className="settings-title">GitHub repo</span>
+      <div className="settings-card skills-source">
+        <form
+          className="key-form skills-form"
+          onSubmit={(event) => {
+            event.preventDefault();
+            setRunning(true);
+            void sync({
+              repo: source.repo.trim(),
+              branch: source.branch.trim(),
+              folder: source.folder.trim(),
+            }).finally(() => setRunning(false));
+          }}
+        >
+          <label className="settings-field">
+            Repo
+            <input
+              className="skills-repo"
+              name="skills-repo"
+              placeholder="owner/repo"
+              spellCheck={false}
+              autoCapitalize="off"
+              value={source.repo}
+              onChange={(event) => setSource({ ...source, repo: event.target.value })}
+            />
+          </label>
+          <label className="settings-field">
+            Branch
+            <input
+              name="branch"
+              placeholder="main"
+              spellCheck={false}
+              autoCapitalize="off"
+              value={source.branch}
+              onChange={(event) => setSource({ ...source, branch: event.target.value })}
+            />
+          </label>
+          <label className="settings-field">
+            Folder
+            <input
+              name="folder"
+              placeholder="skills/"
+              spellCheck={false}
+              autoCapitalize="off"
+              value={source.folder}
+              onChange={(event) => setSource({ ...source, folder: event.target.value })}
+            />
+          </label>
+          <div className="skills-foot">
             <Synced status={status} now={now} />
-          </div>
-          <form
-            className="key-form skills-form"
-            onSubmit={(event) => {
-              event.preventDefault();
-              setRunning(true);
-              void sync({
-                repo: source.repo.trim(),
-                branch: source.branch.trim(),
-                folder: source.folder.trim(),
-              }).finally(() => setRunning(false));
-            }}
-          >
-            <label className="settings-field">
-              Skills repo
-              <input
-                className="skills-repo"
-                name="skills-repo"
-                placeholder="owner/repo"
-                spellCheck={false}
-                autoCapitalize="off"
-                value={source.repo}
-                onChange={(event) => setSource({ ...source, repo: event.target.value })}
-              />
-            </label>
-            <label className="settings-field">
-              Branch
-              <input
-                name="branch"
-                placeholder="main"
-                spellCheck={false}
-                autoCapitalize="off"
-                value={source.branch}
-                onChange={(event) => setSource({ ...source, branch: event.target.value })}
-              />
-            </label>
-            <label className="settings-field">
-              Folder
-              <input
-                name="folder"
-                placeholder="skills/"
-                spellCheck={false}
-                autoCapitalize="off"
-                value={source.folder}
-                onChange={(event) => setSource({ ...source, folder: event.target.value })}
-              />
-            </label>
             <button
               type="submit"
               className="state-button pressable"
@@ -620,8 +776,8 @@ export const Skills = ({
               {busy ? <Spinner size={12} /> : null}
               {busy ? "Syncing" : "Sync"}
             </button>
-          </form>
-        </div>
+          </div>
+        </form>
       </div>
       <SkillList status={status} />
     </section>
@@ -665,7 +821,6 @@ const Instructions = ({
 
   return (
     <section className="settings-section" aria-label="Instructions" data-state={state}>
-      <h2 className="settings-heading">Instructions</h2>
       {refused === undefined ? null : (
         <div className="notice" data-tone="error" role="alert">
           <Icon name="alert" size={14} />
@@ -688,19 +843,17 @@ const Instructions = ({
           aria-invalid={state === "over"}
           aria-describedby={
             bytes >= INSTRUCTIONS_BYTES * 0.8
-              ? "instructions-hint instructions-count"
-              : "instructions-hint"
+              ? "settings-intro instructions-count"
+              : "settings-intro"
           }
-          rows={14}
+          rows={16}
           spellCheck={false}
           placeholder="# AGENTS.md"
           value={text}
           onChange={(event) => setText(event.target.value)}
         />
         <div className="instructions-foot">
-          <span id="instructions-hint" className="quiet instructions-hint">
-            Goes into every chat&apos;s system prompt, before the repo&apos;s own AGENTS.md.
-          </span>
+          <code className="quiet instructions-hint">Global AGENTS.md</code>
           {bytes >= INSTRUCTIONS_BYTES * 0.8 ? (
             <span
               id="instructions-count"
@@ -718,6 +871,7 @@ const Instructions = ({
             disabled={state !== "dirty"}
           >
             {saving ? <Spinner size={12} /> : null}
+            {state === "clean" ? <Icon name="check" size={14} /> : null}
             {SAVE_LABEL[state]}
           </button>
         </div>
@@ -855,8 +1009,10 @@ const RunnerRow = ({
       : `seen ${ago(runner.lastSeen, now)}`;
 
   return (
-    <div className="settings-row runner-row" data-runner={runner.name} data-online={runner.online}>
-      <span className="runner-dot" aria-hidden />
+    <div className="runner" data-runner={runner.name} data-online={runner.online}>
+      <div className="runner-screen">
+        <Amber pose={runner.online ? "working" : "sleeping"} />
+      </div>
       <div className="settings-text">
         <span className="settings-title">{runner.name}</span>
         <span className="quiet">
@@ -887,6 +1043,7 @@ const RunnerRow = ({
           <button
             type="button"
             className="state-button pressable"
+            data-tone="danger"
             onClick={() => setConfirming(true)}
           >
             Revoke
@@ -953,65 +1110,66 @@ const Runners = () => {
 
   return (
     <section className="settings-section" aria-label="Runners">
-      <h2 className="settings-heading">Runners</h2>
+      <Head
+        title="Runners"
+        intro="Run a session’s commands on your own computer. raiden keeps the files and never sends the machine your GitHub or model keys."
+      >
+        <button
+          type="button"
+          className="state-button pressable"
+          data-pair-runner
+          data-primary
+          disabled={minting}
+          onClick={() => void mint()}
+        >
+          {minting ? <Spinner size={12} /> : null}
+          Pair runner
+        </button>
+      </Head>
       {error === undefined ? null : (
         <div className="notice" data-tone="error" role="alert">
           <Icon name="alert" size={14} />
           <span>{error}</span>
         </div>
       )}
-      <div className="settings-card">
-        <Row
-          title="Your machines"
-          detail="Run a session's commands on your own computer. raiden keeps the files and never sends it your GitHub or model keys."
+      {shown === undefined ? null : (
+        <div
+          className="settings-card device-code runner-pair"
+          data-state={expired ? "expired" : "pending"}
         >
-          <button
-            type="button"
-            className="state-button pressable"
-            data-pair-runner
-            disabled={minting}
-            onClick={() => void mint()}
-          >
-            {minting ? <Spinner size={12} /> : null}
-            Pair runner
-          </button>
-        </Row>
-        {shown === undefined ? null : (
-          <div className="device-code runner-pair" data-state={expired ? "expired" : "pending"}>
-            <span className="quiet">
-              {expired
-                ? "This code expired. Make a new one."
-                : `On the machine, run this within ${Math.max(1, Math.ceil((shown.expiresAt - now) / 60_000))} min. Add --name to pick its name.`}
-            </span>
-            <code className="runner-command">{command}</code>
-            <div className="device-actions">
-              <button
-                type="button"
-                className="state-button pressable"
-                data-copy-pair
-                disabled={expired}
-                onClick={() =>
-                  void navigator.clipboard.writeText(command).then(() => setCopied(true))
-                }
-              >
-                {copied ? "Copied" : "Copy command"}
-              </button>
-              <span className="quiet">Then: raiden runner start</span>
-            </div>
+          <span className="quiet">
+            {expired
+              ? "This code expired. Make a new one."
+              : `On the machine, run this within ${Math.max(1, Math.ceil((shown.expiresAt - now) / 60_000))} min. Add --name to pick its name.`}
+          </span>
+          <code className="runner-command">{command}</code>
+          <div className="device-actions">
+            <button
+              type="button"
+              className="state-button pressable"
+              data-copy-pair
+              disabled={expired}
+              onClick={() =>
+                void navigator.clipboard.writeText(command).then(() => setCopied(true))
+              }
+            >
+              {copied ? "Copied" : "Copy command"}
+            </button>
+            <span className="quiet">Then: raiden runner start</span>
           </div>
-        )}
-        {runners === undefined ? (
-          <div className="settings-row">
-            <span className="quiet">{error === undefined ? "Loading…" : "Not loaded."}</span>
-          </div>
-        ) : runners.length === 0 ? (
-          <div className="settings-row quiet">No runners paired yet.</div>
-        ) : (
-          runners.map((runner) => (
+        </div>
+      )}
+      {runners === undefined ? (
+        <Unloaded failed={error !== undefined} />
+      ) : runners.length === 0 ? (
+        <p className="quiet settings-unloaded">No runners paired yet.</p>
+      ) : (
+        <div className="runners">
+          {runners.map((runner) => (
             <RunnerRow key={runner.name} runner={runner} now={now} revoke={revoke} />
-          ))
-        )}
-      </div>
+          ))}
+        </div>
+      )}
     </section>
   );
 };
@@ -1033,7 +1191,6 @@ export const mcpDetail = (server: McpServer) =>
         : server.hasToken
           ? "token saved"
           : "no token",
-    server.url,
   ].join(" · ");
 
 export const mcpReady = (name: string, url: string) =>
@@ -1112,53 +1269,66 @@ const McpRow = ({
   };
 
   return (
-    <div className="settings-row" data-mcp-server={server.name}>
+    <div className="server" data-mcp-server={server.name}>
       <div className="settings-text">
         <span className="settings-title">{server.name}</span>
         <span className="quiet">{mcpDetail(server)}</span>
-        <Permissions
-          key={JSON.stringify([server.updated, server.access])}
-          server={server}
-          run={run}
-        />
-        {server.error === null ? null : (
-          <span className="quiet mcp-error" data-mcp-error>
-            {server.error}
-          </span>
-        )}
+        <span className="mcp-url" title={server.url}>
+          {server.url}
+        </span>
       </div>
       <div className="settings-control mcp-actions">
-        {server.oauth ? (
+        {server.needsAuth ? (
           <button
             type="button"
             className="state-button pressable"
             disabled={busy}
+            aria-label={`Sign in to ${server.name}`}
             onClick={() => act(async () => reconnectMcp(PAGE, server.name))}
           >
-            Reconnect
+            Sign in
           </button>
         ) : null}
-        <button
-          type="button"
-          className="state-button pressable"
-          disabled={busy}
-          aria-label={`Refresh ${server.name}`}
-          onClick={() => act(async () => syncMcpServer(PAGE, server.name))}
-        >
-          {busy ? <Spinner size={12} /> : null}
-          Refresh
-        </button>
-        <button
-          type="button"
-          className="state-button pressable"
-          disabled={busy}
-          aria-label={`Remove ${server.name}`}
-          data-tone="danger"
-          onClick={() => act(async () => removeMcpServer(PAGE, server.name))}
-        >
-          Remove
-        </button>
+        <RowMenu label={`Actions for ${server.name}`} busy={busy}>
+          <button
+            type="button"
+            className="popover-item"
+            aria-label={`Refresh ${server.name}`}
+            onClick={() => act(async () => syncMcpServer(PAGE, server.name))}
+          >
+            Refresh tools
+          </button>
+          {server.oauth ? (
+            <button
+              type="button"
+              className="popover-item"
+              aria-label={`Reconnect ${server.name}`}
+              onClick={() => act(async () => reconnectMcp(PAGE, server.name))}
+            >
+              Reconnect
+            </button>
+          ) : null}
+          <button
+            type="button"
+            className="popover-item"
+            data-danger
+            aria-label={`Remove ${server.name}`}
+            onClick={() => act(async () => removeMcpServer(PAGE, server.name))}
+          >
+            Remove
+          </button>
+        </RowMenu>
       </div>
+      {server.error === null ? null : (
+        <span className="mcp-error" data-mcp-error>
+          {server.error}
+        </span>
+      )}
+      <Permissions
+        key={JSON.stringify([server.updated, server.access])}
+        server={server}
+        run={run}
+      />
     </div>
   );
 };
@@ -1184,14 +1354,10 @@ export const McpAdd = ({ run }: { run: (request: Promise<McpServers>) => Promise
   const derived = name ?? suggestedName(url);
 
   return (
-    <div className="settings-row skills-source">
-      <div className="settings-text">
-        <span className="settings-title">Add a server</span>
-        <span className="quiet">
-          Paste an MCP URL. If sign-in is required, you’ll return here after authorization.
-        </span>
-      </div>
+    <div className="settings-add">
+      <h4 className="settings-title">Connect a server</h4>
       <form
+        aria-label="Add a server"
         className="mcp-stack"
         onSubmit={(event) => {
           event.preventDefault();
@@ -1249,7 +1415,7 @@ export const McpAdd = ({ run }: { run: (request: Promise<McpServers>) => Promise
             />
           </label>
           <label className="settings-field">
-            Server name
+            Name
             <input
               name="mcp-server-name"
               placeholder="name"
@@ -1269,8 +1435,12 @@ export const McpAdd = ({ run }: { run: (request: Promise<McpServers>) => Promise
             {adding ? "Connecting" : "Connect"}
           </button>
         </div>
+        <span className="quiet">If the server needs sign-in, it opens next and returns here.</span>
         <details className="mcp-options">
-          <summary>Advanced</summary>
+          <summary>
+            <span>Advanced</span>
+            <Icon name="chevronDown" size={14} />
+          </summary>
           <div className="mcp-stack">
             <span className="quiet">
               For local commands, use runner://runner-name/server-name with a configured paired
@@ -1295,7 +1465,10 @@ export const McpAdd = ({ run }: { run: (request: Promise<McpServers>) => Promise
               <input type="checkbox" name="external" /> Share with clients of Raiden’s MCP server
             </label>
             <details>
-              <summary>Registered OAuth client</summary>
+              <summary>
+                <span>Registered OAuth client</span>
+                <Icon name="chevronDown" size={14} />
+              </summary>
               <div className="mcp-stack">
                 <span className="quiet">
                   Register this callback with the provider
@@ -1378,9 +1551,10 @@ const Mcp = () => {
 
   return (
     <section className="settings-section" id="mcp" aria-label="MCP servers">
-      <h2 className="settings-heading">MCP servers</h2>
+      <Head title="MCP servers" />
       {outcome ? (
-        <div className="notice" role="status">
+        <div className="outcome" role="status" data-ok={outcome === "connected" ? true : undefined}>
+          <Icon name={outcome === "connected" ? "check" : "alert"} size={15} />
           {connectionOutcome(outcome)}
         </div>
       ) : null}
@@ -1390,18 +1564,18 @@ const Mcp = () => {
           <span>{error}</span>
         </div>
       )}
-      <div className="settings-card">
-        {status === undefined ? (
-          <div className="settings-row">
-            <span className="quiet">{error === undefined ? "Loading…" : "Not loaded."}</span>
-          </div>
-        ) : status.servers.length === 0 ? (
-          <div className="settings-row quiet">No MCP servers connected.</div>
-        ) : (
-          status.servers.map((server) => <McpRow key={server.name} server={server} run={run} />)
-        )}
-        <McpAdd run={run} />
-      </div>
+      {status === undefined ? (
+        <Unloaded failed={error !== undefined} />
+      ) : status.servers.length === 0 ? (
+        <p className="quiet settings-unloaded">No MCP servers connected.</p>
+      ) : (
+        <div className="servers">
+          {status.servers.map((server) => (
+            <McpRow key={server.name} server={server} run={run} />
+          ))}
+        </div>
+      )}
+      <McpAdd run={run} />
     </section>
   );
 };
@@ -1412,15 +1586,54 @@ const APPEARANCES: ReadonlyArray<{ readonly id: Appearance; readonly label: stri
   { id: "dark", label: "Dark" },
 ];
 
-const sections = [
-  ["agent-defaults", "Agent defaults"],
-  ["connections", "Connections"],
-  ["memory", "Memory"],
-  ["customization", "Customization"],
-  ["offline", "Offline"],
+const PANES = [
+  {
+    id: "agent-defaults",
+    label: "Models",
+    intro: "For new work. A model picked in a chat wins.",
+    head: undefined,
+  },
+  {
+    id: "connections",
+    label: "Connections",
+    intro: "Your own computers, and the MCP servers agents can call.",
+    head: "valkyrie",
+  },
+  {
+    id: "customization",
+    label: "Instructions",
+    intro: "Added to every chat’s system prompt, before the repo’s AGENTS.md.",
+    head: "owl",
+  },
+  {
+    id: "memory",
+    label: "Memory",
+    intro:
+      "What raiden remembers for you. Chats and Captains read these; crew see only what a Captain shares.",
+    head: "panda",
+  },
+  {
+    id: "offline",
+    label: "This device",
+    intro: "Saved in this browser only.",
+    head: "tiger",
+  },
 ] as const;
 
+export const paneOf = (hash: string, returning: boolean) =>
+  hash === "mcp" || returning
+    ? "connections"
+    : (PANES.find(({ id }) => id === hash)?.id ?? "agent-defaults");
+
 type Change = typeof OptMemEdit.Type;
+
+const dayOf = (date: string) => {
+  const day = new Date(`${date.slice(0, 10)}T00:00`);
+
+  return Number.isNaN(day.getTime())
+    ? date
+    : day.toLocaleDateString(undefined, { dateStyle: "medium" });
+};
 
 export const SharedMemory = () => {
   const [view, setView] = useState<OptMemView>();
@@ -1453,12 +1666,7 @@ export const SharedMemory = () => {
   }, [update]);
 
   return (
-    <section className="settings-section" aria-label="Shared memory" id="memory">
-      <h2 className="settings-heading">Shared memory</h2>
-      <p className="settings-intro">
-        Ask to remember a short note with OptMem. Independent chats and Captains can read enabled
-        notes. Crew members see only what a Captain shares. Turning memory off keeps your notes.
-      </p>
+    <section className="settings-section" aria-label="Shared memory">
       {error && (
         <div role="alert" className="notice" data-tone="error">
           {error}
@@ -1467,163 +1675,165 @@ export const SharedMemory = () => {
           </button>
         </div>
       )}
-      {pending && <p role="status">{view ? "Updating memory…" : "Loading memory…"}</p>}
-      <div className="settings-card">
-        <Row
-          title="Scope"
-          detail={
-            scope === "personal"
-              ? "Personal notes are available across projects."
-              : "Project notes stay in this repository."
-          }
-        >
-          <select
-            aria-label="Memory scope"
-            className="state-button"
-            disabled={pending}
-            value={scope}
-            onChange={(event) => {
-              setEditing(undefined);
-              setScope(event.target.value);
-            }}
-          >
-            {view?.scopes.map((item) => (
-              <option key={item.scope} value={item.scope}>
-                {item.scope === "personal" ? "Personal" : item.scope}
-              </option>
-            ))}
-          </select>
-        </Row>
-        {current && (
-          <Row
-            title={current.enabled ? "On" : "Off"}
-            detail={`${current.notes.length} saved ${current.notes.length === 1 ? "note" : "notes"} · No chat history is imported.`}
-          >
-            <button
-              type="button"
-              className="state-button pressable"
-              disabled={pending}
-              onClick={() =>
-                update({
-                  scope,
-                  revision: current.revision,
-                  action: current.enabled ? "disable" : "enable",
-                })
-              }
-            >
-              {current.enabled ? "Turn off" : "Turn on"}
-            </button>
-          </Row>
-        )}
-        {current?.notes.length === 0 && <Row title="No saved notes yet." detail="" />}
-        {current?.notes.map((note) => {
-          const target = { scope, revision: current.revision, id: note.id };
-
-          return (
-            <Row
-              key={note.id}
-              title={note.text}
-              detail={`${note.date} · Entry #${note.entryId}${note.corrected ? " · Owner correction in Settings; original source may differ" : ""}`}
-            >
-              {editing?.id === note.id ? (
-                <form
-                  className="key-form"
-                  onSubmit={(event) => {
-                    event.preventDefault();
-                    update(editing);
+      {view === undefined ? <Unloaded failed={error !== undefined} /> : null}
+      {current && (
+        <div className="settings-card memory-card">
+          {view !== undefined && view.scopes.length > 1 ? (
+            <div className="scopes" role="group" aria-label="Memory scope">
+              {view.scopes.map((item) => (
+                <button
+                  key={item.scope}
+                  type="button"
+                  className="scope pressable"
+                  aria-pressed={item.scope === scope}
+                  disabled={pending}
+                  onClick={() => {
+                    setEditing(undefined);
+                    setScope(item.scope);
                   }}
                 >
-                  {editing.action === "correct" ? (
-                    <input
+                  {item.scope === "personal" ? "Personal" : item.scope}
+                </button>
+              ))}
+            </div>
+          ) : null}
+          <Row
+            title={current.enabled ? "Memory is on" : "Memory is off"}
+            detail={
+              scope === "personal"
+                ? "Available across projects. Turning it off keeps the notes."
+                : "Stays in this repository. Turning it off keeps the notes."
+            }
+          >
+            {pending ? <Spinner size={14} /> : null}
+            <Toggle
+              label="Memory"
+              on={current.enabled}
+              disabled={pending}
+              set={(on) =>
+                update({ scope, revision: current.revision, action: on ? "enable" : "disable" })
+              }
+            />
+          </Row>
+        </div>
+      )}
+      {current?.notes.length === 0 ? (
+        <p className="quiet settings-unloaded">No notes here yet.</p>
+      ) : null}
+      <div className="notes" data-off={current?.enabled === false ? true : undefined}>
+        {current?.notes.map((note) => {
+          const target = { scope, revision: current.revision, id: note.id };
+          const change = editing?.id === note.id ? editing : undefined;
+
+          return (
+            <div className="memory-note" key={note.id}>
+              <div className="settings-text">
+                {change?.action === "correct" ? (
+                  <form
+                    className="key-form memory-edit"
+                    onSubmit={(event) => {
+                      event.preventDefault();
+                      update(change);
+                    }}
+                  >
+                    <textarea
                       aria-label="Edit note"
-                      value={editing.text}
-                      onChange={(event) => setEditing({ ...editing, text: event.target.value })}
+                      autoFocus
+                      value={change.text}
+                      onChange={(event) => setEditing({ ...change, text: event.target.value })}
+                      onKeyDown={(event) => {
+                        if (event.key === "Enter" && !event.nativeEvent.isComposing) {
+                          event.preventDefault();
+                          event.currentTarget.form?.requestSubmit();
+                        }
+                      }}
                       required
                       maxLength={280}
                     />
-                  ) : null}
-                  <button
-                    type="button"
-                    className="state-button pressable"
-                    onClick={() => setEditing(undefined)}
-                  >
-                    Cancel
-                  </button>
-                  <button
-                    type="submit"
-                    className="state-button pressable"
-                    disabled={pending}
-                    data-tone={editing.action === "forget" ? "danger" : undefined}
-                  >
-                    {editing.action === "forget" ? "Confirm forget" : "Save"}
-                  </button>
-                </form>
-              ) : (
-                <div className="runner-confirm">
-                  <a
-                    className="state-button pressable"
-                    href={`/s/${encodeURIComponent(note.session)}`}
-                    target="_blank"
-                    rel="noreferrer"
-                  >
-                    Source
-                  </a>
-                  <button
-                    type="button"
-                    className="state-button pressable"
-                    disabled={pending}
-                    onClick={() => setEditing({ ...target, action: "correct", text: note.text })}
-                  >
-                    Edit
-                  </button>
-                  <button
-                    type="button"
-                    className="state-button pressable"
-                    disabled={pending}
-                    onClick={() => setEditing({ ...target, action: "forget" })}
-                  >
-                    Forget
-                  </button>
+                    <button
+                      type="button"
+                      className="state-button pressable"
+                      onClick={() => setEditing(undefined)}
+                    >
+                      Cancel
+                    </button>
+                    <button type="submit" className="state-button pressable" disabled={pending}>
+                      Save
+                    </button>
+                  </form>
+                ) : (
+                  <span className="settings-title">{note.text}</span>
+                )}
+                <span className="quiet">
+                  {dayOf(note.date)} · chat #{note.entryId}
+                  {note.corrected ? " · edited" : ""}
+                </span>
+              </div>
+              {change?.action === "correct" ? null : (
+                <div className="settings-control">
+                  {change?.action === "forget" ? (
+                    <div className="runner-confirm">
+                      <button
+                        type="button"
+                        className="state-button pressable"
+                        onClick={() => setEditing(undefined)}
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="button"
+                        className="state-button pressable"
+                        data-tone="danger"
+                        autoFocus
+                        disabled={pending}
+                        onClick={() => update(change)}
+                      >
+                        Forget
+                      </button>
+                    </div>
+                  ) : (
+                    <RowMenu label={`Actions for note #${note.entryId}`} busy={false}>
+                      <a
+                        className="popover-item"
+                        href={`/s/${encodeURIComponent(note.session)}`}
+                        target="_blank"
+                        rel="noreferrer"
+                      >
+                        Open source
+                      </a>
+                      <button
+                        type="button"
+                        className="popover-item"
+                        disabled={pending}
+                        onClick={() =>
+                          setEditing({ ...target, action: "correct", text: note.text })
+                        }
+                      >
+                        Edit
+                      </button>
+                      <button
+                        type="button"
+                        className="popover-item"
+                        data-danger
+                        disabled={pending}
+                        onClick={() => setEditing({ ...target, action: "forget" })}
+                      >
+                        Forget
+                      </button>
+                    </RowMenu>
+                  )}
                 </div>
               )}
-            </Row>
+            </div>
           );
         })}
       </div>
       {current && current.notes.length > 0 && (
-        <p className="settings-intro">
-          Forget removes the note and derived summaries from shared memory. It doesn’t erase source
-          chats or earlier handoffs.
+        <p className="settings-note">
+          Forget removes the note and its summaries. Source chats and earlier handoffs are kept.
         </p>
       )}
     </section>
-  );
-};
-
-const SectionMenu = () => {
-  const { open, setOpen, rootRef, mounted, menu } = usePopover();
-
-  return (
-    <div className="popover mobile-only" ref={rootRef}>
-      <button
-        type="button"
-        className="icon-button pressable"
-        aria-label="Jump to section"
-        aria-expanded={open}
-        onClick={() => setOpen(!open)}
-      >
-        <Icon name="list" size={20} />
-      </button>
-      {mounted ? (
-        <nav className="popover-menu" aria-label="Settings sections" data-align="end" {...menu}>
-          {sections.map(([id, label]) => (
-            <a key={id} className="popover-item" href={`#${id}`} onClick={() => setOpen(false)}>
-              {label}
-            </a>
-          ))}
-        </nav>
-      ) : null}
-    </div>
   );
 };
 
@@ -1646,36 +1856,31 @@ const OfflineSettings = () => {
 
   return (
     <section className="settings-section" aria-label="Offline reading">
-      <h2 className="settings-heading">Offline reading</h2>
+      <Head title="Offline reading" />
+      {reach.kind === "online" ? null : (
+        <div className="notice" role="status">
+          <Icon name="alert" size={14} />
+          <span>{reachNotice(reach)}</span>
+        </div>
+      )}
       <div className="settings-card">
         <Row
           title="Save for offline reading"
-          detail="Keeps recent chat text, Box text, the sidebar list and your reading position in this browser so a cold start works with no network. Saved text is read-only: nothing is sent, replayed or turned into actions. This device only."
+          detail="Keeps recent chat and Box text, the sidebar list and your reading position here, so the app opens with no network. Read-only: nothing is sent or replayed."
         >
-          <div className="segmented" role="group" aria-label="Save for offline reading">
-            {[true, false].map((value) => (
-              <button
-                key={String(value)}
-                type="button"
-                className="segmented-option pressable"
-                aria-pressed={enabled === value}
-                onClick={() => setOfflineEnabled(value)}
-              >
-                {value ? "On" : "Off"}
-              </button>
-            ))}
-          </div>
+          <Toggle label="Save for offline reading" on={enabled} set={setOfflineEnabled} />
         </Row>
         <Row
           title="Saved copies"
           detail={
             enabled
-              ? `${items.length} saved ${items.length === 1 ? "copy" : "copies"}. Unpinned copies expire after ${days} days. Turning this off or clearing removes every copy, including pinned ones.`
+              ? `${items.length} ${items.length === 1 ? "copy" : "copies"} · unpinned expire after ${days} days. Turning this off or clearing removes all, pinned too.`
               : "Nothing is kept on this device."
           }
         >
           <button
-            className="button pressable"
+            className="state-button pressable"
+            data-tone="danger"
             type="button"
             disabled={clearing || items.length === 0}
             onClick={() => void clear()}
@@ -1684,11 +1889,9 @@ const OfflineSettings = () => {
           </button>
         </Row>
       </div>
-      {reach.kind === "online" ? null : <p className="settings-intro">{reachNotice(reach)}</p>}
-      <p className="settings-intro">
-        Saved copies belong to this server and this signed-in account. A refusal from Access, a
-        different account or clearing removes them here and in the iOS app. No tokens or API
-        responses are kept.
+      <p className="settings-note">
+        Copies are tied to this server and account. An Access refusal, another account or Clear
+        removes them here and in the iOS app. No tokens or API responses are kept.
       </p>
     </section>
   );
@@ -1702,36 +1905,67 @@ export const Settings = () => {
   const { appearance, setAppearance } = useTheme();
   const reading = useReading();
 
+  const { hash, returning } = useLocation({
+    select: (location) => ({
+      hash: location.hash,
+      returning: new URLSearchParams(location.searchStr).has("mcp"),
+    }),
+  });
+
+  const pane = paneOf(hash, returning);
+  const shown = PANES.find(({ id }) => id === pane) ?? PANES[0];
+  const scroller = useRef<HTMLElement>(null);
+
+  useLayoutEffect(() => {
+    scroller.current?.scrollTo(0, 0);
+    scroller.current
+      ?.querySelector(".settings-index [aria-current]")
+      ?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }, [pane]);
+
   return (
-    <div className="page settings-page">
+    <div className="page settings-page" data-pane={pane}>
       <header className="header">
         <SidebarButton />
         <div className="header-title">
           <h1>Settings</h1>
         </div>
-        <SectionMenu />
       </header>
-      <main className="settings" data-scroll>
-        <nav className="settings-index desktop-only" aria-label="Settings sections">
-          {sections.map(([id, label]) => (
-            <a key={id} href={`#${id}`}>
+      <main className="settings" data-scroll ref={scroller}>
+        <nav className="settings-index" aria-label="Settings sections">
+          {PANES.map(({ id, label }) => (
+            <Link
+              key={id}
+              to="/settings"
+              hash={id}
+              viewTransition={false}
+              activeOptions={{ includeHash: true }}
+              aria-current={pane === id ? "page" : undefined}
+            >
               {label}
-            </a>
+            </Link>
           ))}
         </nav>
-        <div id="agent-defaults">
-          <DefaultModels status={status} />
+        <div className="stage">
+          <div className="stage-inner">
+            <h2 className="stage-title">{shown.label}</h2>
+            <p id="settings-intro" className="stage-intro">
+              {shown.intro}
+            </p>
+            {shown.head === undefined ? null : <Crew key={shown.head} head={shown.head} />}
+          </div>
         </div>
-        <div id="connections">
+        <div id="agent-defaults" hidden={pane !== "agent-defaults"}>
+          <DefaultModels status={status} />
           <section className="settings-section" aria-label="Model providers">
-            <h2 className="settings-heading">Model providers</h2>
+            <Head title="Model providers" />
             {error === undefined ? null : (
               <div className="notice" data-tone="error" role="alert">
                 <Icon name="alert" size={14} />
                 <span>{error}</span>
               </div>
             )}
-            <div className="settings-card">
+            <div className="providers">
               {status?.local ? (
                 <KeyRow
                   vendor="ollama"
@@ -1740,17 +1974,15 @@ export const Settings = () => {
                   run={run}
                   prompt={{
                     credential: "Model tag",
-                    ask: "Use an installed model on 127.0.0.1:11434. Save runs a short test.",
+                    ask: "Installed model on 127.0.0.1:11434. Tested on save.",
                     saved: `Using ${status.ollamaModel} on this computer.`,
                   }}
                 />
               ) : status === undefined ? null : (
-                <Row title="Workers AI" provider="cloudflare" detail="Always on. No key needed." />
+                <Provider vendor="cloudflare" name="Workers AI" active detail="Built in. No key." />
               )}
               {status === undefined ? (
-                <div className="settings-row">
-                  <span className="quiet">{error === undefined ? "Loading…" : "Not loaded."}</span>
-                </div>
+                <Unloaded failed={error !== undefined} />
               ) : (
                 <>
                   <KeyRow
@@ -1760,8 +1992,8 @@ export const Settings = () => {
                     run={run}
                     prompt={{
                       credential: "Bedrock API key",
-                      ask: "Enter your AWS region and API key. Choose models in Default models or in a chat.",
-                      saved: `Connected in ${status.bedrockRegion}. Model access depends on your AWS permissions.`,
+                      ask: "Needs an API key. Tested before it’s saved.",
+                      saved: `${status.bedrockRegion} · models depend on your AWS permissions.`,
                     }}
                   />
                   <Chatgpt login={status.chatgpt} run={run} />
@@ -1790,71 +2022,65 @@ export const Settings = () => {
               )}
             </div>
           </section>
+        </div>
+        <div id="connections" hidden={pane !== "connections"}>
           <Runners />
           <Mcp />
         </div>
-        <SharedMemory />
-        <div id="customization">
-          <section className="settings-section" aria-label="Reading">
-            <h2 className="settings-heading">Reading</h2>
-            <div className="settings-card">
-              <Row
-                title="Vim motions"
-                detail="Navigate and annotate chat with the keyboard. Press ? in chat for shortcuts. Saved in this browser."
-              >
-                <div className="segmented" role="group" aria-label="Vim motions">
-                  {[false, true].map((enabled) => (
-                    <button
-                      key={String(enabled)}
-                      type="button"
-                      className="segmented-option pressable"
-                      aria-pressed={reading.on === enabled}
-                      onClick={() => reading.set(enabled)}
-                    >
-                      {enabled ? "On" : "Off"}
-                    </button>
-                  ))}
-                </div>
-              </Row>
-            </div>
-          </section>
-          <section className="settings-section" aria-label="Appearance">
-            <h2 className="settings-heading">Appearance</h2>
-            <div className="settings-card">
-              <Row title="Theme" detail="Follow your system or pin light or dark.">
-                <div className="segmented" role="group" aria-label="Theme">
-                  {APPEARANCES.map((option) => (
-                    <button
-                      key={option.id}
-                      type="button"
-                      aria-pressed={appearance === option.id}
-                      className="segmented-option pressable"
-                      onClick={() => setAppearance(option.id)}
-                    >
-                      {option.label}
-                    </button>
-                  ))}
-                </div>
-              </Row>
-            </div>
-          </section>
-
+        <div id="customization" hidden={pane !== "customization"}>
           {skills.error === undefined ? null : (
-            <section className="settings-section" aria-label="Skills and instructions">
+            <div className="settings-section">
               <div className="notice" data-tone="error" role="alert">
                 <Icon name="alert" size={14} />
                 <span>{skills.error}</span>
               </div>
-            </section>
+            </div>
+          )}
+          {skills.instructions === undefined && skills.error === undefined ? (
+            <p className="settings-section quiet" role="status">
+              Loading…
+            </p>
+          ) : null}
+          {skills.instructions === undefined ? null : (
+            <Instructions saved={skills.instructions} save={skills.save} />
           )}
           {skills.status === undefined ? null : (
             <Skills status={skills.status} sync={skills.sync} />
           )}
-          {skills.instructions === undefined ? null : (
-            <Instructions saved={skills.instructions} save={skills.save} />
-          )}
         </div>
-        <div id="offline">
+        <div id="memory" hidden={pane !== "memory"}>
+          <SharedMemory />
+        </div>
+        <div id="offline" hidden={pane !== "offline"}>
+          <section className="settings-section" aria-label="Appearance and reading">
+            <div className="themes" role="group" aria-label="Theme">
+              {APPEARANCES.map((option) => (
+                <button
+                  key={option.id}
+                  type="button"
+                  aria-pressed={appearance === option.id}
+                  className="theme pressable"
+                  onClick={() => setAppearance(option.id)}
+                >
+                  <span className="theme-mock" data-look={option.id} aria-hidden />
+                  {option.label}
+                </button>
+              ))}
+            </div>
+            <div className="settings-card">
+              <Row
+                title="Vim motions"
+                detail="Keyboard navigation and annotation in chat. Press ? there for shortcuts."
+              >
+                <span className="keycaps" aria-hidden>
+                  {["h", "j", "k", "l"].map((cap) => (
+                    <kbd key={cap}>{cap}</kbd>
+                  ))}
+                </span>
+                <Toggle label="Vim motions" on={reading.on} set={reading.set} />
+              </Row>
+            </div>
+          </section>
           <OfflineSettings />
         </div>
       </main>

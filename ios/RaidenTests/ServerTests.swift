@@ -373,8 +373,9 @@ final class ServerTests: XCTestCase {
       await visit(tab('/settings'));
       if (home !== position('/') || desk !== position('/desk') || settings !== position('/settings'))
         throw Error('Tabs moved on Settings');
-      if (document.querySelector('.settings-index').offsetHeight || !button('Jump to section').offsetHeight)
-        throw Error('Phone Settings should use its section menu');
+      if (document.querySelector('.settings-index').offsetHeight < 44 ||
+        document.querySelectorAll('.settings-index [aria-current]').length !== 1)
+        throw Error('Phone Settings should show its tabs with one selected');
       await visit(tab('/'));
       if (home !== position('/') || desk !== position('/desk') || settings !== position('/settings'))
         throw Error('Tabs moved on return from Settings');
