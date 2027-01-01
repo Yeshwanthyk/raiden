@@ -4,6 +4,7 @@ import { DEFAULT_SOURCE, INSTRUCTIONS_BYTES } from "../protocol/skills.ts";
 import type { SkillsStatus } from "../protocol/skills.ts";
 import type { ModelChoice, ModelsStatus } from "../providers/contract.ts";
 import { DEFAULT_MODEL, Login, startingModel } from "../providers/contract.ts";
+import { accessSummary } from "./mcp.tsx";
 import { matchingModels, roomAbove } from "./model-picker.tsx";
 import {
   ago,
@@ -14,6 +15,7 @@ import {
   mcpDetail,
   mcpReady,
   McpAdd,
+  paneOf,
   Skills,
   skillsState,
 } from "./settings.tsx";
@@ -186,10 +188,8 @@ describe("MCP servers section", () => {
       hasToken: true,
     };
 
-    expect(mcpDetail(server)).toBe("1 tool · token saved · https://docs.example/mcp");
-    expect(mcpDetail({ ...server, tools: [], hasToken: false })).toBe(
-      "0 tools · no token · https://docs.example/mcp",
-    );
+    expect(mcpDetail(server)).toBe("1 tool · token saved");
+    expect(mcpDetail({ ...server, tools: [], hasToken: false })).toBe("0 tools · no token");
   });
 
   it("is ready to add only with a valid name and a safe URL", () => {
@@ -202,11 +202,30 @@ describe("MCP servers section", () => {
   });
 });
 
+describe("settings panes", () => {
+  it("opens the pane a link names, MCP after sign-in, and Models otherwise", () => {
+    expect(paneOf("", false)).toBe("agent-defaults");
+    expect(paneOf("nothing-here", false)).toBe("agent-defaults");
+    expect(paneOf("memory", false)).toBe("memory");
+    expect(paneOf("mcp", false)).toBe("connections");
+    expect(paneOf("", true)).toBe("connections");
+  });
+
+  it("summarises who can use a server's tools", () => {
+    expect(accessSummary({ agents: "all", external: false, tools: null }, 3)).toBe(
+      "All sessions and subagents · all tools",
+    );
+    expect(accessSummary({ agents: "main", external: false, tools: ["read"] }, 3)).toBe(
+      "Main sessions only · 1 of 3 tools",
+    );
+  });
+});
+
 describe("settings connection forms", () => {
   it("keeps the source fields labeled after a sync fills them", () => {
     const html = renderToStaticMarkup(<Skills status={EMPTY} sync={async () => {}} />);
 
-    for (const label of ["Skills repo", "Branch", "Folder"]) {
+    for (const label of ["Repo", "Branch", "Folder"]) {
       expect(html).toContain(`>${label}<input`);
     }
   });
@@ -214,7 +233,7 @@ describe("settings connection forms", () => {
   it("labels each MCP field and identifies the optional secret", () => {
     const html = renderToStaticMarkup(<McpAdd run={async () => {}} />);
 
-    for (const label of ["Server name", "Server URL", "Token (optional)"]) {
+    for (const label of ["Name", "Server URL", "Token (optional)"]) {
       expect(html).toContain(`>${label}<input`);
     }
 

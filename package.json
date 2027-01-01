@@ -59,7 +59,7 @@
     "@pierre/words": "^0.3.0",
     "@platformatic/vfs": "0.5.0",
     "@tanstack/react-router": "1.170.46",
-    "agents": "0.38.1",
+    "agents": "0.39.0",
     "effect": "4.2.0",
     "ipaddr.js": "2.2.0",
     "just-bash": "^3.6.1",

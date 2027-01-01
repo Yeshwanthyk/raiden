@@ -1440,6 +1440,7 @@ const modelSteps = async (
 
         secrets.add(bad);
         await page.goto(`${base}/settings`);
+        await row.getByRole("button", { name: /^Add /u }).click();
         await row.getByLabel(new RegExp(`${credential}$`, "u")).fill(bad);
         await row.getByRole("button", { name: "Save" }).click();
         await row.locator(".key-form[data-refused]").waitFor({ timeout: 60_000 });
@@ -1960,12 +1961,11 @@ const skillSteps = async (
 
       const page = await context.newPage();
 
-      await page.goto(`${base}/settings`);
+      await page.goto(`${base}/settings#customization`);
 
       const section = page.locator('section[aria-label="Skills"][data-state="synced"]');
 
       await section.waitFor({ timeout: 30_000 });
-      await section.locator(".skills-list summary").click();
       await section.locator("li[data-skill]").first().waitFor({ timeout: 10_000 });
       await section.scrollIntoViewIfNeeded();
       await page.screenshot({ path: join(evidence, "settings-skills.png"), fullPage: true });

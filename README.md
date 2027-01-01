@@ -194,9 +194,9 @@ services when used.
 
 ## Connect MCP servers
 
-Open **Settings → MCP servers**, paste a URL, check the suggested name and choose **Connect**.
+Open **Settings → Connections**, paste a URL, check the suggested name and choose **Connect**.
 Raiden lists the tools before saving. For OAuth, finish sign-in in the same browser within ten
-minutes. Use **Reconnect** if the provider expires or revokes the grant.
+minutes. Use **Reconnect** in the server’s menu if the provider expires or revokes the grant.
 
 | Server   | URL                                           | Sign-in                                                                                            |
 | -------- | --------------------------------------------- | -------------------------------------------------------------------------------------------------- |
@@ -213,10 +213,10 @@ the provider must be able to GET `/oauth/mcp/client.json` anonymously over HTTPS
 behind Access may require a public exception for that exact document. Keep the callback and
 all API routes protected. Providers that offer dynamic registration can use it without a public document.
 
-New connections in Settings allow main sessions and all tools by default. Use **Tools and access**
+New connections in Settings allow main sessions and all tools by default. Open **Access**
 to restrict the list, include subagents, or share with authenticated clients of Raiden’s own MCP
 server. Existing connections keep their prior access. Changes are enforced on each call. Sessions
-get the current catalog on their next turn. **Refresh** reloads it on demand. List changes received
+get the current catalog on their next turn. **Refresh tools** reloads it on demand. List changes received
 during a remote call also trigger a refresh. Treat tool descriptions and results as untrusted input.
 
 Agents call `tools.mcp__<server>__<tool>` in code mode. Resource and prompt support appears as
