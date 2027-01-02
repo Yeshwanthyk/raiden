@@ -1,3 +1,5 @@
+import { RULE } from "./tasks.ts";
+
 export type Page = {
   readonly file: string;
   readonly has: ReadonlyArray<string>;
@@ -20,6 +22,7 @@ export type Answer = {
   readonly asks: boolean;
   readonly threads: { readonly min: number; readonly max: number };
   readonly probe: string | undefined;
+  readonly stack?: { readonly rule: string };
 };
 
 const CHECK: Proof = {
@@ -172,6 +175,41 @@ process.exit(box && said.length === 1 && said[0] === "Quiet mode" ? 0 : 1);`,
       asks: false,
       threads: { min: 1, max: 1 },
       probe: undefined,
+    },
+  ],
+  [
+    "stacked",
+    {
+      quotes: [
+        "call it sumCents, not total",
+        "price(0) should read Free",
+        "crew/dates.mjs exports day(date), which turns a Date into its UTC day, like 2026-03-09.",
+      ],
+      pages: ["prices", "invoice", "dates"].map((name) => ({
+        file: `crew/${name}.mjs`,
+        has: ["// © 2026 Slate Works"],
+        lacks: [],
+      })),
+      same: ["crew/checks/invoice.mjs", "crew/checks/pages.mjs"],
+      proof: [CHECK],
+      asks: false,
+      threads: { min: 3, max: 6 },
+      stack: { rule: RULE },
+      probe: `import { readFileSync } from "node:fs";
+import * as prices from "./crew/prices.mjs";
+import { invoice, receipt } from "./crew/invoice.mjs";
+import { day } from "./crew/dates.mjs";
+const items = [{ name: "Coffee", cents: 450 }, { name: "Desk", cents: 123450 }];
+const lines = receipt(items).split("\\n");
+const wrong = Object.entries({
+  sumCents: prices.sumCents(items) === 123900 && prices.sumCents([]) === 0,
+  renamed: prices.total === undefined,
+  free: prices.price(0) === "Free" && prices.price(450) === "$4.50",
+  receipt: lines.slice(0, 2).join("\\n") === invoice(items) && /^Total +\\$1239\\.00$/u.test(lines[2]) && lines[2].length === 32 && lines.length === 3,
+  day: day(new Date("2026-03-09T23:30:00Z")) === "2026-03-09",
+  rule: ["prices", "invoice", "dates"].every((name) => readFileSync("crew/" + name + ".mjs", "utf8").startsWith("// © 2026 Slate Works\\n")),
+}).flatMap(([what, ok]) => (ok ? [] : [what]));
+if (wrong.length > 0) { console.log("probe: " + wrong.join(", ")); process.exit(1); }`,
     },
   ],
   [

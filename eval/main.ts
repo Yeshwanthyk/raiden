@@ -2,7 +2,7 @@ import { NodeRuntime, NodeServices } from "@effect/platform-node";
 import { Effect, FileSystem, Option, Predicate, Schema } from "effect";
 import { failure } from "../cli/client.ts";
 import type { CliFailure } from "../cli/client.ts";
-import { connect, output, say } from "../cli/common.ts";
+import { connect, developmentServer, output, say } from "../cli/common.ts";
 import { parseModel } from "../cli/sessions.ts";
 import { answerTo, isNeutral } from "./answers.ts";
 import { costPerOutcome, efficiency } from "./efficiency.ts";
@@ -117,8 +117,12 @@ const flag = (args: ReadonlyArray<string>, name: string) => {
 const evalOrigin = Effect.gen(function* () {
   const { url, origin } = yield* connect;
 
-  if (!new URL(url).hostname.startsWith("raiden-eval.")) {
-    return yield* usage("Runs go to raiden-eval only; set RAIDEN_CONFIG to its config");
+  const at = new URL(url);
+
+  if (!at.hostname.startsWith("raiden-eval.") && !developmentServer(at)) {
+    return yield* usage(
+      "Runs go to raiden-eval or a local raiden only; set RAIDEN_CONFIG or RAIDEN_URL",
+    );
   }
 
   return origin;

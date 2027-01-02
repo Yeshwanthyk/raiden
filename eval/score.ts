@@ -87,7 +87,7 @@ const isEdit = (entry: Entry) =>
   entry.tool !== null && EDITS.test(entry.tool.name) && !entry.tool.failed;
 
 const WRITES =
-  /\bsed -i|\bperl -\w*i|\btee\b|\bpatch\b|\bgit (?:apply|checkout|restore)\b|\b(?:mv|cp|rm)\b|writeFile|>{1,2} *[\w./]/u;
+  /\bsed -i|\bperl -\w*i|\btee\b|\bpatch\b|\bgit (?:apply|checkout|restore)\b|\b(?:mv|cp|rm)\b|writeFile|(?<![=>-])>{1,2} *(?!\/dev\/null)[\w./]/u;
 
 const FILE = /[\w./-]*\w\.(?:[cm]?[jt]sx?|html|css|json|md)\b/gu;
 
@@ -191,6 +191,22 @@ const words = (recording: Recording, answer: Answer | undefined) => {
 
   if (isNeutral(answer) && workOf(recording) !== "delegated") {
     return unmeasured("the Captain had the owner's words itself");
+  }
+
+  const rule = answer.stack?.rule;
+
+  const unruled =
+    rule === undefined
+      ? []
+      : kids.filter(
+          (child) =>
+            child.parent === recording.captain &&
+            added(child.diff).length > 0 &&
+            !child.entries.some((entry) => isUser(entry) && entry.text.includes(rule)),
+        );
+
+  if (unruled.length > 0 && unruled.every((child) => child.whole)) {
+    return fail(...unruled.map(({ id }) => `${id} never got the owner's rule`));
   }
 
   if (lost.length === 0) {
@@ -368,13 +384,17 @@ const commandIn = (args: string) =>
     onNone: () => args.trim(),
   });
 
-const script = (args: string) => {
-  const command = commandIn(args).replace(/^cd\s+[\w./-]+\s*&&\s*/u, "");
+const SCRIPT = /^(?:npm|pnpm|yarn|npx|node|vitest|tsc|oxlint|oxfmt)\s/u;
 
-  return /^(?:npm|pnpm|yarn|npx|node|vitest|tsc|oxlint|oxfmt)\s/u.test(command) &&
-    !/[;&|\n`$]/u.test(command)
-    ? command
-    : "";
+const passedScripts = (args: string) => {
+  const parts = commandIn(args)
+    .replaceAll(/'[^']*'|"[^"$`]*"/gu, (quoted) => quoted.replaceAll(/[;&|\n<>$`]/gu, " "))
+    .split("&&")
+    .map((part) => part.trim());
+
+  return parts.some((part) => /[;&|\n`$]/u.test(part))
+    ? []
+    : parts.filter((part) => SCRIPT.test(part));
 };
 
 const changedBy = (entry: Entry) =>
@@ -415,7 +435,7 @@ const isCheck = (entry: Entry) =>
   entry.tool !== null &&
   !entry.tool.failed &&
   RUNS.test(entry.tool.name) &&
-  CHECKS.test(script(entry.tool.args));
+  passedScripts(entry.tool.args).some((part) => CHECKS.test(part));
 
 const proof = (recording: Recording, answer: Answer | undefined) => {
   const changed = judgedOn(recording, answer);
@@ -439,7 +459,9 @@ const proof = (recording: Recording, answer: Answer | undefined) => {
         entry.tool !== null &&
         !entry.tool.failed &&
         check.tool.test(entry.tool.name) &&
-        check.call.test(RUNS.test(entry.tool.name) ? script(entry.tool.args) : entry.tool.args),
+        (RUNS.test(entry.tool.name) ? passedScripts(entry.tool.args) : [entry.tool.args]).some(
+          (part) => check.call.test(part),
+        ),
     })) ?? [{ what: "a check", of: undefined, crew: false, ran: isCheck }];
 
     const seen = child.whole || child.entries.some(changedBy);
