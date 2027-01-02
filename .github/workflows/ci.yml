@@ -74,6 +74,6 @@ jobs:
           pnpm exec wrangler deployments list --name raiden-dev --json > "$RUNNER_TEMP/deployments.json"
           version=$(jq -er 'max_by(.created_on).versions | select(length == 1 and .[0].percentage == 100) | .[0].version_id' "$RUNNER_TEMP/deployments.json")
           pnpm exec wrangler versions view "$version" --name raiden-dev --json | jq -e --arg sha "$GITHUB_SHA" '.annotations["workers/tag"] == $sha'
-          response=$(curl --silent --show-error --output /dev/null --write-out '%{http_code} %{redirect_url}' https://raiden-dev.yeshyendamuri.dev/api/health)
+          response=$(curl --silent --show-error --header 'Accept: text/html' --output /dev/null --write-out '%{http_code} %{redirect_url}' https://raiden-dev.yeshyendamuri.dev/api/health)
           [[ "$response" == "302 https://little-firefly-fba8.cloudflareaccess.com/cdn-cgi/access/login/"* ]]
           printf 'Deployed %s to [raiden-dev](https://raiden-dev.yeshyendamuri.dev/desk), version %s.\n' "$GITHUB_SHA" "$version" >> "$GITHUB_STEP_SUMMARY"
