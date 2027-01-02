@@ -6,7 +6,7 @@ here="$(cd "$(dirname "$0")" && pwd)"
 root="$(dirname "$here")"
 logs="$root/work/formal/logs"
 chart="$here/feed/tla_chart.py"
-all=(feed automation root box checkout crew desk handoff optmem)
+all=(feed automation root box checkout crew desk handoff optmem yard)
 
 suite() {
   local name=$1 script="$here/$1/run.sh" needs="python3 everystate spock" missing="" tool code=0
@@ -61,7 +61,7 @@ failed=0
 if [ $# -eq 0 ]; then
   set -- "${all[@]}"
   bash "$here/drift.test.sh" || failed=1
-  echo "skipped  handoff/exercise.sh and optmem/run.sh --sessions use the network, run them directly"
+  echo "skipped  handoff/exercise.sh, yard/exercise.sh and optmem/run.sh --sessions use the network, run them directly"
 fi
 # No two suites write to the same place under work/. EveryState uses one thread per suite.
 printf '%s\n' "$@" | xargs -P 3 -n 1 bash "$here/run.sh" --suite || failed=1

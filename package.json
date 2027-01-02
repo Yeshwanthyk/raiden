@@ -8,6 +8,7 @@
     "desktop": "rustup run 1.99.1 cargo run --manifest-path desktop/Cargo.toml --locked --",
     "local": "bash scripts/local.sh",
     "local:dev": "RAIDEN_LOCAL=1 CLOUDFLARE_ENV= vite dev --host 127.0.0.1",
+    "local:box": "node --experimental-strip-types --no-warnings tools/sandbox/start.ts",
     "desktop:web": "RAIDEN_DESKTOP_WEB=1 pnpm desktop",
     "desktop:install": "bash desktop/install.sh",
     "demo": "node scripts/demo.ts",

@@ -1,0 +1,11 @@
+#!/bin/bash
+# macOS mktemp ignores TMPDIR when it is given no template.
+flags=()
+template=
+for arg in "$@"; do
+  case "$arg" in
+    -*) flags+=("$arg") ;;
+    *) template="$arg" ;;
+  esac
+done
+exec /usr/bin/mktemp ${flags[@]+"${flags[@]}"} "${template:-$TMPDIR/tmp.XXXXXXXX}"

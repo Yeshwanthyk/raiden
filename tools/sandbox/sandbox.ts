@@ -83,11 +83,11 @@ const processOf = (body: ReadableStream<Uint8Array>, kill: () => void) => {
   return process;
 };
 
-export const testSandbox = (ctx: DurableObjectState) => {
-  const at = (path: string) => `https://${SANDBOX_HOST}/${ctx.id.toString()}/${path}`;
+const toTests = (ctx: DurableObjectState) => async (path: string, body: Uint8Array<ArrayBuffer>) =>
+  fetch(`https://${SANDBOX_HOST}/${ctx.id.toString()}/${path}`, { method: "POST", body });
 
-  const post = async (path: string, body = new Uint8Array(0)) =>
-    fetch(at(path), { method: "POST", body });
+export const testSandbox = (ctx: DurableObjectState, send = toTests(ctx)) => {
+  const post = async (path: string, body = new Uint8Array(0)) => send(path, body);
 
   const running = () => ctx.storage.kv.get(RUNNING) === true;
 
