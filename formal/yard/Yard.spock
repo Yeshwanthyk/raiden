@@ -1,0 +1,141 @@
+const INSIDE: Bool;
+const PATIENT: Bool;
+const ASKS: Bool;
+const HONEST: Bool;
+const RAM: Bool;
+type Step = | Asked | Bare | Starting | Running | Stopping | Gone | Off | Orphan | Robbed
+type Link = | Held | Closed | Cut | Frozen
+type Said = | Waiting | Nothing | Left | Unknown
+
+struct State {
+    step: Step,
+    folder: Bool,
+    secret: Bool,
+    link: Link,
+    said: Said,
+}
+
+impl State {
+    action init() -> State {
+        State { step: Asked, folder: false, secret: false, link: Held, said: Waiting }
+    }
+    action up(self) -> State {
+        require self.step == Asked && self.link == Held;
+        Self { ..self, step: if INSIDE { Starting } else { Bare }, folder: !INSIDE }
+    }
+    action hold(self) -> State {
+        require self.step == Bare && self.link == Held;
+        Self { ..self, step: Starting }
+    }
+    action open(self) -> State {
+        require self.step == Starting && self.link == Held;
+        Self { ..self, step: Running, folder: true, secret: true }
+    }
+    action stop(self) -> State {
+        require self.link == Held;
+        Self { ..self, link: Closed }
+    }
+    action die(self) -> State {
+        require self.link == Held;
+        Self { ..self, link: Cut }
+    }
+    action freeze(self) -> State {
+        require self.link == Held;
+        Self { ..self, link: Frozen }
+    }
+    action end(self) -> State {
+        require self.step == Starting || self.step == Running;
+        Self { ..self, step: Stopping, secret: self.secret && !RAM }
+    }
+    action remove(self) -> State {
+        require self.step == Stopping;
+        Self { ..self, step: Gone, folder: false, secret: false }
+    }
+    action slow(self) -> State {
+        require self.step == Stopping && !PATIENT;
+        Self { ..self, step: Orphan }
+    }
+    action reboot(self) -> State {
+        require self.step == Starting || self.step == Running || self.step == Stopping;
+        Self { ..self, step: Off, link: Cut, secret: self.secret && !RAM }
+    }
+    action sweep(self) -> State {
+        require self.step == Off || self.step == Orphan || self.step == Bare;
+        Self { ..self, step: Gone, folder: false, secret: false }
+    }
+    action blind(self) -> State {
+        require self.step == Running && !ASKS;
+        Self { ..self, step: Robbed, folder: false, secret: false }
+    }
+    action report(self) -> State {
+        require (self.link == Closed || self.link == Cut) && self.said == Waiting && self.step != Asked;
+        Self { ..self, said: if self.step == Gone { Nothing } else { Left } }
+    }
+    action silence(self) -> State {
+        require (self.link == Closed || self.link == Cut) && self.said == Waiting && self.step != Asked;
+        Self { ..self, said: if HONEST { Unknown } else { Nothing } }
+    }
+    action next(self) -> State {
+        any {
+            self.up(), self.hold(), self.open(), self.stop(), self.die(), self.freeze(), self.end(), self.remove(),
+            self.slow(), self.reboot(), self.sweep(), self.blind(), self.report(), self.silence()
+        }
+    }
+    fn finished(self) -> Bool { self.step == Gone || self.step == Asked }
+    fn owned(self) -> Bool {
+        !self.folder || self.step == Starting || self.step == Running || self.step == Stopping || self.step == Off
+    }
+    fn private(self) -> Bool { !self.secret || self.step == Running }
+    fn spared(self) -> Bool { self.step != Robbed }
+    fn told(self) -> Bool { self.said != Nothing || self.step == Gone }
+    fn supervised(self) -> Bool { self.step != Bare && self.step != Orphan }
+}
+
+model fixed {
+    const INSIDE = true;
+    const PATIENT = true;
+    const ASKS = true;
+    const HONEST = true;
+    const RAM = true;
+    init = State::init;
+    next = State::next;
+    invariants = [State::owned, State::private, State::spared, State::told];
+    terminal = State::finished;
+}
+model early {
+    ..fixed;
+    const INSIDE = false;
+    expect = invariant(State::owned);
+}
+model slow {
+    ..fixed;
+    const PATIENT = false;
+    expect = invariant(State::owned);
+}
+model blind {
+    ..fixed;
+    const ASKS = false;
+    expect = invariant(State::spared);
+}
+model silent {
+    ..fixed;
+    const HONEST = false;
+    expect = invariant(State::told);
+}
+model disk {
+    ..fixed;
+    const RAM = false;
+    expect = invariant(State::private);
+}
+model safety {
+    const INSIDE = true;
+    const PATIENT = true;
+    const ASKS = true;
+    const HONEST = true;
+    const RAM = true;
+    init = State::init;
+    next = State::next;
+    invariants = [State::owned, State::private, State::spared, State::told];
+    inductive = [State::supervised, State::owned, State::private, State::spared, State::told];
+    deadlock = false;
+}

@@ -1,0 +1,92 @@
+const LATE: Bool;
+const FREEZE: Bool;
+const REFUSE: Bool;
+type Step = | Asked | Resolved | Frozen | Sent | Base | Main
+
+struct State {
+    step: Step,
+    rules: Int,
+    read: Int,
+    frozen: Int,
+    due: Int,
+    sent: Int,
+    same: Bool,
+}
+
+impl State {
+    action init() -> State {
+        State { step: Asked, rules: 0, read: 0, frozen: 0, due: 0, sent: -1, same: true }
+    }
+    action owner(self) -> State {
+        require self.rules < 2;
+        Self { ..self, rules: self.rules + 1 }
+    }
+    action resolve(self) -> State {
+        require self.step == Asked;
+        Self { ..self, step: Resolved, read: self.rules }
+    }
+    action compose(self) -> State {
+        require self.step == Resolved;
+        Self { ..self, step: Frozen, frozen: if LATE { self.rules } else { self.read }, due: self.rules }
+    }
+    action deliver(self) -> State {
+        require self.step == Frozen;
+        Self { ..self, step: Sent, sent: self.frozen, same: self.same && (self.sent == -1 || self.sent == self.frozen) }
+    }
+    action retry(self) -> State {
+        require self.step == Sent;
+        Self { ..self, step: Frozen, frozen: if FREEZE { self.frozen } else { self.rules }, due: if FREEZE { self.due } else { self.rules } }
+    }
+    action clone(self) -> State {
+        require self.step == Sent;
+        Self { ..self, step: Base }
+    }
+    action down(self) -> State {
+        require self.step == Sent;
+        Self { ..self, step: if REFUSE { Sent } else { Main } }
+    }
+    action next(self) -> State {
+        any { self.owner(), self.resolve(), self.compose(), self.deliver(), self.retry(), self.clone(), self.down() }
+    }
+    fn finished(self) -> Bool { self.step == Base || self.step == Main }
+    fn current(self) -> Bool { self.frozen == self.due }
+    fn same_words(self) -> Bool { self.same }
+    fn based(self) -> Bool { self.step != Main }
+    fn held(self) -> Bool { self.sent == -1 || self.sent == self.frozen }
+    fn early(self) -> Bool { self.sent == -1 || (self.step != Asked && self.step != Resolved) }
+}
+
+model fixed {
+    const LATE = true;
+    const FREEZE = true;
+    const REFUSE = true;
+    init = State::init;
+    next = State::next;
+    invariants = [State::current, State::same_words, State::based];
+    terminal = State::finished;
+}
+model stale {
+    ..fixed;
+    const LATE = false;
+    expect = invariant(State::current);
+}
+model retry {
+    ..fixed;
+    const FREEZE = false;
+    expect = invariant(State::same_words);
+}
+model fallback {
+    ..fixed;
+    const REFUSE = false;
+    expect = invariant(State::based);
+}
+model safety {
+    const LATE = true;
+    const FREEZE = true;
+    const REFUSE = true;
+    init = State::init;
+    next = State::next;
+    invariants = [State::current, State::same_words, State::based];
+    inductive = [State::held, State::early, State::current, State::same_words, State::based];
+    deadlock = false;
+}

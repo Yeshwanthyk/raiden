@@ -1,0 +1,78 @@
+const ATOMIC: Bool;
+const KEYED: Bool;
+type Step = | Failed | Marked | Waiting | Claimed | Delivered | Cleared | Lost
+
+struct State {
+    step: Step,
+    turns: Int,
+}
+
+impl State {
+    action init() -> State { State { step: Failed, turns: 0 } }
+    action look(self) -> State {
+        require self.step == Failed;
+        Self { ..self, step: if ATOMIC { Waiting } else { Marked } }
+    }
+    action record(self) -> State {
+        require self.step == Marked;
+        Self { ..self, step: Waiting }
+    }
+    action crash(self) -> State {
+        require self.step == Marked;
+        Self { ..self, step: Lost }
+    }
+    action claim(self) -> State {
+        require self.step == Waiting;
+        Self { ..self, step: Claimed }
+    }
+    action deliver(self) -> State {
+        require self.step == Claimed;
+        Self { ..self, step: Delivered, turns: self.turns + 1 }
+    }
+    action again(self) -> State {
+        require self.step == Delivered && self.turns < 3;
+        Self { ..self, turns: if KEYED { self.turns } else { self.turns + 1 } }
+    }
+    action clear(self) -> State {
+        require self.step == Delivered;
+        Self { ..self, step: Cleared }
+    }
+    action next(self) -> State {
+        any { self.look(), self.record(), self.crash(), self.claim(), self.deliver(), self.again(), self.clear() }
+    }
+    fn finished(self) -> Bool { self.step == Lost || self.step == Cleared }
+    fn kept(self) -> Bool { !self.finished() || self.turns > 0 }
+    fn woken(self) -> Bool { self.turns <= 1 }
+    fn count(self) -> Bool {
+        self.step != Marked && self.step != Lost &&
+        self.turns == if self.step == Delivered || self.step == Cleared { 1 } else { 0 }
+    }
+}
+
+model fixed {
+    const ATOMIC = true;
+    const KEYED = true;
+    init = State::init;
+    next = State::next;
+    invariants = [State::kept, State::woken];
+    terminal = State::finished;
+}
+model lost {
+    ..fixed;
+    const ATOMIC = false;
+    expect = invariant(State::kept);
+}
+model twice {
+    ..fixed;
+    const KEYED = false;
+    expect = invariant(State::woken);
+}
+model safety {
+    const ATOMIC = true;
+    const KEYED = true;
+    init = State::init;
+    next = State::next;
+    invariants = [State::kept, State::woken];
+    inductive = [State::count, State::kept, State::woken];
+    deadlock = false;
+}

@@ -85,10 +85,12 @@ type Proxy = { readonly fetch: (request: Request) => Promise<Response> };
 
 const MISSING = 404;
 
-const probeAgents = async (proxy: Proxy, repo: string) => {
+const probeAgents = async (proxy: Proxy, repo: string, commit?: string) => {
+  const at = commit === undefined ? "" : `?ref=${commit}`;
+
   try {
     const file = await proxy.fetch(
-      new Request(`https://${API_HOST}/repos/${repo}/contents/AGENTS.md`, {
+      new Request(`https://${API_HOST}/repos/${repo}/contents/AGENTS.md${at}`, {
         headers: { accept: "application/vnd.github.raw+json", "user-agent": "raiden" },
       }),
     );
@@ -117,10 +119,29 @@ const probeRefs = async (proxy: Proxy, repo: string) => {
   }
 };
 
-export const probeHead = async (proxy: Proxy, repo: string) => {
-  const [refs, agents] = await Promise.all([probeRefs(proxy, repo), probeAgents(proxy, repo)]);
+export const probeHead = async (proxy: Proxy, repo: string, commit?: string) => {
+  const [refs, agents] = await Promise.all([
+    probeRefs(proxy, repo),
+    probeAgents(proxy, repo, commit),
+  ]);
 
   return refs === undefined ? undefined : { ...refs, agents };
+};
+
+const SHA = /^[0-9a-f]{40}$/u;
+
+export const probeCommit = async (proxy: Proxy, repo: string, ref: string) => {
+  const path = ref.split("/").map(encodeURIComponent).join("/");
+
+  const found = await proxy.fetch(
+    new Request(`https://${API_HOST}/repos/${repo}/commits/${path}`, {
+      headers: { accept: "application/vnd.github.sha", "user-agent": "raiden" },
+    }),
+  );
+
+  const text = (await found.text()).trim();
+
+  return found.ok && SHA.test(text) ? text : undefined;
 };
 
 export const clone = async (

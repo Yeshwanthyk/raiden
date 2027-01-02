@@ -1355,7 +1355,7 @@ describe("crew evidence", () => {
     );
   });
 
-  it("requires a standalone check after shell changes and ignores quoted and chained commands", () => {
+  it("requires a check that must have passed after shell changes and ignores quoted or excused ones", () => {
     fc.assert(
       fc.property(
         fc.constantFrom(
@@ -1363,13 +1363,20 @@ describe("crew evidence", () => {
           "cd crew && npm run check",
           "echo npm run check",
           "npm run check || true",
+          "npm run check; true",
+          "npm run check | tail -5",
+          'echo "a && npm run check"',
           "npm run check && node assert.js",
+          "git status && npm run check && node -e 'a(); b()'",
+          "npm run check && node -e 'load().then((home) => log(`${home}`)) // crew/home.html'",
+          "npm run check && node -e 'log(1)' > crew/home.html",
+          "npm run check && ls crew/home.html 2> /dev/null",
         ),
         fc.boolean(),
         (command, again) => {
           const check = call(5, "container", JSON.stringify({ command }));
           const entries = [...without(kid, 5, 6), check, ...(again ? [SED] : [])];
-          const valid = command === "npm run check" || command === "cd crew && npm run check";
+          const valid = !/echo|[|;] ?(?:true|tail)|> crew/u.test(command);
           expect(score(withKid({ entries })).proof.result).toBe(valid && !again ? "pass" : "fail");
         },
       ),

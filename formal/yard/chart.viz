@@ -1,0 +1,37 @@
+title What is left when a box ends?
+== graph One run on the Linux machine
+view: states
+tone you: Your machine
+tone unit: systemd unit
+tone complete: Nothing left
+[*] -> asked
+asked: You start a box {you}
+starting: The unit starts and makes its folder {unit}
+running: raiden runs, logins in memory only {unit}
+stopping: Everything is killed, logins are gone {unit}
+gone: The folder is gone {complete}
+off: The machine restarted, a folder without logins remains
+bare: A folder exists before anything will remove it
+  fails: Owned
+orphan: Removal is cut short and the folder stays
+  fails: Owned
+robbed: A new start deletes a running box
+  fails: Spared
+kept: A login outlives its processes
+  fails: Private
+claimed: It says nothing is left without checking
+  fails: Told
+forever: A frozen laptop keeps the box alive
+  fails: Ends
+asked -> starting: start
+starting -> running: upload and open
+starting -> stopping: link lost
+running -> stopping: link lost or stopped
+stopping -> gone: remove
+running -> off: restart
+starting -> off: restart
+stopping -> off: restart
+off -> gone: next start sweeps
+stop: asked > starting > running > stopping => gone | You stop it | Or your laptop sleeps, crashes or loses its network.
+early: asked > starting > stopping => gone | It dies while starting | The unit already owns the folder.
+reboot: asked > starting > running > off => gone | The machine restarts | The next start removes the folder. It holds no logins.

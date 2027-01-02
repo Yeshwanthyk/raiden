@@ -45,7 +45,7 @@ version=$(pnpm exec wrangler deployments list --name raiden-dev --json |
   jq -er 'max_by(.created_on).versions | select(length == 1 and .[0].percentage == 100) | .[0].version_id')
 pnpm exec wrangler versions view "$version" --name raiden-dev --json |
   jq -e --arg sha "$sha" '.annotations["workers/tag"] == $sha' >/dev/null
-response=$(curl --silent --show-error --output /dev/null --write-out '%{http_code} %{redirect_url}' "$url/api/health")
+response=$(curl --silent --show-error --header 'Accept: text/html' --output /dev/null --write-out '%{http_code} %{redirect_url}' "$url/api/health")
 [[ "$response" == "302 https://little-firefly-fba8.cloudflareaccess.com/cdn-cgi/access/login/"* ]]
 
 echo "ship: $url runs ${sha:0:7}, version $version"

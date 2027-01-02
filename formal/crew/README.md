@@ -16,6 +16,37 @@ Run `pnpm formal crew`. The checked versions were EveryState 0.4.12 and Spock 0.
 
 The TLA+ and Spock models cover one question and two overlapping attempts. The controls disable parent review, allow unrelated messages to resolve a question, or allow two resolutions. Each must violate its designated invariant. The corrected model has eight reachable states. Spock also checks induction with the answer count tied to the terminal state. These models assume atomic transitions and successful delivery. They do not establish eventual response, network availability, SQLite durability or conformance of the running code. The Worker tests exercise those boundaries with scripted model responses.
 
+## What a child is told, and where it starts
+
+`Brief` models one brief, from the moment a Thread reads the owner's standing rules to the child's clone, while the owner keeps changing those rules. `Current` says a brief carries the rules in force when it was composed. `Same` says a retried delivery carries the same brief. `Based` says a child given a base never starts from the default branch.
+
+| Transition | Implementation                                 | Required effect                                                                                                                |
+| ---------- | ---------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| Owner      | `createRulesTool`, `openRules`                 | Keep only text quoted from an owner message. Drop by exact text.                                                               |
+| Resolve    | `Session.#commit`, `probeCommit`               | Turn a branch into one commit. Refuse the spawn if GitHub has none.                                                            |
+| Compose    | `Session.enclose`, `Session.standing`, `ruled` | Read the rules after the GitHub lookup, then freeze the text and base under one key.                                           |
+| Deliver    | `Home.spawnChild`, `Session.begin`             | Store the base with the child. Include it in the digest that identifies a repeat.                                              |
+| Retry      | `openAssignments().freeze`                     | Return the frozen brief. Never read the rules again for the same key.                                                          |
+| Clone      | `Session.#base`, `Session.#checkout`           | Start the branch at the base commit.                                                                                           |
+| Down       | `Event.clone_failed`                           | Fail with a retry when GitHub cannot give the head or the AGENTS.md at the base commit. Never fall back to the default branch. |
+
+`before` reads the rules before the lookup and breaks `Current`. `retry` composes again on a retry and breaks `Same`. `main` falls back to the default branch and breaks `Based`. A rule changed after composition reaches the child with the next message, not the one already frozen.
+
+## When a pull request needs its Thread
+
+`Pulls` models one CI failure or review on a linked pull request. `Kept` says a recorded failure always reaches the Thread. `Woken` says it costs at most one turn.
+
+| Transition     | Implementation                         | Required effect                                                        |
+| -------------- | -------------------------------------- | ---------------------------------------------------------------------- |
+| Look           | `Session.#look`, `newsOf`, `pulled`    | Mark the news seen and queue the event in the same turn of the object. |
+| Claim, Deliver | `openEvents().wake`, `Session.#roused` | Take the queued events once and submit them under the claim's key.     |
+| Again          | `Session.#submit`                      | A repeated submission with that key starts no second turn.             |
+| Clear          | `openEvents`                           | Delete the batch only after it was accepted.                           |
+
+`before` marks the news seen and queues it in two steps, so a crash between them breaks `Kept`. `double` submits without a key and breaks `Woken`. The model assumes that the watch runs. It does not cover GitHub being down, a pull request linked for more than 14 days, or an owner comment on their own pull request, which looks the same as the agent's.
+
+The Worker tests for both are in `src/session/direction.test.ts`.
+
 ## Regression history
 
 The identifiers below refer to the history of crew orchestration and its evaluator. The table distinguishes generated properties from examples that need a particular sequence of real Durable Object calls.

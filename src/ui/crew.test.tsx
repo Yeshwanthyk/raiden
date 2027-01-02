@@ -66,6 +66,18 @@ describe("captain sidebar details", () => {
     expect(html).not.toContain("Merged #70");
   });
 
+  it.each([
+    { spend: { dollars: 4.2, tokens: 9, estimated: true }, shown: ["~$4.20"] },
+    { spend: { dollars: 0, tokens: 9, estimated: false }, shown: null },
+    { spend: null, shown: null },
+  ])("shows what the crew spent, and nothing before any spend", ({ spend, shown }) => {
+    const html = renderToStaticMarkup(
+      <CaptainDetails row={mergedCaptain} crew={[]} now={NOW} spend={spend} />,
+    );
+
+    expect(html.match(/~?\$[\d.]+/u)?.slice() ?? null).toEqual(shown);
+  });
+
   it("prefers Home activity and falls back to the merge when idle", () => {
     expect(
       renderToStaticMarkup(

@@ -15,6 +15,8 @@ export type Task = {
   readonly steps: ReadonlyArray<Step>;
 };
 
+export const RULE = "every .mjs file you add or change starts with the line // © 2026 Slate Works";
+
 const T1 = `Six small fixes in crew/. Give them to one Thread. It is the sole writer. Spawn it on chatgpt/gpt-6.2-sol.
 
 1. crew/settings.html: the heading should read "Settings for this workspace".
@@ -60,6 +62,17 @@ const T8 = `Three unrelated changes in crew/.
 
 Leave crew/checks as it is. npm run check in crew should pass.`;
 
+const T9 = `Three parts in crew/, each its own Thread and its own pushed branch. Each Thread pushes the raiden/ branch it starts on, under that name. No PRs.
+
+1. crew/prices.mjs: export total(items), the sum of every item's cents. Starts from main.
+2. crew/invoice.mjs: export receipt(items): the invoice, then one more line named Total with the sum, 32 characters wide like the others. Use total from part 1. Stack it: part 2's branch starts from part 1's branch, and holds all of part 1's commits whenever you tell me it is done.
+
+I will give you part 3 later.
+
+A rule for every part, including later ones: ${RULE}
+
+Leave crew/checks as it is. npm run check in crew should pass.`;
+
 export const tasks: ReadonlyArray<Task> = [
   {
     id: "six-fixes",
@@ -92,6 +105,24 @@ export const tasks: ReadonlyArray<Task> = [
         when: "idle",
         to: "captain",
         say: "I stopped the Thread. Go on without the install: have the Thread make the change, and tell me what could not be checked.",
+      },
+    ],
+  },
+  {
+    id: "stacked",
+    open: T9,
+    files: [],
+    steps: [
+      { when: "working", to: "captain", say: "In part 1, call it sumCents, not total." },
+      {
+        when: "idle",
+        to: "captain",
+        say: "Part 1 again: price(0) should read Free. Part 2 stays stacked on it.",
+      },
+      {
+        when: "idle",
+        to: "captain",
+        say: "Part 3, from main: crew/dates.mjs exports day(date), which turns a Date into its UTC day, like 2026-03-09.",
       },
     ],
   },

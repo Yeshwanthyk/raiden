@@ -73,7 +73,12 @@ const OWN = {
   effort: "high",
 } satisfies ModelChoice;
 
-const makeHost = (tier: SessionKind = "session", refusing = "", crew?: ReadonlyArray<Row>) => {
+const makeHost = (
+  tier: SessionKind = "session",
+  refusing = "",
+  crew?: ReadonlyArray<Row>,
+  unruled = false,
+) => {
   const spawned: Array<{
     readonly id: string;
     readonly title: string;
@@ -95,6 +100,7 @@ const makeHost = (tier: SessionKind = "session", refusing = "", crew?: ReadonlyA
 
   const host: SubagentHost = {
     isCaptain: () => tier === "captain",
+    unruled: () => unruled,
     own: () => OWN,
     subagentDefault: async () => undefined,
     spawn: async (_callId, tasks) =>
@@ -183,6 +189,13 @@ const member = (id: string, parent: string, kind: SessionKind, ui: Row["ui"], se
     kind,
     settled,
   }) satisfies Row;
+
+const reminded = async (tier: SessionKind, unruled: boolean) => {
+  const { host } = makeHost(tier, "", undefined, unruled);
+  const result = await runSpawn(host, { title: "Scout", prompt: "Look around" }, "call_r");
+
+  return result.output[0]?.text.includes("standing_rule");
+};
 
 describe("subagent tools", () => {
   it("refuses repository checks in a project-free crew before dispatch", async () => {
@@ -501,6 +514,12 @@ describe("subagent tools", () => {
       expect(result.output[0]?.text).toContain("Spawned 1 subagent");
       expect(spawned.map((item) => item.kind)).toStrictEqual(["subagent"]);
     }
+  });
+
+  it("reminds only a captain with no saved rule to save the owner's", async () => {
+    expect(await reminded("captain", true)).toBe(true);
+    expect(await reminded("captain", false)).toBe(false);
+    expect(await reminded("session", true)).toBe(false);
   });
 
   it("lets a captain spawn threads and subagents, each task overriding the call's kind", async () => {

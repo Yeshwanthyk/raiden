@@ -1,0 +1,40 @@
+(version 1)
+; Start from nothing: an allow-first profile still let a command script Finder and open apps.
+(deny default)
+(import "dyld-support.sb")
+(allow syscall*)
+(allow sysctl-read)
+(allow process-fork process-exec)
+(allow process-info* (target same-sandbox))
+(allow signal (target same-sandbox))
+(allow file-read-metadata)
+
+; The system and its tools, to read and run.
+(allow file-read* file-map-executable
+  (literal "/")
+  (subpath "/usr") (subpath "/bin") (subpath "/sbin") (subpath "/System")
+  (subpath "/Library/Developer") (subpath "/Library/Apple") (subpath "/opt/homebrew")
+  (subpath "/private/etc") (subpath "/private/var/select")
+  (subpath "/private/var/db/timezone") (subpath "/private/var/db/dyld")
+  (subpath "/private/var/db/xcode_select_link")
+  (subpath (param "NODE")) (subpath (param "BIN")))
+; Homebrew services keep their data here.
+(deny file-read* (subpath "/opt/homebrew/var") (subpath "/usr/local/var"))
+
+; The box's own folder is the only place it can write.
+(allow file-read* file-write* file-map-executable file-ioctl (subpath (param "DIR")))
+; Apple's diff always puts its temporary file here.
+(allow file-read* file-write* (regex #"^/private/tmp/diff\.[A-Za-z0-9]+$"))
+
+(allow file-read* file-write* file-ioctl
+  (literal "/dev/null") (literal "/dev/zero") (literal "/dev/tty")
+  (literal "/dev/dtracehelper") (subpath "/dev/fd"))
+(allow file-read* (literal "/dev/random") (literal "/dev/urandom"))
+(allow ipc-posix-sem)
+(allow mach-lookup
+  (global-name "com.apple.system.opendirectoryd.libinfo")
+  (global-name "com.apple.system.notification_center")
+  (global-name "com.apple.system.logger"))
+
+; One port: this box's own git proxy.
+(allow network-outbound (remote ip (param "GIT")))

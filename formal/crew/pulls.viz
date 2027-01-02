@@ -1,0 +1,21 @@
+title How does a failed check reach its Thread?
+== graph One failed check
+view: states
+tone github: GitHub
+tone thread: Thread
+tone complete: Handled
+[*] -> failed
+failed: A check fails on the PR head {github}
+waiting: Recorded and marked seen together {thread}
+claimed: Claimed for one wake {thread}
+delivered: Thread gets one turn {thread}
+cleared: Event is removed {complete}
+lost: Marked seen but never recorded
+  fails: Kept
+twice: Two turns for one failure
+  fails: Woken
+failed -> waiting: look
+waiting -> claimed: wake
+claimed -> delivered: deliver
+delivered -> cleared: clear
+ci: failed > waiting > claimed > delivered => cleared | CI breaks | The Thread that owns the PR is woken once.

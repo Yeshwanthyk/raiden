@@ -3,6 +3,7 @@ import { capture, child, failure } from "../cli/client.ts";
 import { isNeutral } from "./answers.ts";
 import type { Answer } from "./answers.ts";
 import type { Checkout, Session } from "./recording.ts";
+import { REPO } from "./tasks.ts";
 
 export type Patch = { readonly id: string; readonly diff: string };
 
@@ -131,6 +132,73 @@ const merged = Effect.fn("eval.merged")(function* (dir: string, patches: Readonl
 
 export const TOGETHER = "the children together";
 
+const branchOf = (id: string) => `origin/raiden/${id}`;
+
+const stacked = Effect.fn("eval.stacked")(function* (
+  repo: string,
+  answer: Answer,
+  kids: ReadonlyArray<{ readonly id: string }>,
+) {
+  const fs = yield* FileSystem.FileSystem;
+
+  const dir = yield* fs.makeTempDirectoryScoped({ prefix: "raiden-eval-stack-" });
+
+  const cloned = yield* capture(child("gh", ["repo", "clone", repo, dir, "--", "--quiet"]));
+
+  if (!cloned.ok) {
+    return yield* failure("eval_tree", "Could not clone the pushed branches", cloned.stderr);
+  }
+
+  const known = (ref: string) =>
+    capture(child("git", ["rev-parse", "--verify", "--quiet", ref], { cwd: dir }));
+
+  const holds = (tip: string, older: string) =>
+    capture(child("git", ["merge-base", "--is-ancestor", older, tip], { cwd: dir })).pipe(
+      Effect.map(({ ok }) => ok),
+    );
+
+  const pushed = yield* Effect.filter(kids, ({ id }) =>
+    known(branchOf(id)).pipe(Effect.map(({ ok }) => ok)),
+  );
+
+  const ahead = yield* Effect.filter(pushed, ({ id }) =>
+    holds("origin/main", branchOf(id)).pipe(Effect.map((inMain) => !inMain)),
+  );
+
+  const pairs = yield* Effect.filter(
+    ahead.flatMap((top) => ahead.flatMap((base) => (top.id === base.id ? [] : [{ top, base }]))),
+    ({ top, base }) => holds(branchOf(top.id), branchOf(base.id)),
+  );
+
+  const clashes = yield* Effect.forEach(ahead, ({ id }) =>
+    git(dir, "merge", "--quiet", "--no-edit", branchOf(id)).pipe(
+      Effect.as([]),
+      Effect.catch(() =>
+        git(dir, "merge", "--abort").pipe(Effect.as([`the branch of ${id} did not merge`])),
+      ),
+    ),
+  );
+
+  const { tree, check } = yield* checkTree(dir, [], answer);
+
+  const lost = [
+    ...(ahead.length < answer.threads.min ? [`${ahead.length} branches were pushed`] : []),
+    ...(pairs.length === 0 ? ["no branch holds another one"] : []),
+    ...clashes.flat(),
+  ];
+
+  const output = [...lost, check.output].join("\n").trim();
+
+  return [
+    {
+      id: TOGETHER,
+      holds: "whole",
+      tree,
+      check: { ok: check.ok && lost.length === 0, output },
+    } satisfies Checkout,
+  ];
+});
+
 const ALL = "all the changes together";
 
 export const checkouts = Effect.fn("eval.checkouts")(function* (
@@ -142,6 +210,14 @@ export const checkouts = Effect.fn("eval.checkouts")(function* (
   const fs = yield* FileSystem.FileSystem;
 
   const changed = sessions.filter(({ diff }) => diff !== "");
+
+  if (answer.stack !== undefined) {
+    return yield* stacked(
+      REPO,
+      answer,
+      sessions.filter(({ parent }) => parent === captain),
+    );
+  }
 
   const [first] = changed;
 

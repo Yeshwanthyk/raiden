@@ -30,5 +30,6 @@
     "env.d.ts",
     "vite.config.ts",
     "vitest.config.ts"
-  ]
+  ],
+  "exclude": ["tools/sandbox/linux.ts"]
 }

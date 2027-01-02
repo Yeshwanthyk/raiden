@@ -1,5 +1,5 @@
 import type { Usage } from "@earendil-works/pi-ai";
-import type { Assignment } from "../session/handoff.ts";
+import type { Assignment, Base } from "../session/handoff.ts";
 import { createAI } from "agents/models/pi-ai";
 import { generateSubtitle } from "./subtitle.ts";
 import { DurableObject } from "cloudflare:workers";
@@ -1311,6 +1311,7 @@ export class Home extends DurableObject<Env> {
       readonly assignment?: Assignment;
     } = { text, files: [] },
     sparse?: ReadonlyArray<string>,
+    base?: Base,
   ) {
     const parent = this.#row(parentId);
 
@@ -1333,7 +1334,14 @@ export class Home extends DurableObject<Env> {
         ? await digest(parent.repo, text)
         : await digest(
             parent.repo,
-            JSON.stringify([childKind, text, brief.text, brief.assignment, sparse]),
+            JSON.stringify([
+              childKind,
+              text,
+              brief.text,
+              brief.assignment,
+              sparse,
+              ...(base === undefined ? [] : [base.sha]),
+            ]),
             model,
             { parent: parentId, title },
             brief.files,
@@ -1423,6 +1431,7 @@ export class Home extends DurableObject<Env> {
       brief.files,
       sparse,
       brief.assignment,
+      base,
     );
 
     return {
