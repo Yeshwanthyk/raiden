@@ -78,7 +78,7 @@
     "@effect/vitest": "4.2.0",
     "@interfere/landmines": "0.1.1",
     "@oxlint/plugins": "1.96.0",
-    "@tembo-io/pi-durable-cc": "0.1.0",
+    "@tembo-io/pi-durable-cc": "0.1.1",
     "@types/node": "24.19.4",
     "@types/react": "19.3.0",
     "@types/react-dom": "19.3.0",
