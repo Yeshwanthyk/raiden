@@ -11,7 +11,7 @@ const ZERO = "0".repeat(40);
 const decoder = new TextDecoder("latin1");
 
 const Staged = Schema.Struct({
-  hold: Schema.optionalKey(Schema.Literals(["create", "status", "clone"])),
+  hold: Schema.optionalKey(Schema.Literals(["create", "status", "clone", "commit"])),
   failPushes: Schema.optionalKey(Schema.Number),
   open: Schema.optionalKey(Schema.Struct({ branch: Schema.String, head: Schema.String })),
   node: Schema.optionalKey(
@@ -31,6 +31,14 @@ const Staged = Schema.Struct({
           name: Schema.String,
           status: Schema.String,
           conclusion: Schema.NullOr(Schema.String),
+        }),
+      ),
+      comment: Schema.optionalKey(
+        Schema.Struct({
+          id: Schema.String,
+          login: Schema.String,
+          body: Schema.String,
+          at: Schema.String,
         }),
       ),
     }),
@@ -166,6 +174,20 @@ const checksOf = (check: NonNullable<NonNullable<Staged["node"]>["check"]>) =>
     ],
   }) satisfies PullNode["commits"];
 
+const commentOf = ({
+  id,
+  login,
+  body,
+  at,
+}: NonNullable<NonNullable<Staged["node"]>["comment"]>) => ({
+  id,
+  author: { login, avatarUrl: `https://avatars.example/${login}` },
+  body,
+  bodyHTML: body,
+  url: `https://github.com/comment/${id}`,
+  createdAt: at,
+});
+
 const open = (repo: string, branch: string, head: string) => {
   const { pulls } = repoOf(repo);
 
@@ -211,11 +233,16 @@ const control = (name: string, method: string, text: string) => {
     const last = [...repo.pulls.values()].at(-1);
 
     if (last !== undefined && staged.node !== undefined) {
-      const { check, ...node } = staged.node;
+      const { check, comment, ...node } = staged.node;
 
       const commits = check === undefined ? last.commits : checksOf(check);
 
-      repo.pulls.set(last.number, { ...last, ...node, commits });
+      const comments =
+        comment === undefined
+          ? last.comments
+          : { nodes: [...last.comments.nodes, commentOf(comment)] };
+
+      repo.pulls.set(last.number, { ...last, ...node, commits, comments });
     }
   }
 
@@ -381,6 +408,8 @@ const REFS = /^\/(?<name>scripted\/[^/]+?)\.git\/info\/refs$/u;
 
 const AGENTS = /^\/repos\/(?<name>scripted\/[^/]+)\/contents\/AGENTS\.md$/u;
 
+const COMMITS = /^\/repos\/(?<name>scripted\/[^/]+)\/commits\/(?<ref>.+)$/u;
+
 const packet = (line: string) => `${(line.length + 4).toString(16).padStart(4, "0")}${line}`;
 
 const advertised = (head: string) =>
@@ -402,6 +431,10 @@ export const github = async ({ url: from, method, headers, body }: Call) => {
   if (url.host === "github.com" && repo !== undefined) {
     const head = refsOf(repo).find(({ ref }) => ref === "refs/heads/main")?.oid;
 
+    if (repo.includes("github-down")) {
+      return refused(503, "Unavailable");
+    }
+
     return head === undefined ? refused(404, "Not Found") : advertised(head);
   }
 
@@ -412,9 +445,25 @@ export const github = async ({ url: from, method, headers, body }: Call) => {
       return refused(403, "Please make sure your request has a User-Agent header");
     }
 
+    const ref = url.searchParams.get("ref");
+
     return seeded.includes("agents-down")
       ? refused(503, "Unavailable")
-      : new Response(`Instructions of ${seeded}\n`);
+      : new Response(`Instructions of ${seeded}${ref === null ? "" : ` at ${ref}`}\n`);
+  }
+
+  const named = COMMITS.exec(url.pathname)?.groups;
+
+  if (named !== undefined) {
+    const repo = repoOf(named["name"] ?? "");
+
+    await held(repo, "commit");
+
+    const { refs } = repo;
+    const ref = decodeURIComponent(named["ref"] ?? "");
+    const sha = refs.get(`refs/heads/${ref}`) ?? [...refs.values()].find((oid) => oid === ref);
+
+    return sha === undefined ? refused(422, "No commit found") : new Response(sha);
   }
 
   const { name = "", route = "" } = PULLS.exec(url.pathname)?.groups ?? {};

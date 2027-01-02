@@ -12,18 +12,20 @@ import {
   useState,
 } from "react";
 import { answerAsk, deleteSession, settle } from "../protocol/client.ts";
-import type { Row } from "../protocol/home.ts";
+import type { Row, Spend } from "../protocol/home.ts";
 import {
   ago,
   sidebarBoxes,
   captainsOf,
   childrenOf,
   crewOf,
+  crewSpend,
   displayName,
   groups,
   isRoot,
   orphaned,
   settledRoots,
+  spentLabel,
 } from "../protocol/list.ts";
 import type { Boxes, Group, Rows } from "../protocol/list.ts";
 import { blockersOf, chainOf, deskItemId, needsReview } from "../protocol/desk.ts";
@@ -326,10 +328,12 @@ export const CaptainDetails = ({
   row,
   crew,
   now,
+  spend = null,
 }: {
   row: Row;
   crew: ReadonlyArray<Row>;
   now: number;
+  spend?: Spend | null;
 }) => {
   const [latest] = [row, ...crew]
     .filter((each) => each.settled !== true && markOf(each, true, now) === "working")
@@ -351,7 +355,12 @@ export const CaptainDetails = ({
         </span>
       </span>
       <span className="captain-side">
-        <span className="captain-age tabular">{ago(row.updated, now)}</span>
+        <span className="captain-age tabular">
+          {spend === null || spend.dollars === 0 ? null : (
+            <span title="Spent by this Captain and its crew">{spentLabel(spend)} · </span>
+          )}
+          {ago(row.updated, now)}
+        </span>
         <span className="captain-signals">
           {latest !== undefined ? (
             <span className="captain-working">
@@ -375,6 +384,7 @@ export const CaptainDetails = ({
 const CaptainRow = ({
   row,
   crew,
+  spend,
   current,
   now,
   travels,
@@ -382,6 +392,7 @@ const CaptainRow = ({
 }: {
   row: Row;
   crew: ReadonlyArray<Row>;
+  spend: Spend | null;
   current: string | undefined;
   now: number;
   travels: boolean;
@@ -439,7 +450,7 @@ const CaptainRow = ({
           {...rowData(row, mark)}
         >
           <CaptainAvatar id={row.id} avatar={row.avatar} travels={travels} />
-          <CaptainDetails row={row} crew={crew} now={now} />
+          <CaptainDetails row={row} crew={crew} now={now} spend={spend} />
         </Link>
         <div className="captain-branch-edit">
           <CaptainIdentityMenu
@@ -969,6 +980,7 @@ export const Sidebar = ({
                 <CaptainRow
                   row={captain}
                   crew={crewOf(sessions.rows, captain.id)}
+                  spend={crewSpend(sessions.rows, captain.id)}
                   current={current}
                   now={now}
                   travels={captain.id === traveler}
@@ -1021,6 +1033,7 @@ export const Sidebar = ({
                       <CaptainRow
                         row={row}
                         crew={crewOf(sessions.rows, row.id)}
+                        spend={crewSpend(sessions.rows, row.id)}
                         current={current}
                         now={now}
                         travels={row.id === traveler}

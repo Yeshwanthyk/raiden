@@ -93,6 +93,7 @@ type Enclosed = Requirements & {
 
 export type SubagentHost = {
   readonly isCaptain: () => boolean;
+  readonly unruled: () => boolean;
   readonly subagentDefault: () => Promise<ModelChoice | undefined>;
   readonly own: () => ModelChoice;
   readonly spawn: (
@@ -104,6 +105,7 @@ export type SubagentHost = {
         readonly kind: SpawnKind;
         readonly model: ModelChoice;
         readonly sparse?: ReadonlyArray<string> | undefined;
+        readonly base?: string | undefined;
       }
     >,
   ) => Promise<ReadonlyArray<Spawned>>;
@@ -222,6 +224,13 @@ const SparsePath = Schema.String.check(
 
 const Sparse = Schema.optionalKey(Schema.Array(SparsePath).check(Schema.isMaxLength(MAX_SPARSE)));
 
+const Base = Schema.optionalKey(
+  Schema.String.check(
+    Schema.isMaxLength(200),
+    Schema.isPattern(/^(?!.*\.\.)[A-Za-z0-9_][A-Za-z0-9_./-]*$/u),
+  ),
+);
+
 const cleanSparse = (paths: ReadonlyArray<string> | undefined) => {
   if (paths === undefined || paths.length === 0) {
     return undefined;
@@ -255,6 +264,7 @@ const childFields = {
   words: Words,
   files: Files,
   sparse: Sparse,
+  base: Base,
 };
 
 const ChildTitle = Schema.String.check(Schema.isMaxLength(80));
@@ -267,6 +277,7 @@ const SpawnTask = Schema.Struct({
   ...childFields,
   words: Words.annotate({ description: "Overrides the call's words." }),
   sparse: Sparse.annotate({ description: "Overrides the call's sparse directories." }),
+  base: Base.annotate({ description: "Overrides the call's base." }),
 });
 
 const SpawnArgs = Schema.Struct({
@@ -407,6 +418,13 @@ export const runSpawn = async (
 
   if (
     projectFree &&
+    (params.base !== undefined || params.tasks?.some((task) => task.base !== undefined))
+  ) {
+    return fail("A base branch requires a project.");
+  }
+
+  if (
+    projectFree &&
     (params.check !== undefined || params.tasks?.some((task) => task.check !== undefined))
   ) {
     return fail("Repository checks require a project.");
@@ -427,6 +445,7 @@ export const runSpawn = async (
               words: params.words,
               files: params.files,
               sparse: params.sparse,
+              base: params.base,
             },
           ]
         : [];
@@ -458,6 +477,7 @@ export const runSpawn = async (
       words: task.words ?? params.words ?? WORDS[kind],
       files: task.files ?? params.files ?? [],
       sparse: cleanSparse(task.sparse ?? params.sparse),
+      base: task.base ?? params.base,
     };
   });
 
@@ -532,7 +552,15 @@ export const runSpawn = async (
 
   const report = `Spawned ${spawned.length} ${noun}. Each will report back automatically when done:\n${lines.join("\n")}`;
 
-  return { ...say(refused.length === 0 ? report : `${report}\n${refusals}`), ...expense };
+  const unruled =
+    host.isCaptain() && host.unruled()
+      ? "\nNo standing rule is saved. If the owner set one for all of the work, save their exact words with standing_rule now so later briefs carry it."
+      : "";
+
+  return {
+    ...say(`${report}${refused.length === 0 ? "" : `\n${refusals}`}${unruled}`),
+    ...expense,
+  };
 };
 
 export const runStatus = async (host: SubagentHost, args: Parameters<typeof statusOf>[0]) => {
@@ -767,6 +795,9 @@ const WORDS_SPAWN =
 const SPARSE_PROPERTY =
   "Directories to check out sparsely (cone mode; root files are always included). Pass ['.'] for root files only, or e.g. ['src/session', 'docs'] for a scoped scout/worker. Omit for a full checkout.";
 
+const BASE_PROPERTY =
+  "Pushed branch or full commit the child's branch starts from, for work stacked on another child's. Omit to start from the default branch.";
+
 const CREW_ID = "Id of a Thread or Subagent below you, as subagent_status lists it.";
 
 const Conditions = {
@@ -785,6 +816,7 @@ const SpawnLabels = {
   prompt: "Self-contained instructions for a single child.",
   words: WORDS_SPAWN,
   sparse: SPARSE_PROPERTY,
+  base: BASE_PROPERTY,
   kind: "What to spawn; also the default for tasks that set none.",
   model:
     "Model for the children; also the default for tasks that set none. Without an override, Subagents use their saved default if signed in, otherwise your model. Threads inherit your model. The models section of your instructions says which ones are signed in.",
@@ -797,14 +829,14 @@ const SpawnParameters = toolParameters(SpawnArgs, SpawnLabels);
 
 const WorkspaceSpawnParameters = toolParameters(
   Schema.Struct({
-    ...SpawnArgs.mapFields(Struct.omit(["sparse", "check"])).fields,
+    ...SpawnArgs.mapFields(Struct.omit(["sparse", "check", "base"])).fields,
     tasks: Schema.optionalKey(
-      Schema.Array(SpawnTask.mapFields(Struct.omit(["sparse", "check"]))).check(
+      Schema.Array(SpawnTask.mapFields(Struct.omit(["sparse", "check", "base"]))).check(
         Schema.isMaxLength(MAX_BATCH),
       ),
     ),
   }),
-  Struct.omit(SpawnLabels, ["sparse", "check"]),
+  Struct.omit(SpawnLabels, ["sparse", "check", "base"]),
 );
 
 const StatusParameters = toolParameters(StatusArgs, {

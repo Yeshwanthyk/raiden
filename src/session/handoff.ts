@@ -56,7 +56,12 @@ const Assignment = Schema.Struct({
 
 export type Assignment = typeof Assignment.Type;
 
+export const Base = Schema.Struct({ ref: Schema.String, sha: Schema.String });
+
+export type Base = typeof Base.Type;
+
 const Dispatch = Schema.Struct({
+  base: Schema.optionalKey(Base),
   recipient: Schema.String,
   text: Schema.String,
   files: Schema.Array(Schema.String),

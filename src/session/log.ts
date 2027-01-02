@@ -66,6 +66,16 @@ export const openLog = (sql: SqlStorage) => {
           kind,
         )
         .toArray()[0]?.src,
+    linked: (number: number) => {
+      const [row] = sql
+        .exec(
+          "SELECT min(at) AS at FROM events WHERE kind = 'pr_linked' AND json_extract(data, '$.pr.number') = ?",
+          number,
+        )
+        .toArray();
+
+      return row === undefined || row.at === null ? undefined : Number(row.at);
+    },
     append: (events: ReadonlyArray<Event>, src: string, op?: string) => {
       const at = Date.now();
 

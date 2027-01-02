@@ -1,0 +1,24 @@
+title What does a child start from?
+== graph One dispatch
+view: states
+tone captain: Captain
+tone child: Child
+tone complete: Started
+[*] -> asked
+asked: Captain asks for a child
+resolved: Base branch becomes one commit {captain}
+frozen: Rules and base are frozen together {captain}
+sent: Child gets the frozen brief {child}
+base: Child starts at that commit {complete}
+stale: An older rule list is sent
+  fails: Current
+changed: A retry sends different words
+  fails: Same
+main: Child starts from main instead
+  fails: Based
+asked -> resolved: look up base
+resolved -> frozen: read rules and freeze
+frozen -> sent: deliver
+sent -> frozen: crash and retry
+sent -> base: clone
+stacked: asked > resolved > frozen > sent => base | Stacked Thread | The branch holds the commits under it.

@@ -1334,15 +1334,15 @@ describe("handoffs under the running harness", () => {
     expect(prompt.includes("Commit on this branch or a new one.")).toBe(!supervise);
   });
 
-  it("keeps a Captain without a project delegating", async () => {
+  it("has a Captain without a project work alone by default", async () => {
     expect((await start("local-prompt", "Plan", "captain", null)).status).toBe(202);
     await settled("local-prompt", 1);
     const prompt = await preambleOf("local-prompt");
 
     expect(prompt).toContain(
-      "You are a Captain. Delegate workstreams to Threads and focused tasks to Subagents with subagent_spawn.",
+      "You are a Captain. Do the work yourself by default. Delegate with subagent_spawn only for",
     );
-    expect(prompt).not.toContain("Do the work yourself");
+    expect(prompt).toContain("If the owner asks for Threads or parallel work, delegate as asked.");
     expect(prompt.includes("Delegate repository work")).toBe(supervise);
   });
 
